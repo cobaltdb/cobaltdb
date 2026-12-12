@@ -18,9 +18,9 @@ import (
 // partition columns, case-insensitive and DATETIME partitions, ENUM,
 // DECIMAL and DOUBLE keys, DESC, ties in scan order, OVER (), named
 // windows, WHERE, LIMIT and OFFSET; aggregates, LAG, LEAD, FIRST_VALUE,
-// LAST_VALUE and NTH_VALUE too; shapes it does not take (NTILE, frames
-// of value functions, offsets past maxWindowStreamShift, two windows)
-// are evaluated in memory as before. The scratch file goes with the statement.
+// LAST_VALUE, NTH_VALUE, NTILE, PERCENT_RANK and CUME_DIST too; shapes it
+// does not take (frames of value functions, offsets past
+// maxWindowStreamShift, two windows) are evaluated in memory as before. The scratch file goes with the statement.
 func TestRankingWindowsStream(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "w.db")
 	db, err := Open(path, DefaultOptions())
@@ -107,11 +107,19 @@ func TestRankingWindowsStream(t *testing.T) {
 		"SELECT id, LAG(id) OVER (PARTITION BY p ORDER BY v) AS l FROM w ORDER BY l DESC, id",
 		"SELECT id, LAST_VALUE(v) OVER (PARTITION BY p ORDER BY v DESC), NTH_VALUE(v, 40) OVER (PARTITION BY p ORDER BY v DESC) FROM w",
 		"SELECT id, LEAD(v + 1, 1, NULL) OVER (PARTITION BY s), LAST_VALUE(v) OVER (PARTITION BY s) FROM w WHERE id % 4 = 1",
+		// NTILE, PERCENT_RANK and CUME_DIST: the partition is held.
+		"SELECT id, NTILE(4) OVER (ORDER BY id) FROM w",
+		"SELECT id, p, NTILE(7) OVER x, PERCENT_RANK() OVER x, CUME_DIST() OVER x FROM w WINDOW x AS (PARTITION BY p ORDER BY v)",
+		"SELECT id, NTILE(5000) OVER (PARTITION BY e ORDER BY dt), CUME_DIST() OVER (PARTITION BY e ORDER BY dt) FROM w",
+		"SELECT id, PERCENT_RANK() OVER (), CUME_DIST() OVER (), NTILE(3) OVER () FROM w",
+		"SELECT id, SUM(v) OVER x, CUME_DIST() OVER x, LEAD(v, 2) OVER x, NTILE(10) OVER x FROM w WINDOW x AS (PARTITION BY p % 3 ORDER BY v DESC)",
+		"SELECT id, PERCENT_RANK() OVER (PARTITION BY s ORDER BY d) FROM w LIMIT 20 OFFSET 3000",
+		"SELECT id, CUME_DIST() OVER (PARTITION BY p ORDER BY v) AS c FROM w ORDER BY c DESC, id",
 	}
 	inMemory := []string{
 		"SELECT id, LEAD(v, 5000) OVER (ORDER BY id) FROM w",
 		"SELECT id, FIRST_VALUE(v) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM w",
-		"SELECT id, NTILE(4) OVER (ORDER BY id) FROM w",
+		"SELECT id, NTILE(4) OVER (ORDER BY id), RANK() OVER (ORDER BY v) FROM w",
 		"SELECT id, ROW_NUMBER() OVER (ORDER BY v), RANK() OVER (ORDER BY s) FROM w",
 		"SELECT id, SUM(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM w",
 		"SELECT id, SUM(v) OVER (PARTITION BY RAND() > 2) FROM w",

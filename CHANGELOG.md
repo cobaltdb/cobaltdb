@@ -15,7 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sorted by their window keys through the external sort and the values
   are set as they go out (`LEAD` holds the next n rows, n at most 4096;
   `FIRST_VALUE`, `LAST_VALUE` and `NTH_VALUE` without a frame, offsets and
-  row numbers as integer literals). On 1M rows, `SELECT id, LAG(c) OVER
+  row numbers as integer literals). `NTILE`, `PERCENT_RANK` and
+  `CUME_DIST` stream too, holding each partition's rows (in a scratch file
+  past 32 MiB) until its row count is known: `SELECT id, NTILE(10) OVER
+  (ORDER BY k)` over 1M rows went from 628 MB to 199 MB and from 3.7 s to
+  2.4 s. On 1M rows, `SELECT id, LAG(c) OVER
   (ORDER BY k) FROM t` went from 837 MB to 188 MB and from 4.0 s to
   2.4 s, and a `FIRST_VALUE`/`LAST_VALUE` pair over 1,000 partitions from
   939 MB to 174 MB.

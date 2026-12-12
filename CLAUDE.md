@@ -2262,7 +2262,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   ride the peer group hold as aggregates, and LEAD rows wait in
   `windowStream.leadQ` (`emit`, n rows) for the row n ahead, taking the
   default when their partition ends (`drainLead`; `flush` at the end of
-  the rows, `flushGroup` per peer group); `SetWindowStreaming`,
+  the rows, `flushGroup` per peer group). NTILE (literal count),
+  PERCENT_RANK and CUME_DIST hold the partition (`windowStream.partRows`,
+  a `windowHold` like the peer group's, spooled past `sortSpillBytes`),
+  each row with its position, rank or rows through its peer group in the
+  function's column, turned into the value when the partition ends
+  (`toPart`, `flushPart`, `windowStreamPart.value`); `SetWindowStreaming`,
   `TestRankingWindowsStream`.
   `Rows.Streamed`
   results carry only a count (`rowCount`: FOUND_ROWS, audit).

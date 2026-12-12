@@ -53,6 +53,14 @@ import (
 // aggregates; LEAD rows wait in a queue of n rows for the row n ahead,
 // and the queue's rows take the default when their partition ends. SELECT
 // id, LAG(c) OVER (ORDER BY k) over 1M rows peaked at 826 MB.
+//
+// NTILE (a literal bucket count), PERCENT_RANK and CUME_DIST need the
+// partition's row count: the partition's rows are held (windowHold,
+// spooled past sortSpillBytes like a peer group) with a count in the
+// function's column - the row's position, its rank, or the rows through
+// its peer group's end (CUME_DIST holds the peer group first) - which
+// windowStreamPart.value turns into the value once the partition ends.
+// SELECT id, NTILE(10) OVER (ORDER BY k) over 1M rows peaked at 628 MB.
 
 var windowStreamOff atomic.Bool
 
@@ -82,16 +90,122 @@ type windowStream struct {
 	part           string
 	prev           []interface{}
 	n, rank, dense int64
-	held           [][]interface{} // the peer group's rows (aggregates)
-	heldBytes      int64
-	spool          *rowSpool // the peer group's rows past sortSpillBytes
-	spilling       bool      // the group's rows are in the spool
-	noSpool        bool      // no scratch files
-	one            [][]interface{}
+	group          windowHold // the peer group's rows (peerHold)
+	peerHold       bool       // aggregates or CUME_DIST: rows wait for their peer group's end
+	parts          []*windowStreamPart
+	partRows       windowHold      // the partition's rows (parts)
+	partKey        string          // the partition of partRows' rows
 	leadQ          [][]interface{} // rows waiting for their LEAD values
 	leadPart       string          // the partition of leadQ's rows
 	maxLead        int             // the largest LEAD offset
 	lead           bool            // a LEAD function (maxLead may be 0)
+}
+
+// windowStreamPart is an NTILE, PERCENT_RANK or CUME_DIST function of a
+// streamed window: it needs the partition's row count, so the
+// partition's rows are held until it ends (windowStream.partRows), each
+// with its own count in the function's column - its position (NTILE),
+// its rank (PERCENT_RANK) or the rows through its last peer (CUME_DIST).
+type windowStreamPart struct {
+	col     int    // select position
+	fn      string // NTILE, PERCENT_RANK or CUME_DIST
+	buckets int64  // NTILE's
+}
+
+// value is the function's value for a row with count v in a partition of
+// n rows, as evalWindowRankFunc and evalWindowOffsetFunc compute it.
+func (p *windowStreamPart) value(v, n int64) interface{} {
+	switch p.fn {
+	case "PERCENT_RANK":
+		if n > 1 {
+			return float64(v-1) / float64(n-1)
+		}
+		return float64(0)
+	case "CUME_DIST":
+		return float64(v) / float64(n)
+	}
+	// NTILE: n/buckets rows a bucket, the first n%buckets one more
+	// (with more buckets than rows, base is 0 and every row is in
+	// the first branch).
+	base, rem := n/p.buckets, n%p.buckets
+	large := rem * (base + 1) // rows in the larger buckets
+	i := v - 1
+	if i < large {
+		return i/(base+1) + 1
+	}
+	return rem + (i-large)/base + 1
+}
+
+// windowHold holds rows in order: in memory, then in a scratch-file
+// spool once they pass sortSpillBytes.
+type windowHold struct {
+	cat      *Catalog
+	rows     [][]interface{}
+	bytes    int64
+	n        int64 // rows held
+	spool    *rowSpool
+	spilling bool // the rows are in the spool
+	noSpool  bool // no scratch files
+	one      [][]interface{}
+}
+
+func (h *windowHold) add(row []interface{}) error {
+	h.n++
+	if h.spilling {
+		h.one = append(h.one[:0], row)
+		return h.spool.add(nil, h.one)
+	}
+	h.rows = append(h.rows, row)
+	h.bytes += heldRowBytes(row)
+	if limit := sortSpillBytes.Load(); limit <= 0 || h.bytes < limit || h.noSpool {
+		return nil
+	}
+	if h.spool == nil {
+		sp, ok, err := h.cat.newRowSpool(nil, "win")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			h.noSpool = true // no scratch files: held in memory
+			return nil
+		}
+		h.spool = sp
+	}
+	windowGroupSpills.Add(1)
+	if err := h.spool.add(nil, h.rows); err != nil {
+		return err
+	}
+	h.rows, h.bytes, h.spilling = nil, 0, true
+	return nil
+}
+
+// take passes the held rows to fn in order and empties the hold (true
+// from fn stops).
+func (h *windowHold) take(fn func([]interface{}) (bool, error)) (bool, error) {
+	spilled, rows := h.spilling, h.rows
+	h.rows, h.bytes, h.n, h.spilling = nil, 0, 0, false
+	if spilled {
+		stop, err := h.spool.each(fn)
+		if stop || err != nil {
+			return stop, err
+		}
+		h.spool.truncate()
+	}
+	for _, row := range rows {
+		if stop, err := fn(row); stop || err != nil {
+			return stop, err
+		}
+	}
+	return false, nil
+}
+
+// drop forgets the rows and removes the spool's scratch file.
+func (h *windowHold) drop() {
+	h.rows, h.bytes, h.n, h.spilling = nil, 0, 0, false
+	if h.spool != nil {
+		h.spool.close()
+		h.spool = nil
+	}
 }
 
 // maxWindowStreamShift bounds a streamed LAG/LEAD offset: LEAD holds that
@@ -245,6 +359,24 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 			}
 			a.arg = we.Args[0]
 			ws.aggs = append(ws.aggs, a)
+		case "NTILE", "PERCENT_RANK", "CUME_DIST":
+			pt := &windowStreamPart{col: i, fn: we.Function}
+			if pt.fn == "NTILE" {
+				n, ok := int64(0), len(we.Args) == 1
+				if ok {
+					n, ok = windowLiteralInt(we.Args[0])
+				}
+				if !ok || n < 1 {
+					return nil
+				}
+				pt.buckets = n
+			} else if len(we.Args) != 0 {
+				return nil
+			}
+			if pt.fn == "CUME_DIST" {
+				ws.peerHold = true
+			}
+			ws.parts = append(ws.parts, pt)
 		case "LAG", "LEAD", "FIRST_VALUE":
 			sh := &windowStreamShift{col: i, fn: we.Function, n: 1}
 			if len(we.Args) == 0 || len(we.Args) > 3 || (sh.fn == "FIRST_VALUE" && (len(we.Args) != 1 || we.Frame != nil)) {
@@ -278,6 +410,8 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 	if ws.we == nil {
 		return nil
 	}
+	ws.peerHold = ws.peerHold || len(ws.aggs) > 0
+	ws.group.cat, ws.partRows.cat = c, c
 	for _, e := range ws.we.PartitionBy {
 		if !c.streamableWindowExpr(e, table, windowNames) {
 			return nil
@@ -479,17 +613,14 @@ func (ws *windowStream) order() *rowOrder {
 // reset starts a pass over the sorted rows.
 func (ws *windowStream) reset() {
 	ws.started, ws.part, ws.prev = false, "", nil
-	ws.held, ws.heldBytes, ws.spilling = nil, 0, false
-	ws.leadQ, ws.leadPart = nil, ""
+	ws.leadQ, ws.leadPart, ws.partKey = nil, "", ""
 	ws.dropSpool()
 }
 
-// dropSpool removes the peer group spool's scratch file.
+// dropSpool drops the held rows and their scratch files.
 func (ws *windowStream) dropSpool() {
-	if ws.spool != nil {
-		ws.spool.close()
-		ws.spool = nil
-	}
+	ws.group.drop()
+	ws.partRows.drop()
 }
 
 // push takes the next sorted row: its ranking values are set, and it is
@@ -514,7 +645,7 @@ func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, e
 			}
 		}
 	}
-	if newPeer && len(ws.aggs) > 0 {
+	if newPeer && ws.peerHold {
 		if stop, err := ws.flushGroup(out); stop || err != nil {
 			return stop, err
 		}
@@ -562,45 +693,57 @@ func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, e
 			}
 		}
 	}
-	if len(ws.aggs) == 0 {
-		return ws.emit(row, out)
+	for _, pt := range ws.parts {
+		switch pt.fn {
+		case "NTILE":
+			row[pt.col] = ws.n
+		case "PERCENT_RANK":
+			row[pt.col] = ws.rank
+		}
+	}
+	if !ws.peerHold {
+		return ws.toPart(row, out)
 	}
 	vals := row[at+no:]
 	for i, a := range ws.aggs {
 		a.add(vals[i])
 	}
-	return false, ws.hold(row)
+	return false, ws.group.add(row)
 }
 
-// hold keeps a row of the current peer group, in the spool once the
-// group's rows pass sortSpillBytes.
-func (ws *windowStream) hold(row []interface{}) error {
-	if ws.spilling {
-		ws.one = append(ws.one[:0], row)
-		return ws.spool.add(nil, ws.one)
+// toPart passes a row on: at once, or, with NTILE, PERCENT_RANK or
+// CUME_DIST, once its partition has ended.
+func (ws *windowStream) toPart(row []interface{}, out func([]interface{}) (bool, error)) (bool, error) {
+	if len(ws.parts) == 0 {
+		return ws.emit(row, out)
 	}
-	ws.held = append(ws.held, row)
-	ws.heldBytes += heldRowBytes(row)
-	if limit := sortSpillBytes.Load(); limit <= 0 || ws.heldBytes < limit || ws.noSpool {
-		return nil
+	part := ""
+	if np := len(ws.we.PartitionBy); np > 0 {
+		part, _ = row[ws.width+np].(string)
 	}
-	if ws.spool == nil {
-		sp, ok, err := ws.cat.newRowSpool(nil, "win")
-		if err != nil {
-			return err
+	if ws.partRows.n > 0 && part != ws.partKey {
+		if stop, err := ws.flushPart(out); stop || err != nil {
+			return stop, err
 		}
-		if !ok {
-			ws.noSpool = true // no scratch files: held in memory
-			return nil
+	}
+	ws.partKey = part
+	return false, ws.partRows.add(row)
+}
+
+// flushPart passes the held partition's rows on with their NTILE,
+// PERCENT_RANK and CUME_DIST values.
+func (ws *windowStream) flushPart(out func([]interface{}) (bool, error)) (bool, error) {
+	if len(ws.parts) == 0 {
+		return false, nil
+	}
+	n := ws.partRows.n
+	return ws.partRows.take(func(row []interface{}) (bool, error) {
+		for _, pt := range ws.parts {
+			v, _ := row[pt.col].(int64)
+			row[pt.col] = pt.value(v, n)
 		}
-		ws.spool = sp
-	}
-	windowGroupSpills.Add(1)
-	if err := ws.spool.add(nil, ws.held); err != nil {
-		return err
-	}
-	ws.held, ws.heldBytes, ws.spilling = nil, 0, true
-	return nil
+		return ws.emit(row, out)
+	})
 }
 
 // emit passes a row on: at once, or, with LEAD functions, once the row
@@ -653,47 +796,40 @@ func (ws *windowStream) drainLead(out func([]interface{}) (bool, error)) (bool, 
 	return false, nil
 }
 
-// flush passes every row still held on: the peer group's, then those
-// waiting for LEAD values (the end of the rows).
+// flush passes every row still held on: the peer group's, the
+// partition's, then those waiting for LEAD values (the end of the rows).
 func (ws *windowStream) flush(out func([]interface{}) (bool, error)) (bool, error) {
 	if stop, err := ws.flushGroup(out); stop || err != nil {
+		return stop, err
+	}
+	if stop, err := ws.flushPart(out); stop || err != nil {
 		return stop, err
 	}
 	return ws.drainLead(out)
 }
 
 // flushGroup passes the held peer group's rows on with the aggregates'
-// values.
+// values and, for CUME_DIST, the partition's rows through the group.
 func (ws *windowStream) flushGroup(out func([]interface{}) (bool, error)) (bool, error) {
-	if len(ws.aggs) == 0 {
+	if !ws.peerHold {
 		return false, nil
 	}
 	vals := make([]interface{}, len(ws.aggs))
 	for i, a := range ws.aggs {
 		vals[i] = a.value()
 	}
-	set := func(row []interface{}) (bool, error) {
+	through := ws.n // the group is the partition's last rows so far
+	return ws.group.take(func(row []interface{}) (bool, error) {
 		for i, a := range ws.aggs {
 			row[a.col] = vals[i]
 		}
-		return ws.emit(row, out)
-	}
-	spilled := ws.spilling
-	held := ws.held
-	ws.held, ws.heldBytes, ws.spilling = nil, 0, false
-	if spilled {
-		stop, err := ws.spool.each(set)
-		if stop || err != nil {
-			return stop, err
+		for _, pt := range ws.parts {
+			if pt.fn == "CUME_DIST" {
+				row[pt.col] = through
+			}
 		}
-		ws.spool.truncate()
-	}
-	for _, row := range held {
-		if stop, err := set(row); stop || err != nil {
-			return stop, err
-		}
-	}
-	return false, nil
+		return ws.toPart(row, out)
+	})
 }
 
 var windowGroupSpills atomic.Int64
