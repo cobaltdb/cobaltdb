@@ -230,10 +230,14 @@ func TestColumnTypeDatabaseTypeName(t *testing.T) {
 
 	dr := rows.(*driverRows)
 
-	// Test valid index
+	// Test valid indexes return declared column types
 	colType := dr.ColumnTypeDatabaseTypeName(0)
+	if colType != "INT" && colType != "INTEGER" {
+		t.Errorf("ColumnTypeDatabaseTypeName(0) = %q, want INT/INTEGER", colType)
+	}
+	colType = dr.ColumnTypeDatabaseTypeName(1)
 	if colType != "TEXT" {
-		t.Errorf("ColumnTypeDatabaseTypeName(0) = %q, want TEXT", colType)
+		t.Errorf("ColumnTypeDatabaseTypeName(1) = %q, want TEXT", colType)
 	}
 
 	// Test out of bounds

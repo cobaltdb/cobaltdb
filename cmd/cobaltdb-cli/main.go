@@ -22,10 +22,12 @@ import (
 )
 
 var (
-	flagHelp     bool
-	flagInMemory bool
-	flagPath     string
-	flagVersion  bool
+	flagHelp          bool
+	flagInMemory      bool
+	flagPath          string
+	flagReadOnly      bool
+	flagRecoverMaxLSN uint64
+	flagVersion       bool
 )
 
 var version = "dev"
@@ -52,6 +54,8 @@ func init() {
 	flag.BoolVar(&flagHelp, "h", false, "Show help (short)")
 	flag.BoolVar(&flagInMemory, "memory", false, "Use in-memory database")
 	flag.StringVar(&flagPath, "path", ":memory:", "Database path (default: :memory:)")
+	flag.BoolVar(&flagReadOnly, "readonly", false, "Open existing database strictly read-only")
+	flag.Uint64Var(&flagRecoverMaxLSN, "recover-max-lsn", 0, "Optional PITR cap: replay committed WAL records only up to this LSN")
 	flag.BoolVar(&flagVersion, "version", false, "Print version and exit")
 }
 
@@ -93,9 +97,11 @@ Usage:
   cobaltdb [options]              # Interactive mode
 
 Options:
-  -h, -help           Show this help message
-  -memory             Use in-memory database (ephemeral)
-  -path <path>        Database file path (default: :memory:)
+  -h, -help             Show this help message
+  -memory               Use in-memory database (ephemeral)
+  -path <path>          Database file path (default: :memory:)
+  -readonly             Open existing database strictly read-only
+  -recover-max-lsn <n>  PITR cap: replay committed WAL records only up to LSN <n>
 
 Examples:
   # In-memory database
@@ -167,6 +173,8 @@ func openDB(path string, inMemory bool) *engine.DB {
 	// the scheduler, automatic checkpoints and autovacuum off.
 	opts := engine.DefaultOptions()
 	opts.CoreStorage.InMemory = inMemory
+	opts.CoreStorage.ReadOnly = flagReadOnly
+	opts.CoreStorage.RecoverMaxLSN = flagRecoverMaxLSN
 	opts.CoreStorage.WALEnabled = engine.BoolPtr(!inMemory)
 	db, err := engine.Open(path, opts)
 	if err != nil {

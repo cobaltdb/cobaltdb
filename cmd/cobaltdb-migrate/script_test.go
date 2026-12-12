@@ -77,3 +77,15 @@ func TestValidateConnectionFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitSQLStatementsHashComments(t *testing.T) {
+	script := `
+# MySQL comment; with semicolon inside
+CREATE TABLE t1 (id INT);
+# trailing comment only;
+`
+	stmts := splitSQLStatements(script)
+	if len(stmts) != 1 {
+		t.Fatalf("expected 1 statement, got %d: %#v", len(stmts), stmts)
+	}
+}

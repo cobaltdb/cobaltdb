@@ -11,12 +11,14 @@ import (
 	"io"
 	"math"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
+	"github.com/cobaltdb/cobaltdb/pkg/txn"
 	"github.com/cobaltdb/cobaltdb/pkg/util"
 )
 
@@ -42,7 +44,7 @@ func (d *Driver) Open(dsn string) (driver.Conn, error) {
 		return nil, err
 	}
 
-	return &conn{db: db, cfg: cfg}, nil
+	return &conn{db: db, cfg: cfg, session: engine.NewSession()}, nil
 }
 
 // OpenConnector implements driver.DriverContext
@@ -54,12 +56,13 @@ func (d *Driver) OpenConnector(dsn string) (driver.Connector, error) {
 	return &connector{cfg: cfg, driver: d}, nil
 }
 
-// connector implements driver.Connector
+// connector implements driver.Connector and io.Closer (invoked by database/sql.DB.Close).
 type connector struct {
 	cfg    *Config
 	driver *Driver
 	mu     sync.Mutex
 	shared *DB
+	closed bool
 	refs   int
 }
 
@@ -67,6 +70,9 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.closed {
+		return nil, ErrConnClosed
+	}
 	if c.shared == nil {
 		db, err := Open(c.cfg)
 		if err != nil {
@@ -76,7 +82,23 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 	}
 
 	c.refs++
-	return &conn{db: c.shared, cfg: c.cfg, connector: c}, nil
+	return &conn{db: c.shared, cfg: c.cfg, connector: c, session: engine.NewSession()}, nil
+}
+
+// Close closes the connector's underlying shared database (called by sql.DB.Close).
+func (c *connector) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.closed = true
+	if c.shared != nil {
+		err := c.shared.Close()
+		c.shared = nil
+		return err
+	}
+	return nil
 }
 
 func (c *connector) Driver() driver.Driver {
@@ -104,6 +126,7 @@ type Config struct {
 	CacheSize  int   // buffer pool pages of 4 KiB (default 32768 = 128 MiB)
 	WALEnabled *bool // nil = use default (true)
 	SyncMode   string
+	ReadOnly   bool // open existing database strictly read-only
 }
 
 const maxDSNBytes = 16 << 10
@@ -201,7 +224,9 @@ func ParseDSN(dsn string) (*Config, error) {
 				return nil, fmt.Errorf("invalid DSN: %w", err)
 			}
 			for key := range q {
-				if key != "cache" {
+				switch key {
+				case "cache", "sync", "readonly":
+				default:
 					return nil, fmt.Errorf("invalid DSN: unknown file: option %q", key)
 				}
 			}
@@ -211,6 +236,21 @@ func ParseDSN(dsn string) (*Config, error) {
 					return nil, fmt.Errorf("invalid DSN: cache must be a positive page count")
 				}
 				cfg.CacheSize = n
+			}
+			if v := q.Get("sync"); v != "" {
+				switch strings.ToLower(v) {
+				case "full", "normal", "off":
+					cfg.SyncMode = strings.ToLower(v)
+				default:
+					return nil, fmt.Errorf("invalid DSN: sync must be full, normal, or off")
+				}
+			}
+			if v := q.Get("readonly"); v != "" {
+				b, err := strconv.ParseBool(v)
+				if err != nil {
+					return nil, fmt.Errorf("invalid DSN: readonly must be true or false")
+				}
+				cfg.ReadOnly = b
 			}
 		}
 		return cfg, nil
@@ -426,6 +466,7 @@ func Open(cfg *Config) (*DB, error) {
 	opts.CoreStorage.CacheSize = cfg.CacheSize
 	opts.CoreStorage.WALEnabled = cfg.WALEnabled
 	opts.CoreStorage.InMemory = cfg.Database == ":memory:"
+	opts.CoreStorage.ReadOnly = cfg.ReadOnly
 	opts.ConnectionPool.MaxConnections = cfg.MaxConnections
 	opts.ConnectionPool.ConnectionTimeout = cfg.ConnectTimeout
 	opts.ConnectionPool.QueryTimeout = cfg.QueryTimeout
@@ -499,8 +540,20 @@ type conn struct {
 	db        *DB
 	cfg       *Config
 	connector *connector
+	session   *engine.Session
+	activeTx  *engine.Tx
 	mu        sync.Mutex
 	closed    bool
+}
+
+func (c *conn) withSession(ctx context.Context) context.Context {
+	if c.session == nil {
+		c.session = engine.NewSession()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return engine.WithSession(ctx, c.session)
 }
 
 func (c *conn) Prepare(query string) (driver.Stmt, error) {
@@ -523,6 +576,109 @@ func (c *conn) ensureOpen() error {
 	return nil
 }
 
+// Ping implements driver.Pinger so sql.DB.Ping verifies the underlying engine.
+func (c *conn) Ping(ctx context.Context) error {
+	c.mu.Lock()
+	closed := c.closed
+	db := c.db
+	c.mu.Unlock()
+	if closed || db == nil {
+		return driver.ErrBadConn
+	}
+	if err := db.Ping(ctx); err != nil {
+		if errors.Is(err, engine.ErrDatabaseClosed) {
+			return driver.ErrBadConn
+		}
+		return err
+	}
+	return nil
+}
+
+// IsValid implements driver.Validator for database/sql pool health checks.
+func (c *conn) IsValid() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && c.db != nil
+}
+
+// ResetSession implements driver.SessionResetter so pooled connections do not
+// carry stale transaction or session state between requests.
+func (c *conn) ResetSession(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.db == nil {
+		return driver.ErrBadConn
+	}
+	if c.activeTx != nil {
+		_ = c.activeTx.Rollback()
+		c.activeTx = nil
+	}
+	return nil
+}
+
+// CheckNamedValue implements driver.NamedValueChecker so Go integer, unsigned,
+// float32, and time.Time parameters bind cleanly via database/sql.
+func (c *conn) CheckNamedValue(nv *driver.NamedValue) error {
+	if nv == nil {
+		return nil
+	}
+	if nv.Name != "" {
+		return fmt.Errorf("cobaltdb: named parameters (%s) are not supported; use positional '?'", nv.Name)
+	}
+	switch v := nv.Value.(type) {
+	case nil, int64, float64, bool, []byte, string:
+		return nil
+	case time.Time:
+		nv.Value = v.UTC().Format("2006-01-02 15:04:05.999999")
+		return nil
+	case int:
+		nv.Value = int64(v)
+		return nil
+	case int32:
+		nv.Value = int64(v)
+		return nil
+	case int16:
+		nv.Value = int64(v)
+		return nil
+	case int8:
+		nv.Value = int64(v)
+		return nil
+	case uint:
+		if uint64(v) <= math.MaxInt64 {
+			nv.Value = int64(v)
+		} else {
+			nv.Value = strconv.FormatUint(uint64(v), 10)
+		}
+		return nil
+	case uint64:
+		if v <= math.MaxInt64 {
+			nv.Value = int64(v)
+		} else {
+			nv.Value = strconv.FormatUint(v, 10)
+		}
+		return nil
+	case uint32:
+		nv.Value = int64(v)
+		return nil
+	case uint16:
+		nv.Value = int64(v)
+		return nil
+	case uint8:
+		nv.Value = int64(v)
+		return nil
+	case float32:
+		nv.Value = float64(v)
+		return nil
+	default:
+		val, err := driver.DefaultParameterConverter.ConvertValue(v)
+		if err != nil {
+			return err
+		}
+		nv.Value = val
+		return nil
+	}
+}
+
 func (c *conn) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -532,6 +688,10 @@ func (c *conn) Close() error {
 	}
 
 	c.closed = true
+	if c.activeTx != nil {
+		_ = c.activeTx.Rollback()
+		c.activeTx = nil
+	}
 	if c.connector == nil {
 		if c.db != nil {
 			return c.db.Close()
@@ -539,12 +699,15 @@ func (c *conn) Close() error {
 		return nil
 	}
 
+	// Keep c.connector.shared alive across idle pool evictions so :memory:
+	// databases are not wiped when SetConnMaxIdleTime closes idle conns.
+	// connector.Close() (invoked by sql.DB.Close) closes the shared DB.
 	c.connector.mu.Lock()
 	defer c.connector.mu.Unlock()
 	if c.connector.refs > 0 {
 		c.connector.refs--
 	}
-	if c.connector.refs == 0 && c.connector.shared != nil {
+	if c.connector.closed && c.connector.refs == 0 && c.connector.shared != nil {
 		err := c.connector.shared.Close()
 		c.connector.shared = nil
 		return err
@@ -564,14 +727,34 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 	if c.closed {
 		return nil, ErrConnClosed
 	}
-	if opts.ReadOnly {
-		return nil, errors.New("read-only transactions are not supported")
+	if c.activeTx != nil {
+		return nil, errors.New("transaction already in progress on connection")
 	}
-	_, err := c.db.Exec(ctx, "BEGIN")
+	var txnOpts *txn.Options
+	needOpts := opts.ReadOnly || opts.Isolation != driver.IsolationLevel(sql.LevelDefault)
+	if needOpts {
+		txnOpts = txn.DefaultOptions()
+		txnOpts.ReadOnly = opts.ReadOnly
+		switch sql.IsolationLevel(opts.Isolation) {
+		case sql.LevelDefault:
+			// Use engine default (SnapshotIsolation / READ COMMITTED + lost-update check)
+		case sql.LevelReadCommitted:
+			txnOpts.Isolation = txn.ReadCommitted
+		case sql.LevelRepeatableRead, sql.LevelSnapshot:
+			txnOpts.Isolation = txn.RepeatableRead
+		case sql.LevelSerializable:
+			return nil, fmt.Errorf("%w: SERIALIZABLE requested", engine.ErrIsolationNotSupported)
+		default:
+			return nil, fmt.Errorf("%w: %s", engine.ErrIsolationNotSupported, sql.IsolationLevel(opts.Isolation).String())
+		}
+	}
+	etx, err := c.db.DB.BeginWith(c.withSession(ctx), txnOpts)
 	if err != nil {
 		return nil, err
 	}
-	return &tx{conn: c}, nil
+	etx.Park()
+	c.activeTx = etx
+	return &tx{conn: c, etx: etx}, nil
 }
 
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
@@ -590,7 +773,17 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 		values[i] = arg.Value
 	}
 
-	result, err := c.db.Exec(ctx, query, values...)
+	sctx := c.withSession(ctx)
+	var (
+		result engine.Result
+		err    error
+	)
+	if c.activeTx != nil {
+		result, err = c.activeTx.Exec(sctx, query, values...)
+		c.activeTx.Park()
+	} else {
+		result, err = c.db.Exec(sctx, query, values...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -612,7 +805,17 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		values[i] = arg.Value
 	}
 
-	rows, err := c.db.Query(ctx, query, values...)
+	sctx := c.withSession(ctx)
+	var (
+		rows *engine.Rows
+		err  error
+	)
+	if c.activeTx != nil {
+		rows, err = c.activeTx.Query(sctx, query, values...)
+		c.activeTx.Park()
+	} else {
+		rows, err = c.db.Query(sctx, query, values...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -650,34 +853,50 @@ func (s *stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driv
 	return s.conn.QueryContext(ctx, s.query, args)
 }
 
-// tx implements driver.Tx
+// tx implements driver.Tx backed by *engine.Tx so cross-goroutine Rollback
+// (such as database/sql's context-cancellation awaitDone goroutine) cleanly
+// rebinds and rolls back the exact transaction.
 type tx struct {
 	conn *conn
+	etx  *engine.Tx
+	mu   sync.Mutex
 	done bool
 }
 
 func (t *tx) Commit() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.done {
 		return errors.New("transaction already completed")
 	}
-	if err := t.conn.ensureOpen(); err != nil {
-		return err
+	t.conn.mu.Lock()
+	defer t.conn.mu.Unlock()
+	if t.conn.closed {
+		return ErrConnClosed
 	}
 	t.done = true
-	_, err := t.conn.db.Exec(context.Background(), "COMMIT")
-	return err
+	if t.conn.activeTx == t.etx {
+		t.conn.activeTx = nil
+	}
+	return t.etx.Commit()
 }
 
 func (t *tx) Rollback() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.done {
 		return errors.New("transaction already completed")
 	}
-	if err := t.conn.ensureOpen(); err != nil {
-		return err
+	t.conn.mu.Lock()
+	defer t.conn.mu.Unlock()
+	if t.conn.closed {
+		return ErrConnClosed
 	}
 	t.done = true
-	_, err := t.conn.db.Exec(context.Background(), "ROLLBACK")
-	return err
+	if t.conn.activeTx == t.etx {
+		t.conn.activeTx = nil
+	}
+	return t.etx.Rollback()
 }
 
 // execResult implements driver.Result
@@ -735,24 +954,88 @@ func (r *driverRows) Next(dest []driver.Value) error {
 		return err
 	}
 
-	// Extract values from pointers
+	// Extract and normalize values to valid database/sql/driver.Value types
+	// (int64, float64, bool, []byte, string, time.Time, or nil).
 	for i, v := range values {
+		var raw interface{}
 		if ptr, ok := v.(*interface{}); ok {
-			dest[i] = driver.Value(*ptr)
+			raw = *ptr
 		} else {
-			dest[i] = driver.Value(v)
+			raw = v
 		}
+		dest[i] = normalizeDriverValue(raw)
 	}
 
 	return nil
 }
 
-// ColumnTypeDatabaseTypeName returns the database type name
+func normalizeDriverValue(v interface{}) driver.Value {
+	switch x := v.(type) {
+	case nil, int64, float64, bool, []byte, string, time.Time:
+		return x
+	case int:
+		return int64(x)
+	case int32:
+		return int64(x)
+	case int16:
+		return int64(x)
+	case int8:
+		return int64(x)
+	case uint:
+		if uint64(x) <= math.MaxInt64 {
+			return int64(x)
+		}
+		return strconv.FormatUint(uint64(x), 10)
+	case uint64:
+		if x <= math.MaxInt64 {
+			return int64(x)
+		}
+		return strconv.FormatUint(x, 10)
+	case uint32:
+		return int64(x)
+	case float32:
+		return float64(x)
+	case fmt.Stringer:
+		return x.String()
+	default:
+		return fmt.Sprint(x)
+	}
+}
+
+// ColumnTypeDatabaseTypeName returns the declared database type name when known.
 func (r *driverRows) ColumnTypeDatabaseTypeName(index int) string {
 	if index < 0 || index >= len(r.Columns()) {
 		return ""
 	}
-	return "TEXT" // Simplified
+	if hints := r.rows.ColumnTypeHints(); index < len(hints) && hints[index] != "" {
+		h := strings.ToUpper(hints[index])
+		if i := strings.IndexByte(h, '('); i >= 0 {
+			h = h[:i]
+		}
+		if h == "DECLTEXT" {
+			return "TEXT"
+		}
+		return strings.TrimSpace(h)
+	}
+	return "TEXT"
+}
+
+// ColumnTypeScanType implements driver.RowsColumnTypeScanType.
+func (r *driverRows) ColumnTypeScanType(index int) reflect.Type {
+	switch r.ColumnTypeDatabaseTypeName(index) {
+	case "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT", "YEAR":
+		return reflect.TypeOf(int64(0))
+	case "REAL", "FLOAT", "DOUBLE", "DOUBLE PRECISION", "DECIMAL", "NUMERIC":
+		return reflect.TypeOf(float64(0))
+	case "BOOL", "BOOLEAN":
+		return reflect.TypeOf(false)
+	case "BLOB", "BINARY", "VARBINARY", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB":
+		return reflect.TypeOf([]byte(nil))
+	case "TEXT", "VARCHAR", "CHAR", "JSON", "DATE", "DATETIME", "TIMESTAMP", "TIME":
+		return reflect.TypeOf("")
+	default:
+		return reflect.TypeOf(new(any)).Elem()
+	}
 }
 
 // Helper functions
@@ -796,6 +1079,14 @@ func (ns *NullString) Scan(value interface{}) error {
 		ns.String = fmt.Sprintf("%v", v)
 	}
 	return nil
+}
+
+// Value implements the driver.Valuer interface.
+func (ns NullString) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return ns.String, nil
 }
 
 // NullInt64 represents a nullable int64
@@ -859,17 +1150,33 @@ func (nt *NullTime) Scan(value interface{}) error {
 	case time.Time:
 		nt.Time = v
 	case string:
-		t, err := time.Parse(time.RFC3339, v)
-		if err != nil {
-			return err
+		for _, layout := range []string{
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02 15:04:05.999999",
+			"2006-01-02 15:04:05",
+			"2006-01-02",
+		} {
+			if t, err := time.Parse(layout, v); err == nil {
+				nt.Time = t
+				return nil
+			}
 		}
-		nt.Time = t
+		return fmt.Errorf("cannot parse time %q into NullTime", v)
 	case []byte:
 		return nt.Scan(string(v))
 	default:
 		return fmt.Errorf("cannot scan %T into NullTime", value)
 	}
 	return nil
+}
+
+// Value implements the driver.Valuer interface.
+func (nt NullTime) Value() (driver.Value, error) {
+	if !nt.Valid {
+		return nil, nil
+	}
+	return nt.Time, nil
 }
 
 // JSON represents a JSON value

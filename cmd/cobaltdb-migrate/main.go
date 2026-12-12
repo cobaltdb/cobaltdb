@@ -43,6 +43,19 @@ func main() {
 	)
 	flag.Parse()
 
+	// Scaffolding new migration files does not require a database connection.
+	if *command == "create" {
+		if *name == "" {
+			fmt.Fprintf(os.Stderr, "Migration name required\n")
+			os.Exit(1)
+		}
+		if err := createMigration(*dir, *name); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// The old default ("host=localhost port=4200" with the embedded driver)
 	// never reached a server: the SDK driver ignores host/port and silently
 	// created ./cobaltdb in the working directory.
@@ -164,6 +177,13 @@ func splitSQLStatements(script string) []string {
 			}
 			cur.WriteString(script[i : i+j])
 			i += j - 1
+		case c == '#':
+			j := strings.IndexByte(script[i:], '\n')
+			if j < 0 {
+				j = len(script) - i
+			}
+			cur.WriteString(script[i : i+j])
+			i += j - 1
 		case c == '/' && i+1 < len(script) && script[i+1] == '*':
 			j := strings.Index(script[i+2:], "*/")
 			end := len(script)
@@ -186,7 +206,7 @@ func splitSQLStatements(script string) []string {
 func onlyComments(s string) bool {
 	for _, line := range strings.Split(s, "\n") {
 		line = strings.TrimSpace(line)
-		if line != "" && !strings.HasPrefix(line, "--") {
+		if line != "" && !strings.HasPrefix(line, "--") && !strings.HasPrefix(line, "#") {
 			if strings.HasPrefix(line, "/*") && strings.HasSuffix(line, "*/") {
 				continue
 			}
