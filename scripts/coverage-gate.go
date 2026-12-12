@@ -131,7 +131,6 @@ var packageFloors = map[string]map[string]int{
 	"github.com/cobaltdb/cobaltdb/pkg/metrics":           {"statements": 638},
 	"github.com/cobaltdb/cobaltdb/pkg/optimizer":         {"statements": 175},
 	"github.com/cobaltdb/cobaltdb/pkg/parallel":          {"statements": 109},
-	"github.com/cobaltdb/cobaltdb/pkg/pool":              {"statements": 266},
 	"github.com/cobaltdb/cobaltdb/pkg/protocol":          {"statements": 1165},
 	"github.com/cobaltdb/cobaltdb/pkg/query":             {"statements": 4800},
 	"github.com/cobaltdb/cobaltdb/pkg/replication":       {"statements": 1228},

@@ -460,8 +460,6 @@ Layout:
 - A hash join's build side and a `GROUP BY` that returns every group are
   still held in memory.
 - Encryption keys cannot yet be rotated in place.
-- The WebAssembly execution prototype (`pkg/wasm`) is experimental and
-  excluded from the default build.
 
 ## License
 

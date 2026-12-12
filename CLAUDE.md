@@ -38,7 +38,6 @@ Runtime: `make run-server` / `make run-cli` use `go run`. Binaries already built
 - `pkg/storage` - Storage layer (buffer pool, WAL, encryption)
 - `pkg/engine` - Database orchestration (the public embedded entrypoint); `circuit_breaker.go` and `retry.go` are wired into the MySQL wire protocol query path via `pkg/server` (see `refactor.md`)
 - `pkg/txn` - Transaction manager, lock manager, MVCC, deadlock detection
-- `pkg/wasm` - WebAssembly compiler and runtime for SQL execution
 - `pkg/server` - MySQL protocol server implementation
 - `pkg/protocol` / `pkg/wire` - MySQL wire protocol codec primitives
 - `pkg/security` - Row-level security (RLS) policies
@@ -48,7 +47,6 @@ Runtime: `make run-server` / `make run-cli` use `go run`. Binaries already built
 - `pkg/metrics` - Metrics collection, monitoring, slow query logging, AlertManager
 - `pkg/optimizer` - Cost-based query optimizer with join reordering and index selection
 - `pkg/cache` - Query result cache with TTL support
-- `pkg/pool` - Connection pooling with health checks and dynamic sizing
 - `pkg/replication` - Master-slave replication (async, sync, full_sync modes)
 - `pkg/backup` - Backup and restore with compression support
 
@@ -2278,7 +2276,6 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   instead (`streamSink.declined`). Streamed binary rows are checked
   against their types (`binaryValueFits`; a misfit ends the result with
   `errResultValueMisfit`).
-- **WASM streaming** — Streaming results are only supported for SELECT queries.
 - **RLS locks the catalog exclusively** — Row-level security policies filter rows by the
   per-query user (the query context is propagated to the catalog via
   `Catalog.SelectWithContext`, which holds the *exclusive* lock so the shared `rlsCtx`
@@ -3542,58 +3539,6 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   client cannot lock other clients out of an account; Argon2id hashing is
   limited to 4 concurrent computations to bound pre-auth memory.
 
-## WebAssembly (WASM) System (2026-03-18)
-
-WASM compiler and runtime for SQL query execution.
-
-> **Build-gated / experimental (2026-05-29):** `pkg/wasm` is **not** part of the
-> default build, test run, or coverage. It has no production callers — the engine
-> does not route any query through it — so it is isolated behind the
-> `wasm_experimental` build tag to remove it from the maintenance/coverage
-> surface while preserving the code. Build or test it explicitly with
-> `go build -tags wasm_experimental ./pkg/wasm/` /
-> `go test -tags wasm_experimental ./pkg/wasm/`. It is a parallel, unintegrated
-> reimplementation of query execution; treat it as a research prototype, not a
-> supported feature. (See `refactor.md` §8.)
-
-**Location:** `pkg/wasm/` (build tag: `wasm_experimental`)
-
-**Features:**
-- Compiles SQL (SELECT, INSERT, UPDATE, DELETE) to WASM bytecode
-- Stack-based WASM interpreter with full opcode support
-- Host functions for database operations (tableScan, insertRow, updateRow, deleteRow)
-- Linear memory management (64KB pages)
-- Query result parsing from WASM memory
-- JOIN operations (INNER, LEFT, RIGHT, FULL)
-- Window functions (ROW_NUMBER, LAG, LEAD, aggregates OVER)
-- Set operations (UNION, EXCEPT, INTERSECT)
-- Subqueries (scalar and correlated)
-- Prepared statements with parameter binding
-- Streaming/chunked result processing
-- ACID transactions with savepoints
-- User-defined functions (UDFs)
-- Partitioned queries for parallel execution
-- Vectorized/SIMD operations for bulk processing
-- Performance profiling and benchmarking tools
-
-**Usage:**
-```go
-compiler := wasm.NewCompiler()
-compiled, _ := compiler.CompileQuery(sql, stmt, args)
-
-rt := wasm.NewRuntime(10) // 10 pages = 640KB
-host := wasm.NewHostFunctions()
-host.RegisterAll(rt)
-
-result, _ := rt.Execute(compiled, args)
-```
-
-**Files:**
-- `compiler.go` - SQL to WASM bytecode compiler
-- `runtime.go` - WASM interpreter/executor
-- `host_functions.go` - Database host function implementations
-- `README.md` - Complete WASM documentation
-
 ## Integrated Features (v2.2.0+)
 The following features are fully implemented and integrated in the engine:
 - **Query Plan Cache** (`pkg/engine/query_plan_cache.go`) - LRU cache for parsed statements
@@ -3601,7 +3546,6 @@ The following features are fully implemented and integrated in the engine:
 - **Query Optimizer** (`pkg/optimizer/`) - Cost-based optimizer with join reordering
 - **Replication** (`pkg/replication/`, `pkg/engine/replication_master.go`, `pkg/engine/replication_snapshot.go`, `pkg/catalog/catalog_replication_rows.go`) - Master-slave replication, exposed by the server (`-replication-role master|slave`, `-replication-listen`, `-replication-master`, `-replication-mode`, `-replication-token-file` or `COBALTDB_REPLICATION_TOKEN` (required, 16+ characters), `-replication-tls-*`; config `[replication]`; disk databases only; `cmd/cobaltdb-server/replication.go`). A master with a WAL is row-based (`DB.replRowMode`): every tree write a transaction makes (rows and index entries, buffered writes applied at COMMIT, foreign key actions, undo) is recorded through `btree.SetWriteObserver` into its catalog transaction state (`ts.replOps`), stashed at COMMIT (`stashCommittedReplication`, dropped on rollback) and shipped by the engine (`TakeCommittedReplication`, `replicateCommittedRows`) as binary row payloads (`replication.EncodeRowsPayloads`, chunks of 8 MiB) with the written tables' AUTO_INCREMENT counters; DDL and TRUNCATE ship by their text (`replicatedByText`; capture suspended meanwhile, `SuspendReplicationCapture`), and temporary tables are never shipped (`onTemporaryTable`). A slave applies a row payload with `Catalog.ApplyReplicatedCommit` (table rows logged to its WAL as one batch, `AppendBatch`, and synced first: record-by-record appends each waited a group-commit fsync, every commit lock and the tables' apply guards held, then the trees written), so the master's session (user variables, time_zone, sql_mode, LAST_INSERT_ID, temporary tables) and NOW()/UUID()/RAND() no longer diverge. A master without a WAL (`:memory:`) keeps statement payloads (`{SQL, args, timestamp}`, which ignore the session). Slaves refuse their sessions' writes (1290, `errReadOnlyReplica`; temporary tables allowed), report @@read_only/@@super_read_only 1 (`SetServerReadOnly`) and run no events (the master's event writes replicate; `runEvent` ships them under `replOrderMu`). Entries carry a monotonic replication LSN; slaves track the applied position in a state file (`<data>/replication-state.json` on the server). Explicit transactions replicate on COMMIT (`replTxnFlush`). Modes: `async` (default), `sync`, `full_sync` — sync modes push entries immediately and wait for slave ACKs up to `Options.Replication.SyncTimeout` (default 5s); on timeout `full_sync` returns an error, `sync` degrades to async with a warning unless `Options.Replication.SyncStrict` is set. Slaves auto-reconnect with capped, jittered exponential backoff and resume from the last applied LSN (or request a snapshot resync); an entry that fails to apply is retried on every reconnect. The master sends each entry once per connection (`SlaveConnection.SentLSN`; resending the unacknowledged backlog every tick filled the socket until the write deadline dropped a slave catching up) in frames of at most 8 MiB (`limitWALBatch`) and closes a connection whose write failed (a frame may be half written); a slave makes a frame's applied rows durable once, before it records and acknowledges them (`Manager.OnApplyDurable`, `Catalog.WaitReplicatedDurable`; the rows are appended with `AppendBatchDeferred`). The master's replication log is in-memory, so a master restart may force slaves onto a fresh snapshot. A transaction past 8 MiB of rows travels as several entries flagged `RowsPayload.More`/`Continued`; the slave holds them (`DB.replChunks`; OnApply returns `replication.ErrApplyDeferred`, which leaves the applied position before them, so a reconnect resends them) and applies the transaction with its last chunk. While a master is running every replicated write holds `DB.replOrderMu` across execution + commit + log append, so log order equals commit order (writes are serialized while replication is on); the commit's fsync wait runs after the lock is released (`Catalog.CommitTransactionDeferred` on the autocommit, SQL COMMIT and `Tx.Commit` paths), so concurrent commits still share fsyncs: holding it across the wait cut sysbench to a third.
 - **Backup/Restore** (`pkg/backup/`) - Full, incremental, differential backups with compression
-- **Connection Pooling** (`pkg/pool/`) - Health checks and dynamic sizing
 - **Slow Query Log** (`pkg/metrics/slow_query.go`) - Threshold-based slow query tracking
 - **Query Timeout** - Configurable per-database timeout enforcement
 - **Table Partitioning** - Partition definitions in DDL
@@ -3623,7 +3567,6 @@ The following features are fully implemented and integrated in the engine:
 - **Broad production certification** — Crash-recovery fault injection and long-running soak tests remain active hardening work. (A per-package coverage gate now exists — see Testing above — but it is a covered-count floor, not a crash or soak certification.)
 - **Audit log external trust root** — Audit logs are encrypted, hash-chained, and offline-verifiable, but external signing/HSM-backed anchoring is not yet implemented.
 - **Encryption key rotation workflow** — Storage encryption exists, but operational key rotation is not yet exposed as a production workflow.
-- **WASM as primary execution engine** — WASM execution is functional for selected paths but should be treated as experimental.
 
 **Note:** The deadlock detector in `pkg/txn/manager.go` is implemented but not
 wired into the execution path (see Deadlock Detection above).

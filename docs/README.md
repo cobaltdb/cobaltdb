@@ -20,7 +20,6 @@ CobaltDB is a pure-Go SQL database engine with SQL and JSON query support, persi
 - **Query Optimization**: Cost-based optimizer with join reordering and index recommendations
 - **Parallel Execution**: Multi-core parallel query processing
 - **Foreign Data Wrappers**: Query external data sources via SQL
-- **WebAssembly Runtime**: Experimental SQL-to-WASM prototype, built only with the `wasm_experimental` tag
 - **Zero CGO**: Pure Go implementation
 
 ## Operations
