@@ -129,12 +129,23 @@ func (c *CSVWrapper) OpenScan(table string, options ScanOptions) (RowCursor, err
 		return nil, fmt.Errorf("csv FDW not opened")
 	}
 	path := c.file.Name()
+	// Re-verify allowedDirs before reopening to close any Open->OpenScan
+	// parent-directory symlink swap (TOCTOU) window.
+	if c.restricted {
+		if err := checkCSVPathAllowed(path, c.allowedDirs); err != nil {
+			return nil, err
+		}
+	}
 	f, err := openCSVRegularFile(path, c.maxBytes)
 	if err != nil {
 		return nil, err
 	}
 
-	reader := csv.NewReader(f)
+	var src io.Reader = f
+	if c.maxBytes > 0 {
+		src = io.LimitReader(f, c.maxBytes)
+	}
+	reader := csv.NewReader(src)
 	first, err := reader.Read()
 	if err == io.EOF {
 		return &csvCursor{file: f, reader: reader, maxRows: c.maxRows}, nil

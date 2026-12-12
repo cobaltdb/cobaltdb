@@ -104,6 +104,11 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		if s.Replace {
 			add(s.Table, "DELETE")
 		}
+		if !s.Local {
+			// Server-side file read requires MySQL's FILE privilege, which
+			// only administrators hold here (mirrors SELECT ... INTO OUTFILE).
+			return checks, true, false
+		}
 	case *DescribeStmt:
 		add(s.Table, "SELECT")
 	case *ShowColumnsStmt:
@@ -127,8 +132,23 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		// Transaction control, like BEGIN and COMMIT: the statements of the
 		// branch are checked themselves.
 		return nil, false, true
-	case *PrepareStmt, *DeallocatePrepareStmt:
-		// Only names text in the session; EXECUTE runs it.
+	case *PrepareStmt:
+		// PREPARE validates table/column names immediately (prepareCheck);
+		// authorize literal SQL against its target tables so non-admins
+		// cannot probe unauthorized table/column existence, and require
+		// admin for dynamic @variable SQL (matching EXECUTE).
+		if s.FromVariable != "" {
+			return nil, true, false
+		}
+		if s.SQL != "" {
+			inner, err := Parse(s.SQL)
+			if err != nil {
+				return nil, true, false
+			}
+			return RequiredTableAccess(inner)
+		}
+		return nil, false, true
+	case *DeallocatePrepareStmt:
 		return nil, false, true
 	case *TableMaintenanceStmt:
 		// MySQL: CHECK and CHECKSUM need SELECT; ANALYZE, OPTIMIZE and

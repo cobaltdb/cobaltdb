@@ -30,6 +30,7 @@ type UserStatement struct {
 	Admin       bool
 	IfExists    bool
 	IfNotExists bool
+	Database    string // "" = all databases
 	Table       string // "" = all tables
 	Actions     []string
 }
@@ -117,7 +118,7 @@ func ParseUserStatement(sql string) (*UserStatement, error) {
 		if !p.acceptWords("ON") {
 			return nil, fmt.Errorf("%s requires ON <table>", st.Kind)
 		}
-		if st.Table, err = p.target(); err != nil {
+		if st.Database, st.Table, err = p.target(); err != nil {
 			return nil, err
 		}
 		dir := "TO"
@@ -156,9 +157,9 @@ func (a *Authenticator) ExecUserStatement(st *UserStatement) error {
 	case "ALTER USER":
 		return a.SetUserPassword(st.Username, st.Password)
 	case "GRANT":
-		return a.GrantPermission(st.Username, "", st.Table, st.Actions)
+		return a.GrantPermission(st.Username, st.Database, st.Table, st.Actions)
 	case "REVOKE":
-		return a.RevokePermission(st.Username, "", st.Table, st.Actions)
+		return a.RevokePermission(st.Username, st.Database, st.Table, st.Actions)
 	}
 	return fmt.Errorf("unsupported user statement %q", st.Kind)
 }
@@ -303,29 +304,28 @@ func (p *userSQLParser) privileges() ([]string, error) {
 	}
 }
 
-// target parses *, *.*, db.*, table or db.table and returns the table ("" =
-// all tables). Database qualifiers are accepted for MySQL compatibility; this
-// engine has a single database.
-func (p *userSQLParser) target() (string, error) {
+// target parses *, *.*, db.*, table or db.table and returns (database, table),
+// where "" means wildcard (all databases / all tables).
+func (p *userSQLParser) target() (string, string, error) {
 	if p.acceptPunct("*") {
 		if p.acceptPunct(".") && !p.acceptPunct("*") {
-			return "", errors.New("expected *.* or a table name")
+			return "", "", errors.New("expected *.* or a table name")
 		}
-		return "", nil
+		return "", "", nil
 	}
 	first := p.next()
 	if first.text == "" {
-		return "", errors.New("expected a table name")
+		return "", "", errors.New("expected a table name")
 	}
 	if p.acceptPunct(".") {
 		if p.acceptPunct("*") {
-			return "", nil
+			return first.text, "", nil
 		}
 		second := p.next()
 		if second.text == "" {
-			return "", errors.New("expected a table name")
+			return "", "", errors.New("expected a table name")
 		}
-		return second.text, nil
+		return first.text, second.text, nil
 	}
-	return first.text, nil
+	return "", first.text, nil
 }

@@ -18,8 +18,8 @@ func TestParseUserStatement(t *testing.T) {
 		{"ALTER USER app IDENTIFIED BY 'n3w-Pass!'", UserStatement{Kind: "ALTER USER", Username: "app", Password: "n3w-Pass!"}},
 		{"GRANT SELECT, INSERT ON orders TO app", UserStatement{Kind: "GRANT", Username: "app", Table: "orders", Actions: []string{"SELECT", "INSERT"}}},
 		{"GRANT ALL PRIVILEGES ON *.* TO 'app'@'localhost'", UserStatement{Kind: "GRANT", Username: "app", Actions: []string{"*"}}},
-		{"REVOKE DELETE ON shop.orders FROM app", UserStatement{Kind: "REVOKE", Username: "app", Table: "orders", Actions: []string{"DELETE"}}},
-		{"GRANT SELECT ON shop.* TO app", UserStatement{Kind: "GRANT", Username: "app", Actions: []string{"SELECT"}}},
+		{"REVOKE DELETE ON shop.orders FROM app", UserStatement{Kind: "REVOKE", Username: "app", Database: "shop", Table: "orders", Actions: []string{"DELETE"}}},
+		{"GRANT SELECT ON shop.* TO app", UserStatement{Kind: "GRANT", Username: "app", Database: "shop", Actions: []string{"SELECT"}}},
 	}
 	for _, tc := range cases {
 		got, err := ParseUserStatement(tc.sql)

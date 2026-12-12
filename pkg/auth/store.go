@@ -158,5 +158,11 @@ func (a *Authenticator) SetUserPassword(username, newPassword string) error {
 	user.Salt = salt
 	user.PasswordHash = hash
 	user.MySQLNativeHash = native
+	// Revoke all active sessions for this user so password rotation takes effect immediately.
+	for tok, sess := range a.sessions {
+		if sess.Username == username {
+			delete(a.sessions, tok)
+		}
+	}
 	return a.persistLocked()
 }

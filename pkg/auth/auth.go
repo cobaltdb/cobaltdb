@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -875,7 +876,7 @@ func (a *Authenticator) HasPermission(username, database, table, action string) 
 
 	// Check specific permissions
 	for _, perm := range user.Permissions {
-		if perm.Database != "" && perm.Database != database {
+		if perm.Database != "" && !strings.EqualFold(perm.Database, database) {
 			continue
 		}
 		if perm.Table != "" && perm.Table != table {
@@ -935,6 +936,34 @@ func (a *Authenticator) HasAnyPrivilegeOnTable(username, table string) bool {
 		return true
 	}
 	for _, perm := range user.Permissions {
+		if (perm.Table == "" || perm.Table == table) && len(perm.Actions) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// HasAnyPrivilegeOnTableInDatabase reports whether the user holds some
+// privilege on table within the given database (a global grant where
+// perm.Database == "" counts, whereas a grant scoped to another database does
+// not leak table names into SHOW TABLES / information_schema).
+func (a *Authenticator) HasAnyPrivilegeOnTableInDatabase(username, database, table string) bool {
+	if validateUsername(username) != nil || len(database) > maxPermissionTargetBytes || len(table) > maxPermissionTargetBytes {
+		return false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	user, exists := a.users[username]
+	if !exists {
+		return false
+	}
+	if user.IsAdmin {
+		return true
+	}
+	for _, perm := range user.Permissions {
+		if perm.Database != "" && !strings.EqualFold(perm.Database, database) {
+			continue
+		}
 		if (perm.Table == "" || perm.Table == table) && len(perm.Actions) > 0 {
 			return true
 		}
