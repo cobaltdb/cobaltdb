@@ -21,9 +21,9 @@ var errTxnCharacteristicsInTxn = errors.New("Transaction characteristics can't b
 
 // transactionCharacteristics reads SET [GLOBAL | SESSION | LOCAL]
 // TRANSACTION characteristic, ... from a SET statement's text. readOnly is
-// nil when the statement sets no access mode (ISOLATION LEVEL only); ok
-// is false for other SET statements.
-func transactionCharacteristics(variable string) (scope string, readOnly *bool, ok bool) {
+// nil when the statement sets no access mode; isolation is "" when no
+// ISOLATION LEVEL clause is present. ok is false for other SET statements.
+func transactionCharacteristics(variable string) (scope string, readOnly *bool, isolation string, ok bool) {
 	words := strings.Fields(strings.ToUpper(strings.ReplaceAll(variable, ",", " , ")))
 	if len(words) > 0 {
 		switch words[0] {
@@ -32,27 +32,54 @@ func transactionCharacteristics(variable string) (scope string, readOnly *bool, 
 		}
 	}
 	if len(words) == 0 || words[0] != "TRANSACTION" {
-		return "", nil, false
+		return "", nil, "", false
 	}
-	for i := 1; i+1 < len(words); i++ {
-		if words[i] != "READ" {
+	for i := 1; i < len(words); i++ {
+		if words[i] == "READ" && i+1 < len(words) {
+			switch words[i+1] {
+			case "ONLY":
+				ro := true
+				readOnly = &ro
+				i++
+			case "WRITE":
+				ro := false
+				readOnly = &ro
+				i++
+			}
 			continue
 		}
-		switch words[i+1] {
-		case "ONLY":
-			ro := true
-			readOnly = &ro
-		case "WRITE":
-			ro := false
-			readOnly = &ro
+		if words[i] == "ISOLATION" && i+2 < len(words) && words[i+1] == "LEVEL" {
+			level := words[i+2]
+			if i+3 < len(words) && (level == "READ" || level == "REPEATABLE") {
+				level = level + "-" + words[i+3]
+				i += 3
+			} else {
+				i += 2
+			}
+			if norm, valid := normalizeIsolationLevel(level); valid {
+				isolation = norm
+			}
 		}
 	}
-	return scope, readOnly, true
+	return scope, readOnly, isolation, true
+}
+
+// normalizeIsolationLevel normalizes MySQL isolation level strings (space or
+// hyphen separated, case-insensitive) into MySQL's canonical hyphenated form.
+func normalizeIsolationLevel(raw string) (string, bool) {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	s = strings.ReplaceAll(s, " ", "-")
+	s = strings.ReplaceAll(s, "_", "-")
+	switch s {
+	case "READ-UNCOMMITTED", "READ-COMMITTED", "REPEATABLE-READ", "SERIALIZABLE":
+		return s, true
+	}
+	return "", false
 }
 
 // applyTransactionCharacteristics runs a SET ... TRANSACTION statement on
 // sess; active reports an open transaction.
-func (s *Session) applyTransactionCharacteristics(scope string, readOnly *bool, active bool) error {
+func (s *Session) applyTransactionCharacteristics(scope string, readOnly *bool, isolation string, active bool) error {
 	switch scope {
 	case "GLOBAL", "PERSIST", "PERSIST_ONLY":
 		return nil // the server's default: sessions keep theirs
@@ -64,16 +91,23 @@ func (s *Session) applyTransactionCharacteristics(scope string, readOnly *bool, 
 			}
 			s.SetSystemVariable("TRANSACTION_READ_ONLY", v)
 		}
+		if isolation != "" {
+			s.SetSystemVariable("TRANSACTION_ISOLATION", isolation)
+			s.SetSystemVariable("TX_ISOLATION", isolation)
+		}
 		return nil
 	}
 	if active {
 		return errTxnCharacteristicsInTxn
 	}
+	s.mu.Lock()
 	if readOnly != nil {
-		s.mu.Lock()
 		s.nextTxnReadOnly = readOnly
-		s.mu.Unlock()
 	}
+	if isolation != "" {
+		s.nextTxnIsolation = isolation
+	}
+	s.mu.Unlock()
 	return nil
 }
 
@@ -89,11 +123,28 @@ func (s *Session) readOnlyNow() bool {
 	return ok && fmt.Sprint(v) == "1"
 }
 
-// transactionEnded forgets SET TRANSACTION's access mode once the
-// transaction it applied to ends.
+// repeatableReadNow reports whether the session's next transaction should
+// run with consistent snapshot isolation (REPEATABLE-READ or SERIALIZABLE).
+func (s *Session) repeatableReadNow() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	iso := s.nextTxnIsolation
+	if iso == "" {
+		if v, ok := s.systemVars["TRANSACTION_ISOLATION"]; ok {
+			iso = fmt.Sprint(v)
+		} else if v, ok := s.systemVars["TX_ISOLATION"]; ok {
+			iso = fmt.Sprint(v)
+		}
+	}
+	return iso == "REPEATABLE-READ" || iso == "SERIALIZABLE"
+}
+
+// transactionEnded forgets SET TRANSACTION's one-shot access mode and
+// isolation level once the transaction it applied to ends.
 func (s *Session) transactionEnded() {
 	s.mu.Lock()
 	s.nextTxnReadOnly = nil
+	s.nextTxnIsolation = ""
 	s.mu.Unlock()
 }
 

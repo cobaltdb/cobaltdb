@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +20,9 @@ import (
 // existing file is MySQL's 1086, never overwritten. It was a parse error.
 
 func (db *DB) selectIntoOutfile(ctx context.Context, s *query.SelectStmt, args []interface{}) (Result, error) {
+	if db.options.CoreStorage.ReadOnly {
+		return Result{}, fmt.Errorf("%w: SELECT ... INTO OUTFILE", ErrReadOnlyDatabase)
+	}
 	out := s.Outfile
 	path, err := db.allowedServerFile(out.File)
 	if err != nil {
@@ -32,6 +35,9 @@ func (db *DB) selectIntoOutfile(ctx context.Context, s *query.SelectStmt, args [
 		return Result{}, err
 	}
 	defer rows.Close()
+	if out.Dump && len(rows.rows) > 1 {
+		return Result{}, fmt.Errorf("Result consisted of more than one row") //nolint:staticcheck // MySQL's message (1172)
+	}
 	// DECIMAL columns are written with their scale (1.50), as MySQL does.
 	scales := outfileDecimalScales(rows.ColumnTypeHints())
 	text := func(i int, v interface{}) string {
@@ -43,30 +49,6 @@ func (db *DB) selectIntoOutfile(ctx context.Context, s *query.SelectStmt, args [
 		}
 		return t
 	}
-	var buf bytes.Buffer
-	if out.Dump {
-		if len(rows.rows) > 1 {
-			return Result{}, fmt.Errorf("Result consisted of more than one row") //nolint:staticcheck // MySQL's message (1172)
-		}
-		for _, row := range rows.rows {
-			for i, v := range row {
-				if v != nil {
-					buf.WriteString(text(i, v))
-				}
-			}
-		}
-	} else {
-		for _, row := range rows.rows {
-			buf.WriteString(out.LinesStart)
-			for i, v := range row {
-				if i > 0 {
-					buf.WriteString(out.FieldsTerm)
-				}
-				writeOutfileField(&buf, &out.FileFormat, v, text(i, v))
-			}
-			buf.WriteString(out.LinesTerm)
-		}
-	}
 	// O_EXCL: an existing file is refused, as MySQL never overwrites one.
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640) //nolint:gosec // path checked against the allowed directories
 	if err != nil {
@@ -75,14 +57,73 @@ func (db *DB) selectIntoOutfile(ctx context.Context, s *query.SelectStmt, args [
 		}
 		return Result{}, fmt.Errorf("Can't create/write to file '%s'", out.File) //nolint:staticcheck // MySQL's message (1)
 	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
-		_ = f.Close()
+	cleanupPartial := true
+	defer func() {
+		if cleanupPartial {
+			_ = f.Close()
+			_ = os.Remove(path)
+		}
+	}()
+
+	bw := bufio.NewWriterSize(f, 64*1024)
+	if out.Dump {
+		for _, row := range rows.rows {
+			for i, v := range row {
+				if v != nil {
+					if _, err := bw.WriteString(text(i, v)); err != nil {
+						return Result{}, err
+					}
+				}
+			}
+		}
+	} else {
+		special := buildOutfileSpecialTable(&out.FileFormat)
+		for _, row := range rows.rows {
+			if _, err := bw.WriteString(out.LinesStart); err != nil {
+				return Result{}, err
+			}
+			for i, v := range row {
+				if i > 0 {
+					if _, err := bw.WriteString(out.FieldsTerm); err != nil {
+						return Result{}, err
+					}
+				}
+				if err := writeOutfileField(bw, &out.FileFormat, &special, v, text(i, v)); err != nil {
+					return Result{}, err
+				}
+			}
+			if _, err := bw.WriteString(out.LinesTerm); err != nil {
+				return Result{}, err
+			}
+		}
+	}
+	if err := bw.Flush(); err != nil {
 		return Result{}, err
 	}
 	if err := f.Close(); err != nil {
 		return Result{}, err
 	}
+	cleanupPartial = false
 	return Result{RowsAffected: int64(len(rows.rows))}, nil
+}
+
+func buildOutfileSpecialTable(f *query.FileFormat) [256]bool {
+	var special [256]bool
+	if f.Escaped == "" {
+		return special
+	}
+	special[f.Escaped[0]] = true
+	if f.Enclosed != "" {
+		special[f.Enclosed[0]] = true
+	} else {
+		if f.FieldsTerm != "" {
+			special[f.FieldsTerm[0]] = true
+		}
+		if f.LinesTerm != "" {
+			special[f.LinesTerm[0]] = true
+		}
+	}
+	return special
 }
 
 // writeOutfileField writes one value as INTO OUTFILE does: NULL as the
@@ -90,51 +131,57 @@ func (db *DB) selectIntoOutfile(ctx context.Context, s *query.SelectStmt, args [
 // the enclosure, NUL and (without an enclosure) the first character of
 // the field and line terminators escaped, the value enclosed unless
 // OPTIONALLY ENCLOSED and it is a number.
-func writeOutfileField(buf *bytes.Buffer, f *query.FileFormat, v interface{}, text string) {
+func writeOutfileField(bw *bufio.Writer, f *query.FileFormat, special *[256]bool, v interface{}, text string) error {
 	if v == nil {
 		if f.Escaped == "" {
-			buf.WriteString("NULL")
-		} else {
-			buf.WriteString(f.Escaped + "N")
+			_, err := bw.WriteString("NULL")
+			return err
 		}
-		return
+		_, err := bw.WriteString(f.Escaped + "N")
+		return err
 	}
 	enclose := f.Enclosed != "" && !(f.OptEnclose && outfileNumber(v))
 	if enclose {
-		buf.WriteString(f.Enclosed)
+		if _, err := bw.WriteString(f.Enclosed); err != nil {
+			return err
+		}
 	}
 	if f.Escaped == "" {
-		buf.WriteString(text)
+		if _, err := bw.WriteString(text); err != nil {
+			return err
+		}
 	} else {
 		esc := f.Escaped[0]
-		special := map[byte]bool{esc: true}
-		if f.Enclosed != "" {
-			special[f.Enclosed[0]] = true
-		} else {
-			if f.FieldsTerm != "" {
-				special[f.FieldsTerm[0]] = true
-			}
-			if f.LinesTerm != "" {
-				special[f.LinesTerm[0]] = true
-			}
-		}
 		for i := 0; i < len(text); i++ {
 			c := text[i]
 			switch {
 			case c == 0:
-				buf.WriteByte(esc)
-				buf.WriteByte('0')
+				if err := bw.WriteByte(esc); err != nil {
+					return err
+				}
+				if err := bw.WriteByte('0'); err != nil {
+					return err
+				}
 			case special[c]:
-				buf.WriteByte(esc)
-				buf.WriteByte(c)
+				if err := bw.WriteByte(esc); err != nil {
+					return err
+				}
+				if err := bw.WriteByte(c); err != nil {
+					return err
+				}
 			default:
-				buf.WriteByte(c)
+				if err := bw.WriteByte(c); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	if enclose {
-		buf.WriteString(f.Enclosed)
+		if _, err := bw.WriteString(f.Enclosed); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // outfileText is a value's text in an output file.

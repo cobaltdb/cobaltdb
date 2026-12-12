@@ -103,7 +103,7 @@ func (db *DB) allowedServerFile(file string) (string, error) {
 		if !inside(base, resolved) {
 			return "", errLoadDataFilePriv
 		}
-		return path, nil
+		return resolved, nil
 	}
 	return "", errLoadDataFilePriv
 }
@@ -113,7 +113,7 @@ func openLoadDataFile(path string) (io.Reader, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("File '%s' not found", path) //nolint:staticcheck // MySQL's message (29)
 	}
-	if info, err := f.Stat(); err != nil || info.IsDir() {
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
 		_ = f.Close()
 		return nil, nil, fmt.Errorf("File '%s' not found", path) //nolint:staticcheck // MySQL's message (29)
 	}

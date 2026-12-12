@@ -1044,7 +1044,7 @@ func TestScanIntoBytes(t *testing.T) {
 }
 
 func TestScanUnsupportedType(t *testing.T) {
-	var unsupported int32
+	var unsupported struct{ X int }
 	err := scanValue(int64(42), &unsupported)
 	if err == nil {
 		t.Error("Expected error for unsupported type")

@@ -13,6 +13,7 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/metrics"
 	"github.com/cobaltdb/cobaltdb/pkg/optimizer"
 	"github.com/cobaltdb/cobaltdb/pkg/replication"
+	"github.com/cobaltdb/cobaltdb/pkg/storage"
 )
 
 func (db *DB) GetMetricsCollector() *metrics.Collector {
@@ -157,7 +158,7 @@ func (db *DB) Checkpoint() error {
 				return fmt.Errorf("failed to flush table and index trees: %w", err)
 			}
 		}
-		return db.pool.FlushDirty()
+		return storage.FlushConsistentImage(db.pool)
 	}
 
 	db.flushMu.Lock()

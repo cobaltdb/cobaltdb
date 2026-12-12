@@ -154,11 +154,13 @@ func (db *DB) getPreparedStatement(sql string, args ...interface{}) (query.State
 		return nil, err
 	}
 
-	// Cache in plan cache if enabled
+	// Cache in plan cache if enabled; avoid duplicating the exact same parsed
+	// AST into both planCache and stmtCache on every cache miss.
 	if db.planCache != nil {
 		if err := db.planCache.Put(sql, args, parsedStmt); err != nil {
 			return nil, err
 		}
+		return parsedStmt, nil
 	}
 
 	// Cache the statement with O(1) LRU eviction
@@ -247,6 +249,32 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 		return nil, fmt.Errorf("parse error: %w", err)
 	}
 	return stmt, nil
+}
+
+// ValidateSQLForSession parses sql strictly using the session's SQL mode
+// (double-quoted strings, pipes-as-OR, backslash escapes, session variables)
+// without checking placeholder argument counts. Used by COM_STMT_PREPARE so
+// prepared statements follow the exact same SQL mode as COM_QUERY.
+func (db *DB) ValidateSQLForSession(ctx context.Context, sql string) error {
+	sess := sessionFrom(ctx)
+	opts := query.ParseOptions{Strict: true}
+	if sess != nil && strings.Contains(sql, `"`) && sess.doubleQuotesAreStrings() {
+		opts.DoubleQuotedStrings = true
+	}
+	if sess != nil && strings.Contains(sql, "||") && sess.pipesAreOr() {
+		opts.PipesAsOr = true
+	}
+	if sess != nil && sess.NoBackslashEscapes() && (strings.Contains(sql, `\`) || strings.Contains(strings.ToUpper(sql), "LIKE")) {
+		opts.NoBackslashEscapes = true
+	}
+	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() && !query.DefinesStoredProgram(sql) {
+		opts.Variables = sess.parseVariable
+	}
+	if query.AssignsUserVariables(sql) && sess != nil {
+		opts.UserVariables = sess
+	}
+	_, err := query.ParseWith(sql, opts)
+	return err
 }
 
 // storesExpressions reports whether stmt stores expressions to evaluate
@@ -719,6 +747,9 @@ func (db *DB) recordFoundRows(ctx context.Context, sess *Session, stmt query.Sta
 	return nil
 }
 
+// ErrNoRows is returned by Row.Scan when QueryRow finds no rows.
+var ErrNoRows = errors.New("no rows in result set")
+
 // QueryRow executes a SQL query and returns a single row
 
 func (db *DB) QueryRow(ctx context.Context, sql string, args ...interface{}) *Row {
@@ -731,7 +762,7 @@ func (db *DB) QueryRow(ctx context.Context, sql string, args ...interface{}) *Ro
 		if err := rows.Close(); err != nil {
 			return &Row{err: err}
 		}
-		return &Row{err: errors.New("no rows in result set")}
+		return &Row{err: ErrNoRows}
 	}
 
 	return &Row{rows: rows}
@@ -761,12 +792,28 @@ func (db *DB) BeginWith(ctx context.Context, opts *txn.Options) (*Tx, error) {
 		return nil, ErrDatabaseClosed
 	}
 
-	transaction := db.txnMgr.Begin(opts)
+	effectiveOpts := opts
+	if db.options.CoreStorage.ReadOnly {
+		copied := txn.DefaultOptions()
+		if opts != nil {
+			*copied = *opts
+		}
+		copied.ReadOnly = true
+		effectiveOpts = copied
+	}
+
+	transaction := db.txnMgr.Begin(effectiveOpts)
 
 	// Begin transaction in catalog for WAL logging.
 	// Pass the engine's manager transaction so the catalog shares the same
 	// txn state for MVCC conflict detection instead of creating a duplicate.
 	db.catalog.BeginTransactionWithTxn(transaction.ID, transaction)
+
+	if effectiveOpts != nil && effectiveOpts.Isolation == txn.RepeatableRead {
+		if snap, ok := db.catalog.BeginReadSnapshot(nil); ok {
+			db.catalog.SetTransactionSnapshot(snap)
+		}
+	}
 
 	return acquireTx(db, transaction), nil
 }
@@ -783,6 +830,7 @@ func (db *DB) AbortConnTransaction() {
 	}
 	if db.catalog.IsTransactionActive() {
 		txnID := db.catalog.CurrentTransactionID()
+		db.txnSchemaDDL.Delete(txnID)
 		_ = db.catalog.RollbackTransaction()
 		db.replTxnDiscard(txnID)
 	}

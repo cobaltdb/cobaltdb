@@ -23,10 +23,11 @@ type Session struct {
 	// xa is the session's XA branch before XA PREPARE (xa.go).
 	xa               *xaBranch
 	foreignKeyChecks bool
-	autocommitOff    bool  // SET autocommit = 0
-	nextTxnReadOnly  *bool // SET TRANSACTION READ ONLY|WRITE until the next transaction ends (session_txn_mode.go)
-	safeUpdates      bool  // SET sql_safe_updates = 1 (safe_updates.go)
-	selectLimit      int64 // SET sql_select_limit = n; 0 = unlimited (the default)
+	autocommitOff    bool   // SET autocommit = 0
+	nextTxnReadOnly  *bool  // SET TRANSACTION READ ONLY|WRITE until the next transaction ends (session_txn_mode.go)
+	nextTxnIsolation string // SET TRANSACTION ISOLATION LEVEL ... until the next transaction ends (session_txn_mode.go)
+	safeUpdates      bool   // SET sql_safe_updates = 1 (safe_updates.go)
+	selectLimit      int64  // SET sql_select_limit = n; 0 = unlimited (the default)
 	// doubleQuotedStrings reads "text" as a string (MySQL's default
 	// sql_mode); SET sql_mode with ANSI_QUOTES makes it an identifier.
 	doubleQuotedStrings bool

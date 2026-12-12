@@ -65,6 +65,9 @@ func (db *DB) stopEventScheduler() {
 
 // runDueEvents runs every enabled event due at now.
 func (db *DB) runDueEvents(now time.Time) {
+	if !db.catalog.HasEvents() {
+		return
+	}
 	if mgr := db.replicationMgr; mgr != nil && mgr.Role() == replication.RoleSlave {
 		return // a replica gets the master's event writes, as MySQL's SLAVESIDE_DISABLED events
 	}

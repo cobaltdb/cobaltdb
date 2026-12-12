@@ -3,6 +3,7 @@ package engine
 import (
 	"compress/gzip"
 	"context"
+	"crypto/cipher"
 	"errors"
 	"fmt"
 	"os"
@@ -65,6 +66,19 @@ func DefaultOptions() *Options {
 			Threshold: 1000,
 		},
 	}
+}
+
+// EmbeddedOptions returns a lightweight configuration tailored for in-process
+// embedded Go applications: modest 8 MiB buffer pool (2048 pages), WAL
+// durability enabled, and background maintenance scheduler disabled so opening
+// an embedded database stays fast and low-footprint.
+func EmbeddedOptions() *Options {
+	opts := DefaultOptions()
+	opts.CoreStorage.CacheSize = 2048 // 8 MiB
+	opts.Maintenance.EnableAutoVacuum = false
+	opts.Maintenance.EnableAutoCheckpoint = false
+	opts.Scheduler.EnableScheduler = false
+	return opts
 }
 
 func normalizeOptions(opts *Options) *Options {
@@ -323,10 +337,21 @@ func Open(path string, opts *Options) (*DB, error) {
 		backend = storage.NewMemory()
 	} else {
 		log.Infof("Opening database at %s", path)
-		if err := prepareDatabaseParentDir(path); err != nil {
-			return nil, err
+		if opts.CoreStorage.ReadOnly {
+			info, statErr := os.Stat(path)
+			if statErr != nil {
+				return nil, fmt.Errorf("%w: %w", ErrReadOnlyDatabase, statErr)
+			}
+			if info.Size() == 0 {
+				return nil, fmt.Errorf("%w: database file %s is empty", ErrReadOnlyDatabase, path)
+			}
+			backend, err = storage.OpenDiskReadOnly(path)
+		} else {
+			if err := prepareDatabaseParentDir(path); err != nil {
+				return nil, err
+			}
+			backend, err = storage.OpenDisk(path)
 		}
-		backend, err = storage.OpenDisk(path)
 		if err != nil {
 			log.Errorf("Failed to open database: %v", err)
 			return nil, fmt.Errorf("failed to open database: %w", err)
@@ -353,7 +378,11 @@ func Open(path string, opts *Options) (*DB, error) {
 			log.Infof("Enabling encryption at rest")
 			// Try to load existing salt for key derivation consistency
 			if len(opts.Security.EncryptionConfig.Salt) == 0 && path != ":memory:" {
-				if salt, loadErr := storage.LoadSalt(path); loadErr == nil && salt != nil {
+				loadFn := storage.LoadSalt
+				if opts.CoreStorage.ReadOnly {
+					loadFn = storage.LoadSaltReadOnly
+				}
+				if salt, loadErr := loadFn(path); loadErr == nil && salt != nil {
 					opts.Security.EncryptionConfig.Salt = salt
 				}
 			}
@@ -363,8 +392,8 @@ func Open(path string, opts *Options) (*DB, error) {
 				return nil, fmt.Errorf("failed to setup encryption: %w", err)
 			}
 			backend = wrapped
-			// Persist salt for future opens
-			if path != ":memory:" {
+			// Persist salt for future opens (never write in ReadOnly mode)
+			if path != ":memory:" && !opts.CoreStorage.ReadOnly {
 				if salt := backend.(*storage.EncryptedBackend).GetSalt(); salt != nil {
 					// Without the salt the key cannot be re-derived on the next
 					// open, so everything written now would be unreadable after
@@ -384,7 +413,11 @@ func Open(path string, opts *Options) (*DB, error) {
 			}
 			// Try to load existing salt for key derivation consistency
 			if path != ":memory:" {
-				if salt, loadErr := storage.LoadSalt(path); loadErr == nil && salt != nil {
+				loadFn := storage.LoadSalt
+				if opts.CoreStorage.ReadOnly {
+					loadFn = storage.LoadSaltReadOnly
+				}
+				if salt, loadErr := loadFn(path); loadErr == nil && salt != nil {
 					encConfig.Salt = salt
 				}
 			}
@@ -394,8 +427,8 @@ func Open(path string, opts *Options) (*DB, error) {
 				return nil, fmt.Errorf("failed to setup encryption: %w", err)
 			}
 			backend = wrapped
-			// Persist salt for future opens
-			if path != ":memory:" {
+			// Persist salt for future opens (never write in ReadOnly mode)
+			if path != ":memory:" && !opts.CoreStorage.ReadOnly {
 				if salt := backend.(*storage.EncryptedBackend).GetSalt(); salt != nil {
 					// Without the salt the key cannot be re-derived on the next
 					// open, so everything written now would be unreadable after
@@ -488,15 +521,29 @@ func Open(path string, opts *Options) (*DB, error) {
 			EvictionCount: stats.EvictionCount,
 		}
 	})
+	db.unregisterQueryMetrics = metrics.RegisterQueryMetricsProvider(func() metrics.QueryMetrics {
+		return metrics.QueryMetrics{
+			QueriesTotal: db.metrics.QueryCounter.Get(),
+			WritesTotal:  db.metrics.WriteCounter.Get(),
+			ErrorsTotal:  db.metrics.ErrorsTotal.Get(),
+			SlowQueries:  db.metrics.SlowQueries.Get(),
+			CacheHits:    db.metrics.CacheHits.Get(),
+			CacheMisses:  db.metrics.CacheMisses.Get(),
+			ActiveConns:  db.activeConns.Load(),
+		}
+	})
 
-	// Start background dirty page flusher (5s interval) for disk-backed databases
-	if db.path != ":memory:" {
+	// Start background dirty page flusher (5s interval) for writable disk databases
+	if !db.options.CoreStorage.InMemory && db.path != ":memory:" && !db.options.CoreStorage.ReadOnly {
 		db.pool.StartBackgroundFlusher(5 * time.Second)
 	}
 
 	// Initialize or load database
 	if err := db.initialize(); err != nil {
 		collector.Stop() // Stop metrics goroutine to prevent leak
+		if db.pool != nil {
+			err = errors.Join(err, db.pool.Close())
+		}
 		if db.auditLogger != nil {
 			err = errors.Join(err, db.auditLogger.Close())
 		}
@@ -507,15 +554,14 @@ func Open(path string, opts *Options) (*DB, error) {
 		return nil, err
 	}
 
-	// Start the transaction manager's background deadlock detector.
-	// Start is idempotent; the matching Stop happens in Close.
-	if db.txnMgr != nil {
-		db.txnMgr.Start()
-	}
+	// Note: pkg/txn's background deadlock detector goroutine is intentionally
+	// NOT started here — real row-lock deadlock detection runs synchronously in
+	// pkg/catalog/catalog_row_locks.go, so starting txnMgr's 100ms poller only
+	// wasted CPU and lock acquisitions over an empty wait graph.
 
 	// Start scheduler for maintenance jobs if enabled.
 	// Auto-vacuum implies the scheduler must be active.
-	if !db.options.CoreStorage.InMemory && db.path != ":memory:" {
+	if !db.options.CoreStorage.InMemory && db.path != ":memory:" && !db.options.CoreStorage.ReadOnly {
 		if db.options.Scheduler.EnableScheduler || db.options.Maintenance.EnableAutoVacuum || db.options.Backup.Interval > 0 {
 			db.startScheduler()
 		}
@@ -723,8 +769,17 @@ func rejectDatabaseDirSymlinkPathComponents(path string) error {
 func (db *DB) initialize() error {
 	// Check if database exists
 	if db.backend.Size() == 0 {
+		if db.options.CoreStorage.ReadOnly && !db.options.CoreStorage.InMemory && db.path != ":memory:" {
+			return fmt.Errorf("%w: cannot initialize empty database", ErrReadOnlyDatabase)
+		}
 		// Create new database
-		return db.createNew()
+		if err := db.createNew(); err != nil {
+			return err
+		}
+		if db.options.CoreStorage.ReadOnly && db.catalog != nil {
+			db.catalog.SetServerReadOnly(true)
+		}
+		return nil
 	}
 
 	// Load existing database
@@ -802,14 +857,14 @@ func (db *DB) createNew() error {
 	db.setScratchPrefix()
 	db.catalog.SetDefaultCollation(db.options.DefaultCollation)
 	// @@secure_file_priv names the directory, with MySQL's trailing slash
-	// (NULL without one).
+	// (NULL without one), scoped to this catalog instance.
 	priv := ""
 	if dirs := db.options.Security.FDWAllowedDirs; len(dirs) > 0 {
 		if abs, err := filepath.Abs(dirs[0]); err == nil {
 			priv = abs + string(filepath.Separator)
 		}
 	}
-	catalog.SetSecureFilePriv(priv)
+	db.catalog.SetSecureFilePriv(priv)
 	db.catalog.SetStatusProvider(db.statusRows)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
 	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())
@@ -1016,8 +1071,26 @@ func (db *DB) loadExisting() error {
 		return fmt.Errorf("invalid database: %w", err)
 	}
 
-	// Open WAL if enabled
-	if db.options.CoreStorage.WALEnabled != nil && *db.options.CoreStorage.WALEnabled && db.path != ":memory:" {
+	// Open WAL if enabled. In ReadOnly mode, inspect the WAL strictly O_RDONLY
+	// (safe on chmod 0444 files and :ro mounts): an absent, empty, or cleanly
+	// checkpointed WAL needs no recovery, while uncheckpointed records require
+	// a read-write recovery pass first.
+	openWAL := db.options.CoreStorage.WALEnabled != nil && *db.options.CoreStorage.WALEnabled && db.path != ":memory:"
+	if openWAL && db.options.CoreStorage.ReadOnly {
+		var walCipher cipher.AEAD
+		if encBackend, ok := db.backend.(*storage.EncryptedBackend); ok {
+			walCipher = encBackend.GetCipher()
+		}
+		dirtyWAL, walErr := storage.WALHasUncheckpointedRecords(db.path+".wal", walCipher)
+		if walErr != nil {
+			return fmt.Errorf("failed to inspect WAL: %w", walErr)
+		}
+		if dirtyWAL {
+			return fmt.Errorf("%w: database %s has uncheckpointed WAL records; open read-write first to recover", ErrReadOnlyDatabase, db.path)
+		}
+		openWAL = false
+	}
+	if openWAL {
 		walPath := db.path + ".wal"
 		wal, err := storage.OpenWAL(walPath)
 		if err != nil {
@@ -1042,10 +1115,16 @@ func (db *DB) loadExisting() error {
 			// immediate sync (default behavior)
 		}
 
-		// Recover from WAL if needed
+		// Recover from WAL if needed (honoring optional RecoverMaxLSN for PITR).
 		if wal.LSN() > wal.CheckpointLSN() {
-			if err := wal.Recover(db.pool); err != nil {
-				return fmt.Errorf("failed to recover from WAL: %w", err)
+			var recErr error
+			if db.options.CoreStorage.RecoverMaxLSN > 0 {
+				recErr = wal.RecoverUpTo(db.pool, db.options.CoreStorage.RecoverMaxLSN)
+			} else {
+				recErr = wal.Recover(db.pool)
+			}
+			if recErr != nil {
+				return fmt.Errorf("failed to recover from WAL: %w", recErr)
 			}
 		}
 	}
@@ -1071,14 +1150,14 @@ func (db *DB) loadExisting() error {
 	db.setScratchPrefix()
 	db.catalog.SetDefaultCollation(db.options.DefaultCollation)
 	// @@secure_file_priv names the directory, with MySQL's trailing slash
-	// (NULL without one).
+	// (NULL without one), scoped to this catalog instance.
 	priv := ""
 	if dirs := db.options.Security.FDWAllowedDirs; len(dirs) > 0 {
 		if abs, err := filepath.Abs(dirs[0]); err == nil {
 			priv = abs + string(filepath.Separator)
 		}
 	}
-	catalog.SetSecureFilePriv(priv)
+	db.catalog.SetSecureFilePriv(priv)
 	db.catalog.SetStatusProvider(db.statusRows)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
 	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())
@@ -1088,8 +1167,12 @@ func (db *DB) loadExisting() error {
 	if err := db.catalog.Load(); err != nil {
 		return fmt.Errorf("failed to load catalog: %w", err)
 	}
-	if err := db.reclaimUnreferencedPages(); err != nil {
-		return err
+	if db.options.CoreStorage.ReadOnly {
+		db.catalog.SetServerReadOnly(true)
+	} else {
+		if err := db.reclaimUnreferencedPages(); err != nil {
+			return err
+		}
 	}
 
 	// Replay any logical WAL operations that were not flushed to pages before
@@ -1113,9 +1196,11 @@ func (db *DB) loadExisting() error {
 		db.catalog.CountDeadTuplesUntil(db.closed.Load)
 	}()
 	// Column-level UNIQUE is a unique index since this version; older
-	// databases get theirs on open.
-	if err := db.indexAllUniqueColumns(); err != nil {
-		return fmt.Errorf("indexing UNIQUE columns: %w", err)
+	// databases get theirs on open (skip disk mutation in ReadOnly mode).
+	if !db.options.CoreStorage.ReadOnly {
+		if err := db.indexAllUniqueColumns(); err != nil {
+			return fmt.Errorf("indexing UNIQUE columns: %w", err)
+		}
 	}
 	db.loadDatabaseNames()
 
@@ -1281,6 +1366,8 @@ func (db *DB) initializeBackupManager() {
 		RetentionPeriod:  db.options.Backup.Retention,
 		MaxBackups:       db.options.Backup.MaxBackups,
 		CompressionLevel: db.options.Backup.CompressionLevel,
+		Encrypt:          db.options.Backup.Encrypt,
+		KeyFile:          db.options.Backup.KeyFile,
 	}
 	if backupConfig.BackupDir == "" {
 		backupConfig.BackupDir = defaultBackupDirForDatabase(db.path)
@@ -1380,6 +1467,9 @@ func (db *DB) Close() error {
 	if db.unregisterStorageStats != nil {
 		db.unregisterStorageStats()
 	}
+	if db.unregisterQueryMetrics != nil {
+		db.unregisterQueryMetrics()
+	}
 
 	// Stop scheduler (vacuum, analyze, and other maintenance jobs)
 	if db.scheduler != nil {
@@ -1397,6 +1487,12 @@ func (db *DB) Close() error {
 		db.catalog.DisableQueryCache()
 	}
 
+	// Wait for the background dead-tuple counter (cancelled by db.closed.Store(true)
+	// above) to exit before closing the buffer pool and backend.
+	if db.deadTuplesCounted != nil {
+		<-db.deadTuplesCounted
+	}
+
 	// Flush and close the slow query log file handle
 	if db.slowQueryLog != nil {
 		db.slowQueryLog.Close()
@@ -1408,53 +1504,60 @@ func (db *DB) Close() error {
 	// btree flush can race with BufferPool.FlushAll.
 	db.flushMu.Lock()
 
-	// Save catalog metadata to B+Tree (if not in-memory)
-	saveFailed := false
-	if !db.options.CoreStorage.InMemory && db.path != ":memory:" {
-		if err := closeCatalogSave(db); err != nil {
-			saveFailed = true
-			errs = append(errs, fmt.Errorf("save catalog: %w", err))
+	// In ReadOnly mode, drop cached pages without writing anything to disk,
+	// truncating WAL, or committing the rollback journal.
+	if db.options.CoreStorage.ReadOnly {
+		btree.SetTreeRegistry(db.pool, nil)
+		db.pool.DiscardAll()
+	} else {
+		// Save catalog metadata to B+Tree (if not in-memory)
+		saveFailed := false
+		if !db.options.CoreStorage.InMemory && db.path != ":memory:" {
+			if err := closeCatalogSave(db); err != nil {
+				saveFailed = true
+				errs = append(errs, fmt.Errorf("save catalog: %w", err))
+			}
+
+			// Update meta page with current root page ID
+			if err := db.saveMetaPage(); err != nil {
+				saveFailed = true
+				errs = append(errs, fmt.Errorf("save meta page: %w", err))
+			}
 		}
 
-		// Update meta page with current root page ID
-		if err := db.saveMetaPage(); err != nil {
-			saveFailed = true
-			errs = append(errs, fmt.Errorf("save meta page: %w", err))
+		// Perform WAL checkpoint before closing pool (checkpoint needs pool access).
+		// Never checkpoint after a failed save: the checkpoint truncates the WAL,
+		// which is then the only durable copy of the data that did not reach the
+		// data file. Keeping it lets the next Open replay every acknowledged write.
+		consistent := !saveFailed
+		if db.wal != nil && !saveFailed {
+			if err := db.wal.Checkpoint(db.pool); err != nil {
+				consistent = false
+				errs = append(errs, fmt.Errorf("checkpoint WAL: %w", err))
+			}
 		}
-	}
 
-	// Perform WAL checkpoint before closing pool (checkpoint needs pool access).
-	// Never checkpoint after a failed save: the checkpoint truncates the WAL,
-	// which is then the only durable copy of the data that did not reach the
-	// data file. Keeping it lets the next Open replay every acknowledged write.
-	consistent := !saveFailed
-	if db.wal != nil && !saveFailed {
-		if err := db.wal.Checkpoint(db.pool); err != nil {
+		// Without a WAL the close itself makes the next image: it must list the
+		// free pages of the trees it writes.
+		if db.wal == nil && consistent {
+			if err := storage.PersistFreeList(db.pool); err != nil {
+				consistent = false
+				errs = append(errs, fmt.Errorf("write free list: %w", err))
+			}
+		}
+		// Flush buffer pool (after checkpoint)
+		btree.SetTreeRegistry(db.pool, nil)
+		if err := db.pool.Close(); err != nil {
 			consistent = false
-			errs = append(errs, fmt.Errorf("checkpoint WAL: %w", err))
+			errs = append(errs, fmt.Errorf("close buffer pool: %w", err))
 		}
-	}
-
-	// Without a WAL the close itself makes the next image: it must list the
-	// free pages of the trees it writes.
-	if db.wal == nil && consistent {
-		if err := storage.PersistFreeList(db.pool); err != nil {
-			consistent = false
-			errs = append(errs, fmt.Errorf("write free list: %w", err))
-		}
-	}
-	// Flush buffer pool (after checkpoint)
-	btree.SetTreeRegistry(db.pool, nil)
-	if err := db.pool.Close(); err != nil {
-		consistent = false
-		errs = append(errs, fmt.Errorf("close buffer pool: %w", err))
-	}
-	// End the rollback-journal epoch only on a clean close. Otherwise the
-	// journal is kept, and the next Open rolls the file back to its last
-	// consistent image and replays the WAL over it.
-	if consistent {
-		if err := storage.CommitJournal(db.backend); err != nil {
-			errs = append(errs, fmt.Errorf("commit rollback journal: %w", err))
+		// End the rollback-journal epoch only on a clean close. Otherwise the
+		// journal is kept, and the next Open rolls the file back to its last
+		// consistent image and replays the WAL over it.
+		if consistent {
+			if err := storage.CommitJournal(db.backend); err != nil {
+				errs = append(errs, fmt.Errorf("commit rollback journal: %w", err))
+			}
 		}
 	}
 

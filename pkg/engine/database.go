@@ -131,8 +131,10 @@ type DB struct {
 	// buffer let one transaction's BEGIN/ROLLBACK erase another concurrent
 	// transaction's pending statements, so a committed write never reached
 	// the replicas.
-	replMu   sync.Mutex
-	replTxns map[uint64]*replTxnBuffer
+	// replTxns buffers replication statements per explicit transaction.
+	replMu       sync.Mutex
+	replTxns     map[uint64]*replTxnBuffer
+	txnSchemaDDL sync.Map // txnID (uint64) -> true when explicit txn ran schema DDL; persisted on COMMIT only
 	// replOrderMu makes "commit, then append to the replication log" atomic
 	// across writers while a replication master is running, so log order is
 	// commit order. Without it, writer A could commit, writer B commit and
@@ -160,6 +162,7 @@ type DB struct {
 	slowQueryLog           *metrics.SlowQueryLog
 	unregisterSlowQueryLog func()
 	unregisterStorageStats func()
+	unregisterQueryMetrics func()
 
 	// Query Plan Cache - caches parsed query statements
 	planCache *QueryPlanCache
@@ -281,6 +284,65 @@ func (db *DB) LogAuthEvent(user, source, method string, success bool, err error)
 	db.auditLogger.LogAuth(user, action, success, source, err)
 }
 
+// LogAdminEvent records an administrative or user-management event (e.g.
+// CREATE USER, DROP USER, ALTER USER, GRANT, REVOKE) in the audit log.
+func (db *DB) LogAdminEvent(user, action, clientIP string, err error) {
+	if db == nil || db.auditLogger == nil {
+		return
+	}
+	opts := []audit.LogOption{}
+	if clientIP != "" {
+		opts = append(opts, audit.WithClientIP(clientIP))
+	}
+	if err != nil {
+		opts = append(opts, audit.WithError(err))
+	}
+	db.auditLogger.Log(audit.EventAdmin, user, action, opts...)
+}
+
+type auditClientIPKey struct{}
+
+// WithAuditClientIP attaches the client IP address to ctx for audit logging.
+func WithAuditClientIP(ctx context.Context, ip string) context.Context {
+	if ip == "" {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, auditClientIPKey{}, ip)
+}
+
+func auditClientIP(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	ip, _ := ctx.Value(auditClientIPKey{}).(string)
+	return ip
+}
+
+func (db *DB) auditQuery(ctx context.Context, fallbackOp, sqlText string, duration time.Duration, rowsAffected int64, err error) {
+	if db.auditLogger == nil {
+		return
+	}
+	q := sqlText
+	if q == "" {
+		q = fallbackOp
+	}
+	opts := []audit.LogOption{
+		audit.WithQuery(q),
+		audit.WithDuration(duration),
+		audit.WithRowsAffected(rowsAffected),
+	}
+	if ip := auditClientIP(ctx); ip != "" {
+		opts = append(opts, audit.WithClientIP(ip))
+	}
+	if err != nil {
+		opts = append(opts, audit.WithError(err))
+	}
+	db.auditLogger.Log(audit.EventQuery, auditUser(ctx), "EXECUTE", opts...)
+}
+
 // auditUser extracts the username from context for audit logging.
 
 func auditUser(ctx context.Context) string {
@@ -374,6 +436,12 @@ func (db *DB) dispatchDDL(ctx context.Context, action, table string, handler fun
 	_ = table // retained for call-site clarity; replication now ships SQL text via execute()
 	result, err := handler()
 	if db.auditLogger != nil {
+		if ip := auditClientIP(ctx); ip != "" {
+			opts = append(opts, audit.WithClientIP(ip))
+		}
+		if err != nil {
+			opts = append(opts, audit.WithError(err))
+		}
 		db.auditLogger.Log(audit.EventDDL, auditUser(ctx), action, opts...)
 	}
 	return result, err
@@ -398,9 +466,16 @@ var replCapturePanicHook func()
 // this; tests opt in explicitly.
 var commitWindowPanicHook func()
 
+// ErrReadOnlyDatabase is returned when a write or DDL statement is attempted on
+// a database opened with CoreStorage.ReadOnly enabled.
+var ErrReadOnlyDatabase = errors.New("database is opened in read-only mode")
+
 func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (result Result, err error) {
 	defer db.failOnStorageFault(db.pool.FaultCount(), &err)
 	args = numericStringParams(stmt, args) // '5' in ? + 1 is a BIGINT (numeric_string_params.go)
+	if db.options.CoreStorage.ReadOnly && !readOnlyTxnAllows(stmt) && !db.writesTemporaryOnly(stmt) {
+		return Result{}, fmt.Errorf("%w: %T", ErrReadOnlyDatabase, stmt)
+	}
 	if mt, ok := db.catalog.ManagerTransaction().(*txn.Transaction); ok && mt != nil && mt.ReadOnly && !readOnlyTxnAllows(stmt) && !db.writesTemporaryOnly(stmt) {
 		// A transaction started READ ONLY (SQL or Tx) refuses writes and DDL
 		// as MySQL does (1792); over SQL the flag was ignored.
@@ -480,6 +555,12 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		ctx = context.WithValue(ctx, schemaChangeKey{}, changed)
 		defer func() {
 			if err == nil && (*changed || isSchemaDDL(stmt)) {
+				if explicitTxn {
+					if tid := db.catalog.CurrentTransactionID(); tid != 0 {
+						db.txnSchemaDDL.Store(tid, true)
+					}
+					return
+				}
 				if ferr := db.persistSchema(); ferr != nil {
 					err = fmt.Errorf("persist schema: %w", ferr)
 				}
@@ -720,9 +801,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				err = fmt.Errorf("%w; rollback failed: %v", err, rbErr)
 			}
 		}
-		if db.auditLogger != nil {
-			db.auditLogger.LogQuery(auditUser(ctx), "INSERT", time.Since(start), result.RowsAffected, err)
-		}
+		db.auditQuery(ctx, "INSERT", sqlText, time.Since(start), result.RowsAffected, err)
 		return result, err
 	case *query.UpdateStmt:
 		limited, err := db.resolveDMLOrderLimit(ctx, s, args)
@@ -731,9 +810,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}
 		s = limited.(*query.UpdateStmt)
 		result, err := db.executeUpdate(ctx, s, args)
-		if db.auditLogger != nil {
-			db.auditLogger.LogQuery(auditUser(ctx), "UPDATE", time.Since(start), result.RowsAffected, err)
-		}
+		db.auditQuery(ctx, "UPDATE", sqlText, time.Since(start), result.RowsAffected, err)
 		return result, err
 	case *query.DeleteStmt:
 		limited, err := db.resolveDMLOrderLimit(ctx, s, args)
@@ -742,9 +819,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}
 		s = limited.(*query.DeleteStmt)
 		result, err := db.executeDelete(ctx, s, args)
-		if db.auditLogger != nil {
-			db.auditLogger.LogQuery(auditUser(ctx), "DELETE", time.Since(start), result.RowsAffected, err)
-		}
+		db.auditQuery(ctx, "DELETE", sqlText, time.Since(start), result.RowsAffected, err)
 		return result, err
 	case *query.DropTableStmt:
 		if s.Temporary && s.Table == "" {
@@ -826,14 +901,20 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// memory could never be reclaimed.
 		db.catalog.BeginTransactionWithTxn(transaction.ID, transaction)
 		db.replTxnDiscard(transaction.ID) // defensive: start with an empty replication buffer
-		if s.ConsistentSnapshot {
+		useSnapshot := s.ConsistentSnapshot
+		if !useSnapshot {
+			if sess := sessionFrom(ctx); sess != nil && sess.repeatableReadNow() {
+				useSnapshot = true
+			}
+		}
+		if useSnapshot {
 			// The transaction's SELECTs read the database as of now
 			// (catalog_read_snapshot.go); writes and locking reads see
 			// current rows, as in InnoDB.
 			if snap, ok := db.catalog.BeginReadSnapshot(nil); ok {
 				db.catalog.SetTransactionSnapshot(snap)
 			} else if log := db.options.CoreStorage.Logger; log != nil {
-				log.Warnf("START TRANSACTION WITH CONSISTENT SNAPSHOT: no snapshot could be taken; reads are read committed")
+				log.Warnf("consistent snapshot requested: no snapshot could be taken; reads are read committed")
 			}
 		}
 		return Result{}, nil
@@ -857,25 +938,21 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			db.replOrderMu.Lock()
 		}
 		var durable func() error // waited after replOrderMu is released
-		db.flushMu.RLock()
 		needWait, commitErr := func() (needWait bool, commitErr error) {
+			// Hold locks in the global order replCaptureMu -> flushMu (matching
+			// createReplicationSnapshot, Tx.Commit, and autocommit execute) to
+			// prevent ABBA deadlocks between SQL COMMIT and replication snapshots.
 			// Both unlocks are inner defers registered before any fallible call:
-			// a panic inside the commit window (FlushTableTrees,
-			// CommitTransaction, replTxnFlush — including the injected test
-			// hook) still releases both locks, so a recovered panic cannot
-			// deadlock all later commits and checkpoints.
+			// a panic inside the commit window still releases both locks.
+			db.replCaptureMu.RLock()
+			defer db.replCaptureMu.RUnlock()
+			db.flushMu.RLock()
 			defer db.flushMu.RUnlock()
 			if commitWindowHook != nil {
 				if err := commitWindowHook(db); err != nil {
 					return false, fmt.Errorf("failed to commit: %w", err)
 				}
 			}
-			// Hold the replication capture lock across commit+entry-append so a
-			// concurrent replication snapshot cannot observe the committed data
-			// without the corresponding replication entries. The sync-mode ACK
-			// wait runs after the lock is released (see replicateStatement).
-			db.replCaptureMu.RLock()
-			defer db.replCaptureMu.RUnlock()
 			if commitWindowPanicHook != nil {
 				commitWindowPanicHook()
 			}
@@ -903,6 +980,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			}
 		}
 		if commitErr != nil {
+			db.txnSchemaDDL.Delete(txnID)
 			// Mirror the autocommit path's failed-commit handling: a failed
 			// commit (flush refusal, commit conflict) returns before
 			// CommitTransaction clears the goroutine-local txn state, leaving
@@ -923,6 +1001,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				db.replTxnDiscard(txnID)
 			}
 			return Result{}, commitErr
+		}
+		if _, hasDDL := db.txnSchemaDDL.LoadAndDelete(txnID); hasDDL {
+			if ferr := db.persistSchema(); ferr != nil {
+				return Result{}, fmt.Errorf("persist schema: %w", ferr)
+			}
 		}
 		if needWait {
 			if mgr := db.replicationMasterManager(); mgr != nil {
@@ -945,6 +1028,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			return Result{}, nil
 		}
 		txnID := db.catalog.CurrentTransactionID()
+		db.txnSchemaDDL.Delete(txnID)
 		if err := db.catalog.RollbackTransaction(); err != nil {
 			return Result{}, err
 		}
@@ -1084,8 +1168,8 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// else, and SET without a session, is accepted and ignored.
 		if sess := sessionFrom(ctx); sess != nil {
 			if len(s.Assignments) == 0 {
-				if scope, readOnly, ok := transactionCharacteristics(s.Variable); ok && s.Value == "" {
-					return Result{}, sess.applyTransactionCharacteristics(scope, readOnly, explicitTxn)
+				if scope, readOnly, isolation, ok := transactionCharacteristics(s.Variable); ok && s.Value == "" {
+					return Result{}, sess.applyTransactionCharacteristics(scope, readOnly, isolation, explicitTxn)
 				}
 				sess.applySet(s.Variable, s.Value)
 				return Result{}, nil
@@ -1114,6 +1198,15 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 					if _, err := ParseTimeZone(fmt.Sprint(v), db.systemLocation()); err != nil || v == nil {
 						return Result{}, fmt.Errorf("Unknown or incorrect time zone: '%v'", v) //nolint:staticcheck // MySQL's message (1298)
 					}
+				}
+				if varName := systemVarName(strings.ReplaceAll(a.Name, " ", "")); (varName == "TRANSACTION_ISOLATION" || varName == "TX_ISOLATION") && v != nil {
+					norm, valid := normalizeIsolationLevel(fmt.Sprint(v))
+					if !valid {
+						return Result{}, fmt.Errorf("Variable '%s' can't be set to the value of '%v'", strings.ToLower(varName), v) //nolint:staticcheck // MySQL's message (1231)
+					}
+					sess.SetSystemVariable("TRANSACTION_ISOLATION", norm)
+					sess.SetSystemVariable("TX_ISOLATION", norm)
+					continue
 				}
 				sess.assign(a.Name, v, scale)
 			}
@@ -1297,7 +1390,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 			if rows != nil {
 				rowCount = rows.rowCount()
 			}
-			db.auditLogger.LogQuery(auditUser(ctx), "SELECT", time.Since(start), rowCount, err)
+			db.auditQuery(ctx, "SELECT", sqlText, time.Since(start), rowCount, err)
 		}
 		return rows, err
 	case *query.UnionStmt:
@@ -1313,7 +1406,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 			if rows != nil {
 				rowCount = rows.rowCount()
 			}
-			db.auditLogger.LogQuery(auditUser(ctx), "SELECT", time.Since(start), rowCount, err)
+			db.auditQuery(ctx, "SELECT", sqlText, time.Since(start), rowCount, err)
 		}
 		return rows, err
 	case *query.SelectStmtWithCTE:
@@ -1323,7 +1416,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 			if rows != nil {
 				rowCount = int64(len(rows.rows))
 			}
-			db.auditLogger.LogQuery(auditUser(ctx), "SELECT", time.Since(start), rowCount, err)
+			db.auditQuery(ctx, "SELECT", sqlText, time.Since(start), rowCount, err)
 		}
 		return rows, err
 	case *query.XAStmt:

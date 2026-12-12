@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -82,6 +84,15 @@ type Rows struct {
 	// (row_stream.go); count is how many.
 	streamed bool
 	count    int64
+	err      error
+}
+
+// Err returns any error encountered during iteration (mirrors database/sql.Rows.Err).
+func (r *Rows) Err() error {
+	if r == nil {
+		return nil
+	}
+	return r.err
 }
 
 // Streamed reports whether the result's rows were sent to the query's
@@ -373,7 +384,17 @@ func float64FitsInt64(f float64) bool {
 	return f == f && f >= -9223372036854775808.0 && f < 9223372036854775808.0
 }
 
+type sqlScanner interface {
+	Scan(src interface{}) error
+}
+
 func scanValue(src interface{}, dest interface{}) error {
+	if sc, ok := dest.(sqlScanner); ok {
+		if src == nil {
+			return sc.Scan(nil)
+		}
+		return sc.Scan(cloneScannedValue(src))
+	}
 	// database/sql convertAssign: a NULL source scans into any pointer
 	// destination as its zero value (nil for *interface{}/ *[]byte), never
 	// an error — a silent no-op would leave the destination holding the
@@ -392,10 +413,19 @@ func scanValue(src interface{}, dest interface{}) error {
 		case *int64:
 			*d = 0
 			return nil
+		case *int32:
+			*d = 0
+			return nil
 		case *int:
 			*d = 0
 			return nil
+		case *uint64:
+			*d = 0
+			return nil
 		case *float64:
+			*d = 0
+			return nil
+		case *float32:
 			*d = 0
 			return nil
 		case *bool:
@@ -614,6 +644,44 @@ func scanValue(src interface{}, dest interface{}) error {
 			return nil
 		}
 		return fmt.Errorf("cannot scan %T into []byte", src)
+	case *int32:
+		var tmp int64
+		if err := scanValue(src, &tmp); err != nil {
+			return fmt.Errorf("cannot scan %T into int32: %w", src, err)
+		}
+		if tmp < math.MinInt32 || tmp > math.MaxInt32 {
+			return fmt.Errorf("value %d overflows int32", tmp)
+		}
+		*d = int32(tmp)
+	case *uint64:
+		switch v := src.(type) {
+		case uint64:
+			*d = v
+		case int64:
+			if v < 0 {
+				return fmt.Errorf("cannot scan negative int64 %d into uint64", v)
+			}
+			*d = uint64(v)
+		case int:
+			if v < 0 {
+				return fmt.Errorf("cannot scan negative int %d into uint64", v)
+			}
+			*d = uint64(v)
+		case string:
+			u, err := strconv.ParseUint(strings.TrimSpace(v), 10, 64)
+			if err != nil {
+				return fmt.Errorf("cannot scan string %q into uint64: %w", v, err)
+			}
+			*d = u
+		default:
+			return fmt.Errorf("cannot scan %T into uint64", src)
+		}
+	case *float32:
+		var tmp float64
+		if err := scanValue(src, &tmp); err != nil {
+			return fmt.Errorf("cannot scan %T into float32: %w", src, err)
+		}
+		*d = float32(tmp)
 	default:
 		return fmt.Errorf("unsupported scan destination: %T", dest)
 	}
@@ -726,6 +794,34 @@ func (tx *Tx) Exec(ctx context.Context, sql string, args ...interface{}) (Result
 
 	// Execute within transaction context
 	return tx.db.executeInTransaction(ctx, sql, stmt, args)
+}
+
+// QueryRow executes a query within the transaction and returns at most one row.
+func (tx *Tx) QueryRow(ctx context.Context, sql string, args ...interface{}) *Row {
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return &Row{err: err}
+	}
+	if !rows.Next() {
+		if err := rows.Close(); err != nil {
+			return &Row{err: err}
+		}
+		return &Row{err: ErrNoRows}
+	}
+	return &Row{rows: rows}
+}
+
+// Park detaches this transaction from the calling goroutine so other
+// transactions or autocommit statements may run on the same goroutine.
+// Subsequent Tx.Exec, Tx.Query, Tx.Commit, or Tx.Rollback calls automatically
+// rebind it via bindToCurrentGoroutine.
+func (tx *Tx) Park() {
+	if tx == nil || tx.txn == nil || tx.db == nil || tx.db.catalog == nil {
+		return
+	}
+	if tx.db.catalog.CurrentTransactionID() == tx.txn.ID {
+		_, _ = tx.db.catalog.ParkTransaction()
+	}
 }
 
 // bindToCurrentGoroutine moves this transaction's catalog state to the
@@ -873,6 +969,9 @@ func (tx *Tx) Commit() error {
 			if tx.db.catalog.IsTransactionActive() {
 				_ = tx.db.catalog.RollbackTransaction()
 			}
+			if tx.txn != nil {
+				tx.db.txnSchemaDDL.Delete(tx.txn.ID)
+			}
 			tx.db.replTxnDiscard(tx.txn.ID)
 			return false, fmt.Errorf("commit transaction failed: %w", err)
 		}
@@ -891,7 +990,17 @@ func (tx *Tx) Commit() error {
 		}
 	}
 	if err != nil {
+		if tx.txn != nil {
+			tx.db.txnSchemaDDL.Delete(tx.txn.ID)
+		}
 		return err
+	}
+	if tx.txn != nil {
+		if _, hasDDL := tx.db.txnSchemaDDL.LoadAndDelete(tx.txn.ID); hasDDL {
+			if ferr := tx.db.persistSchema(); ferr != nil {
+				return fmt.Errorf("persist schema: %w", ferr)
+			}
+		}
 	}
 
 	if needWait {
@@ -919,10 +1028,16 @@ func (tx *Tx) Rollback() error {
 
 	if err := tx.bindToCurrentGoroutine(); err != nil {
 		if errors.Is(err, ErrTxRolledBack) {
+			if tx.txn != nil {
+				tx.db.txnSchemaDDL.Delete(tx.txn.ID)
+			}
 			tx.db.replTxnDiscard(tx.txn.ID)
 			return nil
 		}
 		return err
+	}
+	if tx.txn != nil {
+		tx.db.txnSchemaDDL.Delete(tx.txn.ID)
 	}
 	tx.db.replTxnDiscard(tx.txn.ID)
 

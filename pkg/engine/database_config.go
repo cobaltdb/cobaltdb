@@ -10,12 +10,14 @@ import (
 
 // CoreStorage contains the fundamental storage engine parameters.
 type CoreStorage struct {
-	PageSize   int            // Database page size (must match storage.PageSize)
-	CacheSize  int            // Number of cached pages
-	InMemory   bool           // Run fully in-memory without persisting
-	WALEnabled *bool          // Enable write-ahead logging (nil = default: true for disk)
-	SyncMode   SyncMode       // Durability vs performance trade-off
-	Logger     *logger.Logger // Optional custom logger (nil = default)
+	PageSize      int            // Database page size (must match storage.PageSize)
+	CacheSize     int            // Number of cached pages
+	InMemory      bool           // Run fully in-memory without persisting
+	ReadOnly      bool           // Open existing database strictly read-only (refuses writes and skips disk flushes)
+	RecoverMaxLSN uint64         // Optional PITR cap: during open, replay committed WAL records only up to this LSN (0 = all)
+	WALEnabled    *bool          // Enable write-ahead logging (nil = default: true for disk)
+	SyncMode      SyncMode       // Durability vs performance trade-off
+	Logger        *logger.Logger // Optional custom logger (nil = default)
 }
 
 // ConnectionPool governs how concurrent database connections are managed.
@@ -115,6 +117,8 @@ type BackupConfig struct {
 	Retention        time.Duration // Backup retention period
 	MaxBackups       int           // Maximum number of backups to retain
 	CompressionLevel int           // Compression level (0-9, 0=disabled)
+	Encrypt          bool          // Encrypt backup artifacts and WAL copies with AES-256-GCM
+	KeyFile          string        // Path to 256-bit backup encryption key file (required when Encrypt=true)
 	// Interval, when > 0, takes a full hot backup (CreateBackup) on this
 	// interval through the job scheduler; Retention and MaxBackups prune old
 	// ones. Disk databases only.
