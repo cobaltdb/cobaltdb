@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `UNION`, `INTERSECT`, `EXCEPT` and `SELECT DISTINCT` over large results
+  use less memory to remember the rows they have met. Each row's key is
+  found through a compact hash table (about 15 bytes a key, where a Go
+  map and two side arrays took about 43), and only the first 4 MiB of
+  the keys stay in memory before going to the scratch file (32 MiB
+  before): the keys are read back only to confirm a repeat. On 1M rows,
+  a `UNION` of two overlapping 600K-row halves went from 255 MB to
+  156 MB, an `INTERSECT` of ids from 206 MB to 150 MB and
+  `SELECT COUNT(*) FROM (SELECT DISTINCT c FROM t)` from 208 MB to
+  144 MB, at the same speed.
+
 - A grouped `SELECT` with a `WHERE` sent to a MySQL client (no `ORDER
   BY`, `DISTINCT` or `LIMIT`) no longer holds every group's row before
   the first goes out: the first read, which decides whether a result is

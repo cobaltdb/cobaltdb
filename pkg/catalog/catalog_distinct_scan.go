@@ -32,7 +32,7 @@ func (cat *Catalog) distinctInScan(stmt *query.SelectStmt, hasWindowFuncs bool) 
 
 // distinctScan remembers the values of the rows kept so far: a hash of
 // each in memory and the values themselves in a keyDedupe log, written to
-// a scratch file past unionSpillBytes. A map of the keys held them all:
+// a scratch file past keyLogMemBytes. A map of the keys held them all:
 // SELECT COUNT(*) FROM (SELECT DISTINCT c FROM t) over 1M distinct
 // CHAR(120) values peaked at 332 MB.
 type distinctScan struct {

@@ -24,14 +24,15 @@ import (
 //     settle the text/number conversions (unionMerge), in memory up to
 //     unionSpillBytes and then in a scratch file (unionHold);
 //   - UNION remembers the rows it passed by their dedupe keys, not the
-//     rows (keyDedupe): a 64-bit hash of each key in memory, the keys
-//     themselves in memory up to unionSpillBytes and then in a scratch
+//     rows (keyDedupe): 32 bits of each key's hash in memory, the keys
+//     themselves in memory up to keyLogMemBytes and then in a scratch
 //     file, read back to confirm a repeat.
 //
 // Rows go out in the order the held result has them.
 
-// unionSpillBytes is what a streamed UNION holds in memory, of left rows
-// and of row keys each, before using a scratch file.
+// unionSpillBytes is what a streamed UNION holds in memory of left rows
+// before using a scratch file (of row keys an eighth of it,
+// keyLogMemBytes).
 var unionSpillBytes atomic.Int64
 
 func init() {
@@ -168,15 +169,19 @@ func heldRowBytes(row []interface{}) int64 {
 // keyDedupe tells rows met before (equal keys:
 // rowKeyForDedup(FoldRowForCompare(row, folds))) from new ones, keeping
 // the keys of the new ones: a log of them, held in memory (tail) until it
-// passes unionSpillBytes, then written to a scratch file a MiB at a time.
+// passes keyLogMemBytes, then written to a scratch file a MiB at a time.
+// The keys are found through an open-addressing table of 64-bit slots
+// (the key hash's high 32 bits, then the key's index + 1), about 15 bytes
+// a key with the log's 8-byte end offset; a key is read back from the
+// log only when its slot's hash bits match.
 type keyDedupe struct {
 	c      *Catalog
 	folds  RowFolds
-	head   map[uint64]int32 // key hash -> index+1 of the last key with it
-	next   []int32          // per key: index+1 of the previous key with its hash
-	off    []int64          // per key: its offset in the log
-	size   []uint32         // per key: its length
-	tail   []byte           // the log from tailAt on, not written
+	slots  []uint64 // hash>>32<<32 | index+1; 0 = empty; a power of two long
+	ends   []int64  // per key: its end in the log (it starts at the previous one's)
+	miss   int      // slot+1 where find last stopped at an empty slot
+	missH  uint64   // the hash it was looking for
+	tail   []byte   // the log from tailAt on, not written
 	tailAt int64
 	file   *storage.ScratchFile
 	noFile bool // no scratch files: the log stays in memory
@@ -184,8 +189,13 @@ type keyDedupe struct {
 	key    func([]interface{}) string // the rows' key, when not the default
 }
 
+// keyLogMemBytes is how much of a keyDedupe's log stays in memory: an
+// eighth of unionSpillBytes, as the log is read only to confirm a hash
+// match (a repeated row), unlike held rows.
+func keyLogMemBytes() int64 { return unionSpillBytes.Load() / 8 }
+
 func newKeyDedupe(c *Catalog, folds RowFolds) *keyDedupe {
-	return &keyDedupe{c: c, folds: folds, head: map[uint64]int32{}}
+	return &keyDedupe{c: c, folds: folds}
 }
 
 // add reports whether row is new, remembering it if so.
@@ -212,31 +222,79 @@ func (d *keyDedupe) rowKey(row []interface{}) (string, uint64) {
 
 // find returns the index of key k (hash h), or -1.
 func (d *keyDedupe) find(k string, h uint64) (int, error) {
-	for i := d.head[h]; i != 0; i = d.next[i-1] {
-		kept, err := d.keyAt(int(i - 1))
+	if len(d.slots) == 0 {
+		return -1, nil
+	}
+	mask := uint64(len(d.slots) - 1)
+	tag := h >> 32
+	for p := tag & mask; ; p = (p + 1) & mask {
+		s := d.slots[p]
+		if s == 0 {
+			d.miss, d.missH = int(p)+1, h // #nosec G115 -- a slot index
+			return -1, nil
+		}
+		if s>>32 != tag {
+			continue
+		}
+		i := int(uint32(s)) - 1 // #nosec G115 -- the low half holds index+1
+		kept, err := d.keyAt(i)
 		if err != nil {
 			return -1, err
 		}
 		if string(kept) == k {
-			return int(i - 1), nil
+			return i, nil
 		}
 	}
-	return -1, nil
 }
 
 // insert remembers key k (hash h, not found), returning its index.
 func (d *keyDedupe) insert(k string, h uint64) (int, error) {
-	d.off = append(d.off, d.tailAt+int64(len(d.tail)))
-	d.size = append(d.size, uint32(len(k))) // #nosec G115 -- a row key is far below 4 GiB
+	if (len(d.ends)+1)*4 > len(d.slots)*3 {
+		d.grow()
+	}
+	i := len(d.ends)
+	p := d.miss - 1
+	if d.miss == 0 || d.missH != h {
+		mask := uint64(len(d.slots) - 1)
+		q := (h >> 32) & mask
+		for d.slots[q] != 0 {
+			q = (q + 1) & mask
+		}
+		p = int(q) // #nosec G115 -- a slot index
+	}
+	d.miss = 0
+	d.slots[p] = h>>32<<32 | uint64(i+1) // #nosec G115 -- bounded like rowDedupe's
 	d.tail = append(d.tail, k...)
-	d.next = append(d.next, d.head[h])
-	d.head[h] = int32(len(d.off)) // #nosec G115 -- bounded like rowDedupe's
-	return len(d.off) - 1, d.write()
+	d.ends = append(d.ends, d.tailAt+int64(len(d.tail)))
+	return i, d.write()
+}
+
+// grow doubles the slot table (64 slots at first), placing each slot by
+// the hash bits it holds.
+func (d *keyDedupe) grow() {
+	n := max(64, 2*len(d.slots))
+	slots := make([]uint64, n)
+	mask := uint64(n - 1)
+	for _, s := range d.slots {
+		if s == 0 {
+			continue
+		}
+		q := (s >> 32) & mask
+		for slots[q] != 0 {
+			q = (q + 1) & mask
+		}
+		slots[q] = s
+	}
+	d.slots, d.miss = slots, 0
 }
 
 // keyAt returns key i (valid until the next call).
 func (d *keyDedupe) keyAt(i int) ([]byte, error) {
-	off, n := d.off[i], int64(d.size[i])
+	var off int64
+	if i > 0 {
+		off = d.ends[i-1]
+	}
+	n := d.ends[i] - off
 	if off >= d.tailAt {
 		return d.tail[off-d.tailAt : off-d.tailAt+n], nil
 	}
@@ -251,10 +309,10 @@ func (d *keyDedupe) keyAt(i int) ([]byte, error) {
 }
 
 // write moves the log's tail to the scratch file once the log has passed
-// unionSpillBytes, a MiB or more at a time.
+// keyLogMemBytes, a MiB or more at a time.
 func (d *keyDedupe) write() error {
 	if d.file == nil {
-		if d.noFile || d.tailAt+int64(len(d.tail)) <= unionSpillBytes.Load() {
+		if d.noFile || d.tailAt+int64(len(d.tail)) <= keyLogMemBytes() {
 			return nil
 		}
 		p := d.c.scratchPrefix.Load()
@@ -288,7 +346,7 @@ func (d *keyDedupe) close() {
 		_ = d.file.Close()
 		d.file = nil
 	}
-	d.head, d.next, d.off, d.size, d.tail = nil, nil, nil, nil, nil
+	d.slots, d.ends, d.tail = nil, nil, nil
 }
 
 // RowKeySet tells rows met before from new ones by a key of each row,

@@ -14,9 +14,9 @@ import (
 //   - the left side's rows, in memory up to unionSpillBytes and then in a
 //     scratch file (unionHold, through unionMerge, which settles the
 //     text/number conversions as for UNION);
-//   - the right side's distinct keys with a count each (keyDedupe: a
-//     64-bit hash per key in memory, the keys in a scratch file past the
-//     budget), the right rows themselves never.
+//   - the right side's distinct keys with a count each (keyDedupe: 32
+//     hash bits per key in memory, the keys in a scratch file past
+//     keyLogMemBytes), the right rows themselves never.
 //
 // The left rows then go out in their order, each looked up by its key:
 // INTERSECT passes a row whose key the right side has, using the key up,
