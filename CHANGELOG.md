@@ -7,7 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Read-only opens: `CoreStorage.ReadOnly` (CLI `-readonly`) opens an
+  existing database under a shared file lock without writing anything
+  (no WAL replay, salt, journal or page writes); writes fail with
+  `ErrReadOnlyDatabase`, and a database with uncheckpointed WAL records
+  must be opened read-write first.
+- Encrypted backups: `-backup-encrypt` with `-backup-key-file` (or
+  `COBALTDB_BACKUP_ENCRYPT` / `COBALTDB_BACKUP_KEY_FILE`) compresses and
+  encrypts backup files and their WAL copies with AES-256-GCM. Backups
+  record the WAL LSN window they cover.
+- The MySQL server supports `CLIENT_DEPRECATE_EOF` and no longer
+  advertises `CLIENT_COMPRESS`, which it never implemented.
+  `-circuit-breaker` now also protects MySQL protocol statements (error
+  1040 while open), and `-addr ""` runs a MySQL-only server.
+- `SET TRANSACTION ISOLATION LEVEL` and `transaction_isolation` are kept;
+  REPEATABLE READ and SERIALIZABLE transactions read one snapshot.
+- With an audit log, data statements are logged with their text,
+  duration, row count and client address; user management is logged too.
+- Embedded API: `EmbeddedOptions`, `Rows.Err`, `Tx.QueryRow`, `Tx.Park`,
+  `ErrNoRows`, `sql.Scanner` scan targets; the `database/sql` driver
+  implements `Pinger`, `Validator`, `SessionResetter` and
+  `NamedValueChecker`.
+
+### Security
+
+- Spilled query and transaction data in scratch files is encrypted with
+  a per-file key held only in memory.
+- A grant scoped to one database no longer lists another database's
+  tables; `ALTER USER ... IDENTIFIED BY` ends the user's active sessions;
+  server-side file reads need an administrator; the CSV wrapper
+  re-checks its allowed directories when it reopens a file.
+
 ### Changed
+
+- Row-level-security reads no longer lock the catalog exclusively:
+  concurrent SELECTs as different users run in parallel.
+- A buffer pool page miss is read outside the pool lock (one load per
+  page), and each database has its own checkpoint gate, so a checkpoint
+  of one database no longer stalls writers of another.
+- An equality lookup picks the most selective indexed conjunct (primary
+  key, UNIQUE, then ANALYZE distinct counts); `VACUUM` works in bounded
+  chunks; Prometheus metrics aggregate every open database.
+- The unused `pkg/wasm` prototype and `pkg/pool` were removed.
 
 - A single-table `SELECT` with `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`
   or `NTH_VALUE` window functions sent to a MySQL client no longer holds
