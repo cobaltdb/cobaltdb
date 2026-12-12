@@ -26,10 +26,18 @@ coverage.html
 Thumbs.db
 
 # Build artifacts
+bin/
 dist/
 build/
+cobaltdb-server
+cobaltdb-cli
+cobaltdb-migrate
+data/
 *.db
+*.cdb
 *.log
+coverage.json
+security-report/
 
 # Test data
 test/data/
@@ -58,3 +66,6 @@ temp/
 # Agent scratch trees (round-owned proofs, scratch harnesses). Not part of
 # the product; must never reach the image or the build context.
 .temp_files/
+.wrongstack/
+.codebase-index/
+=

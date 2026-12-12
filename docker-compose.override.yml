@@ -12,13 +12,6 @@ services:
     volumes:
       - cobaltdb_data:/data/cobaltdb
 
-  backup:
-    # Run backup service with local timezone
-    environment:
-      - BACKUP_SCHEDULE=0 2 * * *
-      - BACKUP_RETENTION_DAYS=7
-      - TZ=UTC
-
   # Disable some services for lightweight development
   # Comment out to enable
   # prometheus:

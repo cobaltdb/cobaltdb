@@ -10,6 +10,8 @@ FROM ${GO_IMAGE} AS builder
 
 ARG VERSION=dev
 ARG BUILD_TIME=unknown
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
 
 # Build dependencies (go is already in the golang base image)
 RUN apk add --no-cache ca-certificates tzdata
@@ -25,13 +27,13 @@ RUN go mod download
 COPY . .
 
 # Build server binary
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -ldflags="-w -s -X main.version=${VERSION} -X main.buildTime=${BUILD_TIME}" \
     -o /build/cobaltdb-server \
     ./cmd/cobaltdb-server
 
 # Build CLI binary
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -ldflags="-w -s -X main.version=${VERSION}" \
     -o /build/cobaltdb-cli \
     ./cmd/cobaltdb-cli
