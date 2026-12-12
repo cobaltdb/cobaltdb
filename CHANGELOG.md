@@ -320,6 +320,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Under a case-insensitive collation every copy is now spelled like the
   first row, as in MySQL ('b', 'b' rather than 'b', 'B').
 
+- A read-only Web UI token can no longer run a data-changing statement through
+  a CTE. The Web UI classified a statement by its first keyword and mapped
+  every `WITH` to a read, but the dialect parses `WITH ... INSERT|UPDATE|
+  DELETE`; such a statement was authorized as a read and executed as one, so
+  a `readonly` token could modify data (`WITH c AS (SELECT 1) UPDATE t SET
+  ... RETURNING id`). A `WITH` statement is now classified by what it does, as
+  the MySQL protocol and the native server already do.
+
 - A ROLLBACK no longer waits for a WAL fsync. Every rollback logged a
   record and waited for the next sync, and an autocommit statement that
   finds a row locked rolls back before it waits for the lock, so it also

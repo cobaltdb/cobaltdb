@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // Role is a coarse-grained permission level attached to every token.
@@ -103,18 +105,28 @@ func firstSQLKeyword(sql string) string {
 	return toUpperFast(sql[start:i])
 }
 
-// classifyQuery maps a SQL statement to its operation class. CTE queries
-// (WITH ... SELECT) are classified as classRead; WITH ... INSERT/UPDATE/DELETE
-// is misclassified here but the engine's own permission model is the actual
-// enforcement layer — this is a coarse front-end guard only.
+// classifyQuery maps a SQL statement to its operation class. A CTE query
+// (WITH ... SELECT) is a read; a data-changing CTE (WITH ... INSERT|UPDATE|
+// DELETE, which the dialect parses) is a write — the statement is classified
+// by what it does, not by its leading keyword, so a write cannot be smuggled
+// through the read class. query.WithStatementKind is the engine's own
+// authority for this (the MySQL protocol and the native server classify a
+// WITH statement the same way).
 // Unknown leading keywords fall through to classDDL so that non-admin roles
 // are denied by default (fail-closed).
 func classifyQuery(sql string) queryClass {
 	switch firstSQLKeyword(sql) {
-	case "SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "PRAGMA", "VALUES":
+	case "SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "PRAGMA", "VALUES":
 		return classRead
 	case "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "UPSERT":
 		return classWrite
+	case "WITH":
+		switch query.WithStatementKind(sql) {
+		case "INSERT", "UPDATE", "DELETE":
+			return classWrite
+		default:
+			return classRead
+		}
 	default:
 		return classDDL
 	}

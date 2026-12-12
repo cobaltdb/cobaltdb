@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
+	"embed"
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -24,6 +26,11 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 	"github.com/cobaltdb/cobaltdb/pkg/util"
 )
+
+//go:embed templates/index.html static/*
+var embeddedWebUIAssets embed.FS
+
+const webUIVersion = "0.7.1"
 
 // Server holds the web UI server state
 type Server struct {
@@ -46,6 +53,8 @@ type Server struct {
 	// deriving the client IP. Off by default: the header is client-controlled
 	// and must only be trusted behind a trusted reverse proxy.
 	trustProxyHeaders bool
+	stopCh            chan struct{}
+	stopOnce          sync.Once
 	mu                sync.RWMutex
 }
 
@@ -236,13 +245,19 @@ func runWebUI() error {
 		audit:              newAuditLog(os.Stderr, webUIAuditRingSize, webUIAuditMaxSQL),
 		authEnabled:        authEnabled,
 		trustProxyHeaders:  *trustProxyHeaders,
+		stopCh:             make(chan struct{}),
 	}
+	defer server.stop()
 	// The bootstrap token is an admin credential that never expires, so the
 	// operator is never locked out of token management.
 	server.tokens.setBootstrap(apiToken)
 
-	// Load templates
+	// Load templates: prefer disk override if running from repo root, else fall
+	// back to embedded assets so the binary works from any working directory.
 	tmpl, err := webUIParseTemplates("webui/templates/index.html")
+	if err != nil && errors.Is(err, os.ErrNotExist) {
+		tmpl, err = template.ParseFS(embeddedWebUIAssets, "templates/index.html")
+	}
 	if err != nil {
 		if closeErr := db.Close(); closeErr != nil {
 			log.Printf("Failed to close database: %v", closeErr)
@@ -253,8 +268,15 @@ func runWebUI() error {
 
 	// Setup routes
 	mux := http.NewServeMux()
-	fs := http.FileServer(http.Dir("webui/static"))
-	mux.Handle("/static/", staticCacheHandler(http.StripPrefix("/static/", fs)))
+	var staticHandler http.Handler
+	if info, statErr := os.Stat("webui/static"); statErr == nil && info.IsDir() {
+		staticHandler = http.FileServer(http.Dir("webui/static"))
+	} else if sub, subErr := fs.Sub(embeddedWebUIAssets, "static"); subErr == nil {
+		staticHandler = http.FileServer(http.FS(sub))
+	} else {
+		staticHandler = http.FileServer(http.Dir("webui/static"))
+	}
+	mux.Handle("/static/", staticCacheHandler(http.StripPrefix("/static/", staticHandler)))
 
 	mux.HandleFunc("/", server.handleIndex)
 	mux.HandleFunc("/api/query", server.handleQuery)
@@ -398,13 +420,31 @@ func (s *Server) startTokenExpirySweeper() {
 	if s.tokens == nil {
 		return
 	}
+	if s.stopCh == nil {
+		s.stopCh = make(chan struct{})
+	}
+	stopCh := s.stopCh
 	go func() {
 		ticker := time.NewTicker(tokenExpirySweepInterval)
 		defer ticker.Stop()
-		for range ticker.C {
-			s.tokens.purgeExpired()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				s.tokens.purgeExpired()
+			}
 		}
 	}()
+}
+
+// stop terminates background goroutines owned by Server (idempotent).
+func (s *Server) stop() {
+	s.stopOnce.Do(func() {
+		if s.stopCh != nil {
+			close(s.stopCh)
+		}
+	})
 }
 
 // csrfSafeMethod reports whether the HTTP method is inherently safe from
@@ -698,7 +738,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		Version      string
 	}{
 		DatabasePath: s.db.Path(),
-		Version:      "0.3.0",
+		Version:      webUIVersion,
 	}
 
 	if err := s.tmpl.Execute(w, data); err != nil {

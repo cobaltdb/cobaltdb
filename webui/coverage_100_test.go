@@ -151,7 +151,7 @@ func TestCoverageWebUIHandlersGoldenAndErrors(t *testing.T) {
 	if w := call(http.MethodGet, "/missing", "", s.handleIndex, nil); w.Code != http.StatusNotFound {
 		t.Fatalf("index missing=%d", w.Code)
 	}
-	if w := call(http.MethodGet, "/", "", s.handleIndex, nil); !strings.Contains(w.Body.String(), "0.3.0") {
+	if w := call(http.MethodGet, "/", "", s.handleIndex, nil); !strings.Contains(w.Body.String(), webUIVersion) {
 		t.Fatalf("index=%q", w.Body.String())
 	}
 	badTemplate := &Server{db: db, tmpl: template.Must(template.New("x").Parse(`{{call .Missing}}`))}

@@ -20,6 +20,13 @@ func TestClassifyQuery(t *testing.T) {
 	}{
 		{"SELECT * FROM t", classRead},
 		{"  with cte as (select 1) select * from cte", classRead},
+		// A data-changing CTE is a WRITE, not a read: the dialect parses
+		// WITH ... INSERT|UPDATE|DELETE, so classifying it by its leading
+		// keyword would let a read-only role run it as a read.
+		{"WITH c AS (SELECT 1 AS x) SELECT * FROM t", classRead},
+		{"WITH c AS (SELECT 1 AS x) UPDATE t SET name = 'x'", classWrite},
+		{"WITH c AS (SELECT 1 AS x) DELETE FROM t", classWrite},
+		{"WITH c AS (SELECT 1 AS x) INSERT INTO t SELECT 1, 'x' FROM c", classWrite},
 		{"SHOW TABLES", classRead},
 		{"DESCRIBE t", classRead},
 		{"EXPLAIN SELECT 1", classRead},
