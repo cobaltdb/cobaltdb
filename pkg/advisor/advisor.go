@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -52,10 +53,10 @@ func NewIndexAdvisor() *IndexAdvisor {
 }
 
 // Analyze inspects a SQL statement and records column usage patterns.
+// AST inspection runs completely lock-free; steady-state counter increments
+// use RLock + atomic.AddInt64, acquiring the exclusive lock only on the first
+// sighting of a (table, column) pair.
 func (a *IndexAdvisor) Analyze(stmt query.Statement) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
 	switch s := stmt.(type) {
 	case *query.SelectStmt:
 		a.analyzeSelect(s)
@@ -66,8 +67,30 @@ func (a *IndexAdvisor) Analyze(stmt query.Statement) {
 	}
 }
 
+func (a *IndexAdvisor) recordAndInc(tableName, columnName string, inc func(*ColumnPattern)) {
+	if tableName == "" || columnName == "" {
+		return
+	}
+	// Fast path: table and column already exist — shared RLock + atomic increment.
+	a.mu.RLock()
+	if tp, ok := a.patterns[tableName]; ok {
+		if cp, ok := tp.Columns[columnName]; ok {
+			inc(cp)
+			a.mu.RUnlock()
+			return
+		}
+	}
+	a.mu.RUnlock()
+
+	// Slow path: allocate new table/column pattern under write lock.
+	a.mu.Lock()
+	if cp := a.recordLocked(tableName, columnName); cp != nil {
+		inc(cp)
+	}
+	a.mu.Unlock()
+}
+
 func (a *IndexAdvisor) analyzeSelect(stmt *query.SelectStmt) {
-	tables := a.collectTablesFromSelect(stmt)
 	primaryTable := ""
 	if stmt.From != nil {
 		primaryTable = stmt.From.Name
@@ -91,34 +114,29 @@ func (a *IndexAdvisor) analyzeSelect(stmt *query.SelectStmt) {
 			} else if name, ok := aliases[strings.ToLower(tableName)]; ok {
 				tableName = name
 			}
-			if _, ok := tables[tableName]; !ok && tableName != "" {
-				tables[tableName] = true
-			}
 			for _, col := range colNames {
 				if tableName != "" {
-					if cp := a.record(tableName, col); cp != nil {
-						counter(cp)
-					}
+					a.recordAndInc(tableName, col, counter)
 				}
 			}
 		}
 	}
 
 	if stmt.Where != nil {
-		recordCols(extractColumns(stmt.Where), func(cp *ColumnPattern) { cp.WhereCount++ })
+		recordCols(extractColumns(stmt.Where), func(cp *ColumnPattern) { atomic.AddInt64(&cp.WhereCount, 1) })
 	}
 	for _, join := range stmt.Joins {
 		if join.Condition != nil {
-			recordCols(extractColumns(join.Condition), func(cp *ColumnPattern) { cp.JoinCount++ })
+			recordCols(extractColumns(join.Condition), func(cp *ColumnPattern) { atomic.AddInt64(&cp.JoinCount, 1) })
 		}
 	}
 	for _, ob := range stmt.OrderBy {
 		if ob.Expr != nil {
-			recordCols(extractColumns(ob.Expr), func(cp *ColumnPattern) { cp.OrderByCount++ })
+			recordCols(extractColumns(ob.Expr), func(cp *ColumnPattern) { atomic.AddInt64(&cp.OrderByCount, 1) })
 		}
 	}
 	for _, gb := range stmt.GroupBy {
-		recordCols(extractColumns(gb), func(cp *ColumnPattern) { cp.GroupByCount++ })
+		recordCols(extractColumns(gb), func(cp *ColumnPattern) { atomic.AddInt64(&cp.GroupByCount, 1) })
 	}
 }
 
@@ -127,17 +145,13 @@ func (a *IndexAdvisor) analyzeUpdate(stmt *query.UpdateStmt) {
 		cols := extractColumns(stmt.Where)
 		for _, colNames := range cols {
 			for _, col := range colNames {
-				if cp := a.record(stmt.Table, col); cp != nil {
-					cp.WhereCount++
-				}
+				a.recordAndInc(stmt.Table, col, func(cp *ColumnPattern) { atomic.AddInt64(&cp.WhereCount, 1) })
 			}
 		}
 	}
 	for _, set := range stmt.Set {
 		if set != nil {
-			if cp := a.record(stmt.Table, set.Column); cp != nil {
-				cp.SelectCount++
-			}
+			a.recordAndInc(stmt.Table, set.Column, func(cp *ColumnPattern) { atomic.AddInt64(&cp.SelectCount, 1) })
 		}
 	}
 }
@@ -147,28 +161,13 @@ func (a *IndexAdvisor) analyzeDelete(stmt *query.DeleteStmt) {
 		cols := extractColumns(stmt.Where)
 		for _, colNames := range cols {
 			for _, col := range colNames {
-				if cp := a.record(stmt.Table, col); cp != nil {
-					cp.WhereCount++
-				}
+				a.recordAndInc(stmt.Table, col, func(cp *ColumnPattern) { atomic.AddInt64(&cp.WhereCount, 1) })
 			}
 		}
 	}
 }
 
-func (a *IndexAdvisor) collectTablesFromSelect(stmt *query.SelectStmt) map[string]bool {
-	tables := make(map[string]bool)
-	if stmt.From != nil && stmt.From.Name != "" {
-		tables[stmt.From.Name] = true
-	}
-	for _, join := range stmt.Joins {
-		if join.Table != nil && join.Table.Name != "" {
-			tables[join.Table.Name] = true
-		}
-	}
-	return tables
-}
-
-func (a *IndexAdvisor) record(tableName, columnName string) *ColumnPattern {
+func (a *IndexAdvisor) recordLocked(tableName, columnName string) *ColumnPattern {
 	tp, ok := a.patterns[tableName]
 	if !ok {
 		if len(a.patterns) >= a.maxPatterns {
@@ -198,10 +197,18 @@ func (a *IndexAdvisor) Recommendations(existingIndexes map[string][][]string) []
 	for tableName, tp := range a.patterns {
 		existingCols := existingIndexes[tableName]
 
-		// Sort columns by importance (WHERE + JOIN first, then ORDER BY, then GROUP BY)
+		// Snapshot atomic counts under RLock for consistent scoring.
 		var columns []*ColumnPattern
 		for _, cp := range tp.Columns {
-			columns = append(columns, cp)
+			snap := &ColumnPattern{
+				ColumnName:   cp.ColumnName,
+				SelectCount:  atomic.LoadInt64(&cp.SelectCount),
+				WhereCount:   atomic.LoadInt64(&cp.WhereCount),
+				JoinCount:    atomic.LoadInt64(&cp.JoinCount),
+				OrderByCount: atomic.LoadInt64(&cp.OrderByCount),
+				GroupByCount: atomic.LoadInt64(&cp.GroupByCount),
+			}
+			columns = append(columns, snap)
 		}
 		sort.Slice(columns, func(i, j int) bool {
 			scoreI := columns[i].WhereCount*10 + columns[i].JoinCount*8 + columns[i].OrderByCount*4 + columns[i].GroupByCount*2
@@ -271,7 +278,14 @@ func (a *IndexAdvisor) Snapshot() map[string]*TablePattern {
 			Columns:   make(map[string]*ColumnPattern, len(tp.Columns)),
 		}
 		for cn, cp := range tp.Columns {
-			copyCp := *cp
+			copyCp := ColumnPattern{
+				ColumnName:   cp.ColumnName,
+				SelectCount:  atomic.LoadInt64(&cp.SelectCount),
+				WhereCount:   atomic.LoadInt64(&cp.WhereCount),
+				JoinCount:    atomic.LoadInt64(&cp.JoinCount),
+				OrderByCount: atomic.LoadInt64(&cp.OrderByCount),
+				GroupByCount: atomic.LoadInt64(&cp.GroupByCount),
+			}
 			copyTp.Columns[cn] = &copyCp
 		}
 		out[tn] = copyTp

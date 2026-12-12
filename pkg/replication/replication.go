@@ -276,6 +276,8 @@ type Metrics struct {
 type replicationState struct {
 	LastApplied     uint64    `json:"last_applied"`
 	RequireSnapshot bool      `json:"require_snapshot,omitempty"`
+	PromotionEpoch  uint64    `json:"promotion_epoch,omitempty"`
+	FencedEpoch     uint64    `json:"fenced_epoch,omitempty"`
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
@@ -510,6 +512,11 @@ func (m *Manager) Stop() error {
 func (m *Manager) startMaster() error {
 	if err := ValidateConfig(m.config); err != nil {
 		return err
+	}
+	// Restore persisted fencing/promotion epochs so a fenced primary cannot
+	// lose its fence across a process restart (split-brain protection).
+	if err := m.loadReplicationState(); err != nil {
+		return fmt.Errorf("failed to load replication state: %w", err)
 	}
 	serverTLS, err := loadReplicationServerTLS(m.config)
 	if err != nil {
@@ -1582,6 +1589,12 @@ func (m *Manager) loadReplicationState() (err error) {
 		return fmt.Errorf("replication state contains trailing data: %w", err)
 	}
 	atomic.StoreUint64(&m.lastApplied, state.LastApplied)
+	if state.PromotionEpoch > atomic.LoadUint64(&m.promotionEpoch) {
+		atomic.StoreUint64(&m.promotionEpoch, state.PromotionEpoch)
+	}
+	if state.FencedEpoch > atomic.LoadUint64(&m.fencedEpoch) {
+		atomic.StoreUint64(&m.fencedEpoch, state.FencedEpoch)
+	}
 	if state.RequireSnapshot {
 		atomic.StoreUint32(&m.requireSnapshot, 1)
 	} else {
@@ -1603,6 +1616,8 @@ func (m *Manager) saveReplicationState() error {
 	state := replicationState{
 		LastApplied:     atomic.LoadUint64(&m.lastApplied),
 		RequireSnapshot: atomic.LoadUint32(&m.requireSnapshot) > 0,
+		PromotionEpoch:  atomic.LoadUint64(&m.promotionEpoch),
+		FencedEpoch:     atomic.LoadUint64(&m.fencedEpoch),
 		UpdatedAt:       time.Now(),
 	}
 	var buf bytes.Buffer
@@ -2425,6 +2440,9 @@ func (m *Manager) PromoteToMasterWithFencing(req PromotionRequest) error {
 	if conn != nil {
 		_ = conn.Close()
 	}
+	if err := m.saveReplicationState(); err != nil {
+		return fmt.Errorf("persist promotion epoch: %w", err)
+	}
 	return nil
 }
 
@@ -2448,6 +2466,9 @@ func (m *Manager) FencePrimary(req PrimaryFenceRequest) error {
 		return fmt.Errorf("%w: fencing token expired", ErrPromotionRejected)
 	}
 	atomic.StoreUint64(&m.fencedEpoch, req.Epoch)
+	if err := m.saveReplicationState(); err != nil {
+		return fmt.Errorf("persist fenced epoch: %w", err)
+	}
 	return nil
 }
 

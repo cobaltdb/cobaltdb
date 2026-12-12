@@ -28,6 +28,17 @@ type StorageMetrics struct {
 	EvictionCount uint64
 }
 
+// QueryMetrics contains live query/write/error/cache counters exported by Prometheus.
+type QueryMetrics struct {
+	QueriesTotal uint64
+	WritesTotal  uint64
+	ErrorsTotal  uint64
+	SlowQueries  uint64
+	CacheHits    uint64
+	CacheMisses  uint64
+	ActiveConns  int64
+}
+
 // NewPrometheusMetrics creates a new Prometheus metrics exporter
 func NewPrometheusMetrics() *PrometheusMetrics {
 	return &PrometheusMetrics{
@@ -137,9 +148,60 @@ func (p *PrometheusMetrics) writeSystemMetrics(w http.ResponseWriter) {
 
 // writeQueryMetrics writes query-related metrics
 func (p *PrometheusMetrics) writeQueryMetrics(w http.ResponseWriter) {
-	// Get slow query stats if available
-	if slowLog := GetSlowQueryLog(); slowLog != nil {
-		total := slowLog.totalLoggedQueries()
+	globalQueryMetrics.RLock()
+	providers := make([]func() QueryMetrics, 0, len(globalQueryMetrics.providers))
+	for _, fn := range globalQueryMetrics.providers {
+		providers = append(providers, fn)
+	}
+	globalQueryMetrics.RUnlock()
+	if len(providers) > 0 {
+		var qm QueryMetrics
+		for _, fn := range providers {
+			cur := fn()
+			qm.QueriesTotal += cur.QueriesTotal
+			qm.WritesTotal += cur.WritesTotal
+			qm.ErrorsTotal += cur.ErrorsTotal
+			qm.CacheHits += cur.CacheHits
+			qm.CacheMisses += cur.CacheMisses
+			qm.ActiveConns += cur.ActiveConns
+		}
+		fmt.Fprintf(w, "# HELP cobaltdb_queries_total Total number of queries executed\n")
+		fmt.Fprintf(w, "# TYPE cobaltdb_queries_total counter\n")
+		fmt.Fprintf(w, "cobaltdb_queries_total %d\n", qm.QueriesTotal)
+
+		fmt.Fprintf(w, "# HELP cobaltdb_writes_total Total number of write statements executed\n")
+		fmt.Fprintf(w, "# TYPE cobaltdb_writes_total counter\n")
+		fmt.Fprintf(w, "cobaltdb_writes_total %d\n", qm.WritesTotal)
+
+		fmt.Fprintf(w, "# HELP cobaltdb_query_errors_total Total number of query errors\n")
+		fmt.Fprintf(w, "# TYPE cobaltdb_query_errors_total counter\n")
+		fmt.Fprintf(w, "cobaltdb_query_errors_total %d\n", qm.ErrorsTotal)
+
+		fmt.Fprintf(w, "# HELP cobaltdb_query_cache_hits_total Total number of query cache hits\n")
+		fmt.Fprintf(w, "# TYPE cobaltdb_query_cache_hits_total counter\n")
+		fmt.Fprintf(w, "cobaltdb_query_cache_hits_total %d\n", qm.CacheHits)
+
+		fmt.Fprintf(w, "# HELP cobaltdb_query_cache_misses_total Total number of query cache misses\n")
+		fmt.Fprintf(w, "# TYPE cobaltdb_query_cache_misses_total counter\n")
+		fmt.Fprintf(w, "cobaltdb_query_cache_misses_total %d\n", qm.CacheMisses)
+
+		fmt.Fprintf(w, "# HELP cobaltdb_connections_active Number of active database connections\n")
+		fmt.Fprintf(w, "# TYPE cobaltdb_connections_active gauge\n")
+		fmt.Fprintf(w, "cobaltdb_connections_active %d\n", qm.ActiveConns)
+	}
+
+	// Get slow query stats aggregated across all registered databases
+	globalSlowQueryLog.RLock()
+	logs := make([]*SlowQueryLog, 0, len(globalSlowQueryLog.logs))
+	for _, sl := range globalSlowQueryLog.logs {
+		logs = append(logs, sl)
+	}
+	globalSlowQueryLog.RUnlock()
+	if len(logs) > 0 {
+		var total uint64
+		for _, sl := range logs {
+			total += sl.totalLoggedQueries()
+		}
 
 		fmt.Fprintf(w, "# HELP cobaltdb_slow_queries_total Total number of slow queries\n")
 		fmt.Fprintf(w, "# TYPE cobaltdb_slow_queries_total counter\n")
@@ -151,10 +213,29 @@ func (p *PrometheusMetrics) writeQueryMetrics(w http.ResponseWriter) {
 func (p *PrometheusMetrics) writeStorageMetrics(w http.ResponseWriter) {
 	stats := StorageMetrics{}
 	globalStorageMetrics.RLock()
-	provider := globalStorageMetrics.provider
+	providers := make([]func() StorageMetrics, 0, len(globalStorageMetrics.providers))
+	for _, fn := range globalStorageMetrics.providers {
+		providers = append(providers, fn)
+	}
 	globalStorageMetrics.RUnlock()
-	if provider != nil {
-		stats = provider()
+	if len(providers) == 1 {
+		stats = providers[0]()
+	} else if len(providers) > 1 {
+		for _, fn := range providers {
+			cur := fn()
+			stats.PageCount += cur.PageCount
+			stats.DirtyCount += cur.DirtyCount
+			stats.PinnedCount += cur.PinnedCount
+			stats.FreeCount += cur.FreeCount
+			stats.HitCount += cur.HitCount
+			stats.MissCount += cur.MissCount
+			stats.ReadCount += cur.ReadCount
+			stats.WriteCount += cur.WriteCount
+			stats.EvictionCount += cur.EvictionCount
+		}
+		if total := stats.HitCount + stats.MissCount; total > 0 {
+			stats.HitRatio = float64(stats.HitCount) / float64(total)
+		}
 	}
 
 	fmt.Fprintf(w, "# HELP cobaltdb_storage_pages_total Total number of storage pages\n")
@@ -203,13 +284,20 @@ var globalPrometheusMetrics = NewPrometheusMetrics()
 
 var globalSlowQueryLog struct {
 	sync.RWMutex
-	log        *SlowQueryLog
+	logs       map[uint64]*SlowQueryLog
+	latest     *SlowQueryLog
 	generation uint64
 }
 
 var globalStorageMetrics struct {
 	sync.RWMutex
-	provider   func() StorageMetrics
+	providers  map[uint64]func() StorageMetrics
+	generation uint64
+}
+
+var globalQueryMetrics struct {
+	sync.RWMutex
+	providers  map[uint64]func() QueryMetrics
 	generation uint64
 }
 
@@ -225,42 +313,89 @@ type SlowQueryStats struct {
 }
 
 // RegisterSlowQueryLog exposes the engine slow query log to global metrics
-// exporters. Passing nil clears the current registration.
+// exporters. Multiple databases may register concurrently; metrics aggregate
+// across all registered logs. Passing nil clears all registrations.
 func RegisterSlowQueryLog(log *SlowQueryLog) func() {
 	globalSlowQueryLog.Lock()
 	defer globalSlowQueryLog.Unlock()
+	if log == nil {
+		globalSlowQueryLog.logs = nil
+		globalSlowQueryLog.latest = nil
+		return func() {}
+	}
 	globalSlowQueryLog.generation++
 	generation := globalSlowQueryLog.generation
-	globalSlowQueryLog.log = log
+	if globalSlowQueryLog.logs == nil {
+		globalSlowQueryLog.logs = make(map[uint64]*SlowQueryLog)
+	}
+	globalSlowQueryLog.logs[generation] = log
+	globalSlowQueryLog.latest = log
 	return func() {
 		globalSlowQueryLog.Lock()
 		defer globalSlowQueryLog.Unlock()
-		if globalSlowQueryLog.generation == generation {
-			globalSlowQueryLog.log = nil
+		delete(globalSlowQueryLog.logs, generation)
+		if globalSlowQueryLog.latest == log {
+			globalSlowQueryLog.latest = nil
+			var maxGen uint64
+			for id, candidate := range globalSlowQueryLog.logs {
+				if id >= maxGen {
+					maxGen = id
+					globalSlowQueryLog.latest = candidate
+				}
+			}
 		}
 	}
 }
 
-// GetSlowQueryLog returns the slow query log registered by the engine.
+// GetSlowQueryLog returns the most recently registered slow query log.
 func GetSlowQueryLog() *SlowQueryLog {
 	globalSlowQueryLog.RLock()
 	defer globalSlowQueryLog.RUnlock()
-	return globalSlowQueryLog.log
+	return globalSlowQueryLog.latest
+}
+
+// RegisterQueryMetricsProvider exposes live query/connection metrics from
+// engine.DB's Collector to the Prometheus exporter. Multiple open databases
+// are aggregated rather than overwriting one another. Passing nil clears all.
+func RegisterQueryMetricsProvider(provider func() QueryMetrics) func() {
+	globalQueryMetrics.Lock()
+	defer globalQueryMetrics.Unlock()
+	if provider == nil {
+		globalQueryMetrics.providers = nil
+		return func() {}
+	}
+	globalQueryMetrics.generation++
+	generation := globalQueryMetrics.generation
+	if globalQueryMetrics.providers == nil {
+		globalQueryMetrics.providers = make(map[uint64]func() QueryMetrics)
+	}
+	globalQueryMetrics.providers[generation] = provider
+	return func() {
+		globalQueryMetrics.Lock()
+		defer globalQueryMetrics.Unlock()
+		delete(globalQueryMetrics.providers, generation)
+	}
 }
 
 // RegisterStorageMetricsProvider exposes live storage metrics to global
-// Prometheus exporters. Passing nil clears the current registration.
+// Prometheus exporters. Multiple open databases are aggregated rather than
+// overwriting one another. Passing nil clears all registrations.
 func RegisterStorageMetricsProvider(provider func() StorageMetrics) func() {
 	globalStorageMetrics.Lock()
 	defer globalStorageMetrics.Unlock()
+	if provider == nil {
+		globalStorageMetrics.providers = nil
+		return func() {}
+	}
 	globalStorageMetrics.generation++
 	generation := globalStorageMetrics.generation
-	globalStorageMetrics.provider = provider
+	if globalStorageMetrics.providers == nil {
+		globalStorageMetrics.providers = make(map[uint64]func() StorageMetrics)
+	}
+	globalStorageMetrics.providers[generation] = provider
 	return func() {
 		globalStorageMetrics.Lock()
 		defer globalStorageMetrics.Unlock()
-		if globalStorageMetrics.generation == generation {
-			globalStorageMetrics.provider = nil
-		}
+		delete(globalStorageMetrics.providers, generation)
 	}
 }

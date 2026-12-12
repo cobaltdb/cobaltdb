@@ -94,12 +94,35 @@ func (o *Optimizer) Optimize(stmt *query.SelectStmt) (*query.SelectStmt, error) 
 		return stmt, nil
 	}
 
-	if !o.config.EnableJoinReorder || len(stmt.Joins) == 0 {
+	if !o.config.EnableJoinReorder || len(stmt.Joins) < 2 || len(stmt.Joins) > o.config.MaxJoinReorderTables {
+		return stmt, nil
+	}
+	if !hasReorderableInnerJoinRun(stmt.Joins) {
 		return stmt, nil
 	}
 
 	cloned := query.CloneStatement(stmt).(*query.SelectStmt)
 	return o.reorderJoins(cloned), nil
+}
+
+func isReorderableInnerJoin(j *query.JoinClause) bool {
+	return j != nil && !j.Natural &&
+		(j.Type == query.TokenInner || j.Type == query.TokenJoin)
+}
+
+func hasReorderableInnerJoinRun(joins []*query.JoinClause) bool {
+	runLen := 0
+	for _, j := range joins {
+		if isReorderableInnerJoin(j) {
+			runLen++
+			if runLen >= 2 {
+				return true
+			}
+		} else {
+			runLen = 0
+		}
+	}
+	return false
 }
 
 // reorderJoins reorders JOINs for optimal performance.
@@ -110,36 +133,50 @@ func (o *Optimizer) Optimize(stmt *query.SelectStmt) (*query.SelectStmt, error) 
 // results. Each maximal run of inner joins is sorted independently; outer
 // joins keep their positions.
 func (o *Optimizer) reorderJoins(stmt *query.SelectStmt) *query.SelectStmt {
-	if len(stmt.Joins) == 0 || len(stmt.Joins) > o.config.MaxJoinReorderTables {
+	if len(stmt.Joins) < 2 || len(stmt.Joins) > o.config.MaxJoinReorderTables {
 		return stmt
 	}
 
 	ordered := make([]*query.JoinClause, len(stmt.Joins))
 	copy(ordered, stmt.Joins)
 
-	// Bare "JOIN" (TokenJoin) is an INNER join. NATURAL joins are excluded:
-	// their join columns are inferred from the accumulated column set, which
-	// is order-sensitive.
-	isInner := func(j *query.JoinClause) bool {
-		return j != nil && !j.Natural &&
-			(j.Type == query.TokenInner || j.Type == query.TokenJoin)
+	// Precompute selectivity for every join under a single RLock acquisition
+	// rather than locking inside every comparator call of sort.SliceStable.
+	selectivities := make([]float64, len(ordered))
+	o.mu.RLock()
+	for i, j := range ordered {
+		selectivities[i] = o.estimateJoinSelectivityLocked(j)
+	}
+	o.mu.RUnlock()
+
+	type indexedJoin struct {
+		join *query.JoinClause
+		sel  float64
 	}
 
 	// Sort each maximal run of consecutive INNER joins by estimated
 	// selectivity (most selective first).
 	for start := 0; start < len(ordered); {
-		if !isInner(ordered[start]) {
+		if !isReorderableInnerJoin(ordered[start]) {
 			start++
 			continue
 		}
 		end := start
-		for end < len(ordered) && isInner(ordered[end]) {
+		for end < len(ordered) && isReorderableInnerJoin(ordered[end]) {
 			end++
 		}
-		run := ordered[start:end]
-		sort.SliceStable(run, func(i, j int) bool {
-			return o.estimateJoinSelectivity(run[i]) < o.estimateJoinSelectivity(run[j])
-		})
+		if end-start >= 2 {
+			run := make([]indexedJoin, end-start)
+			for i := start; i < end; i++ {
+				run[i-start] = indexedJoin{join: ordered[i], sel: selectivities[i]}
+			}
+			sort.SliceStable(run, func(i, j int) bool {
+				return run[i].sel < run[j].sel
+			})
+			for i, item := range run {
+				ordered[start+i] = item.join
+			}
+		}
 		start = end
 	}
 
@@ -201,19 +238,14 @@ func joinDependenciesAvailable(from *query.TableRef, joins []*query.JoinClause) 
 	return true
 }
 
-// estimateJoinSelectivity estimates the selectivity of a join
-func (o *Optimizer) estimateJoinSelectivity(join *query.JoinClause) float64 {
+func (o *Optimizer) estimateJoinSelectivityLocked(join *query.JoinClause) float64 {
 	selectivity := 0.3
 
-	if join.Table == nil {
+	if join == nil || join.Table == nil {
 		return selectivity
 	}
 
-	// Stats entries are immutable snapshots (UpdateStatistics stores fresh
-	// clones), so the fetched entry may be read after releasing the lock.
-	o.mu.RLock()
 	stats := o.stats.TableStats[join.Table.Name]
-	o.mu.RUnlock()
 	if stats == nil {
 		return selectivity
 	}
