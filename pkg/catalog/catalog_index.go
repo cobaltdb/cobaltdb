@@ -278,6 +278,25 @@ func (c *Catalog) GetIndex(name string) (*IndexDef, error) {
 	return cloneIndexDef(index), nil
 }
 
+// indexSelectivityScore estimates how selective an equality lookup on
+// (tableName, idxName, colName) is: higher is better. Primary keys win over
+// UNIQUE indexes, which win over higher-distinct-count columns from ANALYZE
+// TABLE statistics (instead of blindly picking the leftmost AND conjunct).
+func (c *Catalog) indexSelectivityScore(tableName, idxName, colName string) uint64 {
+	if idxName == "__PK__" {
+		return ^uint64(0)
+	}
+	if idxDef, ok := c.indexes[idxName]; ok && idxDef != nil && idxDef.Unique {
+		return ^uint64(0) - 1
+	}
+	if ts, ok := c.stats[tableName]; ok && ts != nil && ts.ColumnStats != nil {
+		if cs, ok := ts.ColumnStats[colName]; ok && cs != nil && cs.DistinctCount > 0 {
+			return cs.DistinctCount
+		}
+	}
+	return 0
+}
+
 func (c *Catalog) findUsableIndexWithArgs(tableName string, where query.Expression, args []interface{}) (string, string, interface{}) {
 	if where == nil {
 		return "", "", nil
@@ -285,12 +304,21 @@ func (c *Catalog) findUsableIndexWithArgs(tableName string, where query.Expressi
 
 	switch expr := where.(type) {
 	case *query.BinaryExpr:
-		// Recurse into AND conditions to find an indexed column
+		// Recurse into AND conditions and pick the most selective indexed column
+		// (PK > UNIQUE > highest ANALYZE DistinctCount > left-to-right tie-break).
 		if expr.Operator == query.TokenAnd {
-			if name, col, val := c.findUsableIndexWithArgs(tableName, expr.Left, args); name != "" {
-				return name, col, val
+			lName, lCol, lVal := c.findUsableIndexWithArgs(tableName, expr.Left, args)
+			rName, rCol, rVal := c.findUsableIndexWithArgs(tableName, expr.Right, args)
+			if lName == "" {
+				return rName, rCol, rVal
 			}
-			return c.findUsableIndexWithArgs(tableName, expr.Right, args)
+			if rName == "" {
+				return lName, lCol, lVal
+			}
+			if c.indexSelectivityScore(tableName, rName, rCol) > c.indexSelectivityScore(tableName, lName, lCol) {
+				return rName, rCol, rVal
+			}
+			return lName, lCol, lVal
 		}
 
 		if expr.Operator == query.TokenEq {

@@ -29,7 +29,7 @@ func (cat *Catalog) applySelectPostProcess(p applySelectPostProcessParams) ([]st
 	fullRowRLSApplied := false
 
 	if cat.enableRLS && cat.rlsManager != nil && p.stmt.From != nil && p.table != nil && len(p.windowFullRows) == len(rows) {
-		rlsCtx := cat.rlsCtx
+		rlsCtx := cat.currentRLSCtx()
 		if rlsCtx == nil {
 			rlsCtx = context.Background()
 		}
@@ -119,7 +119,7 @@ func (cat *Catalog) applySelectPostProcess(p applySelectPostProcessParams) ([]st
 	}
 
 	if !fullRowRLSApplied && cat.enableRLS && cat.rlsManager != nil && p.stmt.From != nil {
-		rlsCtx := cat.rlsCtx
+		rlsCtx := cat.currentRLSCtx()
 		if rlsCtx == nil {
 			rlsCtx = context.Background()
 		}

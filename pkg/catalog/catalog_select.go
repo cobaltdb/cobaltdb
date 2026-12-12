@@ -45,8 +45,11 @@ func (cat *Catalog) selectHoldingLock(stmt *query.SelectStmt, args []interface{}
 	// Check if this query can be cached. Load the pointer atomically: Close()
 	// may disable the cache while this query is in flight (the proven data
 	// race between DisableQueryCache and in-flight statements).
+	// Never read from or populate the global query cache during an active
+	// transaction: uncommitted buffered writes must neither be hidden by stale
+	// cached rows nor leak into the shared cache for other sessions.
 	qc := cat.queryCache.Load()
-	if qc != nil && query.IsCacheableQuery(stmt) {
+	if qc != nil && !cat.isCurrentTxnActive() && query.IsCacheableQuery(stmt) {
 		// Generate cache key from query and args using the same logic as cache.Cache
 		sql := query.QueryToSQL(stmt)
 
@@ -118,32 +121,26 @@ func isLockingRead(stmt *query.SelectStmt) bool {
 // would restore it before any query could observe it, turning this into a
 // no-op. To scope a context to one statement, use SelectWithContext.
 func (cat *Catalog) SetRLSContext(ctx context.Context) {
-	cat.mu.Lock()
-	defer cat.mu.Unlock()
-	cat.rlsCtx = ctx
+	cat.defaultRLSCtx.Store(&rlsCtxBox{ctx: ctx})
 }
 
 // SelectWithContext runs a SELECT with the per-query context used for row-level
-// security user/role extraction. It holds the catalog's exclusive lock for the
-// duration so the shared rlsCtx field cannot be read by a concurrent query with
-// a different user — without this, two users sharing one catalog could see each
-// other's RLS identity (a cross-user data leak). Use only when RLS is enabled;
-// non-RLS reads should use the concurrent Select path.
+// security user/role extraction. The RLS context is bound per-goroutine via
+// bindRLSCtx so concurrent RLS SELECTs run in parallel under cat.mu.RLock()
+// with zero cross-user identity leakage.
 func (cat *Catalog) SelectWithContext(ctx context.Context, stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
 	defer cat.bindSelectSubqueryCache(stmt)()
+	defer cat.bindRLSCtx(ctx)()
 	if isForUpdate(stmt) {
 		cat.forUpdateMu.Lock()
 		defer cat.forUpdateMu.Unlock()
 	}
-	cat.mu.Lock()
-	defer cat.mu.Unlock()
+	cat.mu.RLock()
+	defer cat.mu.RUnlock()
 	if cat.prepareProbeRefused(stmt) { // catalog_prepare_bind.go
 		return nil, nil, ErrPrepareProbeSourceChanged
 	}
-	prev := cat.rlsCtx
-	cat.rlsCtx = ctx
-	defer func() { cat.rlsCtx = prev }()
-	return cat.selectLockedInternal(stmt, args, false)
+	return cat.selectLockedInternal(stmt, args, true)
 }
 
 func (c *Catalog) executeScalarSelect(stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
@@ -1328,7 +1325,7 @@ func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}, c
 			joinRows = append(joinRows, vrow.Data)
 		}
 		// c.rlsCtx nil = fall back to catalog RLS ctx
-		joinRows, err = c.filterRowsForSelectRLSLocked(c.rlsCtx, joinTable.Name, joinTable.Columns, joinRows)
+		joinRows, err = c.filterRowsForSelectRLSLocked(c.currentRLSCtx(), joinTable.Name, joinTable.Columns, joinRows)
 		if err != nil {
 			return nil, nil, err
 		}

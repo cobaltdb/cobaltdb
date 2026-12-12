@@ -691,6 +691,8 @@ type Catalog struct {
 	schemaCollation   string                          // the database's own default collation (SetSchemaCollation)
 	serverDefault     string                          // the server's table default (SetDefaultCollation)
 	scratchPrefix     atomic.Pointer[string]          // scratch files of spilled transactions (SetScratchPrefix)
+	secureFilePriv    atomic.Pointer[string]          // per-database @@secure_file_priv (SetSecureFilePriv)
+	eventCount        atomic.Int32                    // len(c.events); avoids RLock in idle event scheduler ticks
 	mu                sync.RWMutex
 	tree              btree.TreeStore
 	tables            map[string]*TableDef
@@ -748,7 +750,9 @@ type Catalog struct {
 	enableRLS            bool                                                  // Enable row-level security
 	rlsPolicies          map[string]*security.Policy                           // RLS policies: key = "table:policyName"
 	queryCache           atomic.Pointer[cache.Cache]                           // Query result cache (owned by pkg/cache); atomic: Close() disables it while in-flight statements read it
-	rlsCtx               context.Context                                       // Context for RLS user/role extraction in SELECT
+	rlsCtx               context.Context                                       // Legacy fallback field for direct test mutation
+	defaultRLSCtx        atomic.Pointer[rlsCtxBox]                             // Persistent RLS context set via SetRLSContext (lock-free)
+	scopedRLSCtx         sync.Map                                              // Goroutine-scoped RLS context (int64 goid -> context.Context) so SelectWithContext runs under RLock
 	lastReturningRows    [][]interface{}                                       // Last RETURNING clause results
 	lastReturningColumns []string                                              // Column names for RETURNING results
 	returningMu          sync.Mutex                                            // protects lastReturningRows/lastReturningColumns
@@ -2059,7 +2063,7 @@ func (cat *Catalog) selectNeedsFullRowsForRLS(tableName string) bool {
 	if !cat.enableRLS || cat.rlsManager == nil || !cat.rlsManager.IsEnabled(tableName) {
 		return false
 	}
-	rlsCtx := cat.rlsCtx
+	rlsCtx := cat.currentRLSCtx()
 	if rlsCtx == nil {
 		return false
 	}

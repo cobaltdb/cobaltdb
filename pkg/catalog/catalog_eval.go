@@ -3480,7 +3480,8 @@ func evaluateMatchExprLocked(c *Catalog, row []interface{}, columns []ColumnDef,
 	if stats := c.fullTextStatsFor(expr, pattern); stats != nil {
 		return fullTextRelevance(texts, pattern, expr.Mode, stats), nil
 	}
-	return fullTextMatches(texts, pattern, expr.Mode, 0), nil
+	_, _, parser := c.fullTextIndexTable(expr)
+	return fullTextMatches(texts, pattern, expr.Mode, parser), nil
 }
 
 // evalBinaryExprValue evaluates a binary expression with already-evaluated operands.

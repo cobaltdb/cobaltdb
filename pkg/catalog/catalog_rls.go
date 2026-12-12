@@ -76,12 +76,48 @@ func (c *Catalog) checkRowAccessLocked(ctx context.Context, tableName string, co
 	return c.rlsManager.CheckAccess(ctx, tableName, operation, rowMap, user, roles)
 }
 
+type rlsCtxBox struct {
+	ctx context.Context
+}
+
+// bindRLSCtx installs ctx as the RLS context for the current goroutine and
+// returns a cleanup function that restores the previous binding. This lets
+// SelectWithContext and ExecuteCTEWithContext run concurrently without
+// mutating a shared field under Catalog.mu.Lock().
+func (c *Catalog) bindRLSCtx(ctx context.Context) func() {
+	gid := goroutineID()
+	prev, hadPrev := c.scopedRLSCtx.Load(gid)
+	c.scopedRLSCtx.Store(gid, rlsCtxBox{ctx: ctx})
+	return func() {
+		if hadPrev {
+			c.scopedRLSCtx.Store(gid, prev)
+		} else {
+			c.scopedRLSCtx.Delete(gid)
+		}
+	}
+}
+
+// currentRLSCtx returns the active RLS context for the current execution:
+// first any goroutine-scoped binding (SelectWithContext / ExecuteCTEWithContext),
+// then the persistent default set via SetRLSContext, then legacy c.rlsCtx.
+func (c *Catalog) currentRLSCtx() context.Context {
+	if v, ok := c.scopedRLSCtx.Load(goroutineID()); ok {
+		if box, ok := v.(rlsCtxBox); ok {
+			return box.ctx
+		}
+	}
+	if box := c.defaultRLSCtx.Load(); box != nil {
+		return box.ctx
+	}
+	return c.rlsCtx
+}
+
 func (c *Catalog) filterRowsForSelectRLSLocked(ctx context.Context, tableName string, columns []ColumnDef, rows [][]interface{}) ([][]interface{}, error) {
 	if !c.enableRLS || c.rlsManager == nil || !c.rlsManager.IsEnabled(tableName) {
 		return rows, nil
 	}
 	if ctx == nil {
-		ctx = c.rlsCtx
+		ctx = c.currentRLSCtx()
 	}
 	if ctx == nil {
 		ctx = context.Background()

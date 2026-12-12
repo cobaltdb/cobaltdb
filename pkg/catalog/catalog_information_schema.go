@@ -175,7 +175,7 @@ var informationSchemaTableNames = []string{
 	"innodb_trx", "key_column_usage", "keywords",
 	"parameters", "partitions", "plugins", "processlist", "referential_constraints", "routines",
 	"schemata", "session_status", "session_variables", "st_geometry_columns", "statistics",
-	"table_constraints", "tables", "triggers", "view_table_usage", "views",
+	"table_constraints", "tables", "threads", "triggers", "view_table_usage", "views",
 	"user_privileges", "schema_privileges", "table_privileges", "column_privileges",
 }
 
@@ -724,6 +724,35 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		rs.columns = []string{"ID", "USER", "HOST", "DB", "COMMAND", "TIME", "STATE", "INFO"}
 		if procs := c.currentSchemaView().processes; procs != nil {
 			rs.rows = append(rs.rows, procs()...)
+		}
+	case "threads":
+		// Serves performance_schema.threads (rewritten in parser.go) with MySQL 8.4
+		// column layout backed by live connection processlist rows.
+		rs.columns = []string{
+			"THREAD_ID", "NAME", "TYPE", "PROCESSLIST_ID", "PROCESSLIST_USER",
+			"PROCESSLIST_HOST", "PROCESSLIST_DB", "PROCESSLIST_COMMAND",
+			"PROCESSLIST_TIME", "PROCESSLIST_STATE", "PROCESSLIST_INFO",
+			"PARENT_THREAD_ID", "ROLE", "INSTRUMENTED", "HISTORY",
+			"CONNECTION_TYPE", "THREAD_OS_ID", "RESOURCE_GROUP",
+			"EXECUTION_ENGINE", "CONTROLLED_MEMORY", "MAX_CONTROLLED_MEMORY",
+			"TOTAL_MEMORY", "MAX_TOTAL_MEMORY", "TELEMETRY_ACTIVE",
+		}
+		if procs := c.currentSchemaView().processes; procs != nil {
+			for i, p := range procs() {
+				if len(p) < 8 {
+					continue
+				}
+				threadID := int64(i + 1)
+				if id, ok := p[0].(int64); ok && id > 0 {
+					threadID = id
+				}
+				add(
+					threadID, "thread/sql/one_connection", "FOREGROUND",
+					p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
+					nil, nil, "YES", "YES", "TCP/IP", nil, "USR_default",
+					"PRIMARY", int64(0), int64(0), int64(0), int64(0), "NO",
+				)
+			}
 		}
 	case "partitions":
 		// MySQL's columns (Atlas reads PARTITION_DESCRIPTION): one row

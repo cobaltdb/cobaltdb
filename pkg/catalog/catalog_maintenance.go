@@ -1347,6 +1347,11 @@ func vacuumExtractDeletedAt(data []byte) (int64, bool) {
 // the row's commit lock, so a concurrent COMMIT that rewrote the key is kept.
 // Must be called without c.mu: it takes commit locks (lock order: commit
 // locks, forUpdateMu, c.mu). A tree dropped meanwhile only loses tombstones.
+const (
+	vacuumBatchMaxEntries = 4096
+	vacuumBatchMaxBytes   = 4 << 20 // 4 MiB cap per pass to prevent OOM on large deletes
+)
+
 func (c *Catalog) vacuumTree(name string, tree btree.TreeStore, horizonSec int64) error {
 
 	// Commits go on during the scan; tombstones they write after this
@@ -1355,44 +1360,69 @@ func (c *Catalog) vacuumTree(name string, tree btree.TreeStore, horizonSec int64
 	deadBefore := c.deadTuples[name]
 	c.vacuumMu.RUnlock()
 
-	iter, err := tree.Scan(nil, nil)
-	if err != nil {
-		return fmt.Errorf("vacuum: failed to scan table %s: %w", name, err)
-	}
-
 	type entry struct {
 		key   []byte
 		value []byte
 	}
-	var dead []entry
+	dead := make([]entry, 0, 256)
 	var liveCount, retained int64
-	for iter.HasNext() {
-		key, value, iterErr := iter.Next()
-		if iterErr != nil {
-			iter.Close()
-			return fmt.Errorf("vacuum: failed to read entry from table %s: %w", name, iterErr)
+	var resumeKey []byte
+
+	// Process tombstones in bounded memory chunks so vacuuming a table after
+	// millions of deletes never buffers the entire table in RAM. Closing the
+	// iterator before deleting each batch avoids mutating a B+Tree under an
+	// open cursor.
+	for {
+		iter, err := tree.Scan(resumeKey, nil)
+		if err != nil {
+			return fmt.Errorf("vacuum: failed to scan table %s: %w", name, err)
 		}
-		if key == nil {
+
+		dead = dead[:0]
+		batchBytes := 0
+		var lastKey []byte
+		hitBatchLimit := false
+
+		for iter.HasNext() {
+			key, value, iterErr := iter.Next()
+			if iterErr != nil {
+				iter.Close()
+				return fmt.Errorf("vacuum: failed to read entry from table %s: %w", name, iterErr)
+			}
+			if key == nil {
+				break
+			}
+			lastKey = append(lastKey[:0], key...)
+			// Apply retention horizon: live rows and rows deleted after the horizon
+			// are kept — recent tombstones protect AS OF SYSTEM TIME history.
+			deletedAt, ok := vacuumExtractDeletedAt(value)
+			if ok && deletedAt > 0 && deletedAt <= horizonSec {
+				dead = append(dead, entry{key: append([]byte(nil), key...), value: append([]byte(nil), value...)})
+				batchBytes += len(key) + len(value)
+				if len(dead) >= vacuumBatchMaxEntries || batchBytes >= vacuumBatchMaxBytes {
+					hitBatchLimit = true
+					break
+				}
+				continue
+			}
+			if ok && deletedAt > 0 {
+				retained++ // within the retention horizon
+			}
+			liveCount++
+		}
+		iter.Close()
+
+		for _, e := range dead {
+			if err := c.vacuumDeleteIfUnchanged(tree, name, e.key, e.value); err != nil {
+				return err
+			}
+		}
+
+		if !hitBatchLimit || len(lastKey) == 0 {
 			break
 		}
-		// Apply retention horizon: live rows and rows deleted after the horizon
-		// are kept — recent tombstones protect AS OF SYSTEM TIME history.
-		deletedAt, ok := vacuumExtractDeletedAt(value)
-		if ok && deletedAt > 0 && deletedAt <= horizonSec {
-			dead = append(dead, entry{key: append([]byte(nil), key...), value: append([]byte(nil), value...)})
-			continue
-		}
-		if ok && deletedAt > 0 {
-			retained++ // within the retention horizon
-		}
-		liveCount++
-	}
-	iter.Close()
-
-	for _, e := range dead {
-		if err := c.vacuumDeleteIfUnchanged(tree, name, e.key, e.value); err != nil {
-			return err
-		}
+		// Advance strictly past lastKey (lexicographically smallest key > lastKey).
+		resumeKey = append(append([]byte(nil), lastKey...), 0)
 	}
 
 	c.ensureVacuumMaps()

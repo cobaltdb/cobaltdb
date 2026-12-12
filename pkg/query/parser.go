@@ -1497,12 +1497,12 @@ func appendAt(out, spec []Token, pos, end int) []Token {
 // references in queries are handled by parseTableRef, and
 // information_schema qualifiers and mysql.user are kept.
 func stripSchemaQualifiers(tokens []Token) []Token {
-	// performance_schema's variable and status tables are served as their
-	// information_schema twins (Connector/J and admin tools read them).
+	// performance_schema's variable, status, and threads tables are served as
+	// information_schema virtual tables (Connector/J, ORMs, and admin tools read them).
 	for i := 0; i+2 < len(tokens); i++ {
 		if strings.EqualFold(tokens[i].Literal, "performance_schema") && tokens[i+1].Type == TokenDot {
 			switch strings.ToLower(tokens[i+2].Literal) {
-			case "session_variables", "global_variables", "session_status", "global_status":
+			case "session_variables", "global_variables", "session_status", "global_status", "threads":
 				tokens[i].Literal = "information_schema"
 			}
 		}

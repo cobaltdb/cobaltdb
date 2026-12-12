@@ -799,6 +799,11 @@ func (c *Catalog) systemVariable(name string) interface{} {
 		return c.DatabaseCollation()
 	case "character_set_database":
 		return collationCharset(c.DatabaseCollation())
+	case "secure_file_priv":
+		if dir := c.SecureFilePriv(); dir != "" {
+			return dir
+		}
+		return nil
 	}
 	return systemVariableValue(name)
 }

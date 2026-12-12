@@ -506,7 +506,7 @@ func (c *Catalog) buildGroupByGroups(table *TableDef, stmt *query.SelectStmt, ar
 	canParallel := c.parallelWorkers > 0 &&
 		len(allValues) >= c.parallelThreshold &&
 		!hasSubqueries(stmt)
-	rlsCtx := c.rlsCtx
+	rlsCtx := c.currentRLSCtx()
 	if rlsCtx == nil {
 		rlsCtx = context.Background()
 	}

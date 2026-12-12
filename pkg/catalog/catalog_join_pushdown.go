@@ -301,7 +301,7 @@ func (c *Catalog) rlsRowCheck(table *TableDef) rowFilter {
 	if !c.enableRLS || c.rlsManager == nil || !c.rlsManager.IsEnabled(table.Name) {
 		return nil
 	}
-	ctx := c.rlsCtx
+	ctx := c.currentRLSCtx()
 	if ctx == nil {
 		ctx = context.Background()
 	}

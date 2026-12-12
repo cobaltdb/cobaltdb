@@ -121,11 +121,9 @@ func applyCTEColumnAliases(cols, cteColumns []string) []string {
 // exclusive lock, exactly like SelectWithContext.
 func (c *Catalog) ExecuteCTEWithContext(ctx context.Context, stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
 	defer c.bindSubqueryCache()()
+	defer c.bindRLSCtx(ctx)()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	prev := c.rlsCtx
-	c.rlsCtx = ctx
-	defer func() { c.rlsCtx = prev }()
 	return c.executeCTELocked(stmt, args)
 }
 

@@ -497,7 +497,7 @@ func (c *Catalog) liveRowsByKeys(table *TableDef, keys []string) ([][]interface{
 			rows = append(rows, row)
 		}
 	}
-	return c.filterRowsForSelectRLSLocked(c.rlsCtx, table.Name, table.Columns, rows)
+	return c.filterRowsForSelectRLSLocked(c.currentRLSCtx(), table.Name, table.Columns, rows)
 }
 
 // andConjuncts splits an AND chain.

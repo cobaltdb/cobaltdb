@@ -351,6 +351,18 @@ func (c *Catalog) pendingWritesToTableLocked(tableName string) bool {
 		}
 		shard.mu.RUnlock()
 	}
+	c.parked.mu.Lock()
+	for _, ts := range c.parked.m {
+		if trees := ts.writtenTrees.Load(); trees != nil {
+			for _, t := range *trees {
+				if t == tableName {
+					c.parked.mu.Unlock()
+					return true
+				}
+			}
+		}
+	}
+	c.parked.mu.Unlock()
 	return false
 }
 

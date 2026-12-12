@@ -3,7 +3,6 @@ package catalog
 import (
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
@@ -355,6 +354,15 @@ func (c *Catalog) BindTransactionToCurrentGoroutine(txnID uint64) (bool, error) 
 		}
 	}
 	if found == nil {
+		// Also check parked transactions (e.g. database/sql driver or XA).
+		c.parked.mu.Lock()
+		if ts := c.parked.m[txnID]; ts != nil {
+			delete(c.parked.m, txnID)
+			found = ts
+		}
+		c.parked.mu.Unlock()
+	}
+	if found == nil {
 		return false, nil
 	}
 	c.registerGoroutineTxn(found)
@@ -598,11 +606,38 @@ func (c *Catalog) CommitTransactionDeferred() (wait func() error, err error) {
 }
 
 // ErrCommitNotDurable is returned by CommitTransaction when the commit was
-// applied but its WAL records could not be made durable. The WAL has
-// failed (storage.ErrWALFailed) and refuses further writes; the database
-// must be reopened, after which the commit may or may not be present.
+// applied but its WAL records could not be made durable, or when applying
+// buffered writes to trees failed after the WAL commit record was written.
+// The WAL has failed (storage.ErrWALFailed) and refuses further writes; the
+// database must be reopened, after which the commit will be recovered from WAL.
 // The transaction is finished either way: do not roll it back.
 var ErrCommitNotDurable = errors.New("commit applied but not durable")
+
+type errPostWALApply struct {
+	err error
+}
+
+func (e errPostWALApply) Error() string { return e.err.Error() }
+func (e errPostWALApply) Unwrap() error { return e.err }
+
+// failPostWALApply handles an apply failure that occurred after mt.CommitDeferred
+// already appended the WALCommit record. The WAL is fail-stopped so no later
+// commit or checkpoint can observe a divergent in-memory image, and the
+// transaction state is finalized so callers will not attempt a bogus rollback
+// of a WAL-committed transaction. Must be called with commitMu shards unlocked.
+func (c *Catalog) failPostWALApply(ts *catalogTxnState, err error) error {
+	if c.wal != nil {
+		_ = c.wal.Fail(err)
+	}
+	if ts != nil {
+		ts.txnActive = false
+	}
+	c.unregisterGoroutineTxn()
+	if ts != nil {
+		c.putTxnState(ts)
+	}
+	return fmt.Errorf("%w: %w", ErrCommitNotDurable, err)
+}
 
 // commitTransaction validates and applies the transaction; *durable
 // receives the wait for its WAL records, called once all locks are
@@ -649,6 +684,10 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 				// Spilled writes (catalog_pending_spill.go): applied a
 				// chunk at a time.
 				if err := c.commitSpilled(ts, mt, durable, vecSnap, uniqSnap); err != nil {
+					var postErr errPostWALApply
+					if errors.As(err, &postErr) {
+						return c.failPostWALApply(ts, postErr.err)
+					}
 					return err
 				}
 			} else if ts.pendingLen() == 1 && len(ts.pendingAt(0).IndexUpdates) == 0 && uniqSnap == nil && c.readsInWriteShard(ts) {
@@ -674,6 +713,12 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 					return err
 				}
 
+				tree, exists := ts.treeCache[pw.TreeName]
+				if !exists || tree == nil {
+					c.commitMu[shard].Unlock()
+					return fmt.Errorf("partition tree %s not found", pw.TreeName)
+				}
+
 				mt.SetWriteSource(ts)
 				mt.SetReadSource(ts)
 				wait, err := mt.CommitDeferred()
@@ -685,11 +730,6 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 				// One row and no index update: a single tree write, which
 				// readers see whole without an apply guard.
 
-				tree, exists := ts.treeCache[pw.TreeName]
-				if !exists || tree == nil {
-					c.commitMu[shard].Unlock()
-					return fmt.Errorf("partition tree %s not found", pw.TreeName)
-				}
 				var putErr error
 				if bt, ok := tree.(*btree.BTree); ok {
 					putErr = bt.PutString(pw.Key, pw.Value)
@@ -698,12 +738,12 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 				}
 				if putErr != nil {
 					c.commitMu[shard].Unlock()
-					return fmt.Errorf("failed to apply buffered write to %s: %w", pw.TreeName, putErr)
+					return c.failPostWALApply(ts, fmt.Errorf("failed to apply buffered write to %s: %w", pw.TreeName, putErr))
 				}
 				if vecSnap != nil {
 					if vecErr := c.applyCommitVectorUpdates(vecSnap, ts.pendingFrom(0)); vecErr != nil {
 						c.commitMu[shard].Unlock()
-						return fmt.Errorf("failed to apply vector index update for %s: %w", pw.TreeName, vecErr)
+						return c.failPostWALApply(ts, fmt.Errorf("failed to apply vector index update for %s: %w", pw.TreeName, vecErr))
 					}
 				}
 				c.noteCommittedTables(ts)
@@ -822,6 +862,10 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 				// Lock all touched shards in sorted order, validate, commit through
 				// the Manager, apply writes, then unlock.
 				if err := c.applyCommittedBatchWrites(ts, mt, durable, vecSnap, uniqSnap, tableKeys, tableVals, idxPuts, idxPutVals, idxDels, tableTrees, indexTrees, shardSet); err != nil {
+					var postErr errPostWALApply
+					if errors.As(err, &postErr) {
+						return c.failPostWALApply(ts, postErr.err)
+					}
 					return err
 				}
 			}
@@ -947,28 +991,30 @@ func (c *Catalog) applyCommittedBatchWrites(
 	// after the WAL write, for the tree writes only.
 	defer c.beginApplyPending(ts)()
 
-	// Apply writes while still holding locks.
+	// Apply writes while still holding locks. Any error after mt.CommitDeferred
+	// is wrapped in errPostWALApply so commitTransaction fail-stops the WAL
+	// and finalizes txn state once commit shards are unlocked.
 	for name, keys := range tableKeys {
 		tree := tableTrees[name]
 		if err := tree.PutBatch(keys, tableVals[name]); err != nil {
-			return fmt.Errorf("failed to apply buffered writes to %s: %w", name, err)
+			return errPostWALApply{fmt.Errorf("failed to apply buffered writes to %s: %w", name, err)}
 		}
 	}
 	for name, keys := range idxPuts {
 		tree := indexTrees[name]
 		if err := tree.PutBatch(keys, idxPutVals[name]); err != nil {
-			return fmt.Errorf("failed to apply buffered index writes to %s: %w", name, err)
+			return errPostWALApply{fmt.Errorf("failed to apply buffered index writes to %s: %w", name, err)}
 		}
 	}
 	for name, keys := range idxDels {
 		tree := indexTrees[name]
 		if err := tree.DeleteBatch(keys); err != nil {
-			return fmt.Errorf("failed to apply buffered index deletes to %s: %w", name, err)
+			return errPostWALApply{fmt.Errorf("failed to apply buffered index deletes to %s: %w", name, err)}
 		}
 	}
 	if vecSnap != nil {
 		if vecErr := c.applyCommitVectorUpdates(vecSnap, ts.pendingFrom(0)); vecErr != nil {
-			return fmt.Errorf("failed to apply vector index updates: %w", vecErr)
+			return errPostWALApply{fmt.Errorf("failed to apply vector index updates: %w", vecErr)}
 		}
 	}
 	c.noteCommittedTables(ts)
@@ -1416,13 +1462,15 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 		// The update path rewrote the row key's vector entries immediately
 		// (applyUpdateEntryDirect); the undo must restore them with the OLD
 		// row's vectors or rolled-back rows keep stale vector content.
-		if tbl, exists := c.tables[entry.tableName]; exists {
-			var oldRow []interface{}
-			if err := json.Unmarshal(entry.oldValue, &oldRow); err != nil {
-				return fmt.Errorf("%s undoing update (decode old row): %w", errorPrefix, err)
-			}
-			if err := c.restoreVectorIndexesForUpdate(tbl, entry.tableName, []updateEntry{{key: entry.key, oldRow: oldRow}}); err != nil {
-				return fmt.Errorf("%s undoing update (vector index): %w", errorPrefix, err)
+		if c.hasVectorIndexesForTable(entry.tableName) {
+			if tbl, exists := c.tables[entry.tableName]; exists {
+				vrow, derr := decodeVersionedRow(entry.oldValue, len(tbl.Columns))
+				if derr != nil {
+					return fmt.Errorf("%s undoing update (decode old row): %w", errorPrefix, derr)
+				}
+				if err := c.restoreVectorIndexesForUpdate(tbl, entry.tableName, []updateEntry{{key: entry.key, oldRow: vrow.Data}}); err != nil {
+					return fmt.Errorf("%s undoing update (vector index): %w", errorPrefix, err)
+				}
 			}
 		}
 	case undoDelete:
@@ -1436,15 +1484,17 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 		// (applyInsertRowDirect/applyUpdateEntryDirect), and a REPLACE's new
 		// row overwrites the entry at the same key. Restoring the row must
 		// re-index its ORIGINAL vector or the restored row is unsearchable.
-		if tbl, exists := c.tables[entry.tableName]; exists {
-			// oldValue is the raw tree bytes: a VersionedRow JSON object (or a
-			// legacy bare array). Use the canonical row decoder.
-			vrow, derr := decodeVersionedRow(entry.oldValue, len(tbl.Columns))
-			if derr != nil {
-				return fmt.Errorf("%s undoing delete (decode old row): %w", errorPrefix, derr)
-			}
-			if err := c.restoreVectorIndexesForUpdate(tbl, entry.tableName, []updateEntry{{key: entry.key, oldRow: vrow.Data}}); err != nil {
-				return fmt.Errorf("%s undoing delete (vector index): %w", errorPrefix, err)
+		if c.hasVectorIndexesForTable(entry.tableName) {
+			if tbl, exists := c.tables[entry.tableName]; exists {
+				// oldValue is the raw tree bytes: a VersionedRow JSON object (or a
+				// legacy bare array). Use the canonical row decoder.
+				vrow, derr := decodeVersionedRow(entry.oldValue, len(tbl.Columns))
+				if derr != nil {
+					return fmt.Errorf("%s undoing delete (decode old row): %w", errorPrefix, derr)
+				}
+				if err := c.restoreVectorIndexesForUpdate(tbl, entry.tableName, []updateEntry{{key: entry.key, oldRow: vrow.Data}}); err != nil {
+					return fmt.Errorf("%s undoing delete (vector index): %w", errorPrefix, err)
+				}
 			}
 		}
 	case undoCreateTable:
@@ -2159,13 +2209,15 @@ func (c *Catalog) applyDMLUndoEntry(entry undoEntry, tableTrees map[string]btree
 		// The update path rewrote the row key's vector entries immediately
 		// (applyUpdateEntryDirect); the undo must restore them with the OLD
 		// row's vectors or rolled-back rows keep stale vector content.
-		if tbl := tableDefs[entry.tableName]; tbl != nil {
-			var oldRow []interface{}
-			if err := json.Unmarshal(entry.oldValue, &oldRow); err != nil {
-				return fmt.Errorf("%s undoing update (decode old row): %w", errorPrefix, err)
-			}
-			if err := c.restoreVectorIndexesForUpdate(tbl, entry.tableName, []updateEntry{{key: entry.key, oldRow: oldRow}}); err != nil {
-				return fmt.Errorf("%s undoing update (vector index): %w", errorPrefix, err)
+		if c.hasVectorIndexesForTable(entry.tableName) {
+			if tbl := tableDefs[entry.tableName]; tbl != nil {
+				vrow, derr := decodeVersionedRow(entry.oldValue, len(tbl.Columns))
+				if derr != nil {
+					return fmt.Errorf("%s undoing update (decode old row): %w", errorPrefix, derr)
+				}
+				if err := c.restoreVectorIndexesForUpdate(tbl, entry.tableName, []updateEntry{{key: entry.key, oldRow: vrow.Data}}); err != nil {
+					return fmt.Errorf("%s undoing update (vector index): %w", errorPrefix, err)
+				}
 			}
 		}
 	case undoDelete:
@@ -2180,16 +2232,18 @@ func (c *Catalog) applyDMLUndoEntry(entry undoEntry, tableTrees map[string]btree
 		// existing nodes). Restoring the row must re-index its ORIGINAL
 		// vector or the restored row carries the replacing statement's
 		// stale vector content.
-		if tbl := tableDefs[entry.tableName]; tbl != nil {
-			// oldValue is the raw tree bytes: a VersionedRow JSON object (or a
-			// legacy bare array). Use the canonical row decoder, not a bare
-			// json.Unmarshal into a slice.
-			vrow, derr := decodeVersionedRow(entry.oldValue, len(tbl.Columns))
-			if derr != nil {
-				return fmt.Errorf("%s undoing delete (decode old row): %w", errorPrefix, derr)
-			}
-			if err := c.restoreVectorIndexesForUpdate(tbl, entry.tableName, []updateEntry{{key: entry.key, oldRow: vrow.Data}}); err != nil {
-				return fmt.Errorf("%s undoing delete (vector index): %w", errorPrefix, err)
+		if c.hasVectorIndexesForTable(entry.tableName) {
+			if tbl := tableDefs[entry.tableName]; tbl != nil {
+				// oldValue is the raw tree bytes: a VersionedRow JSON object (or a
+				// legacy bare array). Use the canonical row decoder, not a bare
+				// json.Unmarshal into a slice.
+				vrow, derr := decodeVersionedRow(entry.oldValue, len(tbl.Columns))
+				if derr != nil {
+					return fmt.Errorf("%s undoing delete (decode old row): %w", errorPrefix, derr)
+				}
+				if err := c.restoreVectorIndexesForUpdate(tbl, entry.tableName, []updateEntry{{key: entry.key, oldRow: vrow.Data}}); err != nil {
+					return fmt.Errorf("%s undoing delete (vector index): %w", errorPrefix, err)
+				}
 			}
 		}
 	}

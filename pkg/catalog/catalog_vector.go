@@ -53,34 +53,39 @@ func (c *Catalog) CreateVectorIndex(name, tableName, columnName string) error {
 		if !exists {
 			continue
 		}
-		pendingWrites := c.pendingWritesForTable(treeName)
-		iter, err := tree.Scan(nil, nil)
-		if err != nil {
-			return fmt.Errorf("failed to scan table %s for vector index %s: %w", tableName, name, err)
-		}
-		defer iter.Close()
-		for iter.HasNext() {
-			rowKey, value, iterErr := iter.NextString()
-			if iterErr != nil {
-				return fmt.Errorf("failed to read row for vector index %s: %w", name, iterErr)
+		if err := func() error {
+			pendingWrites := c.pendingWritesForTable(treeName)
+			iter, err := tree.Scan(nil, nil)
+			if err != nil {
+				return fmt.Errorf("failed to scan table %s for vector index %s: %w", tableName, name, err)
 			}
-			if rowKey == "" || len(value) == 0 {
-				break
+			defer iter.Close()
+			for iter.HasNext() {
+				rowKey, value, iterErr := iter.NextString()
+				if iterErr != nil {
+					return fmt.Errorf("failed to read row for vector index %s: %w", name, iterErr)
+				}
+				if rowKey == "" || len(value) == 0 {
+					break
+				}
+				if shadowed := pendingWrites.has(rowKey); shadowed {
+					continue
+				}
+				if err := c.addRowToVectorIndexLocked(vectorIndex, table, value, rowKey, colIdx); err != nil {
+					return fmt.Errorf("failed to add row %s to vector index %s: %w", rowKey, name, err)
+				}
 			}
-			if shadowed := pendingWrites.has(rowKey); shadowed {
-				continue
+			for rowKey, pw := range pendingWrites.all() {
+				if pw.Value == nil {
+					continue
+				}
+				if err := c.addRowToVectorIndexLocked(vectorIndex, table, pw.Value, rowKey, colIdx); err != nil {
+					return fmt.Errorf("failed to add pending row %s to vector index %s: %w", rowKey, name, err)
+				}
 			}
-			if err := c.addRowToVectorIndexLocked(vectorIndex, table, value, rowKey, colIdx); err != nil {
-				return fmt.Errorf("failed to add row %s to vector index %s: %w", rowKey, name, err)
-			}
-		}
-		for rowKey, pw := range pendingWrites.all() {
-			if pw.Value == nil {
-				continue
-			}
-			if err := c.addRowToVectorIndexLocked(vectorIndex, table, pw.Value, rowKey, colIdx); err != nil {
-				return fmt.Errorf("failed to add pending row %s to vector index %s: %w", rowKey, name, err)
-			}
+			return nil
+		}(); err != nil {
+			return err
 		}
 	}
 

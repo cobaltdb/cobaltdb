@@ -147,8 +147,30 @@ func serverInfoVariable(name string) (interface{}, bool) {
 // may be read from and written to ("" when none is allowed).
 var secureFilePriv atomic.Value
 
-// SetSecureFilePriv sets @@secure_file_priv (the engine sets it from
-// Options.Security.FDWAllowedDirs when it opens).
+// SetSecureFilePriv sets @@secure_file_priv globally for legacy callers without
+// a Catalog instance. Prefer (*Catalog).SetSecureFilePriv for multi-DB isolation.
 func SetSecureFilePriv(dir string) {
 	secureFilePriv.Store(dir)
+}
+
+// SetSecureFilePriv sets @@secure_file_priv for this catalog instance so
+// multiple embedded or multi-database engines do not overwrite one another.
+func (c *Catalog) SetSecureFilePriv(dir string) {
+	if c == nil {
+		return
+	}
+	v := dir
+	c.secureFilePriv.Store(&v)
+}
+
+// SecureFilePriv returns this catalog's @@secure_file_priv setting, falling
+// back to the package-level setting only when unset on the catalog.
+func (c *Catalog) SecureFilePriv() string {
+	if c != nil {
+		if p := c.secureFilePriv.Load(); p != nil {
+			return *p
+		}
+	}
+	dir, _ := secureFilePriv.Load().(string)
+	return dir
 }

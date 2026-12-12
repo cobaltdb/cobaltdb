@@ -59,6 +59,7 @@ func (c *Catalog) CreateEvent(def EventDef, ifNotExists bool) error {
 	}
 	d := def
 	c.events[key] = &d
+	c.eventCount.Store(int32(len(c.events)))
 	return c.storeEventDefLocked(&d)
 }
 
@@ -123,7 +124,13 @@ func (c *Catalog) DropEvent(name string, ifExists bool) error {
 		return fmt.Errorf("Unknown event '%s'", name) //nolint:staticcheck // MySQL's message (1539)
 	}
 	delete(c.events, key)
+	c.eventCount.Store(int32(len(c.events)))
 	return c.deleteCatalogDef(eventKey(name))
+}
+
+// HasEvents reports without acquiring c.mu whether any scheduled events exist.
+func (c *Catalog) HasEvents() bool {
+	return c.eventCount.Load() > 0
 }
 
 // Events returns copies of the stored events, by name.
@@ -178,6 +185,7 @@ func (c *Catalog) loadEventsLocked() error {
 		}
 		c.events[strings.ToLower(def.Name)] = &def
 	}
+	c.eventCount.Store(int32(len(c.events)))
 	return nil
 }
 

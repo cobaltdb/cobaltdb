@@ -496,10 +496,40 @@ func (c *Catalog) prepareFullTextStats(stmt *query.SelectStmt, args []interface{
 			find(x.Else, depth+1)
 		}
 	}
+	var findWhere func(e query.Expression, depth int)
+	findWhere = func(e query.Expression, depth int) {
+		if e == nil || depth > 32 {
+			return
+		}
+		switch x := e.(type) {
+		case *query.MatchExpr:
+			// Pure boolean predicate in WHERE (e.g. WHERE MATCH(...) AGAINST(...)):
+			// only match truthiness is observed, never the float relevance score,
+			// so skip the redundant full-table IDF scan.
+			return
+		case *query.UnaryExpr:
+			if x.Operator == query.TokenNot {
+				findWhere(x.Expr, depth+1)
+				return
+			}
+			find(x.Expr, depth+1)
+		case *query.BinaryExpr:
+			if x.Operator == query.TokenAnd || x.Operator == query.TokenOr {
+				findWhere(x.Left, depth+1)
+				findWhere(x.Right, depth+1)
+				return
+			}
+			// Comparisons or arithmetic on MATCH (e.g. MATCH(...) > 0.5) observe the score.
+			find(x.Left, depth+1)
+			find(x.Right, depth+1)
+		default:
+			find(e, depth+1)
+		}
+	}
 	for _, col := range stmt.Columns {
 		find(col, 0)
 	}
-	find(stmt.Where, 0)
+	findWhere(stmt.Where, 0)
 	find(stmt.Having, 0)
 	for _, ob := range stmt.OrderBy {
 		if ob != nil {

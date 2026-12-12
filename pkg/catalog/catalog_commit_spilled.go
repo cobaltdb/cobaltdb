@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 
@@ -141,7 +142,8 @@ func (c *Catalog) commitSpilled(ts *catalogTxnState, mt *txn.Transaction, durabl
 	defer c.beginApplyPending(ts)()
 
 	// Rows, tree by tree, each key's last write (spilled keys in key
-	// order, then the ones in memory).
+	// order, then the ones in memory). Any error after mt.CommitDeferred is
+	// wrapped in errPostWALApply so commitTransaction fail-stops the WAL.
 	pending := ts.getPendingWriteMap()
 	dead := make(map[string]int64) // tombstones written, as noteCommittedTombstones counts them
 	for _, name := range tables {
@@ -153,7 +155,7 @@ func (c *Catalog) commitSpilled(ts *catalogTxnState, mt *txn.Transaction, durabl
 				return nil
 			}
 			if err := tree.PutBatch(keys, vals); err != nil {
-				return fmt.Errorf("failed to apply buffered writes to %s: %w", name, err)
+				return errPostWALApply{fmt.Errorf("failed to apply buffered writes to %s: %w", name, err)}
 			}
 			keys, vals = keys[:0], vals[:0]
 			return nil
@@ -171,7 +173,7 @@ func (c *Catalog) commitSpilled(ts *catalogTxnState, mt *txn.Transaction, durabl
 			}
 		}
 		if sp.failed != nil {
-			return sp.failed
+			return errPostWALApply{sp.failed}
 		}
 		if err := flush(); err != nil {
 			return err
@@ -184,13 +186,13 @@ func (c *Catalog) commitSpilled(ts *catalogTxnState, mt *txn.Transaction, durabl
 		flush := func() error {
 			if len(puts) > 0 {
 				if err := tree.PutBatch(puts, putVals); err != nil {
-					return fmt.Errorf("failed to apply buffered index writes to %s: %w", name, err)
+					return errPostWALApply{fmt.Errorf("failed to apply buffered index writes to %s: %w", name, err)}
 				}
 				puts, putVals = puts[:0], putVals[:0]
 			}
 			if len(dels) > 0 {
 				if err := tree.DeleteBatch(dels); err != nil {
-					return fmt.Errorf("failed to apply buffered index deletes to %s: %w", name, err)
+					return errPostWALApply{fmt.Errorf("failed to apply buffered index deletes to %s: %w", name, err)}
 				}
 				dels = dels[:0]
 			}
@@ -209,7 +211,11 @@ func (c *Catalog) commitSpilled(ts *catalogTxnState, mt *txn.Transaction, durabl
 			return nil
 		})
 		if err != nil {
-			return err
+			var postErr errPostWALApply
+			if errors.As(err, &postErr) {
+				return err
+			}
+			return errPostWALApply{err}
 		}
 		if err := flush(); err != nil {
 			return err
@@ -217,7 +223,7 @@ func (c *Catalog) commitSpilled(ts *catalogTxnState, mt *txn.Transaction, durabl
 	}
 	if vecSnap != nil {
 		if vecErr := c.applyCommitVectorUpdates(vecSnap, ts.pendingFrom(0)); vecErr != nil {
-			return fmt.Errorf("failed to apply vector index updates: %w", vecErr)
+			return errPostWALApply{fmt.Errorf("failed to apply vector index updates: %w", vecErr)}
 		}
 	}
 	c.noteCommittedTables(ts)
