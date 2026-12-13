@@ -135,7 +135,7 @@ func (cat *Catalog) newWindowSortedScan(b *rowSinkBinding, ws *windowStream) *so
 	s := &sortedScan{
 		order:     o,
 		nkeys:     len(o.orderBy),
-		visible:   ws.width,
+		visible:   ws.base,
 		probeRows: b.probeRows,
 		probeFull: b.probeFull,
 		win:       ws,

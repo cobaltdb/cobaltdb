@@ -378,7 +378,7 @@ type TableSnapshot struct {
 	hiddenOrderBy int
 	// windowSort: the rows go to Sink in their ranking window's order,
 	// its values counted on the way (catalog_window_stream.go).
-	windowSort *windowStream
+	windowSort []*windowStream
 }
 
 // MaterializedViewDef represents a materialized view definition
@@ -2098,7 +2098,7 @@ func (cat *Catalog) limitIsZero(stmt *query.SelectStmt, args []interface{}) bool
 }
 
 // scanTableRows reads rows from the table using index lookup, materialized view data, or full scan.
-func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int, backwardTies bool, sink RowSink, sinkColumns []string, sortSink *rowSinkBinding, hiddenOrderBy int, windowSort *windowStream) ([][]interface{}, [][]interface{}, error) {
+func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int, backwardTies bool, sink RowSink, sinkColumns []string, sortSink *rowSinkBinding, hiddenOrderBy int, windowSort []*windowStream) ([][]interface{}, [][]interface{}, error) {
 	cc := cat.newCancelCheck()
 	var rows [][]interface{}
 	var windowFullRows [][]interface{}
@@ -2106,17 +2106,24 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	top := cat.scanTopN(stmt, args, selectCols, hasWindowFuncs, backwardTies, hiddenOrderBy)
 	// A streamed ORDER BY whose page is too large for top-N sorts its
 	// rows on the way to the sink (catalog_order_spill.go).
-	var sorted, windowOrdered *sortedScan
-	if sortSink != nil && windowSort != nil {
+	var sorted *sortedScan
+	var chain []*sortedScan // the sorts after sorted, each fed by the one before
+	if sortSink != nil && len(windowSort) > 0 {
 		// Ranking windows: the rows sorted by their window keys
 		// (catalog_window_stream.go), then by the ORDER BY (ties in the
 		// window's order, as applyOrderBy's stable sort leaves them).
 		top = nil
-		sorted = cat.newWindowSortedScan(sortSink, windowSort)
+		sorted = cat.newWindowSortedScan(sortSink, windowSort[0])
 		defer sorted.close()
+		for _, w := range windowSort[1:] {
+			next := cat.newWindowSortedScan(sortSink, w)
+			defer next.close()
+			chain = append(chain, next)
+		}
 		if len(stmt.OrderBy) > 0 {
-			windowOrdered = cat.newSortedScan(sortSink, stmt, selectCols, hiddenOrderBy, false)
-			defer windowOrdered.close()
+			ordered := cat.newSortedScan(sortSink, stmt, selectCols, hiddenOrderBy, false)
+			defer ordered.close()
+			chain = append(chain, ordered)
 		}
 	} else if sortSink != nil && (top == nil || top.k > maxStreamTopNRows) {
 		top = nil
@@ -2140,8 +2147,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	// stops the scan (a streamed LIMIT).
 	keep := func(row, full []interface{}) bool {
 		if sorted != nil {
-			if sorted.win != nil {
-				row = sorted.win.extend(cat, row, full, selectCols, table, args)
+			if len(windowSort) > 0 {
+				row = extendWindows(windowSort, cat, row, full, selectCols, table, args)
 			}
 			if err := sorted.add(row); err != nil {
 				streamErr = err
@@ -2570,14 +2577,17 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 		}
 	}
 
-	if sorted != nil && windowOrdered != nil && streamErr == nil {
+	for _, next := range chain {
+		if sorted == nil || streamErr != nil {
+			break
+		}
 		streamErr = sorted.finish(func(row []interface{}) (bool, error) {
 			if cc.canceled() {
 				return true, cc.err()
 			}
-			return false, windowOrdered.add(row)
+			return false, next.add(row)
 		})
-		sorted = windowOrdered
+		sorted = next
 	}
 	if sorted != nil && streamErr == nil {
 		streamErr = sorted.finish(func(row []interface{}) (bool, error) {

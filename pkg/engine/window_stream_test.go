@@ -20,7 +20,7 @@ import (
 // windows, WHERE, LIMIT and OFFSET; aggregates, LAG, LEAD, FIRST_VALUE,
 // LAST_VALUE, NTH_VALUE, NTILE, PERCENT_RANK and CUME_DIST too; shapes it
 // does not take (frames of value functions, offsets past
-// maxWindowStreamShift, two windows) are evaluated in memory as before. The scratch file goes with the statement.
+// maxWindowStreamShift) are evaluated in memory as before. The scratch file goes with the statement.
 func TestRankingWindowsStream(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "w.db")
 	db, err := Open(path, DefaultOptions())
@@ -115,15 +115,23 @@ func TestRankingWindowsStream(t *testing.T) {
 		"SELECT id, SUM(v) OVER x, CUME_DIST() OVER x, LEAD(v, 2) OVER x, NTILE(10) OVER x FROM w WINDOW x AS (PARTITION BY p % 3 ORDER BY v DESC)",
 		"SELECT id, PERCENT_RANK() OVER (PARTITION BY s ORDER BY d) FROM w LIMIT 20 OFFSET 3000",
 		"SELECT id, CUME_DIST() OVER (PARTITION BY p ORDER BY v) AS c FROM w ORDER BY c DESC, id",
+		// Several windows: one sort per run of functions over the same
+		// window, each stably over the previous order.
+		"SELECT id, NTILE(4) OVER (ORDER BY id), RANK() OVER (ORDER BY v) FROM w",
+		"SELECT id, ROW_NUMBER() OVER (ORDER BY v), RANK() OVER (ORDER BY s) FROM w",
+		"SELECT id, SUM(v) OVER (PARTITION BY p), SUM(v) OVER (PARTITION BY s) FROM w",
+		"SELECT id, ROW_NUMBER() OVER (ORDER BY p), ROW_NUMBER() OVER (ORDER BY e), ROW_NUMBER() OVER (ORDER BY p) FROM w",
+		"SELECT id, RANK() OVER (PARTITION BY p ORDER BY v), LAG(v) OVER (PARTITION BY e ORDER BY dt, id), LEAD(id, 2, 0) OVER (PARTITION BY e ORDER BY dt, id) FROM w",
+		"SELECT id, SUM(d) OVER (PARTITION BY p), CUME_DIST() OVER (PARTITION BY s ORDER BY v), LAST_VALUE(v) OVER (PARTITION BY s ORDER BY v) FROM w",
+		"SELECT id, ROW_NUMBER() OVER (ORDER BY v DESC), ROW_NUMBER() OVER () FROM w",
+		"SELECT id, ROW_NUMBER() OVER (ORDER BY s), SUM(v) OVER (ORDER BY id) AS t FROM w ORDER BY t DESC, id LIMIT 300 OFFSET 40",
+		"SELECT id, RANK() OVER (ORDER BY v), DENSE_RANK() OVER (ORDER BY e) FROM w WHERE id % 3 = 1 LIMIT 100 OFFSET 2500",
 	}
 	inMemory := []string{
 		"SELECT id, LEAD(v, 5000) OVER (ORDER BY id) FROM w",
 		"SELECT id, FIRST_VALUE(v) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM w",
-		"SELECT id, NTILE(4) OVER (ORDER BY id), RANK() OVER (ORDER BY v) FROM w",
-		"SELECT id, ROW_NUMBER() OVER (ORDER BY v), RANK() OVER (ORDER BY s) FROM w",
 		"SELECT id, SUM(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM w",
 		"SELECT id, SUM(v) OVER (PARTITION BY RAND() > 2) FROM w",
-		"SELECT id, SUM(v) OVER (PARTITION BY p), SUM(v) OVER (PARTITION BY s) FROM w",
 		"SELECT v AS q, id, RANK() OVER (ORDER BY q) FROM w",
 	}
 	want := map[string]string{}

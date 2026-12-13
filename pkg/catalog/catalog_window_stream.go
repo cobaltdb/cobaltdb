@@ -61,6 +61,14 @@ import (
 // its peer group's end (CUME_DIST holds the peer group first) - which
 // windowStreamPart.value turns into the value once the partition ends.
 // SELECT id, NTILE(10) OVER (ORDER BY k) over 1M rows peaked at 628 MB.
+//
+// Several windows stream as a chain: evaluateWindowFunctions sorts the rows
+// for each window column in turn, stably over the previous order, so each
+// run of columns over the same window is a stage with its own sortedScan,
+// fed by the stage before. Every window's keys and arguments are computed
+// once, from the table row, into one extended row (extendWindows: the last
+// stage's columns first, so a stage drops its own by cutting the row at
+// windowStream.base).
 
 var windowStreamOff atomic.Bool
 
@@ -82,6 +90,7 @@ type windowStream struct {
 	aggs   []*windowStreamAgg
 	shifts []*windowStreamShift
 	width  int // select columns; the keys follow them, then the arguments
+	base   int // where this window's keys start (a query's windows share one extended row)
 	pFolds []foldKind
 	oFolds []foldKind
 
@@ -306,13 +315,16 @@ func windowLiteralInt(e query.Expression) (int64, bool) {
 	return n, err == nil
 }
 
-// windowStreamFor returns the streamed evaluation of stmt's windows, or
-// nil when they are evaluated in memory.
-func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef) *windowStream {
+// windowStreamFor returns the streamed evaluation of stmt's windows, one
+// stage per run of window functions over the same window (evaluateWindowFunctions
+// sorts the rows for each window column in turn, stably over the previous
+// order, so a run is one sort), or nil when they are evaluated in memory.
+func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef) []*windowStream {
 	if windowStreamOff.Load() || table == nil || stmt.Distinct || len(stmt.GroupBy) > 0 || stmt.Having != nil {
 		return nil
 	}
-	ws := &windowStream{cat: c, width: len(selectCols)}
+	var stages []*windowStream
+	var ws *windowStream
 	windowNames := map[string]bool{}
 	for i, ci := range selectCols {
 		if len(ci.embeddedWindows) > 0 || ci.isAggregate || ci.hasEmbeddedAgg {
@@ -324,6 +336,10 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 		we := ci.windowExpr
 		if we == nil || we.Filter != nil {
 			return nil
+		}
+		if ws == nil || !sameWindowKeys(ws.we, we) {
+			ws = &windowStream{cat: c, width: len(selectCols), we: we}
+			stages = append(stages, ws)
 		}
 		switch we.Function {
 		case "ROW_NUMBER", "RANK", "DENSE_RANK":
@@ -407,24 +423,38 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 		}
 		windowNames[strings.ToLower(ci.name)] = true
 	}
-	if ws.we == nil {
+	if len(stages) == 0 {
 		return nil
 	}
+	base := len(selectCols)
+	for i := len(stages) - 1; i >= 0; i-- {
+		stages[i].base = base
+		if !c.finishWindowStage(stages[i], selectCols, table, windowNames) {
+			return nil
+		}
+		base += stages[i].extLen()
+	}
+	return stages
+}
+
+// finishWindowStage checks a stage's keys and arguments and prepares its
+// accumulators.
+func (c *Catalog) finishWindowStage(ws *windowStream, selectCols []selectColInfo, table *TableDef, windowNames map[string]bool) bool {
 	ws.peerHold = ws.peerHold || len(ws.aggs) > 0
 	ws.group.cat, ws.partRows.cat = c, c
 	for _, e := range ws.we.PartitionBy {
 		if !c.streamableWindowExpr(e, table, windowNames) {
-			return nil
+			return false
 		}
 	}
 	for _, ob := range ws.we.OrderBy {
 		if ob == nil || !c.streamableWindowExpr(ob.Expr, table, windowNames) {
-			return nil
+			return false
 		}
 	}
 	for _, a := range ws.aggs {
 		if a.arg != nil && !c.streamableWindowExpr(a.arg, table, windowNames) {
-			return nil
+			return false
 		}
 		we := selectCols[a.col].windowExpr
 		a.proto = c.windowAccumulator(we, table)
@@ -435,17 +465,17 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 	}
 	for _, sh := range ws.shifts {
 		if !c.streamableWindowExpr(sh.arg, table, windowNames) || (sh.def != nil && !c.streamableWindowExpr(sh.def, table, windowNames)) {
-			return nil
+			return false
 		}
 	}
 	for _, k := range windowOrderJSONKinds(ws.we, selectCols, table) {
 		if k != 0 {
-			return nil // JSON order and peer keys
+			return false // JSON order and peer keys
 		}
 	}
 	ws.pFolds = c.windowExprsFold(ws.we.PartitionBy, selectCols, table)
 	ws.oFolds = c.windowOrderFolds(ws.we, selectCols, table)
-	return ws
+	return true
 }
 
 // sameWindowKeys reports two windows partitioning and ordering rows
@@ -544,13 +574,33 @@ func (c *Catalog) streamableWindowExpr(e query.Expression, table *TableDef, wind
 	return ok
 }
 
-// extend returns the result row followed by its window keys, its
-// aggregates' arguments and its shifts' arguments and defaults, as
-// evaluateWindowFunctions computes them.
-func (ws *windowStream) extend(c *Catalog, row, fullRow []interface{}, selectCols []selectColInfo, table *TableDef, args []interface{}) []interface{} {
-	np, no := len(ws.we.PartitionBy), len(ws.we.OrderBy)
-	out := make([]interface{}, ws.width, ws.width+np+1+no+len(ws.aggs)+2*len(ws.shifts))
+// extLen is the number of columns appendExt adds.
+func (ws *windowStream) extLen() int {
+	n := len(ws.we.OrderBy) + len(ws.aggs) + 2*len(ws.shifts)
+	if len(ws.we.PartitionBy) > 0 {
+		n += len(ws.we.PartitionBy) + 1
+	}
+	return n
+}
+
+// extendWindows returns the result row followed by each window's
+// extension, the last window's first (a window's stage passes on the row
+// up to its own keys, windowStream.base), as evaluateWindowFunctions
+// computes them.
+func extendWindows(stages []*windowStream, c *Catalog, row, fullRow []interface{}, selectCols []selectColInfo, table *TableDef, args []interface{}) []interface{} {
+	w := stages[0]
+	out := make([]interface{}, w.width, w.base+w.extLen())
 	copy(out, row)
+	for i := len(stages) - 1; i >= 0; i-- {
+		out = stages[i].appendExt(out, c, row, fullRow, selectCols, table, args)
+	}
+	return out
+}
+
+// appendExt appends the window's keys, its aggregates' arguments and its
+// shifts' arguments and defaults, computed from the result row.
+func (ws *windowStream) appendExt(out []interface{}, c *Catalog, row, fullRow []interface{}, selectCols []selectColInfo, table *TableDef, args []interface{}) []interface{} {
+	np := len(ws.we.PartitionBy)
 	if np > 0 {
 		vals := make([]interface{}, np)
 		for i, e := range ws.we.PartitionBy {
@@ -605,7 +655,7 @@ func (ws *windowStream) order() *rowOrder {
 	}
 	o.orderBy = append(o.orderBy, ws.we.OrderBy...)
 	for i := range o.colIdxs {
-		o.colIdxs[i] = ws.width + i
+		o.colIdxs[i] = ws.base + i
 	}
 	return o
 }
@@ -628,7 +678,7 @@ func (ws *windowStream) dropSpool() {
 // (push of a row of the next group, or flush). true from out stops.
 func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, error)) (bool, error) {
 	np, no := len(ws.we.PartitionBy), len(ws.we.OrderBy)
-	at := ws.width
+	at := ws.base
 	part := ""
 	if np > 0 {
 		part, _ = row[at+np].(string)
@@ -719,7 +769,7 @@ func (ws *windowStream) toPart(row []interface{}, out func([]interface{}) (bool,
 	}
 	part := ""
 	if np := len(ws.we.PartitionBy); np > 0 {
-		part, _ = row[ws.width+np].(string)
+		part, _ = row[ws.base+np].(string)
 	}
 	if ws.partRows.n > 0 && part != ws.partKey {
 		if stop, err := ws.flushPart(out); stop || err != nil {
@@ -754,7 +804,7 @@ func (ws *windowStream) emit(row []interface{}, out func([]interface{}) (bool, e
 	}
 	part := ""
 	if np := len(ws.we.PartitionBy); np > 0 {
-		part, _ = row[ws.width+np].(string)
+		part, _ = row[ws.base+np].(string)
 	}
 	if len(ws.leadQ) > 0 && part != ws.leadPart {
 		if stop, err := ws.drainLead(out); stop || err != nil {

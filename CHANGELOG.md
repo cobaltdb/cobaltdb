@@ -66,6 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (ORDER BY k) FROM t` went from 837 MB to 188 MB and from 4.0 s to
   2.4 s, and a `FIRST_VALUE`/`LAST_VALUE` pair over 1,000 partitions from
   939 MB to 174 MB.
+  A query with several different windows streams as a chain of sorts, one
+  per run of functions over the same window (the order of the in-memory
+  evaluation is kept): `SELECT id, NTILE(4) OVER (ORDER BY id), RANK()
+  OVER (ORDER BY k) FROM t` over 1M rows went from 805 MB to 234 MB and
+  from 4.2 s to 3.1 s.
 
 - `UNION`, `INTERSECT`, `EXCEPT` and `SELECT DISTINCT` over large results
   use less memory to remember the rows they have met. Each row's key is

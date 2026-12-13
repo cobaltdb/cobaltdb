@@ -2265,7 +2265,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   a `windowHold` like the peer group's, spooled past `sortSpillBytes`),
   each row with its position, rank or rows through its peer group in the
   function's column, turned into the value when the partition ends
-  (`toPart`, `flushPart`, `windowStreamPart.value`); `SetWindowStreaming`,
+  (`toPart`, `flushPart`, `windowStreamPart.value`); a query with several windows is a chain of
+  such stages, one per run of functions over the same window (each stage a
+  `sortedScan` fed by the one before, `extendWindows`, `windowStream.base`);
+  `SetWindowStreaming`,
   `TestRankingWindowsStream`.
   `Rows.Streamed`
   results carry only a count (`rowCount`: FOUND_ROWS, audit).
