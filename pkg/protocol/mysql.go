@@ -3,6 +3,7 @@ package protocol
 import (
 	"bufio"
 	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -838,10 +839,14 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 	}
 	client.setSessionUser()
 
-	// Send OK packet
+	// Send OK packet (clear connect-time schema tracking; MySQL emits session
+	// tracking only on post-auth state transitions).
+	client.clearSessionTrack()
 	if err := client.sendOKPacket(0, 0); err != nil {
 		return
 	}
+	// Enable CLIENT_COMPRESS zlib framing immediately after auth OK, per MySQL wire spec.
+	client.enableCompression()
 
 	// Authenticated: KILL and SHOW PROCESSLIST may now see the connection.
 	client.activity.register(client.username, conn.RemoteAddr().String())
@@ -896,8 +901,14 @@ type MySQLClient struct {
 	// collation_connection (collationNameForID).
 	handshakeCollation string
 	baseCtx            context.Context // ctx without the session
-	authResponse       []byte          // raw auth response from client handshake
-	clientPlugin       string          // auth plugin the client answered with ("" if not sent)
+	authResponse       []byte                         // raw auth response from client handshake
+	clientPlugin       string                         // auth plugin the client answered with ("" if not sent)
+	connectAttrsAtom   atomic.Pointer[[]connectAttr]  // race-free view of CLIENT_CONNECT_ATTRS
+	sessionTrack       trackedSessionState            // pending CLIENT_SESSION_TRACK changes for next OK packet
+	compressEnabled    bool                           // CLIENT_COMPRESS zlib packet framing active
+	compSeq            byte                           // compressed packet sequence counter
+	compWriter         *zlib.Writer                   // reusable zlib writer for compressed responses
+	compBuf            bytes.Buffer                   // reusable scratch buffer for compressed responses
 	scramble           []byte          // 20-byte random challenge sent in handshake (FIX-004)
 	sequence           byte            // packet sequence number for proper protocol flow
 	connectTime        time.Time
@@ -955,12 +966,12 @@ func (c *MySQLClient) sendHandshake() error {
 	pkt = append(pkt, 0x00)
 
 	// Capability flags lower (little-endian): advertise only implemented
-	// capabilities (exclude CLIENT_COMPRESS 0x0020; CLIENT_SSL 0x0800 only
+	// capabilities (includes CLIENT_COMPRESS 0x0020; CLIENT_SSL 0x0800 only
 	// when TLS is configured).
 	if tlsConf, _ := c.server.tlsSnapshot(); tlsConf != nil {
-		pkt = append(pkt, 0xdf, 0xff)
+		pkt = append(pkt, 0xff, 0xff)
 	} else {
-		pkt = append(pkt, 0xdf, 0xf7)
+		pkt = append(pkt, 0xff, 0xf7)
 	}
 
 	// Character set (utf8mb4_general_ci = 45 = 0x2d)
@@ -971,9 +982,9 @@ func (c *MySQLClient) sendHandshake() error {
 
 	// Capability flags upper (little-endian): advertise only implemented
 	// flags (MULTI_STATEMENTS | MULTI_RESULTS | PS_MULTI_RESULTS |
-	// PLUGIN_AUTH | PLUGIN_AUTH_LENENC_CLIENT_DATA | CLIENT_DEPRECATE_EOF = 0x012f).
-	// Do not advertise CLIENT_CONNECT_ATTRS or CLIENT_SESSION_TRACK.
-	pkt = append(pkt, 0x2f, 0x01)
+	// PLUGIN_AUTH | CLIENT_CONNECT_ATTRS | PLUGIN_AUTH_LENENC_CLIENT_DATA |
+	// CLIENT_SESSION_TRACK | CLIENT_DEPRECATE_EOF = 0x01bf).
+	pkt = append(pkt, 0xbf, 0x01)
 
 	// Auth plugin data length
 	pkt = append(pkt, 0x15)
@@ -1173,6 +1184,18 @@ func (c *MySQLClient) readHandshakeResponse() error {
 		if end-offset <= 64 {
 			c.clientPlugin = string(payload[offset:end])
 		}
+		if end < len(payload) {
+			offset = end + 1
+		} else {
+			offset = end
+		}
+	}
+	if capFlags&mysqlClientConnectAttrs != 0 && offset < len(payload) {
+		attrs, err := parseConnectAttrs(payload[offset:])
+		if err != nil {
+			return fmt.Errorf("handshake connect attributes: %w", err)
+		}
+		c.setConnectAttrs(attrs)
 	}
 
 	return nil
@@ -1763,6 +1786,11 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	}
 
 	// Execute as exec (INSERT, UPDATE, DELETE, SET, USE, CREATE, etc.)
+	var prevSchema string
+	var prevTrackedVars map[string]string
+	if c.tracksSessionState() && (hasPrefixIgnoreCase(sql, "SET") || hasPrefixIgnoreCase(sql, "USE")) {
+		prevSchema, prevTrackedVars = c.snapshotTrackedVars()
+	}
 	var result engine.Result
 	err := c.execWithGuard(sql, func() error {
 		var eerr error
@@ -1771,6 +1799,9 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	})
 	if err != nil {
 		return c.sendEngineError(err)
+	}
+	if prevTrackedVars != nil {
+		c.diffTrackedVars(prevSchema, prevTrackedVars)
 	}
 
 	rowsAffected := uint64(0)
@@ -2554,8 +2585,7 @@ func (c *MySQLClient) flushOutput() error {
 	if err := c.conn.SetWriteDeadline(time.Now().Add(mysqlWriteTimeout)); err != nil {
 		return err
 	}
-	_, err := writeMySQLFull(c.conn, out)
-	return err
+	return c.writeWireBytes(out)
 }
 
 func (c *MySQLClient) writePacket(data []byte, sequence byte) error {
@@ -2582,12 +2612,23 @@ func (c *MySQLClient) writePacket(data []byte, sequence byte) error {
 		binary.LittleEndian.PutUint32(header[:], mysqlPacketLength(chunkLen))
 		header[3] = seq
 
-		if _, err := writeMySQLFull(c.conn, header[:]); err != nil {
-			return err
-		}
-		if chunkLen > 0 {
-			if _, err := writeMySQLFull(c.conn, data[offset:offset+chunkLen]); err != nil {
+		if c.compressEnabled {
+			frame := make([]byte, 4+chunkLen)
+			copy(frame[:4], header[:])
+			if chunkLen > 0 {
+				copy(frame[4:], data[offset:offset+chunkLen])
+			}
+			if err := c.writeWireBytes(frame); err != nil {
 				return err
+			}
+		} else {
+			if _, err := writeMySQLFull(c.conn, header[:]); err != nil {
+				return err
+			}
+			if chunkLen > 0 {
+				if _, err := writeMySQLFull(c.conn, data[offset:offset+chunkLen]); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -2640,8 +2681,7 @@ func (c *MySQLClient) writeEmptyPacket(sequence byte) error {
 		c.out = append(c.out, header[:]...)
 		return nil
 	}
-	_, err := writeMySQLFull(c.conn, header[:])
-	return err
+	return c.writeWireBytes(header[:])
 }
 
 func writeMySQLFull(writer io.Writer, data []byte) (int, error) {
@@ -2664,8 +2704,15 @@ func (c *MySQLClient) sendOKPacket(affectedRows, lastInsertID uint64) error {
 // gives an UPDATE ("Rows matched: 2  Changed: 1  Warnings: 0"; mysql2 reads
 // changedRows from it).
 func (c *MySQLClient) sendOKPacketInfo(affectedRows, lastInsertID uint64, info string) error {
-	pkt := c.buildOKPacket(affectedRows, lastInsertID)
-	if info != "" {
+	trackPayload := c.consumeSessionTrackPayload()
+	pkt := c.buildOKPacketWithStatus(affectedRows, lastInsertID, len(trackPayload) > 0)
+	if len(trackPayload) > 0 {
+		// MySQL 8.x OK packet with CLIENT_SESSION_TRACK + SERVER_SESSION_STATE_CHANGED:
+		// always write length-encoded info (empty string if none), followed by
+		// length-encoded session_state_changes.
+		pkt = appendLenEncString(pkt, info)
+		pkt = appendLenEncBytes(pkt, trackPayload)
+	} else if info != "" {
 		// MySQL's net_send_ok writes the info as a length-encoded string
 		// with or without CLIENT_SESSION_TRACK (Connector/J reads it so).
 		pkt = appendLenEncString(pkt, info)
@@ -2684,11 +2731,19 @@ func (c *MySQLClient) updateInfo(result engine.Result) string {
 }
 
 func (c *MySQLClient) buildOKPacket(affectedRows, lastInsertID uint64) []byte {
+	return c.buildOKPacketWithStatus(affectedRows, lastInsertID, false)
+}
+
+func (c *MySQLClient) buildOKPacketWithStatus(affectedRows, lastInsertID uint64, sessionStateChanged bool) []byte {
 	pkt := make([]byte, 0, 32)
 	pkt = append(pkt, 0x00)
 	pkt = appendLenEncInt(pkt, affectedRows)
 	pkt = appendLenEncInt(pkt, lastInsertID)
-	pkt = appendUint16LE(pkt, c.statusFlags())
+	status := c.statusFlags()
+	if sessionStateChanged {
+		status |= mysqlServerSessionStateChanged
+	}
+	pkt = appendUint16LE(pkt, status)
 	pkt = appendUint16LE(pkt, c.warningCount())
 	return pkt
 }
@@ -4167,6 +4222,8 @@ func (c *MySQLClient) handleResetConnection() error {
 	c.setSessionUser()
 	c.stmts = make(map[uint32]*preparedStmt)
 	c.nextStmtID = 0
+	c.clearSessionTrack()
+	c.trackStateChanged()
 	return c.sendOKPacket(0, 0)
 }
 
@@ -4211,6 +4268,10 @@ func (c *MySQLClient) resetSession() {
 	c.session.SetOnlyFullGroupByChecks(true)
 	c.session.SetTableFilter(c.tableVisible)
 	c.session.SetProcessList(c.processRows)
+	c.session.SetConnectAttrs(
+		func() [][]interface{} { return c.connectAttrRows(false) },
+		func() [][]interface{} { return c.connectAttrRows(true) },
+	)
 	if c.baseCtx == nil {
 		c.baseCtx = c.ctx
 		if c.baseCtx == nil {
@@ -4240,6 +4301,7 @@ func (c *MySQLClient) useDatabase(name string) {
 	}
 	if c.session != nil && name != "" {
 		c.session.SetSystemVariable("database", name)
+		c.trackSchemaChange(name)
 	}
 }
 

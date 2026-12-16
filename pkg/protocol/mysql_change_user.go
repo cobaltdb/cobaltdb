@@ -38,13 +38,24 @@ func (c *MySQLClient) handleChangeUser(data []byte) error {
 	}
 	plugin := ""
 	var charsetID byte
+	var newAttrs []connectAttr
+	hasNewAttrs := false
 	if len(rest) >= 2 { // character set (2-byte little-endian collation ID)
 		charsetID = rest[0]
 		rest = rest[2:]
 		if c.capabilities&mysqlClientPluginAuth != 0 {
-			if name, _, ok := cutNul(rest); ok && len(name) <= 64 {
+			if name, after, ok := cutNul(rest); ok && len(name) <= 64 {
 				plugin = string(name)
+				rest = after
 			}
+		}
+		if c.capabilities&mysqlClientConnectAttrs != 0 && len(rest) > 0 {
+			parsed, err := parseConnectAttrs(rest)
+			if err != nil {
+				return c.sendErrorPacket(1047, "Malformed COM_CHANGE_USER connect attributes")
+			}
+			newAttrs = parsed
+			hasNewAttrs = true
 		}
 	}
 
@@ -77,12 +88,21 @@ func (c *MySQLClient) handleChangeUser(data []byte) error {
 		c.handshakeCollation = collationNameForID(charsetID)
 	}
 	c.database = ""
+	c.clearSessionTrack()
 	c.resetSession()
+	if c.capabilities&mysqlClientConnectAttrs != 0 {
+		if hasNewAttrs {
+			c.setConnectAttrs(newAttrs)
+		} else {
+			c.setConnectAttrs(nil)
+		}
+	}
 	if err := c.selectDatabase(string(database)); err != nil {
 		return c.sendEngineError(err)
 	}
 	c.setSessionUser()
 	c.activity.register(c.username, c.conn.RemoteAddr().String())
+	c.trackStateChanged()
 	return c.sendOKPacket(0, 0)
 }
 

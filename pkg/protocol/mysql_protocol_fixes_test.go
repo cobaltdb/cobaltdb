@@ -73,17 +73,21 @@ func TestHandshakeCapabilitiesTruthfulAndUTF8MB4(t *testing.T) {
 		bogusTopBit        = 0x80000000
 	)
 	for name, bit := range map[string]uint32{
-		"CLIENT_COMPRESS":      clientCompress,
-		"CLIENT_CONNECT_ATTRS": clientConnectAttrs,
-		"CLIENT_SESSION_TRACK": clientSessionTrack,
-		"BOGUS_TOP_BIT":        bogusTopBit,
+		"BOGUS_TOP_BIT": bogusTopBit,
 	} {
 		if caps&bit != 0 {
 			t.Errorf("handshake falsely advertises %s (caps=0x%08x)", name, caps)
 		}
 	}
-	if caps&clientDeprecateEOF == 0 {
-		t.Errorf("handshake should advertise CLIENT_DEPRECATE_EOF (caps=0x%08x)", caps)
+	for name, bit := range map[string]uint32{
+		"CLIENT_COMPRESS":      clientCompress,
+		"CLIENT_CONNECT_ATTRS": clientConnectAttrs,
+		"CLIENT_SESSION_TRACK": clientSessionTrack,
+		"CLIENT_DEPRECATE_EOF": clientDeprecateEOF,
+	} {
+		if caps&bit == 0 {
+			t.Errorf("handshake should advertise %s (caps=0x%08x)", name, caps)
+		}
 	}
 	if charset != 0x2d {
 		t.Errorf("handshake charset = 0x%02x, want 0x2d (utf8mb4_general_ci)", charset)
