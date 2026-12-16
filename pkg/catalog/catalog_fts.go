@@ -87,6 +87,7 @@ func (c *Catalog) CreateFTSIndexAs(name, keyName, tableName string, columns []st
 	}
 
 	c.ftsIndexes[name] = ftsIndex
+	c.ftsPostings.Delete(name)
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
 			action:    undoCreateFTSIndex,
@@ -164,6 +165,7 @@ func (c *Catalog) dropFTSIndexLocked(name string, ftsIndex *FTSIndexDef) error {
 		})
 	}
 	delete(c.ftsIndexes, name)
+	c.ftsPostings.Delete(name)
 	return nil
 }
 
@@ -325,6 +327,8 @@ func cloneFTSIndexDef(idx *FTSIndexDef) *FTSIndexDef {
 		TableName: idx.TableName,
 		Columns:   cloneStringSlice(idx.Columns),
 		KeyName:   idx.KeyName,
+		Parser:    idx.Parser,
+		Comment:   idx.Comment,
 	}
 	if idx.Index != nil {
 		cloned.Index = make(map[string][]int64, len(idx.Index))

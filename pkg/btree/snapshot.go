@@ -211,6 +211,12 @@ func (set *SnapshotSet) Bind() func() {
 
 // boundSnapshot returns the snapshot of t the calling goroutine reads, or
 // nil.
+// HasBoundSnapshot reports whether the calling goroutine has an active MVCC
+// snapshot bound to this BTree.
+func (t *BTree) HasBoundSnapshot() bool {
+	return t.boundSnapshot() != nil
+}
+
 func (t *BTree) boundSnapshot() *TreeSnapshot {
 	if boundSnapshots.Load() == 0 {
 		return nil

@@ -369,6 +369,11 @@ type TableSnapshot struct {
 	// backward, so rows that tie come in descending key order
 	// (indexBackwardTies).
 	BackwardTies bool
+	// CoveringRows holds table-shaped rows decoded solely from a covering
+	// index (catalog_covering_index.go); UseCovering bypasses table reads and
+	// WHERE re-evaluation because every predicate was verified during index scan.
+	CoveringRows [][]interface{}
+	UseCovering  bool
 	// Sink, when set, takes the scan's result rows as they are read
 	// (catalog_row_stream.go); the scan then returns none.
 	Sink RowSink
@@ -720,6 +725,7 @@ type Catalog struct {
 	materializedViews    map[string]*MaterializedViewDef                       // Materialized views
 	materializedViewSQL  map[string]string                                     // Original CREATE MATERIALIZED VIEW SQL for persistence
 	ftsIndexes           map[string]*FTSIndexDef                               // Full-text search indexes
+	ftsPostings          sync.Map                                              // FTS index name -> *ftsPostingsCache (catalog_fts_postings.go)
 	jsonIndexes          map[string]*JSONIndexDef                              // JSON indexes for fast JSON queries
 	vectorIndexes        map[string]*VectorIndexDef                            // Vector (HNSW) indexes for similarity search
 	stats                map[string]*StatsTableStats                           // Table statistics for ANALYZE
@@ -728,6 +734,8 @@ type Catalog struct {
 	maxPendingWriteBytes int64                                                 // per-transaction pending-write limit; <= 0 = unlimited (SetMaxTransactionWriteBytes)
 	maxIntermediateRows  int64                                                 // atomic; rows one join step may materialize (0 = unlimited)
 	selectScans          atomic.Int64                                          // Select_scan: SELECTs that read their first table in full
+	coveringScans        atomic.Int64                                          // Covering index-only scans (zero primary table reads)
+	ftsIndexPrunes       atomic.Int64                                          // MATCH ... AGAINST queries pruned by live FTS postings index
 	selectFullJoins      atomic.Int64                                          // Select_full_join: joins that read a base table in full
 	forUpdateFullScans   atomic.Int64                                          // FOR UPDATE row locking that read its table in full
 	nestedJoinPairs      atomic.Int64                                          // row pairs nested-loop joins evaluated an ON for
@@ -1934,32 +1942,50 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 	var indexMatches []string
 	var useIndex bool
+	var coveringRows [][]interface{}
+	var useCovering bool
 	// Indexes hold only live rows, so an AS OF query (which also sees rows
 	// deleted after its time) scans the table; with the index it missed them.
-	if stmt.Where != nil && stmt.AsOf == nil && !isMV {
+	if !isMV && !collectFullRows && !hasWindowFuncs && stmt.AsOf == nil && stmt.Limit != nil && len(stmt.OrderBy) == 1 && !cat.limitIsZero(stmt, args) {
+		// Paginated ORDER BY <indexed TEXT/DATETIME> LIMIT n served purely from
+		// a single-column or composite covering index with zero table reads.
+		coveringRows, useCovering, err = cat.tryCoveringOrderedIndexScan(table, stmt, selectCols, args, hasWindowFuncs)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if !useCovering && stmt.Where != nil && stmt.AsOf == nil && !isMV {
 		// An equality matching much of the table under ORDER BY ... LIMIT
 		// is cheaper walked in order (decided before the lookup lists
 		// every match; preferOrderedWalk).
 		indexMatches, useIndex = cat.orderedWalkBeforeLookup(table, stmt, args, hasWindowFuncs)
 	}
-	if !useIndex && stmt.Where != nil && stmt.AsOf == nil && !isMV {
+	if !useIndex && !useCovering && stmt.Where != nil && stmt.AsOf == nil && !isMV {
 		// Equalities on an index's leading columns and ORDER BY its next
 		// column ... LIMIT: walk that range (catalog_order_composite.go).
 		indexMatches, useIndex = cat.compositeOrderedCandidates(table, stmt, args, hasWindowFuncs)
 	}
-	if !useIndex && stmt.Where != nil && stmt.AsOf == nil && !isMV && cat.rangeOnOrderColumn(table, stmt, args, hasWindowFuncs) {
+	if !useIndex && !useCovering && !isMV && !collectFullRows && !hasWindowFuncs && stmt.Where != nil && stmt.AsOf == nil && !cat.limitIsZero(stmt, args) {
+		// Covering index-only scan: answer SELECT directly from the secondary
+		// index B+Tree without reading any rows from the primary table tree.
+		coveringRows, useCovering, err = cat.tryCoveringIndexScan(table, stmt, selectCols, args)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if !useIndex && !useCovering && stmt.Where != nil && stmt.AsOf == nil && !isMV && cat.rangeOnOrderColumn(table, stmt, args, hasWindowFuncs) {
 		// `WHERE created >= ? ORDER BY created LIMIT 10`: walk the index
 		// from the bound instead of listing every key of the range to sort
 		// it (15,000 keys for 10 rows).
 		indexMatches, useIndex = cat.orderedIndexCandidates(table, stmt, args, hasWindowFuncs)
 	}
-	if !useIndex && stmt.Where != nil && stmt.AsOf == nil {
+	if !useIndex && !useCovering && stmt.Where != nil && stmt.AsOf == nil {
 		indexMatches, useIndex, err = cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args, stmt.From.Alias)
 		if err != nil {
 			return nil, nil, err
 		}
 	}
-	if !useIndex && !isMV {
+	if !useIndex && !useCovering && !isMV {
 		if keys, ok := cat.orderedPKCandidates(table, stmt, args, hasWindowFuncs); ok {
 			indexMatches, useIndex = keys, true
 		} else if keys, ok := cat.orderedIndexCandidates(table, stmt, args, hasWindowFuncs); ok {
@@ -1989,6 +2015,8 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		ReturnCols:   returnColumns,
 		IndexMatches: indexMatches,
 		UseIndex:     useIndex,
+		CoveringRows: coveringRows,
+		UseCovering:  useCovering,
 		SchemaVer:    cat.schemaVersion.Load(),
 		BackwardTies: cat.indexBackwardTies(table, stmt),
 	}
@@ -1998,7 +2026,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			isMV = true
 		}
 	}
-	if !useIndex && !isMV && !cat.limitIsZero(stmt, args) {
+	if !useIndex && !useCovering && !isMV && !cat.limitIsZero(stmt, args) {
 		cat.selectScans.Add(1)
 	}
 	canUnlock := canReleaseLock && !hasSubqueries(stmt)
@@ -2079,7 +2107,7 @@ func (cat *Catalog) selectNeedsFullRowsForRLS(tableName string) bool {
 // capture all needed metadata while holding the lock, then release the lock
 // before scanning.
 func (cat *Catalog) scanTableRowsWithSnapshot(snap TableSnapshot, stmt *query.SelectStmt, args []interface{}, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int) ([][]interface{}, [][]interface{}, error) {
-	return cat.scanTableRows(snap.Def, stmt, args, snap.Columns, hasWindowFuncs, queryTime, trees, snap.IndexMatches, snap.UseIndex, mvRows, isMV, parallelWorkers, parallelThreshold, snap.BackwardTies, snap.Sink, snap.ReturnCols, snap.sortSink, snap.hiddenOrderBy, snap.windowSort)
+	return cat.scanTableRows(snap.Def, stmt, args, snap.Columns, hasWindowFuncs, queryTime, trees, snap.IndexMatches, snap.UseIndex, snap.CoveringRows, snap.UseCovering, mvRows, isMV, parallelWorkers, parallelThreshold, snap.BackwardTies, snap.Sink, snap.ReturnCols, snap.sortSink, snap.hiddenOrderBy, snap.windowSort)
 }
 
 // limitIsZero reports a SELECT with LIMIT 0, which returns no rows
@@ -2098,7 +2126,7 @@ func (cat *Catalog) limitIsZero(stmt *query.SelectStmt, args []interface{}) bool
 }
 
 // scanTableRows reads rows from the table using index lookup, materialized view data, or full scan.
-func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int, backwardTies bool, sink RowSink, sinkColumns []string, sortSink *rowSinkBinding, hiddenOrderBy int, windowSort []*windowStream) ([][]interface{}, [][]interface{}, error) {
+func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, coveringRows [][]interface{}, useCovering bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int, backwardTies bool, sink RowSink, sinkColumns []string, sortSink *rowSinkBinding, hiddenOrderBy int, windowSort []*windowStream) ([][]interface{}, [][]interface{}, error) {
 	cc := cat.newCancelCheck()
 	var rows [][]interface{}
 	var windowFullRows [][]interface{}
@@ -2223,7 +2251,18 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 		return n
 	}
 
-	if useIndex {
+	if useCovering {
+		for _, fullRow := range coveringRows {
+			selectedRow, err := cat.projectSelectedRow(fullRow, selectCols, stmt, table, args, hasWindowFuncs)
+			if err != nil {
+				return nil, nil, err
+			}
+			stop := keep(selectedRow, fullRow)
+			if stop || (earlyLimit > 0 && len(rows) >= earlyLimit) {
+				break
+			}
+		}
+	} else if useIndex {
 		// A single tree reads the candidates a chunk at a time (GetMany: a
 		// paged tree reads neighbors in one leaf without a descent each).
 		var many multiGetter

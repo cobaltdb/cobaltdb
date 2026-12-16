@@ -163,13 +163,32 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 		var effectiveData map[string][]byte
 		var indexed bool
 		var err error
+		coveringUsed := false
 		if c.limitIsZero(stmt, args) {
 			indexed = true
-		} else {
+		} else if stmt.Where != nil && stmt.AsOf == nil && len(stmt.Joins) == 0 && !c.selectNeedsFullRowsForRLS(table.Name) {
+			if covCols, ok := collectGroupByCoveringCols(table, stmt, groupBySpecs, selectCols); ok {
+				covRows, covOK, covErr := c.tryCoveringGroupByRows(table, stmt, covCols, args)
+				if covErr != nil {
+					return returnColumns, nil, covErr
+				}
+				if covOK {
+					noWhere := *stmt
+					noWhere.Where = nil
+					groups, groupOrder, err = c.buildGroupByGroupsFromRows(table, &noWhere, args, groupBySpecs, covRows)
+					if err != nil {
+						return returnColumns, nil, err
+					}
+					coveringUsed = true
+					indexed = true
+				}
+			}
+		}
+		if !coveringUsed && !indexed {
 			effectiveData, indexed, err = c.effectiveTableDataForWhere(table, stmt, args)
 		}
 		groupStmt := stmt
-		streamed := false
+		streamed := coveringUsed
 		if err == nil && !indexed && c.groupByStreamable(table, stmt, selectCols, groupBySpecs) {
 			c.selectScans.Add(1)
 			groupOrder, states, folder, err = c.streamGroups(table, stmt, args, groupBySpecs, selectCols)
@@ -465,6 +484,106 @@ func (c *Catalog) computeGroupResultRows(groups map[string][][]interface{}, grou
 // visible is the number of leading columns the query returns: DISTINCT
 // compares those only, not the hidden HAVING/ORDER BY columns after them
 // (which made groups with equal results distinct).
+// collectGroupByCoveringCols gathers every table column index required to
+// execute a GROUP BY query from a covering index without reading primary rows.
+func collectGroupByCoveringCols(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec, selectCols []selectColInfo) (map[int]struct{}, bool) {
+	if table == nil || stmt == nil {
+		return nil, false
+	}
+	alias := ""
+	if stmt.From != nil {
+		alias = stmt.From.Alias
+	}
+	aliases := make(map[string]struct{}, len(stmt.Columns))
+	for _, col := range stmt.Columns {
+		if ae, ok := col.(*query.AliasExpr); ok && ae.Alias != "" {
+			aliases[strings.ToLower(ae.Alias)] = struct{}{}
+		}
+	}
+	out := make(map[int]struct{}, len(specs)+len(selectCols))
+	for _, sp := range specs {
+		if sp.index >= 0 && sp.index < len(table.Columns) {
+			out[sp.index] = struct{}{}
+		}
+		if sp.expr != nil && !collectExprTableColIndices(table, alias, sp.expr, out) {
+			return nil, false
+		}
+	}
+	for _, ci := range selectCols {
+		if ci.isWindow || len(ci.embeddedWindows) > 0 {
+			return nil, false
+		}
+		if ci.index >= 0 && ci.index < len(table.Columns) {
+			out[ci.index] = struct{}{}
+		}
+		if ci.originalExpr != nil {
+			if _, isStar := ci.originalExpr.(*query.StarExpr); isStar {
+				return nil, false
+			}
+			if !collectExprTableColIndices(table, alias, ci.originalExpr, out) {
+				return nil, false
+			}
+		}
+		if ci.isAggregate {
+			for _, a := range ci.aggregateArgs {
+				if _, isStar := a.(*query.StarExpr); isStar {
+					continue
+				}
+				if !collectExprTableColIndices(table, alias, a, out) {
+					return nil, false
+				}
+			}
+			if ci.aggregateExpr != nil && !collectExprTableColIndices(table, alias, ci.aggregateExpr, out) {
+				return nil, false
+			}
+			if ci.aggregateFilter != nil && !collectExprTableColIndices(table, alias, ci.aggregateFilter, out) {
+				return nil, false
+			}
+			if ci.aggregateSepExpr != nil && !collectExprTableColIndices(table, alias, ci.aggregateSepExpr, out) {
+				return nil, false
+			}
+			for _, ob := range ci.aggregateOrderBy {
+				if ob != nil && !collectExprTableColIndices(table, alias, ob.Expr, out) {
+					return nil, false
+				}
+			}
+		}
+	}
+	walkOptional := func(e query.Expression) bool {
+		if e == nil {
+			return true
+		}
+		ok := true
+		walkColumnRefs(e, func(ref query.Expression) {
+			if !ok {
+				return
+			}
+			name := columnRefName(ref, table.Name, alias)
+			if name == "" {
+				ok = false
+				return
+			}
+			if idx := table.GetColumnIndex(name); idx >= 0 && idx < len(table.Columns) {
+				out[idx] = struct{}{}
+				return
+			}
+			if _, isAlias := aliases[strings.ToLower(name)]; !isAlias {
+				ok = false
+			}
+		})
+		return ok
+	}
+	if !walkOptional(stmt.Having) {
+		return nil, false
+	}
+	for _, ob := range stmt.OrderBy {
+		if ob != nil && !walkOptional(ob.Expr) {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
 func (c *Catalog) applyGroupByPostProcessing(resultRows [][]interface{}, stmt *query.SelectStmt, selectCols []selectColInfo, args []interface{}, visible int) [][]interface{} {
 	if len(stmt.OrderBy) > 0 {
 		resultRows = c.applyGroupByOrderBy(resultRows, selectCols, stmt.OrderBy)

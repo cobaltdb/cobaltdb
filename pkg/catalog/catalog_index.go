@@ -699,7 +699,14 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 				return nil, false, false, nil
 			}
 			return c.exactLookupValues(tableName, colName, []interface{}{val})
-		case query.TokenGt, query.TokenGte, query.TokenLt, query.TokenLte:
+		case query.TokenGt, query.TokenGte, query.TokenLt, query.TokenLte, query.TokenNeq:
+			if m := c.positiveMatchExpr(expr, args); m != nil {
+				keys, ok, err := c.ftsCandidateKeys(tableName, m, args)
+				return keys, ok, false, err
+			}
+			if expr.Operator == query.TokenNeq {
+				return nil, false, false, nil
+			}
 			if keys, ok, err := c.pkLowerBoundKeys(tableName, expr, args); ok || err != nil {
 				return keys, ok, ok, err
 			}
@@ -739,6 +746,9 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 		return c.exactLookupValues(tableName, ident.Name, vals)
 	case *query.LikeExpr:
 		return withOwnRows(c.likePrefixKeys(tableName, expr, args))
+	case *query.MatchExpr:
+		keys, ok, err := c.ftsCandidateKeys(tableName, expr, args)
+		return keys, ok, false, err
 	case *query.BetweenExpr:
 		ident, ok := expr.Expr.(*query.Identifier)
 		if !ok || expr.Not {

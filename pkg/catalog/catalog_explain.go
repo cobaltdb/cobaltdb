@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"strings"
+
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -13,6 +15,49 @@ import (
 // primary-key lookups.
 const PrimaryKeyAccess = "PRIMARY"
 
+// SelectAccessInfo describes how a SELECT's main table is accessed for EXPLAIN.
+type SelectAccessInfo struct {
+	Index        string
+	Indexed      bool
+	Covering     bool
+	IndexOrdered bool
+	FullText     bool
+	Rows         int64
+}
+
+// matchExprInWhere returns the first top-level AND conjunct that is a positive
+// MatchExpr predicate (bare MATCH or MATCH > 0 / >= c / != 0).
+func (c *Catalog) matchExprInWhere(where query.Expression) *query.MatchExpr {
+	for _, cj := range andConjuncts(where) {
+		if m := c.positiveMatchExpr(cj, nil); m != nil {
+			return m
+		}
+	}
+	return nil
+}
+
+// isCountStarOrLiteral reports whether stmt is a single COUNT(*) / COUNT(<literal>)
+// query eligible for countIndexEquality.
+func isCountStarOrLiteral(stmt *query.SelectStmt) bool {
+	if stmt == nil || len(stmt.Columns) != 1 || len(stmt.Joins) > 0 || len(stmt.GroupBy) > 0 ||
+		stmt.Having != nil || stmt.Limit != nil || stmt.Offset != nil || stmt.AsOf != nil {
+		return false
+	}
+	col := stmt.Columns[0]
+	if ae, ok := col.(*query.AliasExpr); ok {
+		col = ae.Expr
+	}
+	fc, ok := col.(*query.FunctionCall)
+	if !ok || !strings.EqualFold(fc.Name, "COUNT") || len(fc.Args) != 1 || fc.Filter != nil || fc.Distinct {
+		return false
+	}
+	switch fc.Args[0].(type) {
+	case *query.StarExpr, *query.NumberLiteral, *query.StringLiteral, *query.BooleanLiteral:
+		return true
+	}
+	return false
+}
+
 // TableAccess reports how a read of tableName (alias: how the statement
 // names it) filtered by where finds its rows: through an index or the
 // primary key (indexed; index is the index name, PrimaryKeyAccess, or ""
@@ -22,15 +67,20 @@ const PrimaryKeyAccess = "PRIMARY"
 func (c *Catalog) TableAccess(tableName, alias string, where query.Expression) (index string, indexed bool, rows int64) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	index, indexed, _, rows = c.tableAccessLocked(tableName, alias, where)
+	return index, indexed, rows
+}
+
+func (c *Catalog) tableAccessLocked(tableName, alias string, where query.Expression) (index string, indexed bool, fulltext bool, rows int64) {
 	table, ok := c.tables[tableName]
 	if !ok {
-		return "", false, 0
+		return "", false, false, 0
 	}
 	if tree, ok := c.tableTrees[table.Name]; ok {
 		rows = int64(tree.Size())
 	}
 	if where == nil || table.Partition != nil {
-		return "", false, rows
+		return "", false, false, rows
 	}
 	unqualified := unqualifyIndexExpr(where, table.Name, []string{alias})
 	if c.invisibleColumns.Load() {
@@ -38,17 +88,248 @@ func (c *Catalog) TableAccess(tableName, alias string, where query.Expression) (
 	}
 	keys, ok, err := c.indexKeysForWhere(table.Name, unqualified, nil)
 	if err != nil || !ok {
-		return "", false, rows
+		return "", false, false, rows
 	}
 	if idxName, _, _ := c.compositePrefixIndex(table.Name, unqualified, nil); idxName != "" {
 		index = idxName
 	} else if idxName, _, _ := c.findUsableIndexWithArgs(table.Name, unqualified, nil); idxName != "" {
 		index = idxName
+	} else if m := c.matchExprInWhere(unqualified); m != nil {
+		if ftsIdx, _ := c.matchFTSIndexFor(table.Name, m); ftsIdx != nil {
+			index = ftsIdx.DisplayName()
+			fulltext = true
+		}
 	}
 	if index == "__PK__" {
 		index = PrimaryKeyAccess
 	}
-	return index, true, int64(len(keys))
+	return index, true, fulltext, int64(len(keys))
+}
+
+// SelectAccess reports full EXPLAIN access metadata for a SELECT statement,
+// including covering index-only scans (Using index) and FULLTEXT index lookups.
+func (c *Catalog) SelectAccess(stmt *query.SelectStmt) SelectAccessInfo {
+	if stmt == nil || stmt.From == nil || stmt.From.Name == "" {
+		return SelectAccessInfo{}
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	alias := stmt.From.Alias
+	if alias == "" {
+		alias = stmt.From.Name
+	}
+	idx, indexed, fulltext, rows := c.tableAccessLocked(stmt.From.Name, alias, stmt.Where)
+	info := SelectAccessInfo{
+		Index:    idx,
+		Indexed:  indexed,
+		FullText: fulltext,
+		Rows:     rows,
+	}
+
+	table, ok := c.tables[stmt.From.Name]
+	if !ok || table.Partition != nil || table.Type == "foreign" || stmt.AsOf != nil {
+		return info
+	}
+
+	// Check covering ordered index walk (ORDER BY <indexed col> LIMIT n,
+	// with or without WHERE).
+	if len(stmt.Joins) == 0 && len(stmt.GroupBy) == 0 && stmt.Having == nil && stmt.Limit != nil && len(stmt.OrderBy) == 1 {
+		if ordIdx, want, ok := c.planCoveringOrderedIndex(table, stmt); ok {
+			info.Index = ordIdx
+			info.Indexed = true
+			info.Covering = true
+			info.IndexOrdered = true
+			info.FullText = false
+			if want > 0 && (info.Rows == 0 || int64(want) < info.Rows) {
+				info.Rows = int64(want)
+			}
+			return info
+		}
+	}
+
+	if stmt.Where == nil {
+		return info
+	}
+
+	// Check COUNT(*)/COUNT(1) index-only fast path first.
+	if isCountStarOrLiteral(stmt) {
+		if countIdx, _, ok := c.countIndexEqualityIndex(table, stmt.From.Alias, stmt.Where, nil); ok {
+			info.Index = countIdx
+			info.Indexed = true
+			info.Covering = true
+			info.FullText = false
+			return info
+		}
+	}
+
+	// Check covering index-only SELECT plan (equality prefix, simple aggregates,
+	// or text/date range & LIKE).
+	if len(stmt.Joins) == 0 && len(stmt.GroupBy) == 0 && stmt.Having == nil {
+		if cand, _ := c.planCoveringIndex(table, stmt, nil, nil); cand != nil {
+			info.Index = cand.name
+			info.Indexed = true
+			info.Covering = true
+			info.FullText = false
+			return info
+		}
+		if cand, _, _ := c.planCoveringInList(table, stmt, nil, nil); cand != nil {
+			info.Index = cand.name
+			info.Indexed = true
+			info.Covering = true
+			info.FullText = false
+			return info
+		}
+		if aggCols, ok := simpleAggregateExplainCols(table, stmt); ok {
+			if cand, _ := c.planCoveringIndexForCols(table, stmt, aggCols, nil, false); cand != nil {
+				info.Index = cand.name
+				info.Indexed = true
+				info.Covering = true
+				info.FullText = false
+				return info
+			}
+		}
+		if rangeIdx, ok := c.planCoveringTextRangeIndex(table, stmt); ok {
+			info.Index = rangeIdx
+			info.Indexed = true
+			info.Covering = true
+			info.FullText = false
+			return info
+		}
+	}
+
+	// Check covering index-only GROUP BY plan.
+	if len(stmt.Joins) == 0 && len(stmt.GroupBy) > 0 {
+		if gbCols, ok := groupByExplainCols(table, stmt); ok {
+			if cand, _ := c.planCoveringIndexForCols(table, stmt, gbCols, nil, true); cand != nil {
+				info.Index = cand.name
+				info.Indexed = true
+				info.Covering = true
+				info.FullText = false
+				return info
+			}
+		}
+	}
+
+	return info
+}
+
+// groupByExplainCols gathers table column indices referenced by a GROUP BY
+// query's SELECT, GROUP BY, HAVING, and ORDER BY clauses for EXPLAIN covering
+// index detection.
+func groupByExplainCols(table *TableDef, stmt *query.SelectStmt) (map[int]struct{}, bool) {
+	if table == nil || stmt == nil || len(stmt.GroupBy) == 0 {
+		return nil, false
+	}
+	alias := ""
+	if stmt.From != nil {
+		alias = stmt.From.Alias
+	}
+	aliases := make(map[string]struct{}, len(stmt.Columns))
+	for _, col := range stmt.Columns {
+		if ae, ok := col.(*query.AliasExpr); ok && ae.Alias != "" {
+			aliases[strings.ToLower(ae.Alias)] = struct{}{}
+		}
+	}
+	out := make(map[int]struct{}, len(stmt.GroupBy)+len(stmt.Columns))
+	walkExpr := func(e query.Expression, allowAlias bool) bool {
+		if e == nil {
+			return true
+		}
+		ok := true
+		walkColumnRefs(e, func(ref query.Expression) {
+			if !ok {
+				return
+			}
+			name := columnRefName(ref, table.Name, alias)
+			if name == "" {
+				ok = false
+				return
+			}
+			if idx := table.GetColumnIndex(name); idx >= 0 && idx < len(table.Columns) {
+				out[idx] = struct{}{}
+				return
+			}
+			if allowAlias {
+				if _, isAlias := aliases[strings.ToLower(name)]; isAlias {
+					return
+				}
+			}
+			ok = false
+		})
+		return ok
+	}
+	for _, col := range stmt.Columns {
+		actual := col
+		if ae, ok := actual.(*query.AliasExpr); ok {
+			actual = ae.Expr
+		}
+		if _, isStar := actual.(*query.StarExpr); isStar {
+			return nil, false
+		}
+		var wins []*query.WindowExpr
+		query.CollectWindowExprs(actual, &wins)
+		if len(wins) > 0 {
+			return nil, false
+		}
+		if !walkExpr(actual, false) {
+			return nil, false
+		}
+	}
+	for _, gb := range stmt.GroupBy {
+		if _, isNum := gb.(*query.NumberLiteral); isNum {
+			continue
+		}
+		if !walkExpr(gb, true) {
+			return nil, false
+		}
+	}
+	if !walkExpr(stmt.Having, true) {
+		return nil, false
+	}
+	for _, ob := range stmt.OrderBy {
+		if ob != nil && !walkExpr(ob.Expr, true) {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// simpleAggregateExplainCols extracts the column indices of simple
+// SUM/AVG/MIN/MAX/COUNT(col) select items when stmt matches
+// trySimpleAggregateFastPath's shape.
+func simpleAggregateExplainCols(table *TableDef, stmt *query.SelectStmt) (map[int]struct{}, bool) {
+	if table == nil || stmt == nil || len(stmt.Columns) == 0 || len(stmt.OrderBy) > 0 || stmt.Limit != nil {
+		return nil, false
+	}
+	cols := make(map[int]struct{}, len(stmt.Columns))
+	for _, col := range stmt.Columns {
+		actual := col
+		if ae, ok := actual.(*query.AliasExpr); ok {
+			actual = ae.Expr
+		}
+		fc, ok := actual.(*query.FunctionCall)
+		if !ok || len(fc.Args) != 1 || fc.Filter != nil || fc.Distinct {
+			return nil, false
+		}
+		fn := toUpperFast(fc.Name)
+		if fn != "SUM" && fn != "AVG" && fn != "MIN" && fn != "MAX" && fn != "COUNT" {
+			return nil, false
+		}
+		if _, isStar := fc.Args[0].(*query.StarExpr); isStar {
+			continue
+		}
+		id, ok := fc.Args[0].(*query.Identifier)
+		if !ok {
+			return nil, false
+		}
+		ci := table.GetColumnIndex(id.Name)
+		if ci < 0 {
+			return nil, false
+		}
+		cols[ci] = struct{}{}
+	}
+	return cols, true
 }
 
 // JoinAccess reports the index (or PrimaryKeyAccess) a JOIN reads its

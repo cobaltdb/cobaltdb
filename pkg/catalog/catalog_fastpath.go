@@ -22,7 +22,7 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 		return nil, nil, false, nil
 	}
 
-	// Check if it's COUNT(*) or COUNT(*) with alias
+	// Check if it's COUNT(*) or COUNT(<non-null literal>) (with optional alias).
 	col := stmt.Columns[0]
 	if ae, ok := col.(*query.AliasExpr); ok {
 		col = ae.Expr
@@ -31,10 +31,15 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 	if !ok || !strings.EqualFold(fc.Name, "COUNT") || len(fc.Args) != 1 {
 		return nil, nil, false, nil
 	}
-	if fc.Filter != nil {
+	if fc.Filter != nil || fc.Distinct {
 		return nil, nil, false, nil
 	}
-	if _, isStar := fc.Args[0].(*query.StarExpr); !isStar {
+	colName := "COUNT(*)"
+	switch arg := fc.Args[0].(type) {
+	case *query.StarExpr:
+	case *query.NumberLiteral, *query.StringLiteral, *query.BooleanLiteral:
+		colName = fc.Name + "(" + exprToSQL(arg) + ")"
+	default:
 		return nil, nil, false, nil
 	}
 
@@ -62,7 +67,6 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 		}
 	}
 
-	colName := "COUNT(*)"
 	if ae, ok := stmt.Columns[0].(*query.AliasExpr); ok {
 		colName = ae.Alias
 	}
@@ -295,30 +299,37 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 		}
 	}
 
-	// MIN/MAX of an integer primary key without WHERE: the first live key
-	// from the matching end of the sorted keys (it scanned the table).
-	// Every item must be one (SELECT MIN(id), MAX(id) scanned too).
-	if stmt.Where == nil && len(table.PrimaryKey) == 1 {
-		pkExtremes := true
+	// MIN/MAX of an integer primary key or an ordered non-folded text/datetime
+	// secondary index without WHERE: read the extreme key in O(log N) instead
+	// of scanning the whole table.
+	if stmt.Where == nil {
+		allExtremes := true
 		for _, spec := range specs {
-			if (spec.funcName != "MIN" && spec.funcName != "MAX") ||
-				!strings.EqualFold(table.PrimaryKey[0], spec.colName) || table.Columns[spec.colIdx].Type != "INTEGER" {
-				pkExtremes = false
+			if spec.funcName != "MIN" && spec.funcName != "MAX" {
+				allExtremes = false
 				break
 			}
 		}
-		if pkExtremes {
+		if allExtremes {
 			colNames := make([]string, len(specs))
 			resultRow := make([]interface{}, len(specs))
 			for i, spec := range specs {
-				v, ok := cat.primaryKeyExtreme(table, tree, spec.colIdx, spec.funcName == "MAX")
+				var (
+					v  interface{}
+					ok bool
+				)
+				if len(table.PrimaryKey) == 1 && strings.EqualFold(table.PrimaryKey[0], spec.colName) && table.Columns[spec.colIdx].Type == "INTEGER" {
+					v, ok = cat.primaryKeyExtreme(table, tree, spec.colIdx, spec.funcName == "MAX")
+				} else {
+					v, ok = cat.secondaryIndexTextExtreme(table, &table.Columns[spec.colIdx], spec.funcName == "MAX")
+				}
 				if !ok {
-					pkExtremes = false
+					allExtremes = false
 					break
 				}
 				colNames[i], resultRow[i] = spec.alias, v
 			}
-			if pkExtremes {
+			if allExtremes {
 				return colNames, [][]interface{}{resultRow}, true, nil
 			}
 		}
@@ -348,6 +359,83 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 			if spec.funcName == "MAX" && spec.colIdx >= 0 && spec.colIdx < len(table.Columns) && columnFolds(&table.Columns[spec.colIdx]) {
 				maxLastTie[i] = cat.columnLeadsIndex(table, table.Columns[spec.colIdx].Name)
 			}
+		}
+	}
+
+	// Covering index fast path for simple aggregates (SUM/AVG/MIN/MAX/COUNT)
+	// with WHERE: accumulate directly from decoded index entries with zero
+	// primary table reads or JSON row decodes.
+	if stmt.Where != nil {
+		aggCols := make(map[int]struct{}, len(specs))
+		for _, spec := range specs {
+			if spec.colName != "*" && spec.colIdx >= 0 {
+				aggCols[spec.colIdx] = struct{}{}
+			}
+		}
+		if covRows, ok, err := cat.tryCoveringAggregateRows(table, stmt, aggCols, args); err != nil {
+			return nil, nil, true, err
+		} else if ok {
+			for _, row := range covRows {
+				for i, spec := range specs {
+					if spec.funcName == "COUNT" {
+						if spec.colName == "*" {
+							states[i].count++
+						} else if spec.colIdx < len(row) && row[spec.colIdx] != nil {
+							states[i].count++
+						}
+						continue
+					}
+					if spec.colIdx >= len(row) || row[spec.colIdx] == nil {
+						continue
+					}
+					val := row[spec.colIdx]
+					switch spec.funcName {
+					case "SUM":
+						states[i].sacc.add(val)
+						states[i].hasVal = true
+					case "AVG":
+						if _, ok := toFloat64(quietArithmeticOperand(val)); ok {
+							states[i].sacc.add(val)
+							states[i].count++
+							states[i].hasVal = true
+						}
+					case "MIN":
+						if !states[i].hasVal {
+							states[i].genVal = val
+							states[i].hasVal = true
+						} else if minMaxCompare(columnFoldKind(&table.Columns[spec.colIdx]), val, states[i].genVal) < 0 {
+							states[i].genVal = val
+						}
+					case "MAX":
+						if !states[i].hasVal {
+							states[i].genVal = val
+							states[i].hasVal = true
+						} else if cmp := minMaxCompare(columnFoldKind(&table.Columns[spec.colIdx]), val, states[i].genVal); cmp > 0 || (cmp == 0 && maxLastTie[i]) {
+							states[i].genVal = val
+						}
+					}
+				}
+			}
+			colNames := make([]string, len(specs))
+			resultRow := make([]interface{}, len(specs))
+			for i, spec := range specs {
+				colNames[i] = spec.alias
+				switch spec.funcName {
+				case "COUNT":
+					resultRow[i] = states[i].count
+				case "SUM":
+					resultRow[i] = states[i].sacc.result()
+				case "AVG":
+					if states[i].hasVal {
+						resultRow[i] = states[i].sacc.average(states[i].count)
+					}
+				case "MIN", "MAX":
+					if states[i].hasVal {
+						resultRow[i] = states[i].genVal
+					}
+				}
+			}
+			return colNames, [][]interface{}{resultRow}, true, nil
 		}
 	}
 
