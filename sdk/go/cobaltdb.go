@@ -123,10 +123,14 @@ type Config struct {
 	MaxLifetime     time.Duration
 	ApplicationName string
 	// Engine-specific options
-	CacheSize  int   // buffer pool pages of 4 KiB (default 32768 = 128 MiB)
-	WALEnabled *bool // nil = use default (true)
-	SyncMode   string
-	ReadOnly   bool // open existing database strictly read-only
+	CacheSize        int       // buffer pool pages of 4 KiB (default 32768 = 128 MiB)
+	WALEnabled       *bool     // nil = use default (true)
+	SyncMode         string
+	ReadOnly         bool      // open existing database strictly read-only
+	RecoverMaxLSN        uint64    // optional WAL PITR upper LSN bound (0 = full recovery)
+	RecoverUntilTime     time.Time // optional WAL PITR commit timestamp bound (zero = full recovery)
+	WALArchiveDir        string    // optional directory where checkpoints archive retired WAL segments
+	RecoverWALArchiveDir string    // optional directory of archived WAL segments to replay during PITR open
 }
 
 const maxDSNBytes = 16 << 10
@@ -225,7 +229,7 @@ func ParseDSN(dsn string) (*Config, error) {
 			}
 			for key := range q {
 				switch key {
-				case "cache", "sync", "readonly":
+				case "cache", "sync", "readonly", "wal", "recover_max_lsn", "recover_until", "wal_archive_dir", "recover_wal_archive_dir":
 				default:
 					return nil, fmt.Errorf("invalid DSN: unknown file: option %q", key)
 				}
@@ -251,6 +255,33 @@ func ParseDSN(dsn string) (*Config, error) {
 					return nil, fmt.Errorf("invalid DSN: readonly must be true or false")
 				}
 				cfg.ReadOnly = b
+			}
+			if v := q.Get("wal"); v != "" {
+				b, err := strconv.ParseBool(v)
+				if err != nil {
+					return nil, fmt.Errorf("invalid DSN: wal must be true or false")
+				}
+				cfg.WALEnabled = engine.BoolPtr(b)
+			}
+			if v := q.Get("recover_max_lsn"); v != "" {
+				n, err := strconv.ParseUint(v, 10, 64)
+				if err != nil {
+					return nil, fmt.Errorf("invalid DSN: recover_max_lsn must be a non-negative integer")
+				}
+				cfg.RecoverMaxLSN = n
+			}
+			if v := q.Get("recover_until"); v != "" {
+				ts, err := time.Parse(time.RFC3339Nano, v)
+				if err != nil {
+					return nil, fmt.Errorf("invalid DSN: recover_until must be RFC3339: %w", err)
+				}
+				cfg.RecoverUntilTime = ts
+			}
+			if v := q.Get("wal_archive_dir"); v != "" {
+				cfg.WALArchiveDir = v
+			}
+			if v := q.Get("recover_wal_archive_dir"); v != "" {
+				cfg.RecoverWALArchiveDir = v
 			}
 		}
 		return cfg, nil
@@ -467,6 +498,10 @@ func Open(cfg *Config) (*DB, error) {
 	opts.CoreStorage.WALEnabled = cfg.WALEnabled
 	opts.CoreStorage.InMemory = cfg.Database == ":memory:"
 	opts.CoreStorage.ReadOnly = cfg.ReadOnly
+	opts.CoreStorage.RecoverMaxLSN = cfg.RecoverMaxLSN
+	opts.CoreStorage.RecoverUntilTime = cfg.RecoverUntilTime
+	opts.CoreStorage.WALArchiveDir = cfg.WALArchiveDir
+	opts.CoreStorage.RecoverWALArchiveDir = cfg.RecoverWALArchiveDir
 	opts.ConnectionPool.MaxConnections = cfg.MaxConnections
 	opts.ConnectionPool.ConnectionTimeout = cfg.ConnectTimeout
 	opts.ConnectionPool.QueryTimeout = cfg.QueryTimeout
@@ -509,6 +544,28 @@ func (db *DB) Ping(ctx context.Context) error {
 		return err
 	}
 	return rows.Close()
+}
+
+// WithTx executes fn inside a transaction, committing if fn returns nil and
+// rolling back on error or panic (re-panicking after rollback).
+func (db *DB) WithTx(ctx context.Context, fn func(tx *engine.Tx) error) (err error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			_ = tx.Rollback()
+			panic(r)
+		}
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if err = fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Stats returns database statistics

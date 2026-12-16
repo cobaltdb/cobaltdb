@@ -22,12 +22,18 @@ import (
 )
 
 var (
-	flagHelp          bool
-	flagInMemory      bool
-	flagPath          string
-	flagReadOnly      bool
-	flagRecoverMaxLSN uint64
-	flagVersion       bool
+	flagHelp           bool
+	flagInMemory       bool
+	flagPath           string
+	flagReadOnly       bool
+	flagRecoverMaxLSN        uint64
+	flagRecoverUntil         string
+	flagWALArchiveDir        string
+	flagRecoverWALArchiveDir string
+	flagBackupDir            string
+	flagBackupEncrypt  bool
+	flagBackupKeyFile  string
+	flagVersion        bool
 )
 
 var version = "dev"
@@ -56,6 +62,12 @@ func init() {
 	flag.StringVar(&flagPath, "path", ":memory:", "Database path (default: :memory:)")
 	flag.BoolVar(&flagReadOnly, "readonly", false, "Open existing database strictly read-only")
 	flag.Uint64Var(&flagRecoverMaxLSN, "recover-max-lsn", 0, "Optional PITR cap: replay committed WAL records only up to this LSN")
+	flag.StringVar(&flagRecoverUntil, "recover-until", "", "Optional wall-clock PITR cap (RFC3339, e.g. 2026-12-12T20:30:00Z)")
+	flag.StringVar(&flagWALArchiveDir, "wal-archive-dir", "", "Directory where checkpoints archive retired WAL segments")
+	flag.StringVar(&flagRecoverWALArchiveDir, "recover-wal-archive-dir", "", "Directory of archived WAL segments to replay before active WAL during PITR")
+	flag.StringVar(&flagBackupDir, "backup-dir", "", "Backup directory for backup subcommands")
+	flag.BoolVar(&flagBackupEncrypt, "backup-encrypt", false, "Encrypt backups with AES-256-GCM (requires -backup-key-file)")
+	flag.StringVar(&flagBackupKeyFile, "backup-key-file", "", "Path to 256-bit backup encryption key file")
 	flag.BoolVar(&flagVersion, "version", false, "Print version and exit")
 }
 
@@ -101,7 +113,13 @@ Options:
   -memory               Use in-memory database (ephemeral)
   -path <path>          Database file path (default: :memory:)
   -readonly             Open existing database strictly read-only
-  -recover-max-lsn <n>  PITR cap: replay committed WAL records only up to LSN <n>
+  -recover-max-lsn <n>           PITR cap: replay committed WAL records only up to LSN <n>
+  -recover-until <ts>            Wall-clock PITR cap (RFC3339, e.g. 2026-12-12T20:30:00Z)
+  -wal-archive-dir <dir>         Directory where checkpoints archive retired WAL segments
+  -recover-wal-archive-dir <dir> Archived WAL segments directory to replay during PITR
+  -backup-dir <dir>     Backup directory for backup subcommands
+  -backup-encrypt       Encrypt backups with AES-256-GCM (requires -backup-key-file)
+  -backup-key-file <f>  Path to 256-bit backup encryption key file
 
 Examples:
   # In-memory database
@@ -117,6 +135,7 @@ Subcommands:
   backup create [full|incremental|differential]   Create a database backup
   backup list                                     List all backups
   backup restore <id>                             Restore a backup by ID
+  backup verify <id>                              Verify backup integrity and chain
   backup delete <id>                             Delete a backup by ID
   metrics                                         Show database metrics
   status                                          Show database status
@@ -175,7 +194,30 @@ func openDB(path string, inMemory bool) *engine.DB {
 	opts.CoreStorage.InMemory = inMemory
 	opts.CoreStorage.ReadOnly = flagReadOnly
 	opts.CoreStorage.RecoverMaxLSN = flagRecoverMaxLSN
+	opts.CoreStorage.WALArchiveDir = strings.TrimSpace(flagWALArchiveDir)
+	opts.CoreStorage.RecoverWALArchiveDir = strings.TrimSpace(flagRecoverWALArchiveDir)
+	if strings.TrimSpace(flagRecoverUntil) != "" {
+		t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(flagRecoverUntil))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error parsing -recover-until (expected RFC3339): %v\n", err)
+			os.Exit(1)
+		}
+		opts.CoreStorage.RecoverUntilTime = t.UTC()
+	}
 	opts.CoreStorage.WALEnabled = engine.BoolPtr(!inMemory)
+	if flagBackupDir != "" {
+		opts.Backup.Dir = flagBackupDir
+	}
+	if flagBackupEncrypt {
+		if strings.TrimSpace(flagBackupKeyFile) == "" {
+			fmt.Fprintf(os.Stderr, "Error: -backup-encrypt requires -backup-key-file\n")
+			os.Exit(1)
+		}
+		opts.Backup.Encrypt = true
+		opts.Backup.KeyFile = flagBackupKeyFile
+	} else if flagBackupKeyFile != "" {
+		opts.Backup.KeyFile = flagBackupKeyFile
+	}
 	db, err := engine.Open(path, opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error opening database: %v\n", err)
@@ -897,7 +939,7 @@ func handleBackupCommand(args []string, db *engine.DB) {
 			os.Exit(1)
 		}
 		fmt.Printf("Backup created: %s\n", b.ID)
-		fmt.Printf("Type: %s, Size: %d bytes\n", backupType, b.Size)
+		fmt.Printf("Type: %s, Size: %d bytes, LSN: %d..%d, Encrypted: %v\n", backupType, b.Size, b.StartLSN, b.EndLSN, b.Encrypted)
 
 	case "list":
 		backups := db.ListBackups()
@@ -905,29 +947,61 @@ func handleBackupCommand(args []string, db *engine.DB) {
 			fmt.Println("No backups found.")
 			return
 		}
-		fmt.Printf("%-30s %-12s %-20s %10s\n", "ID", "Type", "Completed", "Size")
-		fmt.Println(strings.Repeat("-", 80))
+		fmt.Printf("%-30s %-12s %-20s %10s %8s %5s\n", "ID", "Type", "Completed", "Size", "EndLSN", "Enc")
+		fmt.Println(strings.Repeat("-", 95))
 		for _, b := range backups {
 			btype := "full"
 			if b.Incremental {
 				btype = "incremental"
 			}
-			fmt.Printf("%-30s %-12s %-20s %10d\n", b.ID, btype, b.CompletedAt.Format(time.RFC3339), b.Size)
+			enc := "no"
+			if b.Encrypted {
+				enc = "yes"
+			}
+			fmt.Printf("%-30s %-12s %-20s %10d %8d %5s\n", b.ID, btype, b.CompletedAt.Format(time.RFC3339), b.Size, b.EndLSN, enc)
 		}
 
 	case "restore":
 		if len(args) < 2 {
-			fmt.Println("Usage: backup restore <id>")
+			fmt.Println("Usage: backup restore <id> [--to <target-path>] [--wal <wal-file>]")
 			os.Exit(1)
 		}
-		id := args[1]
-		targetPath := db.Path() + ".restored"
+		id, targetPath, walPath, err := parseBackupRestoreArgs(args[1:], db.Path()+".restored")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 		mgr := db.GetBackupManager()
-		if err := mgr.Restore(ctx, id, targetPath); err != nil {
+		if mgr == nil {
+			fmt.Fprintf(os.Stderr, "Error restoring backup: backup manager not configured for this database\n")
+			os.Exit(1)
+		}
+		if walPath != "" {
+			err = mgr.RestoreWithWAL(ctx, id, targetPath, walPath)
+		} else {
+			err = mgr.Restore(ctx, id, targetPath)
+		}
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error restoring backup: %v\n", err)
 			os.Exit(1)
 		}
 		fmt.Printf("Backup restored to: %s\n", targetPath)
+
+	case "verify":
+		if len(args) < 2 {
+			fmt.Println("Usage: backup verify <id>")
+			os.Exit(1)
+		}
+		mgr := db.GetBackupManager()
+		if mgr == nil {
+			fmt.Fprintf(os.Stderr, "Error verifying backup: backup manager not configured for this database\n")
+			os.Exit(1)
+		}
+		if err := mgr.VerifyBackup(ctx, args[1]); err != nil {
+			fmt.Fprintf(os.Stderr, "Backup verification failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Backup verified OK: %s\n", args[1])
 
 	case "delete":
 		if len(args) < 2 {
@@ -944,6 +1018,33 @@ func handleBackupCommand(args []string, db *engine.DB) {
 		fmt.Printf("Unknown backup subcommand: %s\n", sub)
 		os.Exit(1)
 	}
+}
+
+func parseBackupRestoreArgs(args []string, defaultTarget string) (id, targetPath, walPath string, err error) {
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+		return "", "", "", fmt.Errorf("backup ID is required")
+	}
+	id = args[0]
+	targetPath = defaultTarget
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "--to", "-to":
+			if i+1 >= len(args) {
+				return "", "", "", fmt.Errorf("%s requires a target path", args[i])
+			}
+			i++
+			targetPath = args[i]
+		case "--wal", "-wal":
+			if i+1 >= len(args) {
+				return "", "", "", fmt.Errorf("%s requires a WAL file path", args[i])
+			}
+			i++
+			walPath = args[i]
+		default:
+			return "", "", "", fmt.Errorf("unknown backup restore option: %s", args[i])
+		}
+	}
+	return id, targetPath, walPath, nil
 }
 
 func printStatus(db *engine.DB) {

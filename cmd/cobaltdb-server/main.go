@@ -99,6 +99,7 @@ func main() {
 		backupKeep           = flag.Int("backup-keep", 7, "scheduled backups to keep (with -backup-dir)")
 		backupEncrypt        = flag.Bool("backup-encrypt", false, "encrypt backup artifacts and copied WAL files with AES-256-GCM (requires -backup-key-file)")
 		backupKeyFile        = flag.String("backup-key-file", "", "path to 256-bit backup encryption key file (raw 32 bytes, 64 hex chars, or base64)")
+		walArchiveDir        = flag.String("wal-archive-dir", "", "directory where checkpoints atomically archive retired WAL segments for multi-checkpoint PITR (env: COBALTDB_WAL_ARCHIVE_DIR)")
 		fdwAllowedDirs       stringListFlag
 	)
 	checkpointInterval := flag.Duration("checkpoint-interval", 5*time.Minute, "time between checkpoints, which write committed changes to the data file and shorten the WAL (a checkpoint also runs whenever the WAL passes 256 MiB)")
@@ -250,6 +251,12 @@ func main() {
 			log.Fatalf("Invalid -checkpoint-interval: must be positive")
 		}
 		opts.Maintenance.CheckpointInterval = *checkpointInterval
+	}
+	if v := strings.TrimSpace(os.Getenv("COBALTDB_WAL_ARCHIVE_DIR")); v != "" {
+		*walArchiveDir = v
+	}
+	if strings.TrimSpace(*walArchiveDir) != "" {
+		opts.CoreStorage.WALArchiveDir = strings.TrimSpace(*walArchiveDir)
 	}
 	if explicitFlags["default-time-zone"] {
 		if _, err := engine.ParseTimeZone(*defaultTimeZone, nil); err != nil {

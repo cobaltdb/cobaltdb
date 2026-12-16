@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
 func TestDatabaseSQL_ContextCancelRollsBackCrossGoroutine(t *testing.T) {
@@ -263,5 +266,93 @@ func TestDatabaseSQL_DriverInterfacesIsolationAndReadOnly(t *testing.T) {
 	defer func() { _ = missingDB.Close() }()
 	if err := missingDB.Ping(); err == nil {
 		t.Fatal("expected readonly open on missing DB file to fail")
+	}
+}
+
+func TestParseDSNPITRAndWALOptions(t *testing.T) {
+	cfg, err := ParseDSN("file:/tmp/app.db?cache=2048&sync=full&readonly=true&wal=false&recover_max_lsn=42&recover_until=2026-12-13T00:00:00Z&wal_archive_dir=/tmp/wal_arch&recover_wal_archive_dir=/tmp/wal_rec")
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	if cfg.Database != "/tmp/app.db" || cfg.CacheSize != 2048 || cfg.SyncMode != "full" || !cfg.ReadOnly {
+		t.Fatalf("unexpected basic fields: %+v", cfg)
+	}
+	if cfg.WALEnabled == nil || *cfg.WALEnabled {
+		t.Fatalf("expected WALEnabled=false, got %v", cfg.WALEnabled)
+	}
+	if cfg.RecoverMaxLSN != 42 {
+		t.Fatalf("RecoverMaxLSN = %d, want 42", cfg.RecoverMaxLSN)
+	}
+	if cfg.RecoverUntilTime.UTC().Format(time.RFC3339) != "2026-12-13T00:00:00Z" {
+		t.Fatalf("RecoverUntilTime = %v, want 2026-12-13T00:00:00Z", cfg.RecoverUntilTime)
+	}
+	if cfg.WALArchiveDir != "/tmp/wal_arch" || cfg.RecoverWALArchiveDir != "/tmp/wal_rec" {
+		t.Fatalf("archive dirs = (%q, %q), want (/tmp/wal_arch, /tmp/wal_rec)", cfg.WALArchiveDir, cfg.RecoverWALArchiveDir)
+	}
+
+	for _, bad := range []string{
+		"file:/tmp/app.db?wal=maybe",
+		"file:/tmp/app.db?recover_max_lsn=-1",
+		"file:/tmp/app.db?recover_until=not-a-time",
+	} {
+		if _, err := ParseDSN(bad); err == nil {
+			t.Errorf("expected ParseDSN(%q) to fail", bad)
+		}
+	}
+}
+
+func TestDBWithTxCommitRollbackAndPanic(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Database = ":memory:"
+	db, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE ledger (id INT PRIMARY KEY, val INT)"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	// 1. Commit path.
+	if err := db.WithTx(ctx, func(tx *engine.Tx) error {
+		_, err := tx.Exec(ctx, "INSERT INTO ledger VALUES (1, 100)")
+		return err
+	}); err != nil {
+		t.Fatalf("WithTx commit: %v", err)
+	}
+
+	// 2. Error rollback path.
+	sentinel := errors.New("abort")
+	err = db.WithTx(ctx, func(tx *engine.Tx) error {
+		if _, err := tx.Exec(ctx, "INSERT INTO ledger VALUES (2, 200)"); err != nil {
+			return err
+		}
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("WithTx error = %v, want sentinel", err)
+	}
+
+	// 3. Panic rollback + re-panic path.
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected WithTx to re-panic")
+			}
+		}()
+		_ = db.WithTx(ctx, func(tx *engine.Tx) error {
+			_, _ = tx.Exec(ctx, "INSERT INTO ledger VALUES (3, 300)")
+			panic("boom")
+		})
+	}()
+
+	var count int64
+	if err := db.QueryRow(ctx, "SELECT COUNT(*) FROM ledger").Scan(&count); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("ledger count = %d, want 1 (only committed row)", count)
 	}
 }
