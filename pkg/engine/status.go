@@ -224,6 +224,7 @@ func (db *DB) StatusVariables() map[string]int64 {
 	vars["Select_scan"], vars["Select_full_join"] = db.catalog.ScanCounts()
 	vars["Select_covering_index"] = db.catalog.CoveringIndexScans()
 	vars["Select_fulltext_prune"] = db.catalog.FTSIndexPrunes()
+	vars["Select_partition_prunes"] = db.catalog.PartitionPrunes()
 	vars["Innodb_rows_inserted"] = s.rowsInserted.Load()
 	vars["Innodb_rows_updated"] = s.rowsUpdated.Load()
 	vars["Innodb_rows_deleted"] = s.rowsDeleted.Load()

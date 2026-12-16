@@ -736,6 +736,7 @@ type Catalog struct {
 	selectScans          atomic.Int64                                          // Select_scan: SELECTs that read their first table in full
 	coveringScans        atomic.Int64                                          // Covering index-only scans (zero primary table reads)
 	ftsIndexPrunes       atomic.Int64                                          // MATCH ... AGAINST queries pruned by live FTS postings index
+	partitionPrunes      atomic.Int64                                          // queries/DML scans where partition pruning eliminated >= 1 partition
 	selectFullJoins      atomic.Int64                                          // Select_full_join: joins that read a base table in full
 	forUpdateFullScans   atomic.Int64                                          // FOR UPDATE row locking that read its table in full
 	nestedJoinPairs      atomic.Int64                                          // row pairs nested-loop joins evaluated an ON for
@@ -1931,7 +1932,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// that materialized-view snapshot is present.
 	var mvRows [][]interface{}
 	var isMV bool
-	trees, err := cat.getTableTreesForScanWithOptions(table, cat.buildFDWScanOptions(stmt, args))
+	trees, err := cat.getTableTreesForWhere(table, stmt.From.Alias, stmt.Where, args, cat.buildFDWScanOptions(stmt, args))
 	if err != nil {
 		cteRes, ok := cat.lookupCTEResult(stmt.From.Name)
 		if !ok {

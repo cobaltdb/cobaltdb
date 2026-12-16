@@ -336,8 +336,8 @@ func (c *Catalog) scanMainTableRows(from *query.TableRef, scanOptions fdw.ScanOp
 	}
 	c.selectScans.Add(1)
 
-	// Get all trees for scanning (handles partitioned tables)
-	trees, err := c.getTableTreesForScanWithOptions(mainTable, scanOptions)
+	// Get trees for scanning (pruning provably irrelevant partitions when partitioned)
+	trees, err := c.getTableTreesForWhere(mainTable, refAlias(from), cond, args, scanOptions)
 	if err != nil {
 		return mainTable.Columns, fmt.Errorf("select: failed to get scan trees for table %s: %w", mainTable.Name, err)
 	}

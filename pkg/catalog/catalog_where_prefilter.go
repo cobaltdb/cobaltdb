@@ -95,7 +95,7 @@ func (c *Catalog) wherePrefilterSafe(e query.Expression) bool {
 func (c *Catalog) effectiveTableDataWhere(table *TableDef, where query.Expression, args []interface{}) (map[string][]byte, error) {
 	cc := c.newCancelCheck()
 	result := make(map[string][]byte)
-	trees, err := c.getTableTreesForScan(table)
+	trees, err := c.getTableTreesForPartitionWhere(table, "", where, args)
 	if err != nil {
 		return nil, err
 	}

@@ -40,6 +40,7 @@ type QueryMetrics struct {
 	SelectScans        uint64
 	CoveringIndexScans uint64
 	FTSIndexPrunes     uint64
+	PartitionPrunes    uint64
 }
 
 // NewPrometheusMetrics creates a new Prometheus metrics exporter
@@ -170,6 +171,7 @@ func (p *PrometheusMetrics) writeQueryMetrics(w http.ResponseWriter) {
 			qm.SelectScans += cur.SelectScans
 			qm.CoveringIndexScans += cur.CoveringIndexScans
 			qm.FTSIndexPrunes += cur.FTSIndexPrunes
+			qm.PartitionPrunes += cur.PartitionPrunes
 		}
 		fmt.Fprintf(w, "# HELP cobaltdb_queries_total Total number of queries executed\n")
 		fmt.Fprintf(w, "# TYPE cobaltdb_queries_total counter\n")
@@ -206,6 +208,10 @@ func (p *PrometheusMetrics) writeQueryMetrics(w http.ResponseWriter) {
 		fmt.Fprintf(w, "# HELP cobaltdb_fts_index_prunes_total Total number of FULLTEXT queries pruned by live postings index\n")
 		fmt.Fprintf(w, "# TYPE cobaltdb_fts_index_prunes_total counter\n")
 		fmt.Fprintf(w, "cobaltdb_fts_index_prunes_total %d\n", qm.FTSIndexPrunes)
+
+		fmt.Fprintf(w, "# HELP cobaltdb_partition_prunes_total Total number of queries/DML scans pruned by partition pruning\n")
+		fmt.Fprintf(w, "# TYPE cobaltdb_partition_prunes_total counter\n")
+		fmt.Fprintf(w, "cobaltdb_partition_prunes_total %d\n", qm.PartitionPrunes)
 	}
 
 	// Get slow query stats aggregated across all registered databases

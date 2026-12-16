@@ -23,6 +23,7 @@ type SelectAccessInfo struct {
 	IndexOrdered bool
 	FullText     bool
 	Rows         int64
+	Partitions   []string // non-nil for partitioned tables: surviving partition names after pruning
 }
 
 // matchExprInWhere returns the first top-level AND conjunct that is a positive
@@ -128,7 +129,22 @@ func (c *Catalog) SelectAccess(stmt *query.SelectStmt) SelectAccessInfo {
 	}
 
 	table, ok := c.tables[stmt.From.Name]
-	if !ok || table.Partition != nil || table.Type == "foreign" || stmt.AsOf != nil {
+	if !ok {
+		return info
+	}
+	if table.Partition != nil {
+		treeNames, partNames, _ := c.prunePartitionTreeNames(table, alias, stmt.Where, nil)
+		info.Partitions = partNames
+		var prunedRows int64
+		for _, tn := range treeNames {
+			if tr, exists := c.tableTrees[tn]; exists {
+				prunedRows += int64(tr.Size())
+			}
+		}
+		info.Rows = prunedRows
+		return info
+	}
+	if table.Type == "foreign" || stmt.AsOf != nil {
 		return info
 	}
 

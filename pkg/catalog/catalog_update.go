@@ -253,15 +253,12 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 func (c *Catalog) buildUpdateSnapshot(snap *updateSnapshot, table *TableDef, stmt *query.UpdateStmt, args []interface{}) error {
 	snap.table = table
 	snap.where = stmt.Where
-	trees, err := c.getTableTreesForScan(table)
+	trees, treeNames, err := c.getPartitionTreesAndNames(table, "", stmt.Where, args)
 	if err != nil {
 		return err
 	}
 	snap.trees = trees
-	snap.treeNames = append(snap.treeNames[:0], stmt.Table)
-	if table.Partition != nil {
-		snap.treeNames = append(snap.treeNames[:0], table.getPartitionTreeNames()...)
-	}
+	snap.treeNames = append(snap.treeNames[:0], treeNames...)
 	if stmt.Where != nil {
 		indexedRows, useIndex, err := c.useIndexForQueryWithArgs(stmt.Table, stmt.Where, args)
 		if err != nil {
@@ -826,16 +823,10 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 	ts := c.getCurrentTxn()
 	txnActive := ts != nil && ts.txnActive
 
-	// Get all trees for scanning (handles partitioned tables)
-	trees, err := c.getTableTreesForScan(table)
+	// Get trees for scanning (pruning provably irrelevant partitions when partitioned)
+	trees, treeNames, err := c.getPartitionTreesAndNames(table, "", stmt.Where, args)
 	if err != nil {
 		return 0, 0, err
-	}
-
-	// Get tree names for later lookup during update
-	treeNames := []string{stmt.Table}
-	if table.Partition != nil {
-		treeNames = table.getPartitionTreeNames()
 	}
 
 	// Pre-calculate column indices for SET clauses

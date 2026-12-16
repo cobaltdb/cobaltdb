@@ -207,15 +207,12 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 
 func (c *Catalog) buildDeleteSnapshot(table *TableDef, stmt *query.DeleteStmt, args []interface{}) (*deleteSnapshot, error) {
 	snap := &deleteSnapshot{table: table}
-	trees, err := c.getTableTreesForScan(table)
+	trees, treeNames, err := c.getPartitionTreesAndNames(table, "", stmt.Where, args)
 	if err != nil {
 		return nil, err
 	}
 	snap.trees = trees
-	snap.treeNames = []string{stmt.Table}
-	if table.Partition != nil {
-		snap.treeNames = table.getPartitionTreeNames()
-	}
+	snap.treeNames = treeNames
 	if stmt.Where != nil {
 		indexedRows, useIndex, err := c.useIndexForQueryWithArgs(stmt.Table, stmt.Where, args)
 		if err != nil {
@@ -466,17 +463,10 @@ func (c *Catalog) deleteLocked(ctx context.Context, stmt *query.DeleteStmt, args
 	ts := c.getCurrentTxn()
 	txnActive := ts != nil && ts.txnActive
 
-	// Get all trees for scanning (handles partitioned tables)
-	trees, err := c.getTableTreesForScan(table)
+	// Get trees for scanning (pruning provably irrelevant partitions when partitioned)
+	trees, treeNames, err := c.getPartitionTreesAndNames(table, "", stmt.Where, args)
 	if err != nil {
 		return 0, 0, err
-	}
-
-	// Scan all partition trees to collect entries to delete
-	// Get tree names for later lookup during deletion
-	treeNames := []string{stmt.Table}
-	if table.Partition != nil {
-		treeNames = table.getPartitionTreeNames()
 	}
 
 	snap := &deleteSnapshot{

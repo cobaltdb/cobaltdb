@@ -136,6 +136,10 @@ func (db *DB) explainAccessRow(ctx context.Context, id int64, selectType, table,
 
 func (db *DB) explainAccessRowWithInfo(id int64, selectType, table, alias string, where query.Expression, sorts bool, acc catalog.SelectAccessInfo) []interface{} {
 	index, indexed, rows := acc.Index, acc.Indexed, acc.Rows
+	var partitionsVal interface{}
+	if acc.Partitions != nil {
+		partitionsVal = strings.Join(acc.Partitions, ",")
+	}
 	var extras []string
 	if !indexed || index == "" {
 		filtered := 100.0
@@ -153,7 +157,7 @@ func (db *DB) explainAccessRowWithInfo(id int64, selectType, table, alias string
 		if indexed {
 			typ = "index_merge" // several lookups combined
 		}
-		return []interface{}{id, selectType, alias, nil, typ, nil, nil, nil, nil, rows, explainFiltered(filtered), explainExtra(extras)}
+		return []interface{}{id, selectType, alias, partitionsVal, typ, nil, nil, nil, nil, rows, explainFiltered(filtered), explainExtra(extras)}
 	}
 	if rows < 1 {
 		rows = 1 // MySQL estimates at least one row for a lookup

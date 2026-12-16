@@ -137,6 +137,9 @@ func explainList(v interface{}) []interface{} {
 
 func explainTableNode(r []interface{}, c explainCost) jsonNode {
 	n := jsonNode{{"table_name", explainText(r[exTable])}, {"access_type", explainText(r[exType])}}
+	if r[exPartitions] != nil {
+		n = append(n, jsonField{"partitions", explainList(r[exPartitions])})
+	}
 	if keys := explainList(r[exPossibleKeys]); len(keys) > 0 {
 		n = append(n, jsonField{"possible_keys", keys})
 	}
@@ -236,6 +239,9 @@ func explainAccessLine(r []interface{}) string {
 		return "Index scan on " + table + " using " + key
 	case "fulltext":
 		return "Full-text index search on " + table + " using " + key
+	}
+	if r[exPartitions] != nil {
+		return "Table scan on " + table + " (partitions: " + explainText(r[exPartitions]) + ")"
 	}
 	return "Table scan on " + table
 }

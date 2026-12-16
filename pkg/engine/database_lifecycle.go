@@ -522,7 +522,7 @@ func Open(path string, opts *Options) (*DB, error) {
 		}
 	})
 	db.unregisterQueryMetrics = metrics.RegisterQueryMetricsProvider(func() metrics.QueryMetrics {
-		var selectScans, coveringScans, ftsPrunes uint64
+		var selectScans, coveringScans, ftsPrunes, partPrunes uint64
 		if db.catalog != nil {
 			sc, _ := db.catalog.ScanCounts()
 			if sc > 0 {
@@ -533,6 +533,9 @@ func Open(path string, opts *Options) (*DB, error) {
 			}
 			if fts := db.catalog.FTSIndexPrunes(); fts > 0 {
 				ftsPrunes = uint64(fts)
+			}
+			if pp := db.catalog.PartitionPrunes(); pp > 0 {
+				partPrunes = uint64(pp)
 			}
 		}
 		return metrics.QueryMetrics{
@@ -546,6 +549,7 @@ func Open(path string, opts *Options) (*DB, error) {
 			SelectScans:        selectScans,
 			CoveringIndexScans: coveringScans,
 			FTSIndexPrunes:     ftsPrunes,
+			PartitionPrunes:    partPrunes,
 		}
 	})
 
