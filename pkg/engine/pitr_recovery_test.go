@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func copyFileForPITRTest(t *testing.T, src, dst string) {
@@ -336,4 +337,184 @@ func TestSelectIntoOutfileBlockedInReadOnlyModeAndStreamsCleanly(t *testing.T) {
 	if _, statErr := os.Stat(blockedFile); !os.IsNotExist(statErr) {
 		t.Fatal("blocked outfile should not have been created")
 	}
+}
+
+func TestEnginePITRRecoverUntilTimeExcludesLaterCommits(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "time_pitr.db")
+	bkpDir := filepath.Join(dir, "backups")
+
+	opts := EmbeddedOptions()
+	opts.CoreStorage.WALEnabled = BoolPtr(true)
+	opts.CoreStorage.SyncMode = SyncFull
+	opts.Backup.Dir = bkpDir
+	opts.Backup.CompressionLevel = 0
+
+	db, err := Open(dbPath, opts)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE ledger (id INTEGER PRIMARY KEY, amount INTEGER)"); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO ledger VALUES (1, 100)"); err != nil {
+		t.Fatalf("insert 1: %v", err)
+	}
+
+	bkp, err := db.CreateBackup(ctx, "full")
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	// Good commit before cutoff.
+	if _, err := db.Exec(ctx, "INSERT INTO ledger VALUES (2, 250)"); err != nil {
+		t.Fatalf("insert 2: %v", err)
+	}
+	cutoff := time.Now().UTC()
+	time.Sleep(15 * time.Millisecond)
+
+	// Accidental commit after cutoff.
+	if _, err := db.Exec(ctx, "INSERT INTO ledger VALUES (3, 88888)"); err != nil {
+		t.Fatalf("insert 3 (accidental): %v", err)
+	}
+
+	archivedWAL := filepath.Join(dir, "archived_time.wal")
+	copyFileForPITRTest(t, dbPath+".wal", archivedWAL)
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	pitrPath := filepath.Join(dir, "pitr_by_time.db")
+	if err := db.backupMgr.RestoreWithWAL(ctx, bkp.ID, pitrPath, archivedWAL); err != nil {
+		t.Fatalf("RestoreWithWAL: %v", err)
+	}
+
+	pitrOpts := EmbeddedOptions()
+	pitrOpts.CoreStorage.WALEnabled = BoolPtr(true)
+	pitrOpts.CoreStorage.RecoverUntilTime = cutoff
+	pitrDB, err := Open(pitrPath, pitrOpts)
+	if err != nil {
+		t.Fatalf("Open PITR DB: %v", err)
+	}
+	defer func() { _ = pitrDB.Close() }()
+
+	var count, sum int64
+	if err := pitrDB.QueryRow(ctx, "SELECT COUNT(*), SUM(amount) FROM ledger").Scan(&count, &sum); err != nil {
+		t.Fatalf("query recovered ledger: %v", err)
+	}
+	if count != 2 || sum != 350 {
+		t.Fatalf("time PITR ledger = (count=%d, sum=%d), want (count=2, sum=350)", count, sum)
+	}
+}
+
+func TestEngineMultiCheckpointWALArchivePITR(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "live.db")
+	bkpDir := filepath.Join(dir, "backups")
+	archiveDir := filepath.Join(dir, "wal_archive")
+
+	opts := EmbeddedOptions()
+	opts.CoreStorage.WALEnabled = BoolPtr(true)
+	opts.CoreStorage.SyncMode = SyncFull
+	opts.CoreStorage.WALArchiveDir = archiveDir
+	opts.Backup.Dir = bkpDir
+	opts.Backup.CompressionLevel = 0
+
+	db, err := Open(dbPath, opts)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	ctx := context.Background()
+
+	if _, err := db.Exec(ctx, "CREATE TABLE events (id INTEGER PRIMARY KEY, val INTEGER)"); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO events VALUES (1, 10)"); err != nil {
+		t.Fatalf("insert 1: %v", err)
+	}
+
+	// Base backup contains only row 1.
+	bkp, err := db.CreateBackup(ctx, "full")
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	// Segment 1: row 2 + checkpoint
+	if _, err := db.Exec(ctx, "INSERT INTO events VALUES (2, 20)"); err != nil {
+		t.Fatalf("insert 2: %v", err)
+	}
+	if err := db.Checkpoint(); err != nil {
+		t.Fatalf("Checkpoint 1: %v", err)
+	}
+
+	// Segment 2: row 3 (record PITR LSN & timestamp) + checkpoint
+	if _, err := db.Exec(ctx, "INSERT INTO events VALUES (3, 30)"); err != nil {
+		t.Fatalf("insert 3: %v", err)
+	}
+	midLSN := db.GetCurrentLSN()
+	midTime := time.Now().UTC()
+	time.Sleep(15 * time.Millisecond)
+	if err := db.Checkpoint(); err != nil {
+		t.Fatalf("Checkpoint 2: %v", err)
+	}
+
+	// Segment 3: row 4 (accidental write after midLSN/midTime) + checkpoint
+	if _, err := db.Exec(ctx, "INSERT INTO events VALUES (4, 9999)"); err != nil {
+		t.Fatalf("insert 4: %v", err)
+	}
+	if err := db.Checkpoint(); err != nil {
+		t.Fatalf("Checkpoint 3: %v", err)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	entries, err := os.ReadDir(archiveDir)
+	if err != nil {
+		t.Fatalf("ReadDir archive: %v", err)
+	}
+	var walCount int
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "wal_") && strings.HasSuffix(e.Name(), ".wal") {
+			walCount++
+		}
+	}
+	if walCount < 3 {
+		t.Fatalf("expected at least 3 archived WAL segments across checkpoints, got %d", walCount)
+	}
+
+	checkRestore := func(name string, maxLSN uint64, maxTime time.Time, wantCount, wantSum int64) {
+		t.Helper()
+		dstPath := filepath.Join(dir, name+".db")
+		if err := db.backupMgr.Restore(ctx, bkp.ID, dstPath); err != nil {
+			t.Fatalf("Restore %s: %v", name, err)
+		}
+		ro := EmbeddedOptions()
+		ro.CoreStorage.WALEnabled = BoolPtr(true)
+		ro.CoreStorage.RecoverWALArchiveDir = archiveDir
+		ro.CoreStorage.RecoverMaxLSN = maxLSN
+		ro.CoreStorage.RecoverUntilTime = maxTime
+		rdb, err := Open(dstPath, ro)
+		if err != nil {
+			t.Fatalf("Open %s: %v", name, err)
+		}
+		defer func() { _ = rdb.Close() }()
+
+		var count, sum int64
+		if err := rdb.QueryRow(ctx, "SELECT COUNT(*), SUM(val) FROM events").Scan(&count, &sum); err != nil {
+			t.Fatalf("query %s: %v", name, err)
+		}
+		if count != wantCount || sum != wantSum {
+			t.Fatalf("%s events = (count=%d, sum=%d), want (count=%d, sum=%d)", name, count, sum, wantCount, wantSum)
+		}
+	}
+
+	// 1. Multi-segment LSN PITR stops after segment 2 (rows 1, 2, 3)
+	checkRestore("pitr_lsn", midLSN, time.Time{}, 3, 60)
+	// 2. Multi-segment wall-clock PITR stops at midTime (rows 1, 2, 3)
+	checkRestore("pitr_time", 0, midTime, 3, 60)
+	// 3. Full multi-segment archive replay (rows 1, 2, 3, 4)
+	checkRestore("pitr_full", 0, time.Time{}, 4, 10059)
 }

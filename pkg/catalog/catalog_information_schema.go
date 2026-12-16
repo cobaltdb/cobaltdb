@@ -42,7 +42,9 @@ type schemaView struct {
 	// processes lists the server connections the session may see, as
 	// information_schema.PROCESSLIST rows (ID, USER, HOST, DB, COMMAND,
 	// TIME, STATE, INFO); nil: none (embedded use).
-	processes func() [][]interface{}
+	processes           func() [][]interface{}
+	connectAttrs        func() [][]interface{}
+	accountConnectAttrs func() [][]interface{}
 }
 
 // BindSchemaView makes name the database name information_schema reports,
@@ -52,11 +54,17 @@ type schemaView struct {
 // Servers pass the connected user's privileges, as MySQL lists only the
 // tables a user holds some privilege on.
 func (c *Catalog) BindSchemaView(name string, visible func(table string) bool, processes ...func() [][]interface{}) func() {
-	var procs func() [][]interface{}
+	var procs, connAttrs, acctConnAttrs func() [][]interface{}
 	if len(processes) > 0 {
 		procs = processes[0]
 	}
-	if name == "" && visible == nil && procs == nil {
+	if len(processes) > 1 {
+		connAttrs = processes[1]
+	}
+	if len(processes) > 2 {
+		acctConnAttrs = processes[2]
+	}
+	if name == "" && visible == nil && procs == nil && connAttrs == nil && acctConnAttrs == nil {
 		return func() {}
 	}
 	if name == "" {
@@ -64,7 +72,13 @@ func (c *Catalog) BindSchemaView(name string, visible func(table string) bool, p
 	}
 	gid := goroutineID()
 	prev, had := c.schemaName.m.Load(gid)
-	c.schemaName.m.Store(gid, schemaView{name: name, visible: visible, processes: procs})
+	c.schemaName.m.Store(gid, schemaView{
+		name:                name,
+		visible:             visible,
+		processes:           procs,
+		connectAttrs:        connAttrs,
+		accountConnectAttrs: acctConnAttrs,
+	})
 	return func() {
 		if had {
 			c.schemaName.m.Store(gid, prev)
@@ -753,6 +767,18 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					"PRIMARY", int64(0), int64(0), int64(0), int64(0), "NO",
 				)
 			}
+		}
+	case "session_connect_attrs":
+		// Serves performance_schema.session_connect_attrs (rewritten in parser.go).
+		rs.columns = []string{"PROCESSLIST_ID", "ATTR_NAME", "ATTR_VALUE", "ORDINAL_POSITION"}
+		if attrs := c.currentSchemaView().connectAttrs; attrs != nil {
+			rs.rows = append(rs.rows, attrs()...)
+		}
+	case "session_account_connect_attrs":
+		// Serves performance_schema.session_account_connect_attrs (rewritten in parser.go).
+		rs.columns = []string{"PROCESSLIST_ID", "ATTR_NAME", "ATTR_VALUE", "ORDINAL_POSITION"}
+		if attrs := c.currentSchemaView().accountConnectAttrs; attrs != nil {
+			rs.rows = append(rs.rows, attrs()...)
 		}
 	case "partitions":
 		// MySQL's columns (Atlas reads PARTITION_DESCRIPTION): one row

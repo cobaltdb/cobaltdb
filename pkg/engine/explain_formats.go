@@ -211,25 +211,61 @@ func explainAsJSON(rows *Rows) *Rows {
 // explainAccessLine is a table's access in the tree.
 func explainAccessLine(r []interface{}) string {
 	table, key := explainText(r[exTable]), explainText(r[exKey])
+	extra := explainText(r[exExtra])
+	covering := strings.Contains(extra, "Using index") && !strings.Contains(extra, "Using index condition")
 	switch explainText(r[exType]) {
 	case "const", "eq_ref":
+		if covering {
+			return "Single-row covering index lookup on " + table + " using " + key
+		}
 		return "Single-row index lookup on " + table + " using " + key
 	case "ref", "ref_or_null":
+		if covering {
+			return "Covering index lookup on " + table + " using " + key
+		}
 		return "Index lookup on " + table + " using " + key
 	case "range":
+		if covering {
+			return "Covering index range scan on " + table + " using " + key
+		}
 		return "Index range scan on " + table + " using " + key
 	case "index":
+		if covering {
+			return "Covering index scan on " + table + " using " + key
+		}
 		return "Index scan on " + table + " using " + key
+	case "fulltext":
+		return "Full-text index search on " + table + " using " + key
 	}
 	return "Table scan on " + table
 }
 
+// explainActualStats holds measured execution statistics for EXPLAIN ANALYZE.
+type explainActualStats struct {
+	Rows      int64
+	ElapsedMs float64
+	Loops     int64
+}
+
+func (a *explainActualStats) format() string {
+	if a == nil {
+		return ""
+	}
+	return fmt.Sprintf(" (actual time=%.3f..%.3f rows=%d loops=%d)", a.ElapsedMs, a.ElapsedMs, a.Rows, a.Loops)
+}
+
 // explainAsTree is EXPLAIN FORMAT=TREE: MySQL's indented iterator lines.
 func explainAsTree(rows *Rows, stmt query.Statement) *Rows {
+	return explainAsTreeWithActual(rows, stmt, nil)
+}
+
+// explainAsTreeWithActual formats EXPLAIN FORMAT=TREE, annotating the root
+// iterator with actual execution time and row count when actual != nil.
+func explainAsTreeWithActual(rows *Rows, stmt query.Statement, actual *explainActualStats) *Rows {
 	var b strings.Builder
 	blocks := explainBlocks(rows.rows)
 	if len(blocks) == 0 || blocks[0][0][exTable] == nil {
-		b.WriteString("-> Rows fetched before execution  (cost=0.00..0.00 rows=1)\n")
+		b.WriteString("-> Rows fetched before execution  (cost=0.00..0.00 rows=1)" + actual.format() + "\n")
 		return &Rows{columns: []string{"EXPLAIN"}, rows: [][]interface{}{{b.String()}}}
 	}
 	block := blocks[0]
@@ -241,8 +277,14 @@ func explainAsTree(rows *Rows, stmt query.Statement) *Rows {
 	cost := func(i int) string {
 		return fmt.Sprintf("  (cost=%s rows=%d)", costText(costs[i].prefix), explainRowCount(block[i]))
 	}
+	rootMarked := false
 	line := func(depth int, text string) {
-		b.WriteString(strings.Repeat("    ", depth) + "-> " + text + "\n")
+		suffix := ""
+		if !rootMarked && actual != nil {
+			suffix = actual.format()
+			rootMarked = true
+		}
+		b.WriteString(strings.Repeat("    ", depth) + "-> " + text + suffix + "\n")
 	}
 	depth := 0
 	if len(block) > 1 {

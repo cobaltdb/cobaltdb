@@ -516,7 +516,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		if sess.keepsZeroAutoIncrement() {
 			defer db.catalog.KeepZeroAutoIncrement()()
 		}
-		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility(), sess.processRows())()
+		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility(), sess.processRows(), sess.connectAttrRows(), sess.accountConnectAttrRows())()
 	}
 
 	// Flush the catalog schema to disk after a successful DDL so it survives an
@@ -1320,7 +1320,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 		defer catalog.BindStrictDivision(strictDivisionStatement(stmt))()
 	}
 	if sess := sessionFrom(ctx); sess != nil {
-		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility(), sess.processRows())()
+		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility(), sess.processRows(), sess.connectAttrRows(), sess.accountConnectAttrRows())()
 	}
 	defer db.bindViewColumnTypes(sqlText, stmt)() // DESCRIBE of a view (view_column_types.go)
 	start := time.Now()
@@ -1443,7 +1443,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 	case *query.DescribeStmt:
 		return db.executeDescribeQuery(ctx, s)
 	case *query.ExplainStmt:
-		return db.executeExplainQuery(ctx, s)
+		return db.executeExplainQuery(ctx, s, args)
 	case *query.TableMaintenanceStmt:
 		return db.executeTableMaintenance(ctx, s)
 	case *query.ExecutePreparedStmt:
@@ -2692,15 +2692,35 @@ func (db *DB) executeDescribeQuery(ctx context.Context, stmt *query.DescribeStmt
 }
 
 // executeExplainQuery executes EXPLAIN and returns the query plan
-func (db *DB) executeExplainQuery(ctx context.Context, stmt *query.ExplainStmt) (*Rows, error) {
+func (db *DB) executeExplainQuery(ctx context.Context, stmt *query.ExplainStmt, args []interface{}) (*Rows, error) {
 	innerStmt := stmt.Statement
-	if sess := sessionFrom(ctx); sess != nil && sess.explainIsMySQL() {
+	sess := sessionFrom(ctx)
+	useMySQL := (sess != nil && sess.explainIsMySQL()) || stmt.Format != "" || stmt.Analyze
+	if useMySQL {
 		if rows, ok := db.mysqlExplain(ctx, innerStmt); ok {
+			var actual *explainActualStats
+			if stmt.Analyze {
+				if sel, isSel := innerStmt.(*query.SelectStmt); isSel {
+					start := time.Now()
+					execRows, err := db.query(ctx, "", sel, args)
+					if err != nil {
+						return nil, err
+					}
+					actualCount := int64(len(execRows.rows))
+					_ = execRows.Close()
+					elapsedMs := float64(time.Since(start).Microseconds()) / 1000.0
+					actual = &explainActualStats{
+						Rows:      actualCount,
+						ElapsedMs: elapsedMs,
+						Loops:     1,
+					}
+				}
+			}
 			switch stmt.Format {
 			case "JSON":
 				return explainAsJSON(rows), nil // explain_formats.go
 			case "TREE":
-				return explainAsTree(rows, innerStmt), nil
+				return explainAsTreeWithActual(rows, innerStmt, actual), nil
 			}
 			return rows, nil
 		}

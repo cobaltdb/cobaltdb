@@ -42,10 +42,10 @@ func TestPrometheusAggregatesMultipleDatabases(t *testing.T) {
 	defer unregS2()
 
 	unregQ1 := RegisterQueryMetricsProvider(func() QueryMetrics {
-		return QueryMetrics{QueriesTotal: 100, WritesTotal: 20, ErrorsTotal: 1, ActiveConns: 2}
+		return QueryMetrics{QueriesTotal: 100, WritesTotal: 20, ErrorsTotal: 1, ActiveConns: 2, SelectScans: 4, CoveringIndexScans: 11, FTSIndexPrunes: 3}
 	})
 	unregQ2 := RegisterQueryMetricsProvider(func() QueryMetrics {
-		return QueryMetrics{QueriesTotal: 50, WritesTotal: 15, ErrorsTotal: 2, ActiveConns: 3}
+		return QueryMetrics{QueriesTotal: 50, WritesTotal: 15, ErrorsTotal: 2, ActiveConns: 3, SelectScans: 6, CoveringIndexScans: 9, FTSIndexPrunes: 7}
 	})
 	defer unregQ1()
 	defer unregQ2()
@@ -75,6 +75,9 @@ func TestPrometheusAggregatesMultipleDatabases(t *testing.T) {
 		"cobaltdb_writes_total 35",
 		"cobaltdb_query_errors_total 3",
 		"cobaltdb_connections_active 5",
+		"cobaltdb_select_scans_total 10",
+		"cobaltdb_covering_index_scans_total 20",
+		"cobaltdb_fts_index_prunes_total 10",
 		"cobaltdb_slow_queries_total 3",
 	} {
 		if !strings.Contains(body, want) {

@@ -90,6 +90,19 @@ func (db *DB) buildSelectPlan(stmt *query.SelectStmt, pb *planBuilder, parentID 
 	var currentID int
 	if stmt.From != nil {
 		currentID = db.buildTableScanPlan(stmt.From, stmt.Where, pb, parentID)
+		if i, ok := pb.nodeMap[currentID]; ok && db.catalog != nil && len(stmt.Joins) == 0 {
+			acc := db.catalog.SelectAccess(stmt)
+			name := stmt.From.Name
+			if stmt.From.Alias != "" {
+				name = stmt.From.Alias
+			}
+			if acc.FullText && acc.Index != "" {
+				pb.nodes[i].Operation = "Full-Text Index Search"
+				pb.nodes[i].Detail = name + " (fulltext: " + acc.Index + ")"
+				pb.nodes[i].Cost = float64(acc.Rows) * 0.5
+				pb.nodes[i].Rows = acc.Rows
+			}
+		}
 		// A join whose WHERE narrows only an inner-joined table reads the
 		// main table through the ON column (catalog.JoinMainAccess).
 		if i, ok := pb.nodeMap[currentID]; ok && db.catalog != nil && len(stmt.Joins) > 0 && pb.nodes[i].Operation == "Seq Scan" {

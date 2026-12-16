@@ -326,6 +326,18 @@ func (db *DB) GetBackup(id string) *backup.Backup {
 	return db.backupMgr.GetBackup(id)
 }
 
+// VerifyBackup performs an end-to-end integrity verification of backup id and
+// its restore chain without modifying the live database.
+func (db *DB) VerifyBackup(ctx context.Context, id string) error {
+	if db.closed.Load() {
+		return ErrDatabaseClosed
+	}
+	if db.backupMgr == nil {
+		return fmt.Errorf("backup manager not initialized")
+	}
+	return db.backupMgr.VerifyBackup(ctx, id)
+}
+
 // DeleteBackup deletes a backup by ID
 
 func (db *DB) DeleteBackup(id string) error {

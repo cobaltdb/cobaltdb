@@ -4302,6 +4302,9 @@ type ExplainStmt struct {
 	// Format is FORMAT = JSON | TREE | TRADITIONAL, upper case ("" when
 	// not given; EXPLAIN ANALYZE is TREE).
 	Format string
+	// Analyze is true for EXPLAIN ANALYZE, which executes the SELECT and
+	// reports actual timing and row counts alongside the estimated plan.
+	Analyze bool
 }
 
 func (s *ExplainStmt) nodeType() string { return "ExplainStmt" }

@@ -59,6 +59,8 @@ type Session struct {
 	prepared              map[string]string // PREPARE name -> statement text
 	tableFilter           func(table string) bool
 	processList           func() [][]interface{} // information_schema.PROCESSLIST rows (SetProcessList)
+	connectAttrs          func() [][]interface{} // performance_schema.session_connect_attrs rows
+	accountConnectAttrs   func() [][]interface{} // performance_schema.session_account_connect_attrs rows
 	// changedRows: ROW_COUNT() reports an UPDATE's changed rows, not its
 	// matched rows (a MySQL client without CLIENT_FOUND_ROWS).
 	changedRows bool
@@ -485,6 +487,13 @@ func (s *Session) SetSystemVariable(name string, value interface{}) {
 	s.systemVars[systemVarName(name)] = value
 }
 
+// SystemVariable returns the session's current value for system variable name.
+func (s *Session) SystemVariable(name string) (interface{}, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.systemVariableLocked(name)
+}
+
 func (s *Session) systemVariableLocked(name string) (interface{}, bool) {
 	if up := strings.ToUpper(strings.TrimPrefix(name, "@@")); strings.HasPrefix(up, "GLOBAL.") || strings.HasPrefix(up, "GLOBAL ") {
 		// @@GLOBAL.x is the server's value, not the session's: SET SESSION
@@ -782,6 +791,27 @@ func (s *Session) processRows() func() [][]interface{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.processList
+}
+
+// SetConnectAttrs sets the sources for performance_schema.session_connect_attrs
+// and performance_schema.session_account_connect_attrs.
+func (s *Session) SetConnectAttrs(all, account func() [][]interface{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.connectAttrs = all
+	s.accountConnectAttrs = account
+}
+
+func (s *Session) connectAttrRows() func() [][]interface{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.connectAttrs
+}
+
+func (s *Session) accountConnectAttrRows() func() [][]interface{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accountConnectAttrs
 }
 
 func (s *Session) tableVisibility() func(table string) bool {

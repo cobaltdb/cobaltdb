@@ -522,14 +522,30 @@ func Open(path string, opts *Options) (*DB, error) {
 		}
 	})
 	db.unregisterQueryMetrics = metrics.RegisterQueryMetricsProvider(func() metrics.QueryMetrics {
+		var selectScans, coveringScans, ftsPrunes uint64
+		if db.catalog != nil {
+			sc, _ := db.catalog.ScanCounts()
+			if sc > 0 {
+				selectScans = uint64(sc)
+			}
+			if cov := db.catalog.CoveringIndexScans(); cov > 0 {
+				coveringScans = uint64(cov)
+			}
+			if fts := db.catalog.FTSIndexPrunes(); fts > 0 {
+				ftsPrunes = uint64(fts)
+			}
+		}
 		return metrics.QueryMetrics{
-			QueriesTotal: db.metrics.QueryCounter.Get(),
-			WritesTotal:  db.metrics.WriteCounter.Get(),
-			ErrorsTotal:  db.metrics.ErrorsTotal.Get(),
-			SlowQueries:  db.metrics.SlowQueries.Get(),
-			CacheHits:    db.metrics.CacheHits.Get(),
-			CacheMisses:  db.metrics.CacheMisses.Get(),
-			ActiveConns:  db.activeConns.Load(),
+			QueriesTotal:       db.metrics.QueryCounter.Get(),
+			WritesTotal:        db.metrics.WriteCounter.Get(),
+			ErrorsTotal:        db.metrics.ErrorsTotal.Get(),
+			SlowQueries:        db.metrics.SlowQueries.Get(),
+			CacheHits:          db.metrics.CacheHits.Get(),
+			CacheMisses:        db.metrics.CacheMisses.Get(),
+			ActiveConns:        db.activeConns.Load(),
+			SelectScans:        selectScans,
+			CoveringIndexScans: coveringScans,
+			FTSIndexPrunes:     ftsPrunes,
 		}
 	})
 
@@ -841,6 +857,11 @@ func (db *DB) createNew() error {
 		if encBackend, ok := db.backend.(*storage.EncryptedBackend); ok {
 			wal.SetEncryptionCipher(encBackend.GetCipher())
 		}
+		if db.options.CoreStorage.WALArchiveDir != "" {
+			if err := wal.SetArchiveDir(db.options.CoreStorage.WALArchiveDir); err != nil {
+				return fmt.Errorf("failed to configure WAL archive directory: %w", err)
+			}
+		}
 
 		db.pool.SetWAL(wal)
 
@@ -1090,6 +1111,27 @@ func (db *DB) loadExisting() error {
 		}
 		openWAL = false
 	}
+	var archiveReplayOps []storage.WALReplayOp
+	var archiveHitBound bool
+	if db.options.CoreStorage.RecoverWALArchiveDir != "" && !db.options.CoreStorage.ReadOnly && db.path != ":memory:" {
+		var walCipher cipher.AEAD
+		if encBackend, ok := db.backend.(*storage.EncryptedBackend); ok {
+			walCipher = encBackend.GetCipher()
+		}
+		res, recErr := storage.ReplayWALArchive(
+			db.options.CoreStorage.RecoverWALArchiveDir,
+			db.pool,
+			walCipher,
+			db.options.CoreStorage.RecoverMaxLSN,
+			db.options.CoreStorage.RecoverUntilTime,
+		)
+		if recErr != nil {
+			return fmt.Errorf("failed to replay WAL archive: %w", recErr)
+		}
+		archiveReplayOps = res.ReplayOps
+		archiveHitBound = res.HitBound
+	}
+
 	if openWAL {
 		walPath := db.path + ".wal"
 		wal, err := storage.OpenWAL(walPath)
@@ -1101,6 +1143,11 @@ func (db *DB) loadExisting() error {
 		// If encryption is enabled, share the cipher with WAL for encrypted WAL records
 		if encBackend, ok := db.backend.(*storage.EncryptedBackend); ok {
 			wal.SetEncryptionCipher(encBackend.GetCipher())
+		}
+		if db.options.CoreStorage.WALArchiveDir != "" {
+			if err := wal.SetArchiveDir(db.options.CoreStorage.WALArchiveDir); err != nil {
+				return fmt.Errorf("failed to configure WAL archive directory: %w", err)
+			}
 		}
 
 		db.pool.SetWAL(wal)
@@ -1115,11 +1162,11 @@ func (db *DB) loadExisting() error {
 			// immediate sync (default behavior)
 		}
 
-		// Recover from WAL if needed (honoring optional RecoverMaxLSN for PITR).
-		if wal.LSN() > wal.CheckpointLSN() {
+		// Recover from WAL if needed (honoring optional RecoverMaxLSN / RecoverUntilTime for PITR).
+		if !archiveHitBound && wal.LSN() > wal.CheckpointLSN() {
 			var recErr error
-			if db.options.CoreStorage.RecoverMaxLSN > 0 {
-				recErr = wal.RecoverUpTo(db.pool, db.options.CoreStorage.RecoverMaxLSN)
+			if db.options.CoreStorage.RecoverMaxLSN > 0 || !db.options.CoreStorage.RecoverUntilTime.IsZero() {
+				recErr = wal.RecoverWithBounds(db.pool, db.options.CoreStorage.RecoverMaxLSN, db.options.CoreStorage.RecoverUntilTime)
 			} else {
 				recErr = wal.Recover(db.pool)
 			}
@@ -1178,7 +1225,12 @@ func (db *DB) loadExisting() error {
 	// Replay any logical WAL operations that were not flushed to pages before
 	// the last crash.  This restores primary table data; indexes may need
 	// rebuilding if they were updated after the WAL records were written.
-	if db.wal != nil {
+	if len(archiveReplayOps) > 0 {
+		if err := db.catalog.ReplayWALOps(archiveReplayOps); err != nil {
+			return fmt.Errorf("failed to replay archived WAL operations: %w", err)
+		}
+	}
+	if db.wal != nil && !archiveHitBound {
 		if ops := db.wal.GetReplayOps(); len(ops) > 0 {
 			if err := db.catalog.ReplayWALOps(ops); err != nil {
 				return fmt.Errorf("failed to replay WAL operations: %w", err)

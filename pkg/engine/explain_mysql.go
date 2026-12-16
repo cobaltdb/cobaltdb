@@ -47,7 +47,7 @@ func (db *DB) mysqlExplainSelect(ctx context.Context, s *query.SelectStmt, id in
 	if s.From == nil {
 		out = append(out, []interface{}{id, selectType, nil, nil, nil, nil, nil, nil, nil, nil, nil, "No tables used"})
 	} else {
-		out = append(out, db.mysqlExplainTable(ctx, id, selectType, s.From, s.Where, s.OrderBy != nil || len(s.GroupBy) > 0))
+		out = append(out, db.mysqlExplainTable(ctx, id, selectType, s, s.From, s.Where, s.OrderBy != nil || len(s.GroupBy) > 0))
 		for _, j := range s.Joins {
 			if j == nil || j.Table == nil {
 				continue
@@ -111,7 +111,7 @@ func explainFiltered(f float64) interface{} {
 }
 
 // mysqlExplainTable is the row of the first table of a SELECT.
-func (db *DB) mysqlExplainTable(ctx context.Context, id int64, selectType string, ref *query.TableRef, where query.Expression, sorts bool) []interface{} {
+func (db *DB) mysqlExplainTable(ctx context.Context, id int64, selectType string, stmt *query.SelectStmt, ref *query.TableRef, where query.Expression, sorts bool) []interface{} {
 	name := explainTableName(ref)
 	if ref.Name == "" || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil {
 		return []interface{}{id, selectType, name, nil, "ALL", nil, nil, nil, nil, nil, explainFiltered(100), nil}
@@ -119,13 +119,23 @@ func (db *DB) mysqlExplainTable(ctx context.Context, id int64, selectType string
 	if _, err := db.catalog.GetTable(ref.Name); err != nil {
 		return []interface{}{id, selectType, name, nil, "ALL", nil, nil, nil, nil, nil, explainFiltered(100), nil}
 	}
-	return db.explainAccessRow(ctx, id, selectType, ref.Name, name, where, sorts)
+	acc := db.catalog.SelectAccess(stmt)
+	return db.explainAccessRowWithInfo(id, selectType, ref.Name, name, where, sorts, acc)
 }
 
 // explainAccessRow describes reading table (named alias in the
 // statement) filtered by where.
 func (db *DB) explainAccessRow(ctx context.Context, id int64, selectType, table, alias string, where query.Expression, sorts bool) []interface{} {
 	index, indexed, rows := db.catalog.TableAccess(table, alias, where)
+	return db.explainAccessRowWithInfo(id, selectType, table, alias, where, sorts, catalog.SelectAccessInfo{
+		Index:   index,
+		Indexed: indexed,
+		Rows:    rows,
+	})
+}
+
+func (db *DB) explainAccessRowWithInfo(id int64, selectType, table, alias string, where query.Expression, sorts bool, acc catalog.SelectAccessInfo) []interface{} {
+	index, indexed, rows := acc.Index, acc.Indexed, acc.Rows
 	var extras []string
 	if !indexed || index == "" {
 		filtered := 100.0
@@ -148,9 +158,18 @@ func (db *DB) explainAccessRow(ctx context.Context, id int64, selectType, table,
 	if rows < 1 {
 		rows = 1 // MySQL estimates at least one row for a lookup
 	}
+	if acc.FullText {
+		extras = append(extras, "Using where")
+		if sorts {
+			extras = append(extras, "Using filesort")
+		}
+		return []interface{}{id, selectType, alias, nil, "fulltext", index, index, int64(0), "const", rows, explainFiltered(100), explainExtra(extras)}
+	}
 	unique, col := db.explainIndexInfo(table, index)
 	typ, ref := "range", interface{}(nil)
-	if eq := equalityOnColumn(where, col); eq {
+	if where == nil && acc.Covering {
+		typ = "index"
+	} else if eq := equalityOnColumn(where, col); eq {
 		ref = "const"
 		if unique {
 			typ, rows = "const", 1
@@ -161,7 +180,10 @@ func (db *DB) explainAccessRow(ctx context.Context, id int64, selectType, table,
 	if typ == "range" {
 		extras = append(extras, "Using where")
 	}
-	if sorts {
+	if acc.Covering {
+		extras = append(extras, "Using index")
+	}
+	if sorts && !acc.IndexOrdered {
 		extras = append(extras, "Using filesort")
 	}
 	keyLen := db.explainKeyLen(table, col)

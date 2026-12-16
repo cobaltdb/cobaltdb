@@ -2921,8 +2921,10 @@ func (p *Parser) parseExplain() (Statement, error) {
 	p.advance() // consume EXPLAIN
 	// EXPLAIN [ANALYZE] [FORMAT = TRADITIONAL|JSON|TREE]: one plan format.
 	format := ""
+	analyze := false
 	if (p.current().Type == TokenAnalyze || isKeywordIdentifier(p.current(), "ANALYZE")) && (p.peek().Type == TokenSelect || isKeywordIdentifier(p.peek(), "FORMAT")) {
 		p.advance()
+		analyze = true
 		format = "TREE" // MySQL's EXPLAIN ANALYZE prints the tree
 	}
 	if isKeywordIdentifier(p.current(), "FORMAT") && p.peek().Type == TokenEq {
@@ -2943,7 +2945,7 @@ func (p *Parser) parseExplain() (Statement, error) {
 		return nil, fmt.Errorf("error parsing EXPLAIN statement: %w", err)
 	}
 
-	return &ExplainStmt{Statement: innerStmt, Format: format}, nil
+	return &ExplainStmt{Statement: innerStmt, Format: format, Analyze: analyze}, nil
 }
 
 // parseSetVar parses SET <variable> = <value> (for MySQL compatibility)

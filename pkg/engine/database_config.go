@@ -10,14 +10,17 @@ import (
 
 // CoreStorage contains the fundamental storage engine parameters.
 type CoreStorage struct {
-	PageSize      int            // Database page size (must match storage.PageSize)
-	CacheSize     int            // Number of cached pages
-	InMemory      bool           // Run fully in-memory without persisting
-	ReadOnly      bool           // Open existing database strictly read-only (refuses writes and skips disk flushes)
-	RecoverMaxLSN uint64         // Optional PITR cap: during open, replay committed WAL records only up to this LSN (0 = all)
-	WALEnabled    *bool          // Enable write-ahead logging (nil = default: true for disk)
-	SyncMode      SyncMode       // Durability vs performance trade-off
-	Logger        *logger.Logger // Optional custom logger (nil = default)
+	PageSize         int            // Database page size (must match storage.PageSize)
+	CacheSize        int            // Number of cached pages
+	InMemory         bool           // Run fully in-memory without persisting
+	ReadOnly         bool           // Open existing database strictly read-only (refuses writes and skips disk flushes)
+	RecoverMaxLSN        uint64         // Optional PITR cap: during open, replay committed WAL records only up to this LSN (0 = all)
+	RecoverUntilTime     time.Time      // Optional wall-clock PITR cap: replay committed WAL records only up to this UTC timestamp (zero = all)
+	WALArchiveDir        string         // Optional directory where checkpoints atomically archive retired WAL segments before truncation
+	RecoverWALArchiveDir string         // Optional directory of archived WAL segments to replay in LSN order before the active WAL during PITR open
+	WALEnabled           *bool          // Enable write-ahead logging (nil = default: true for disk)
+	SyncMode         SyncMode       // Durability vs performance trade-off
+	Logger           *logger.Logger // Optional custom logger (nil = default)
 }
 
 // ConnectionPool governs how concurrent database connections are managed.

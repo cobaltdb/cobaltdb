@@ -30,13 +30,16 @@ type StorageMetrics struct {
 
 // QueryMetrics contains live query/write/error/cache counters exported by Prometheus.
 type QueryMetrics struct {
-	QueriesTotal uint64
-	WritesTotal  uint64
-	ErrorsTotal  uint64
-	SlowQueries  uint64
-	CacheHits    uint64
-	CacheMisses  uint64
-	ActiveConns  int64
+	QueriesTotal       uint64
+	WritesTotal        uint64
+	ErrorsTotal        uint64
+	SlowQueries        uint64
+	CacheHits          uint64
+	CacheMisses        uint64
+	ActiveConns        int64
+	SelectScans        uint64
+	CoveringIndexScans uint64
+	FTSIndexPrunes     uint64
 }
 
 // NewPrometheusMetrics creates a new Prometheus metrics exporter
@@ -164,6 +167,9 @@ func (p *PrometheusMetrics) writeQueryMetrics(w http.ResponseWriter) {
 			qm.CacheHits += cur.CacheHits
 			qm.CacheMisses += cur.CacheMisses
 			qm.ActiveConns += cur.ActiveConns
+			qm.SelectScans += cur.SelectScans
+			qm.CoveringIndexScans += cur.CoveringIndexScans
+			qm.FTSIndexPrunes += cur.FTSIndexPrunes
 		}
 		fmt.Fprintf(w, "# HELP cobaltdb_queries_total Total number of queries executed\n")
 		fmt.Fprintf(w, "# TYPE cobaltdb_queries_total counter\n")
@@ -188,6 +194,18 @@ func (p *PrometheusMetrics) writeQueryMetrics(w http.ResponseWriter) {
 		fmt.Fprintf(w, "# HELP cobaltdb_connections_active Number of active database connections\n")
 		fmt.Fprintf(w, "# TYPE cobaltdb_connections_active gauge\n")
 		fmt.Fprintf(w, "cobaltdb_connections_active %d\n", qm.ActiveConns)
+
+		fmt.Fprintf(w, "# HELP cobaltdb_select_scans_total Total number of full-table SELECT scans\n")
+		fmt.Fprintf(w, "# TYPE cobaltdb_select_scans_total counter\n")
+		fmt.Fprintf(w, "cobaltdb_select_scans_total %d\n", qm.SelectScans)
+
+		fmt.Fprintf(w, "# HELP cobaltdb_covering_index_scans_total Total number of covering index-only scans\n")
+		fmt.Fprintf(w, "# TYPE cobaltdb_covering_index_scans_total counter\n")
+		fmt.Fprintf(w, "cobaltdb_covering_index_scans_total %d\n", qm.CoveringIndexScans)
+
+		fmt.Fprintf(w, "# HELP cobaltdb_fts_index_prunes_total Total number of FULLTEXT queries pruned by live postings index\n")
+		fmt.Fprintf(w, "# TYPE cobaltdb_fts_index_prunes_total counter\n")
+		fmt.Fprintf(w, "cobaltdb_fts_index_prunes_total %d\n", qm.FTSIndexPrunes)
 	}
 
 	// Get slow query stats aggregated across all registered databases
