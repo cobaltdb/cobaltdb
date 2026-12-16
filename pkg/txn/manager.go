@@ -1579,10 +1579,15 @@ func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 				copy(data[4+totalKeyLen:], value)
 			}
 
+			var commitTime int64
+			if len(data) <= storage.WALMaxRecordDataSize-8 {
+				commitTime = time.Now().UTC().UnixNano()
+			}
 			recArr[0] = storage.WALRecord{
-				TxnID: txn.ID,
-				Type:  storage.WALUpdateCommit,
-				Data:  data,
+				TxnID:      txn.ID,
+				Type:       storage.WALUpdateCommit,
+				Data:       data,
+				CommitTime: commitTime,
 			}
 			records[0] = &recArr[0]
 			return false
@@ -1641,7 +1646,7 @@ func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 			if fail != nil {
 				return fail
 			}
-			return emit(&storage.WALRecord{TxnID: txn.ID, Type: storage.WALCommit})
+			return emit(&storage.WALRecord{TxnID: txn.ID, Type: storage.WALCommit, CommitTime: time.Now().UTC().UnixNano()})
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to append WAL records: %w", err)
@@ -1677,8 +1682,9 @@ func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 			return nil, fail
 		}
 		records = append(records, &storage.WALRecord{
-			TxnID: txn.ID,
-			Type:  storage.WALCommit,
+			TxnID:      txn.ID,
+			Type:       storage.WALCommit,
+			CommitTime: time.Now().UTC().UnixNano(),
 		})
 		w, err := wal.AppendBatchDeferred(records)
 		if err != nil {

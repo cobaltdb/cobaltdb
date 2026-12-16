@@ -66,6 +66,7 @@ const (
 	walMaxRecordDataSize = WALMaxRecordDataSize
 	walShortLengthMax    = 1<<16 - 1
 	walLongRecordFlag    = 0x80
+	walTimestampFlag     = 0x40
 	walBatchBufferSize   = 2048
 	// Recovery buffers a transaction's records until its commit is seen.
 	// Every buffered record was read from the log and a record holds at
@@ -81,12 +82,33 @@ var walTestMaxPendingBytes int64
 
 // WALRecord represents a single write-ahead log record
 type WALRecord struct {
-	LSN    uint64
-	TxnID  uint64
-	Type   WALRecordType
-	PageID uint32
-	Offset uint16
-	Data   []byte
+	LSN        uint64
+	TxnID      uint64
+	Type       WALRecordType
+	PageID     uint32
+	Offset     uint16
+	Data       []byte
+	CommitTime int64 // optional UTC UnixNano commit timestamp (0 = none; encoded when non-zero)
+}
+
+func walRecordPlainLen(r *WALRecord) int {
+	if r == nil {
+		return 0
+	}
+	if r.CommitTime != 0 {
+		return 8 + len(r.Data)
+	}
+	return len(r.Data)
+}
+
+func walRecordPayload(r *WALRecord) []byte {
+	if r.CommitTime == 0 {
+		return r.Data
+	}
+	out := make([]byte, 8+len(r.Data))
+	binary.LittleEndian.PutUint64(out[0:8], uint64(r.CommitTime)) // #nosec G115 -- UnixNano bit pattern preserved round-trip.
+	copy(out[8:], r.Data)
+	return out
 }
 
 // WALReplayOp represents a logical operation recovered from WAL that must be
@@ -152,6 +174,7 @@ type WAL struct {
 	// CheckpointBefore), so a WALMark taken before one is not applied.
 	truncations uint64
 	path        string
+	archiveDir  string
 	cipher      cipher.AEAD // optional encryption cipher for WAL data
 
 	// Recovered logical operations (PageID/Offset == 0) that the engine must
@@ -587,6 +610,11 @@ func (w *WAL) readRecord(reader *bufio.Reader, header []byte) (*WALRecord, int64
 		// decides between a torn record and an unknown type.
 		dataLen = int(binary.LittleEndian.Uint16(header[23:25]))
 	}
+	hasTimestamp := false
+	if record.Type&walTimestampFlag != 0 && isKnownWALRecordType(record.Type&^walTimestampFlag) {
+		hasTimestamp = true
+		record.Type &^= walTimestampFlag
+	}
 	if dataLen > 0 {
 		record.Data = make([]byte, dataLen)
 		if _, err := io.ReadFull(reader, record.Data); err != nil {
@@ -628,6 +656,17 @@ func (w *WAL) readRecord(reader *bufio.Reader, header []byte) (*WALRecord, int64
 			return nil, 0, fmt.Errorf("%w: WAL record decryption failed at LSN %d: %v", ErrWALCorrupted, record.LSN, err)
 		}
 		record.Data = decrypted
+	}
+	if hasTimestamp {
+		if len(record.Data) < 8 {
+			return nil, 0, fmt.Errorf("%w: truncated timestamp payload at LSN %d", ErrInvalidWALRecord, record.LSN)
+		}
+		record.CommitTime = int64(binary.LittleEndian.Uint64(record.Data[:8])) // #nosec G115 -- UnixNano bit pattern preserved round-trip.
+		if len(record.Data) == 8 {
+			record.Data = nil
+		} else {
+			record.Data = record.Data[8:]
+		}
 	}
 
 	return record, recordSize, nil
@@ -723,13 +762,19 @@ func (w *WAL) AppendBatchDeferred(records []*WALRecord) (wait func() error, err 
 		var dataLens [2]int
 		totalSize := 0
 		for i, r := range records {
-			dataLen := len(r.Data)
+			dataLen := walRecordPlainLen(r)
 			lsnOffs[i] = totalSize
 			dataLens[i] = dataLen
 			_ = writeRecordHeader(batchBuf[totalSize:], &WALRecord{
-				TxnID: r.TxnID, Type: r.Type, PageID: r.PageID, Offset: r.Offset,
+				TxnID: r.TxnID, Type: r.Type, PageID: r.PageID, Offset: r.Offset, CommitTime: r.CommitTime,
 			}, dataLen)
-			copy(batchBuf[totalSize+walHeaderSize:], r.Data)
+			payloadOff := totalSize + walHeaderSize
+			if r.CommitTime != 0 {
+				binary.LittleEndian.PutUint64(batchBuf[payloadOff:payloadOff+8], uint64(r.CommitTime)) // #nosec G115 -- UnixNano bit pattern preserved round-trip.
+				copy(batchBuf[payloadOff+8:], r.Data)
+			} else {
+				copy(batchBuf[payloadOff:], r.Data)
+			}
 			// CRC is computed once under the lock, after the LSN is patched;
 			// computing it here (with LSN=0) would just be discarded work.
 			totalSize += walHeaderSize + dataLen + 4
@@ -860,7 +905,7 @@ func (w *WAL) AppendStreamDeferred(produce func(emit func(*WALRecord) error) err
 		if err := validateRecordSize(r); err != nil {
 			return err
 		}
-		data := r.Data
+		data := walRecordPayload(r)
 		if c != nil {
 			// As formatBatch: the AAD is the on-disk header with LSN 0.
 			var headerAAD [walHeaderSize]byte
@@ -880,7 +925,7 @@ func (w *WAL) AppendStreamDeferred(produce func(emit func(*WALRecord) error) err
 		size := walHeaderSize + len(data) + 4
 		buf = append(buf, make([]byte, size)...)
 		_ = writeRecordHeader(buf[off:], &WALRecord{
-			LSN: 0, TxnID: r.TxnID, Type: r.Type, PageID: r.PageID, Offset: r.Offset,
+			LSN: 0, TxnID: r.TxnID, Type: r.Type, PageID: r.PageID, Offset: r.Offset, CommitTime: r.CommitTime,
 		}, len(data))
 		copy(buf[off+walHeaderSize:], data)
 		offs = append(offs, off)
@@ -952,7 +997,7 @@ func (w *WAL) formatBatch(records []*WALRecord, c cipher.AEAD) ([]byte, []int, e
 	totalSize := 0
 	encrypted := make([][]byte, len(records))
 	for i, r := range records {
-		data := r.Data
+		data := walRecordPayload(r)
 		if c != nil {
 			// The AAD header must match the header stored on disk and used as the
 			// AAD on read: use the on-disk (ciphertext) data length, and zero the
@@ -972,6 +1017,8 @@ func (w *WAL) formatBatch(records []*WALRecord, c cipher.AEAD) ([]byte, []int, e
 			}
 			data = enc
 			encrypted[i] = data
+		} else if r.CommitTime != 0 {
+			encrypted[i] = data
 		}
 		totalSize += walHeaderSize + len(data) + 4
 	}
@@ -989,7 +1036,7 @@ func (w *WAL) formatBatch(records []*WALRecord, c cipher.AEAD) ([]byte, []int, e
 		lsnOffsets = append(lsnOffsets, offset)
 		// Header with LSN=0 – patched under lock.
 		_ = writeRecordHeader(buf[offset:], &WALRecord{
-			LSN: 0, TxnID: r.TxnID, Type: r.Type, PageID: r.PageID, Offset: r.Offset,
+			LSN: 0, TxnID: r.TxnID, Type: r.Type, PageID: r.PageID, Offset: r.Offset, CommitTime: r.CommitTime,
 		}, len(data))
 		copy(buf[offset+walHeaderSize:], data)
 
@@ -1009,9 +1056,9 @@ func validateRecordSize(record *WALRecord) error {
 	if !isKnownWALRecordType(record.Type) {
 		return fmt.Errorf("%w: unknown WAL record type 0x%02x", ErrInvalidWALRecord, uint8(record.Type))
 	}
-	if len(record.Data) > walMaxRecordDataSize {
+	if walRecordPlainLen(record) > walMaxRecordDataSize {
 		return fmt.Errorf("WAL record data size (%d bytes) exceeds maximum (%d bytes)",
-			len(record.Data), walMaxRecordDataSize)
+			walRecordPlainLen(record), walMaxRecordDataSize)
 	}
 	return nil
 }
@@ -1039,7 +1086,7 @@ func validateEncryptedRecordSize(record *WALRecord, c cipher.AEAD) error {
 	if err := validateRecordSize(record); err != nil {
 		return err
 	}
-	_, err := encryptedRecordDataLen(len(record.Data), c)
+	_, err := encryptedRecordDataLen(walRecordPlainLen(record), c)
 	return err
 }
 
@@ -1055,7 +1102,7 @@ func isKnownWALRecordType(recordType WALRecordType) bool {
 func batchRecordsFitPooledBuffer(records []*WALRecord) bool {
 	totalSize := 0
 	for _, r := range records {
-		totalSize += walHeaderSize + len(r.Data) + 4
+		totalSize += walHeaderSize + walRecordPlainLen(r) + 4
 	}
 	return totalSize <= walBatchBufferSize
 }
@@ -1084,6 +1131,9 @@ func (w *WAL) appendInternal(record *WALRecord, sync bool) error {
 
 	newLSN := w.lsn + 1
 	record.LSN = newLSN
+	if record.CommitTime != 0 {
+		record.Data = walRecordPayload(record)
+	}
 
 	// Encrypt every record when a cipher is configured, including zero-length
 	// commit/rollback/checkpoint records whose headers control recovery.
@@ -1397,6 +1447,10 @@ func zeroWALHeaderLSN(header []byte) {
 }
 
 func writeRecordHeader(dst []byte, record *WALRecord, dataLen int) error {
+	typeByte := byte(record.Type)
+	if record.CommitTime != 0 {
+		typeByte |= walTimestampFlag
+	}
 	if dataLen > walShortLengthMax {
 		if record.PageID != 0 || record.Offset != 0 {
 			return fmt.Errorf("WAL page record data length %d exceeds %d bytes", dataLen, walShortLengthMax)
@@ -1406,7 +1460,7 @@ func writeRecordHeader(dst []byte, record *WALRecord, dataLen int) error {
 		}
 		binary.LittleEndian.PutUint64(dst[0:8], record.LSN)
 		binary.LittleEndian.PutUint64(dst[8:16], record.TxnID)
-		dst[16] = byte(record.Type) | walLongRecordFlag
+		dst[16] = typeByte | walLongRecordFlag
 		binary.LittleEndian.PutUint32(dst[17:21], uint32(dataLen)) // #nosec G115 -- bounded by walMaxRecordDataSize
 		binary.LittleEndian.PutUint16(dst[21:23], 0)
 		binary.LittleEndian.PutUint16(dst[23:25], 0)
@@ -1418,7 +1472,7 @@ func writeRecordHeader(dst []byte, record *WALRecord, dataLen int) error {
 	}
 	binary.LittleEndian.PutUint64(dst[0:8], record.LSN)
 	binary.LittleEndian.PutUint64(dst[8:16], record.TxnID)
-	dst[16] = byte(record.Type)
+	dst[16] = typeByte
 	binary.LittleEndian.PutUint32(dst[17:21], record.PageID)
 	binary.LittleEndian.PutUint16(dst[21:23], record.Offset)
 	binary.LittleEndian.PutUint16(dst[23:25], dataLen16)
@@ -1486,7 +1540,20 @@ func (w *WAL) Checkpoint(bp *BufferPool) error {
 	// The image is durable from here: a failure below is ErrImageCommitted.
 	committed := func(err error) error { return fmt.Errorf("%w: %w", ErrImageCommitted, err) }
 
-	// 3. Truncate the WAL file and start clean with a fresh bufWriter at
+	// 3. Archive the retiring WAL segment (when WAL archiving is configured)
+	// before truncating. If archiving fails, refuse to truncate so committed
+	// WAL history is preserved.
+	if w.archiveDir != "" {
+		end, err := w.file.Seek(0, io.SeekEnd)
+		if err != nil {
+			return committed(err)
+		}
+		if err := w.archiveSegmentLocked(end); err != nil {
+			return committed(err)
+		}
+	}
+
+	// 4. Truncate the WAL file and start clean with a fresh bufWriter at
 	// position 0. New writes after this point are blocked by w.mu and will go
 	// into the new bufWriter.
 	if err := checkpointTestStep(w.path, "wal-truncate"); err != nil {
@@ -1591,6 +1658,11 @@ func (w *WAL) CheckpointBefore(bp *BufferPool, mark WALMark) error {
 	if mark.Offset > end {
 		return fmt.Errorf("WAL mark %d past the log's end %d", mark.Offset, end)
 	}
+	if w.archiveDir != "" {
+		if err := w.archiveSegmentLocked(mark.Offset); err != nil {
+			return fmt.Errorf("archive WAL segment before checkpoint: %w", err)
+		}
+	}
 
 	tmpPath := w.path + ".tail"
 	// #nosec G304 -- derived from the validated WAL path.
@@ -1655,13 +1727,26 @@ func (w *WAL) CheckpointBefore(bp *BufferPool, mark WALMark) error {
 // logical records (PageID == 0) are buffered in w.replayOps for catalog-level
 // replay after catalog init.
 func (w *WAL) Recover(bp *BufferPool) error {
-	return w.RecoverUpTo(bp, 0)
+	return w.RecoverWithBounds(bp, 0, time.Time{})
 }
 
 // RecoverUpTo replays committed transactions from the WAL whose commit LSN is
 // at most maxLSN (when maxLSN == 0, all committed transactions are replayed).
 // This enables LSN-targeted point-in-time recovery (PITR).
-func (w *WAL) RecoverUpTo(bp *BufferPool, maxLSN uint64) (recoveryErr error) {
+func (w *WAL) RecoverUpTo(bp *BufferPool, maxLSN uint64) error {
+	return w.RecoverWithBounds(bp, maxLSN, time.Time{})
+}
+
+// RecoverUntilTime replays committed transactions from the WAL whose recorded
+// commit timestamp is at or before maxTime (wall-clock PITR).
+func (w *WAL) RecoverUntilTime(bp *BufferPool, maxTime time.Time) error {
+	return w.RecoverWithBounds(bp, 0, maxTime)
+}
+
+// RecoverWithBounds replays committed transactions from the WAL bounded by
+// optional maxLSN (> 0) and/or maxTime (!IsZero). The first boundary reached
+// halts recovery so later commits remain unapplied.
+func (w *WAL) RecoverWithBounds(bp *BufferPool, maxLSN uint64, maxTime time.Time) (recoveryErr error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -1685,32 +1770,57 @@ func (w *WAL) RecoverUpTo(bp *BufferPool, maxLSN uint64) (recoveryErr error) {
 	}()
 	w.replayOps = nil
 
-	reader := bufio.NewReader(w.file)
+	var fileSize int64
+	if info, err := w.file.Stat(); err == nil && info != nil {
+		fileSize = info.Size()
+	}
+	if _, _, err := w.recoverFromReader(bp, bufio.NewReader(w.file), fileSize, maxLSN, maxTime); err != nil {
+		return err
+	}
+
+	// Flush recovered pages
+	return bp.FlushAll()
+}
+
+// recoverFromReader replays WAL records from reader into bp, returning whether
+// a PITR bound (maxLSN or maxTime) halted replay and the highest LSN processed.
+// Caller holds w.mu (or owns an unshared temporary WAL).
+func (w *WAL) recoverFromReader(bp *BufferPool, reader *bufio.Reader, fileSize int64, maxLSN uint64, maxTime time.Time) (hitBound bool, lastLSN uint64, err error) {
 	var pendingTxns = make(map[uint64][]*WALRecord)
 	var pendingTracker walRecoveryBufferTracker
-	if info, err := w.file.Stat(); err == nil && info != nil {
-		pendingTracker.maxBytes = info.Size()
-	}
+	pendingTracker.maxBytes = fileSize
 	var headerBuf [walHeaderSize]byte // reusable header buffer across readRecord calls
+	var maxTimeNano int64
+	if !maxTime.IsZero() {
+		maxTimeNano = maxTime.UTC().UnixNano()
+	}
 
-	// Read all records up to maxLSN (if set)
+	// Read all records up to maxLSN / maxTime (if set)
 	var lastCheckpointLSN uint64
 	for {
-		record, _, err := w.readRecord(reader, headerBuf[:])
-		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		record, _, readErr := w.readRecord(reader, headerBuf[:])
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
 				break
 			}
-			if errors.Is(err, ErrWALCorrupted) {
-				return ErrWALCorrupted
+			if errors.Is(readErr, ErrWALCorrupted) {
+				return false, lastLSN, ErrWALCorrupted
 			}
-			return fmt.Errorf("failed to read WAL record: %w", err)
+			return false, lastLSN, fmt.Errorf("failed to read WAL record: %w", readErr)
 		}
 
-		// Stop at the requested PITR LSN ceiling; transactions committed after
-		// maxLSN remain unapplied in pendingTxns.
+		// Stop at the requested PITR LSN or commit-time ceiling; transactions
+		// committed after either bound remain unapplied in pendingTxns.
 		if maxLSN > 0 && record.LSN > maxLSN {
+			hitBound = true
 			break
+		}
+		if maxTimeNano > 0 && (record.Type == WALCommit || record.Type == WALUpdateCommit) && record.CommitTime > 0 && record.CommitTime > maxTimeNano {
+			hitBound = true
+			break
+		}
+		if record.LSN > lastLSN {
+			lastLSN = record.LSN
 		}
 
 		// Track the latest checkpoint
@@ -1730,7 +1840,7 @@ func (w *WAL) RecoverUpTo(bp *BufferPool, maxLSN uint64) (recoveryErr error) {
 			if records, ok := pendingTxns[record.TxnID]; ok {
 				for _, r := range records {
 					if err := w.recoverRecord(bp, r); err != nil {
-						return err
+						return false, lastLSN, err
 					}
 				}
 				pendingTracker.remove(records)
@@ -1745,7 +1855,7 @@ func (w *WAL) RecoverUpTo(bp *BufferPool, maxLSN uint64) (recoveryErr error) {
 			// A previous commit with this ID does not commit later writes:
 			// transaction IDs may be reused after reopening the database.
 			if err := pendingTracker.add(record); err != nil {
-				return err
+				return false, lastLSN, err
 			}
 			pendingTxns[record.TxnID] = append(pendingTxns[record.TxnID], record)
 
@@ -1754,7 +1864,7 @@ func (w *WAL) RecoverUpTo(bp *BufferPool, maxLSN uint64) (recoveryErr error) {
 			if records, ok := pendingTxns[record.TxnID]; ok {
 				for _, r := range records {
 					if err := w.recoverRecord(bp, r); err != nil {
-						return err
+						return false, lastLSN, err
 					}
 				}
 				pendingTracker.remove(records)
@@ -1762,15 +1872,14 @@ func (w *WAL) RecoverUpTo(bp *BufferPool, maxLSN uint64) (recoveryErr error) {
 			}
 			// Apply the combined update+commit record immediately
 			if err := w.recoverRecord(bp, record); err != nil {
-				return err
+				return false, lastLSN, err
 			}
 		default:
-			return fmt.Errorf("%w: unknown WAL record type 0x%02x at LSN %d", ErrInvalidWALRecord, uint8(record.Type), record.LSN)
+			return false, lastLSN, fmt.Errorf("%w: unknown WAL record type 0x%02x at LSN %d", ErrInvalidWALRecord, uint8(record.Type), record.LSN)
 		}
 	}
 
-	// Flush recovered pages
-	return bp.FlushAll()
+	return hitBound, lastLSN, nil
 }
 
 // recoverRecord dispatches a WAL record to either page-level apply or logical

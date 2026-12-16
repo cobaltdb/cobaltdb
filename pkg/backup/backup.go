@@ -876,6 +876,82 @@ func (m *Manager) verifyBackup(backup *Backup) error {
 	return nil
 }
 
+// VerifyBackup performs an on-demand end-to-end integrity check of backupID
+// and any parent backups in its restore chain without modifying the live
+// database. It verifies file presence, AES-256-GCM authentication tags (when
+// encrypted), gzip decompression (when compressed), payload size, CRC32
+// checksums, and associated WAL files.
+func (m *Manager) VerifyBackup(ctx context.Context, backupID string) error {
+	if err := m.ensureMetadataLoaded(); err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	target := m.GetBackup(backupID)
+	if target == nil {
+		return fmt.Errorf("backup not found: %s", backupID)
+	}
+	chain, err := m.buildRestoreChain(target)
+	if err != nil {
+		return err
+	}
+
+	for _, b := range chain {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := m.verifyBackup(b); err != nil {
+			return fmt.Errorf("backup %s verification failed: %w", b.ID, err)
+		}
+		if len(b.WALFiles) > 0 {
+			walDir, err := m.backupWALDir(b.ID)
+			if err != nil {
+				return fmt.Errorf("backup %s WAL dir invalid: %w", b.ID, err)
+			}
+			for _, walName := range b.WALFiles {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				walCandidate := walName
+				if !filepath.IsAbs(walCandidate) {
+					walCandidate = filepath.Join(walDir, walCandidate)
+				}
+				managedWAL, err := m.managedBackupFilePath(walCandidate)
+				if err != nil {
+					return fmt.Errorf("backup %s WAL path invalid: %w", b.ID, err)
+				}
+				f, err := os.Open(managedWAL) // #nosec G304 -- validated under BackupDir via managedBackupFilePath
+				if err != nil {
+					return fmt.Errorf("backup %s missing WAL file %s: %w", b.ID, filepath.Base(managedWAL), err)
+				}
+				if b.Encrypted {
+					key, kerr := loadBackupKey(m.config.KeyFile)
+					if kerr != nil {
+						_ = f.Close()
+						return fmt.Errorf("backup %s WAL decryption key: %w", b.ID, kerr)
+					}
+					dec, derr := newEncryptedBackupReader(f, key)
+					if derr != nil {
+						_ = f.Close()
+						return fmt.Errorf("backup %s WAL decrypt header %s: %w", b.ID, filepath.Base(managedWAL), derr)
+					}
+					if _, cerr := io.Copy(io.Discard, dec); cerr != nil {
+						_ = f.Close()
+						return fmt.Errorf("backup %s WAL decrypt %s: %w", b.ID, filepath.Base(managedWAL), cerr)
+					}
+				}
+				_ = f.Close()
+			}
+		}
+	}
+	return nil
+}
+
 // Restore restores database from a backup
 func (m *Manager) Restore(ctx context.Context, backupID string, targetPath string) error {
 	if err := m.ensureMetadataLoaded(); err != nil {
