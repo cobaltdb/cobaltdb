@@ -247,6 +247,9 @@ type windowStreamAgg struct {
 	count int64
 	ext   interface{} // MIN/MAX so far; LAST_VALUE's, NTH_VALUE's value
 	nth   int64       // NTH_VALUE's row number
+	// running: a ROWS frame from the partition's start to the current row,
+	// whose value is each row's own, not its peer group's.
+	running bool
 }
 
 func (a *windowStreamAgg) reset() {
@@ -299,6 +302,15 @@ func (a *windowStreamAgg) value() interface{} {
 	return a.ext // NTH_VALUE: NULL until the frame reaches the nth row
 }
 
+// runningRowsFrame reports a ROWS frame from UNBOUNDED PRECEDING to the
+// current row (written ROWS UNBOUNDED PRECEDING or ... BETWEEN UNBOUNDED
+// PRECEDING AND CURRENT ROW): each row's value covers the rows before it
+// in the sorted order, peers after it excluded.
+func runningRowsFrame(f *query.WindowFrame) bool {
+	return f != nil && f.Mode == "ROWS" && f.Start != nil && f.Start.Type == "UNBOUNDED_PRECEDING" &&
+		(f.End == nil || f.End.Type == "CURRENT_ROW")
+}
+
 // windowLiteralInt returns the value of an integer literal (a window
 // function's offset or row number), or false.
 func windowLiteralInt(e query.Expression) (int64, bool) {
@@ -346,8 +358,8 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 			ws.cols = append(ws.cols, i)
 			ws.funcs = append(ws.funcs, we.Function)
 		case "COUNT", "SUM", "AVG", "MIN", "MAX":
-			a := &windowStreamAgg{col: i, fn: we.Function}
-			if we.Frame != nil || len(we.Args) > 1 || (len(we.Args) == 0 && a.fn != "COUNT") {
+			a := &windowStreamAgg{col: i, fn: we.Function, running: runningRowsFrame(we.Frame)}
+			if (we.Frame != nil && !a.running) || len(we.Args) > 1 || (len(we.Args) == 0 && a.fn != "COUNT") {
 				return nil
 			}
 			if len(we.Args) == 0 {
@@ -418,7 +430,7 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 		}
 		if ws.we == nil {
 			ws.we = we
-		} else if !sameWindowKeys(ws.we, we) || (len(ws.aggs) > 0 && we.Frame != nil && we.Function != "LAG" && we.Function != "LEAD") {
+		} else if !sameWindowKeys(ws.we, we) || (len(ws.aggs) > 0 && we.Frame != nil && we.Function != "LAG" && we.Function != "LEAD" && !runningRowsFrame(we.Frame)) {
 			return nil
 		}
 		windowNames[strings.ToLower(ci.name)] = true
@@ -757,6 +769,9 @@ func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, e
 	vals := row[at+no:]
 	for i, a := range ws.aggs {
 		a.add(vals[i])
+		if a.running {
+			row[a.col] = a.value()
+		}
 	}
 	return false, ws.group.add(row)
 }
@@ -871,7 +886,9 @@ func (ws *windowStream) flushGroup(out func([]interface{}) (bool, error)) (bool,
 	through := ws.n // the group is the partition's last rows so far
 	return ws.group.take(func(row []interface{}) (bool, error) {
 		for i, a := range ws.aggs {
-			row[a.col] = vals[i]
+			if !a.running {
+				row[a.col] = vals[i]
+			}
 		}
 		for _, pt := range ws.parts {
 			if pt.fn == "CUME_DIST" {

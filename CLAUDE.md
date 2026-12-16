@@ -2268,7 +2268,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`toPart`, `flushPart`, `windowStreamPart.value`); a query with several windows is a chain of
   such stages, one per run of functions over the same window (each stage a
   `sortedScan` fed by the one before, `extendWindows`, `windowStream.base`);
-  `SetWindowStreaming`,
+  a ROWS frame from UNBOUNDED PRECEDING to the current row (`runningRowsFrame`) streams its COUNT/SUM/AVG/MIN/MAX per row, set in `push` as the row is added instead of at the end of its peer group; `SetWindowStreaming`,
   `TestRankingWindowsStream`.
   `Rows.Streamed`
   results carry only a count (`rowCount`: FOUND_ROWS, audit).
