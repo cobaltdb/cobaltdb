@@ -250,6 +250,28 @@ type windowStreamAgg struct {
 	// running: a ROWS frame from the partition's start to the current row,
 	// whose value is each row's own, not its peer group's.
 	running bool
+	// slide: a ROWS frame of the last back+1 .. endBack+1 rows (n PRECEDING,
+	// optionally to CURRENT ROW or m PRECEDING); ring holds the partition's
+	// last back+1 argument values and each row's frame is added from it in
+	// row order, as evalWindowAggFrame does. A slide is also running: its
+	// value is the row's own.
+	slide   bool
+	back    int
+	endBack int
+	ring    []interface{}
+}
+
+// slideRow sets the aggregate to the frame of the partition's pos-th row
+// (0-based) whose argument value is v.
+func (a *windowStreamAgg) slideRow(v interface{}, pos int) {
+	if a.ring == nil {
+		a.ring = make([]interface{}, a.back+1)
+	}
+	a.ring[pos%len(a.ring)] = v
+	a.reset()
+	for j := max(0, pos-a.back); j <= pos-a.endBack; j++ {
+		a.add(a.ring[j%len(a.ring)])
+	}
 }
 
 func (a *windowStreamAgg) reset() {
@@ -311,6 +333,36 @@ func runningRowsFrame(f *query.WindowFrame) bool {
 		(f.End == nil || f.End.Type == "CURRENT_ROW")
 }
 
+// slidingRowsFrame reports a ROWS frame that starts n rows before the current
+// row (or at it) and ends at the current row or m <= n rows before it,
+// returning n and m. Frames reaching FOLLOWING rows need rows not read yet.
+func slidingRowsFrame(f *query.WindowFrame) (back, endBack int, ok bool) {
+	if f == nil || f.Mode != "ROWS" || f.Start == nil {
+		return 0, 0, false
+	}
+	bound := func(b *query.WindowFrameBound) (int, bool) {
+		if b == nil || b.Type == "CURRENT_ROW" {
+			return 0, true
+		}
+		if b.Type == "PRECEDING" && b.Offset >= 0 && b.Offset <= maxWindowStreamShift && b.Fraction == 0 && b.Unit == "" {
+			return b.Offset, true
+		}
+		return 0, false
+	}
+	back, ok = bound(f.Start)
+	if !ok {
+		return 0, 0, false
+	}
+	endBack, ok = bound(f.End)
+	return back, endBack, ok && endBack <= back
+}
+
+// streamableRowsFrame reports a frame whose rows' values are their own.
+func streamableRowsFrame(f *query.WindowFrame) bool {
+	_, _, ok := slidingRowsFrame(f)
+	return ok || runningRowsFrame(f)
+}
+
 // windowLiteralInt returns the value of an integer literal (a window
 // function's offset or row number), or false.
 func windowLiteralInt(e query.Expression) (int64, bool) {
@@ -359,6 +411,9 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 			ws.funcs = append(ws.funcs, we.Function)
 		case "COUNT", "SUM", "AVG", "MIN", "MAX":
 			a := &windowStreamAgg{col: i, fn: we.Function, running: runningRowsFrame(we.Frame)}
+			if back, endBack, ok := slidingRowsFrame(we.Frame); ok {
+				a.slide, a.running, a.back, a.endBack = true, true, back, endBack
+			}
 			if (we.Frame != nil && !a.running) || len(we.Args) > 1 || (len(we.Args) == 0 && a.fn != "COUNT") {
 				return nil
 			}
@@ -430,7 +485,7 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 		}
 		if ws.we == nil {
 			ws.we = we
-		} else if !sameWindowKeys(ws.we, we) || (len(ws.aggs) > 0 && we.Frame != nil && we.Function != "LAG" && we.Function != "LEAD" && !runningRowsFrame(we.Frame)) {
+		} else if !sameWindowKeys(ws.we, we) || (len(ws.aggs) > 0 && we.Frame != nil && we.Function != "LAG" && we.Function != "LEAD" && !streamableRowsFrame(we.Frame)) {
 			return nil
 		}
 		windowNames[strings.ToLower(ci.name)] = true
@@ -768,6 +823,11 @@ func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, e
 	}
 	vals := row[at+no:]
 	for i, a := range ws.aggs {
+		if a.slide {
+			a.slideRow(vals[i], int(ws.n-1))
+			row[a.col] = a.value()
+			continue
+		}
 		a.add(vals[i])
 		if a.running {
 			row[a.col] = a.value()
