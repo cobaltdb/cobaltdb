@@ -250,28 +250,44 @@ type windowStreamAgg struct {
 	// running: a ROWS frame from the partition's start to the current row,
 	// whose value is each row's own, not its peer group's.
 	running bool
-	// slide: a ROWS frame of the last back+1 .. endBack+1 rows (n PRECEDING,
-	// optionally to CURRENT ROW or m PRECEDING); ring holds the partition's
-	// last back+1 argument values and each row's frame is added from it in
-	// row order, as evalWindowAggFrame does. A slide is also running: its
+	// slide: a ROWS frame [row+sOff, row+eOff] with bounds counted in rows
+	// (n PRECEDING, CURRENT ROW, m FOLLOWING); ring holds the partition's
+	// argument values by position and each row's frame is added from it in
+	// row order, as evalWindowAggFrame does. A frame ending after the row
+	// (delay = eOff > 0) is set once the row delay rows ahead is read
+	// (windowStream.emit); the others in push. A slide is also running: its
 	// value is the row's own.
-	slide   bool
-	back    int
-	endBack int
-	ring    []interface{}
+	slide bool
+	sOff  int
+	eOff  int
+	delay int
+	epos  int // delayed: rows of the partition read by emit
+	ring  []interface{}
+}
+
+// frameAt sets the aggregate to the frame of the partition's t-th row (0-based)
+// from the ring, whose newest position is hi (the partition's last row at
+// its end).
+func (a *windowStreamAgg) frameAt(t, hi int) {
+	a.reset()
+	for j := max(0, t+a.sOff); j <= min(t+a.eOff, hi); j++ {
+		a.add(a.ring[j%len(a.ring)])
+	}
+}
+
+// keep stores the argument value of the partition's pos-th row.
+func (a *windowStreamAgg) keep(v interface{}, pos int) {
+	if a.ring == nil {
+		a.ring = make([]interface{}, max(-a.sOff, 0)+a.delay+1)
+	}
+	a.ring[pos%len(a.ring)] = v
 }
 
 // slideRow sets the aggregate to the frame of the partition's pos-th row
-// (0-based) whose argument value is v.
+// (0-based) whose argument value is v, for a frame ending at or before it.
 func (a *windowStreamAgg) slideRow(v interface{}, pos int) {
-	if a.ring == nil {
-		a.ring = make([]interface{}, a.back+1)
-	}
-	a.ring[pos%len(a.ring)] = v
-	a.reset()
-	for j := max(0, pos-a.back); j <= pos-a.endBack; j++ {
-		a.add(a.ring[j%len(a.ring)])
-	}
+	a.keep(v, pos)
+	a.frameAt(pos, pos)
 }
 
 func (a *windowStreamAgg) reset() {
@@ -333,10 +349,11 @@ func runningRowsFrame(f *query.WindowFrame) bool {
 		(f.End == nil || f.End.Type == "CURRENT_ROW")
 }
 
-// slidingRowsFrame reports a ROWS frame that starts n rows before the current
-// row (or at it) and ends at the current row or m <= n rows before it,
-// returning n and m. Frames reaching FOLLOWING rows need rows not read yet.
-func slidingRowsFrame(f *query.WindowFrame) (back, endBack int, ok bool) {
+// slidingRowsFrame reports a ROWS frame with row-counted bounds (n
+// PRECEDING, CURRENT ROW, m FOLLOWING, each at most maxWindowStreamShift
+// rows away, the start not after the end), returning the bounds' offsets
+// from the current row.
+func slidingRowsFrame(f *query.WindowFrame) (sOff, eOff int, ok bool) {
 	if f == nil || f.Mode != "ROWS" || f.Start == nil {
 		return 0, 0, false
 	}
@@ -344,17 +361,24 @@ func slidingRowsFrame(f *query.WindowFrame) (back, endBack int, ok bool) {
 		if b == nil || b.Type == "CURRENT_ROW" {
 			return 0, true
 		}
-		if b.Type == "PRECEDING" && b.Offset >= 0 && b.Offset <= maxWindowStreamShift && b.Fraction == 0 && b.Unit == "" {
+		if b.Offset < 0 || b.Offset > maxWindowStreamShift || b.Fraction != 0 || b.Unit != "" {
+			return 0, false
+		}
+		switch b.Type {
+		case "PRECEDING":
+			return -b.Offset, true
+		case "FOLLOWING":
 			return b.Offset, true
 		}
 		return 0, false
 	}
-	back, ok = bound(f.Start)
-	if !ok {
+	if sOff, ok = bound(f.Start); !ok {
 		return 0, 0, false
 	}
-	endBack, ok = bound(f.End)
-	return back, endBack, ok && endBack <= back
+	if eOff, ok = bound(f.End); !ok {
+		return 0, 0, false
+	}
+	return sOff, eOff, sOff <= eOff
 }
 
 // streamableRowsFrame reports a frame whose rows' values are their own.
@@ -411,8 +435,11 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 			ws.funcs = append(ws.funcs, we.Function)
 		case "COUNT", "SUM", "AVG", "MIN", "MAX":
 			a := &windowStreamAgg{col: i, fn: we.Function, running: runningRowsFrame(we.Frame)}
-			if back, endBack, ok := slidingRowsFrame(we.Frame); ok {
-				a.slide, a.running, a.back, a.endBack = true, true, back, endBack
+			if sOff, eOff, ok := slidingRowsFrame(we.Frame); ok {
+				a.slide, a.running, a.sOff, a.eOff, a.delay = true, true, sOff, eOff, max(eOff, 0)
+				if a.delay > 0 {
+					ws.lead, ws.maxLead = true, max(ws.maxLead, a.delay)
+				}
 			}
 			if (we.Frame != nil && !a.running) || len(we.Args) > 1 || (len(we.Args) == 0 && a.fn != "COUNT") {
 				return nil
@@ -731,6 +758,9 @@ func (ws *windowStream) order() *rowOrder {
 func (ws *windowStream) reset() {
 	ws.started, ws.part, ws.prev = false, "", nil
 	ws.leadQ, ws.leadPart, ws.partKey = nil, "", ""
+	for _, a := range ws.aggs {
+		a.epos = 0
+	}
 	ws.dropSpool()
 }
 
@@ -824,8 +854,10 @@ func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, e
 	vals := row[at+no:]
 	for i, a := range ws.aggs {
 		if a.slide {
-			a.slideRow(vals[i], int(ws.n-1))
-			row[a.col] = a.value()
+			if a.delay == 0 {
+				a.slideRow(vals[i], int(ws.n-1))
+				row[a.col] = a.value()
+			}
 			continue
 		}
 		a.add(vals[i])
@@ -894,6 +926,18 @@ func (ws *windowStream) emit(row []interface{}, out func([]interface{}) (bool, e
 			ws.leadQ[pos-sh.n][sh.col] = row[sh.at]
 		}
 	}
+	for i, a := range ws.aggs {
+		if !a.slide || a.delay == 0 {
+			continue
+		}
+		p := a.epos
+		a.epos++
+		a.keep(row[ws.aggValCol(i)], p)
+		if p >= a.delay {
+			a.frameAt(p-a.delay, p)
+			ws.leadQ[pos-a.delay][a.col] = a.value()
+		}
+	}
 	if len(ws.leadQ) <= ws.maxLead {
 		return false, nil
 	}
@@ -903,11 +947,33 @@ func (ws *windowStream) emit(row []interface{}, out func([]interface{}) (bool, e
 	return out(front)
 }
 
+// aggValCol is the position of the i-th aggregate's argument value in an
+// extended row.
+func (ws *windowStream) aggValCol(i int) int {
+	at := ws.base
+	if np := len(ws.we.PartitionBy); np > 0 {
+		at += np + 1
+	}
+	return at + len(ws.we.OrderBy) + i
+}
+
 // drainLead passes the queued rows on, those whose LEAD row is past the
 // partition's end with their defaults.
 func (ws *windowStream) drainLead(out func([]interface{}) (bool, error)) (bool, error) {
 	q := ws.leadQ
 	ws.leadQ = nil
+	for _, a := range ws.aggs {
+		if !a.slide || a.delay == 0 {
+			continue
+		}
+		// The rows whose frame end is past the partition's end.
+		last := a.epos - 1
+		for t := max(0, last-a.delay+1); t <= last; t++ {
+			a.frameAt(t, last)
+			q[len(q)-1-(last-t)][a.col] = a.value()
+		}
+		a.epos = 0
+	}
 	for i, row := range q {
 		for _, sh := range ws.shifts {
 			if sh.fn == "LEAD" && i+sh.n >= len(q) {
