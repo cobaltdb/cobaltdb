@@ -732,7 +732,10 @@ func (t *BTree) GetMany(keys []string) ([][]byte, error) {
 	if t.loadErr != nil {
 		return nil, t.loadErr
 	}
-	if t.paged != nil && t.boundSnapshot() == nil {
+	if snap := t.boundSnapshot(); snap != nil && t.paged != nil {
+		return snap.pagedGetMany(keys)
+	}
+	if t.paged != nil {
 		bk := make([][]byte, len(keys))
 		for i, k := range keys {
 			if len(k) == 0 {

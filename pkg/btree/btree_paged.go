@@ -86,6 +86,40 @@ func (s *TreeSnapshot) pagedGet(key string) ([]byte, error) {
 	return v, p.noteFault(err)
 }
 
+// pagedGetMany is GetMany as of the snapshot: keys a later write replaced
+// are read from the history, the rest through one leaf cursor.
+func (s *TreeSnapshot) pagedGetMany(keys []string) ([][]byte, error) {
+	p := s.tree.paged
+	bk := make([][]byte, len(keys))
+	for i, k := range keys {
+		if len(k) == 0 {
+			return nil, ErrInvalidKey
+		}
+		bk[i] = []byte(k)
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.failed != nil {
+		return nil, p.failed
+	}
+	vals := make([][]byte, len(keys))
+	var skip []bool
+	if len(s.tree.phist) > 0 {
+		for i, k := range keys {
+			if v, present, ok := s.pagedOverride(k); ok {
+				if skip == nil {
+					skip = make([]bool, len(keys))
+				}
+				skip[i] = true
+				if present {
+					vals[i] = append([]byte(nil), v...)
+				}
+			}
+		}
+	}
+	return vals, p.getManyLocked(bk, vals, skip)
+}
+
 // pagedDeletedKeysLocked returns, sorted, the keys in [start, end] the
 // snapshot has and the live tree no longer has.
 func (s *TreeSnapshot) pagedDeletedKeysLocked(start, end []byte) []string {

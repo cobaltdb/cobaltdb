@@ -55,6 +55,21 @@ func readAll(t *testing.T, tree *BTree) map[string]string {
 	if !reflect.DeepEqual(scan, each) || !reflect.DeepEqual(scan, cp) {
 		t.Fatalf("read methods disagree: scan %d, foreach %d, copy %d entries", len(scan), len(each), len(cp))
 	}
+	var ks []string
+	for k := range scan {
+		ks = append(ks, k)
+	}
+	ks = append(ks, "absent-key")
+	sort.Strings(ks)
+	many, err := tree.GetMany(ks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, k := range ks {
+		if want, ok := scan[k]; (many[i] == nil) == ok || (ok && string(many[i]) != want) {
+			t.Fatalf("GetMany(%q) = %q, Scan has %q (%v)", k, many[i], want, ok)
+		}
+	}
 	for k, v := range scan {
 		got, err := tree.GetString(k)
 		if err != nil || string(got) != v {

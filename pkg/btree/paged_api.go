@@ -124,6 +124,12 @@ func (t *pagedTree) getMany(keys [][]byte) ([][]byte, error) {
 		return nil, t.failed
 	}
 	vals := make([][]byte, len(keys))
+	return vals, t.getManyLocked(keys, vals, nil)
+}
+
+// getManyLocked fills vals (nil for an absent key) for the keys not marked
+// in skip (nil: none); the caller holds t.mu.
+func (t *pagedTree) getManyLocked(keys [][]byte, vals [][]byte, skip []bool) error {
 	var c leafCursor
 	var pg *storage.CachedPage
 	defer func() {
@@ -132,42 +138,45 @@ func (t *pagedTree) getMany(keys [][]byte) ([][]byte, error) {
 		}
 	}()
 	for i, key := range keys {
+		if skip != nil && skip[i] {
+			continue
+		}
 		if pg == nil || bytes.Compare(key, c.from) < 0 || (c.bound != nil && bytes.Compare(key, c.bound) >= 0) {
 			_, leaf, bound, err := t.descendBounded(key, true)
 			if err != nil {
-				return nil, t.noteFault(err)
+				return t.noteFault(err)
 			}
 			if pg != nil {
 				t.pool.Unpin(pg)
 				pg = nil
 			}
 			if pg, err = t.node(leaf); err != nil {
-				return nil, t.noteFault(err)
+				return t.noteFault(err)
 			}
 			c.from, c.bound = append(c.from[:0], key...), bound
 		}
 		d := pg.Data()
 		idx, found, err := t.search(d, key)
 		if err != nil {
-			return nil, t.noteFault(err)
+			return t.noteFault(err)
 		}
 		if !found {
 			continue
 		}
 		cell, err := cellAt(d, idx)
 		if err != nil {
-			return nil, t.noteFault(err)
+			return t.noteFault(err)
 		}
 		v, fresh, err := t.cellValue(cell)
 		if err != nil {
-			return nil, t.noteFault(err)
+			return t.noteFault(err)
 		}
 		if !fresh {
 			v = append([]byte(nil), v...)
 		}
 		vals[i] = v
 	}
-	return vals, nil
+	return nil
 }
 
 // Pairs copies the entries with start <= key <= end (nil: open) in order.

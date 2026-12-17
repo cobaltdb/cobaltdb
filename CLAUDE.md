@@ -3072,7 +3072,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   from the first row (`withEmbeddedAggregates`).
   `TestJoinPushdownMatchesUnscreenedJoin` compares both with
   `SetJoinPushdown(false)` and `SetJoinBatching(false)`. `BTree.GetMany` reads
-  keys the same way (`getMany`; scanTableRows' index candidates, a chunk
+  keys the same way (`getMany`, also as of a bound snapshot, `pagedGetMany`: keys a later write replaced come from the history, the rest through the leaf cursor; scanTableRows' index candidates, a chunk
   at a time through `multiGetter`). `PutBatch` writes
   through a leaf cursor (`putCursor`, `descendBounded`): a key at or past
   the one its leaf was found for and below the leaf's bound goes there
