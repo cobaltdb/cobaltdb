@@ -318,6 +318,10 @@ func (a *windowStreamAgg) add(v interface{}) {
 		if v != nil && (a.ext == nil || minMaxCompare(a.fold, v, a.ext) > 0) {
 			a.ext = v
 		}
+	case "FIRST_VALUE": // framed only
+		if a.count++; a.count == 1 {
+			a.ext = v
+		}
 	case "LAST_VALUE":
 		a.ext = v
 	case "NTH_VALUE":
@@ -338,6 +342,22 @@ func (a *windowStreamAgg) value() interface{} {
 		return a.acc.average(a.count)
 	}
 	return a.ext // NTH_VALUE: NULL until the frame reaches the nth row
+}
+
+// setFrame gives the aggregate its frame (nil: the default, ended by the
+// peer group) and reports whether the frame streams.
+func (ws *windowStream) setFrame(a *windowStreamAgg, f *query.WindowFrame) bool {
+	if f == nil {
+		return true
+	}
+	a.running = runningRowsFrame(f)
+	if sOff, eOff, ok := slidingRowsFrame(f); ok {
+		a.slide, a.running, a.sOff, a.eOff, a.delay = true, true, sOff, eOff, max(eOff, 0)
+		if a.delay > 0 {
+			ws.lead, ws.maxLead = true, max(ws.maxLead, a.delay)
+		}
+	}
+	return a.running
 }
 
 // runningRowsFrame reports a ROWS frame from UNBOUNDED PRECEDING to the
@@ -429,19 +449,20 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 			ws = &windowStream{cat: c, width: len(selectCols), we: we}
 			stages = append(stages, ws)
 		}
-		switch we.Function {
+		kind := we.Function
+		if kind == "FIRST_VALUE" && we.Frame != nil {
+			kind = "FRAMED_FIRST_VALUE" // an aggregate over the frame, not a shift
+		}
+		switch kind {
 		case "ROW_NUMBER", "RANK", "DENSE_RANK":
 			ws.cols = append(ws.cols, i)
 			ws.funcs = append(ws.funcs, we.Function)
 		case "COUNT", "SUM", "AVG", "MIN", "MAX":
-			a := &windowStreamAgg{col: i, fn: we.Function, running: runningRowsFrame(we.Frame)}
-			if sOff, eOff, ok := slidingRowsFrame(we.Frame); ok {
-				a.slide, a.running, a.sOff, a.eOff, a.delay = true, true, sOff, eOff, max(eOff, 0)
-				if a.delay > 0 {
-					ws.lead, ws.maxLead = true, max(ws.maxLead, a.delay)
-				}
+			a := &windowStreamAgg{col: i, fn: we.Function}
+			if !ws.setFrame(a, we.Frame) {
+				return nil
 			}
-			if (we.Frame != nil && !a.running) || len(we.Args) > 1 || (len(we.Args) == 0 && a.fn != "COUNT") {
+			if len(we.Args) > 1 || (len(we.Args) == 0 && a.fn != "COUNT") {
 				return nil
 			}
 			if len(we.Args) == 0 {
@@ -455,9 +476,9 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 				a.arg = we.Args[0]
 			}
 			ws.aggs = append(ws.aggs, a)
-		case "LAST_VALUE", "NTH_VALUE":
+		case "LAST_VALUE", "NTH_VALUE", "FRAMED_FIRST_VALUE":
 			a := &windowStreamAgg{col: i, fn: we.Function}
-			if we.Frame != nil || len(we.Args) != map[string]int{"LAST_VALUE": 1, "NTH_VALUE": 2}[we.Function] {
+			if len(we.Args) != map[string]int{"LAST_VALUE": 1, "NTH_VALUE": 2, "FIRST_VALUE": 1}[we.Function] || !ws.setFrame(a, we.Frame) {
 				return nil
 			}
 			if a.fn == "NTH_VALUE" {
