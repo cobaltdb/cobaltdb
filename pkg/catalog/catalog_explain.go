@@ -22,7 +22,7 @@ type SelectAccessInfo struct {
 	Covering      bool
 	IndexOrdered  bool
 	FullText      bool
-	PrefixRecheck bool     // true when served by a prefix-keyed index requiring table predicate recheck
+	PrefixRecheck bool // true when served by a prefix-keyed index requiring table predicate recheck
 	Rows          int64
 	Partitions    []string // non-nil for partitioned tables: surviving partition names after pruning
 }

@@ -22,18 +22,18 @@ import (
 )
 
 var (
-	flagHelp           bool
-	flagInMemory       bool
-	flagPath           string
-	flagReadOnly       bool
+	flagHelp                 bool
+	flagInMemory             bool
+	flagPath                 string
+	flagReadOnly             bool
 	flagRecoverMaxLSN        uint64
 	flagRecoverUntil         string
 	flagWALArchiveDir        string
 	flagRecoverWALArchiveDir string
 	flagBackupDir            string
-	flagBackupEncrypt  bool
-	flagBackupKeyFile  string
-	flagVersion        bool
+	flagBackupEncrypt        bool
+	flagBackupKeyFile        string
+	flagVersion              bool
 )
 
 var version = "dev"

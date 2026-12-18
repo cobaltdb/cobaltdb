@@ -900,17 +900,17 @@ type MySQLClient struct {
 	// handshakeCollation names the handshake's collation: the session's
 	// collation_connection (collationNameForID).
 	handshakeCollation string
-	baseCtx            context.Context // ctx without the session
-	authResponse       []byte                         // raw auth response from client handshake
-	clientPlugin       string                         // auth plugin the client answered with ("" if not sent)
-	connectAttrsAtom   atomic.Pointer[[]connectAttr]  // race-free view of CLIENT_CONNECT_ATTRS
-	sessionTrack       trackedSessionState            // pending CLIENT_SESSION_TRACK changes for next OK packet
-	compressEnabled    bool                           // CLIENT_COMPRESS zlib packet framing active
-	compSeq            byte                           // compressed packet sequence counter
-	compWriter         *zlib.Writer                   // reusable zlib writer for compressed responses
-	compBuf            bytes.Buffer                   // reusable scratch buffer for compressed responses
-	scramble           []byte          // 20-byte random challenge sent in handshake (FIX-004)
-	sequence           byte            // packet sequence number for proper protocol flow
+	baseCtx            context.Context               // ctx without the session
+	authResponse       []byte                        // raw auth response from client handshake
+	clientPlugin       string                        // auth plugin the client answered with ("" if not sent)
+	connectAttrsAtom   atomic.Pointer[[]connectAttr] // race-free view of CLIENT_CONNECT_ATTRS
+	sessionTrack       trackedSessionState           // pending CLIENT_SESSION_TRACK changes for next OK packet
+	compressEnabled    bool                          // CLIENT_COMPRESS zlib packet framing active
+	compSeq            byte                          // compressed packet sequence counter
+	compWriter         *zlib.Writer                  // reusable zlib writer for compressed responses
+	compBuf            bytes.Buffer                  // reusable scratch buffer for compressed responses
+	scramble           []byte                        // 20-byte random challenge sent in handshake (FIX-004)
+	sequence           byte                          // packet sequence number for proper protocol flow
 	connectTime        time.Time
 	stmts              map[uint32]*preparedStmt
 	nextStmtID         uint32

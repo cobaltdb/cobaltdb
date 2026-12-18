@@ -216,9 +216,9 @@ func TestHandshakeConnectAttrsAndPerformanceSchema(t *testing.T) {
 	var cu []byte
 	cu = append(cu, MySQLComChangeUser)
 	cu = append(cu, []byte("root")...)
-	cu = append(cu, 0x00) // user NUL
-	cu = append(cu, 0x00) // empty auth response (len 0)
-	cu = append(cu, 0x00) // empty db NUL
+	cu = append(cu, 0x00)       // user NUL
+	cu = append(cu, 0x00)       // empty auth response (len 0)
+	cu = append(cu, 0x00)       // empty db NUL
 	cu = append(cu, 0x2d, 0x00) // charset utf8mb4
 	cu = append(cu, []byte("mysql_native_password")...)
 	cu = append(cu, 0x00)
