@@ -108,7 +108,7 @@ type windowStream struct {
 	leadPart       string          // the partition of leadQ's rows
 	maxLead        int             // the largest LEAD offset
 	lead           bool            // a LEAD function (maxLead may be 0)
-	wholeAggs      int             // aggregates over the whole partition (windowStreamAgg.whole)
+	partAggs       int             // aggregates known at the partition's end (windowStreamAgg.whole, suffix)
 }
 
 // windowStreamPart is an NTILE, PERCENT_RANK or CUME_DIST function of a
@@ -256,6 +256,13 @@ type windowStreamAgg struct {
 	// when the held rows get final (windowStream.partRows).
 	whole bool
 	final interface{}
+	// suffix: a ROWS frame from a row-counted start (n PRECEDING, CURRENT
+	// ROW, m FOLLOWING) to UNBOUNDED FOLLOWING. The partition's argument
+	// values are kept (vals) and its rows held; at its end every row's
+	// value is worked out from the last row back (finishSuffix, results).
+	suffix  bool
+	vals    []interface{}
+	results []interface{}
 	// slide: a ROWS frame [row+sOff, row+eOff] with bounds counted in rows
 	// (n PRECEDING, CURRENT ROW, m FOLLOWING); ring holds the partition's
 	// argument values by position and each row's frame is added from it in
@@ -359,7 +366,12 @@ func (ws *windowStream) setFrame(a *windowStreamAgg, f *query.WindowFrame) bool 
 	a.running = runningRowsFrame(f)
 	if wholeFrame(f) {
 		a.whole = true
-		ws.wholeAggs++
+		ws.partAggs++
+		return true
+	}
+	if sOff, ok := suffixRowsFrame(f); ok {
+		a.suffix, a.sOff = true, sOff
+		ws.partAggs++
 		return true
 	}
 	if sOff, eOff, ok := slidingRowsFrame(f); ok {
@@ -427,15 +439,113 @@ func wholeFrame(f *query.WindowFrame) bool {
 		f.End != nil && f.End.Type == "UNBOUNDED_FOLLOWING"
 }
 
+// suffixRowsFrame reports a ROWS frame from n PRECEDING, CURRENT ROW or m
+// FOLLOWING (at most maxWindowStreamShift rows away) to UNBOUNDED
+// FOLLOWING, returning the start's offset from the current row.
+func suffixRowsFrame(f *query.WindowFrame) (int, bool) {
+	if f == nil || f.Mode != "ROWS" || f.Start == nil || f.End == nil || f.End.Type != "UNBOUNDED_FOLLOWING" {
+		return 0, false
+	}
+	b := f.Start
+	if b.Type == "CURRENT_ROW" {
+		return 0, true
+	}
+	if b.Offset < 0 || b.Offset > maxWindowStreamShift || b.Fraction != 0 || b.Unit != "" {
+		return 0, false
+	}
+	switch b.Type {
+	case "PRECEDING":
+		return -b.Offset, true
+	case "FOLLOWING":
+		return b.Offset, true
+	}
+	return 0, false
+}
+
+// finishSuffix works out the values of a suffix frame for the partition
+// whose argument values are a.vals, one per row into a.results. COUNT,
+// SUM and AVG add the values from the last row back (SUM and AVG only of
+// exact columns, exactSumArg, whose sums do not depend on the order);
+// MIN and MAX keep the earliest of equal values, as a forward pass does.
+func (a *windowStreamAgg) finishSuffix() {
+	n := len(a.vals)
+	res := a.results[:0]
+	for t := 0; t < n; t++ {
+		res = append(res, nil)
+	}
+	switch a.fn {
+	case "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE":
+		for t := 0; t < n; t++ {
+			st := max(t+a.sOff, 0)
+			if st >= n {
+				continue
+			}
+			switch a.fn {
+			case "FIRST_VALUE":
+				res[t] = a.vals[st]
+			case "LAST_VALUE":
+				res[t] = a.vals[n-1]
+			case "NTH_VALUE":
+				if a.nth >= 1 && a.nth <= int64(n-st) {
+					res[t] = a.vals[st+int(a.nth)-1]
+				}
+			}
+		}
+	default:
+		suf := make([]interface{}, n+1) // suf[st]: the frame [st, n-1]
+		a.reset()
+		suf[n] = a.value()
+		for st := n - 1; st >= 0; st-- {
+			v := a.vals[st]
+			switch a.fn {
+			case "MIN":
+				if v != nil && (a.ext == nil || minMaxCompare(a.fold, v, a.ext) <= 0) {
+					a.ext = v
+				}
+			case "MAX":
+				if v != nil && (a.ext == nil || minMaxCompare(a.fold, v, a.ext) >= 0) {
+					a.ext = v
+				}
+			default:
+				a.add(v)
+			}
+			suf[st] = a.value()
+		}
+		for t := 0; t < n; t++ {
+			res[t] = suf[min(max(t+a.sOff, 0), n)]
+		}
+	}
+	a.results = res
+	clear(a.vals)
+	a.vals = a.vals[:0]
+	a.reset()
+}
+
+// partitionEnded sets the values known at the partition's end: whole
+// frames' and suffix frames'.
+func (ws *windowStream) partitionEnded() {
+	for _, a := range ws.aggs {
+		if a.whole {
+			a.final = a.value()
+		} else if a.suffix {
+			a.finishSuffix()
+		}
+	}
+}
+
 // holdsPartition reports whether the partition's rows wait for its end.
 func (ws *windowStream) holdsPartition() bool {
-	return len(ws.parts) > 0 || ws.wholeAggs > 0
+	return len(ws.parts) > 0 || ws.partAggs > 0
 }
 
 // streamableRowsFrame reports a frame whose rows' values are their own.
 func streamableRowsFrame(f *query.WindowFrame) bool {
 	_, _, ok := slidingRowsFrame(f)
-	return ok || runningRowsFrame(f) || wholeFrame(f)
+	if ok || runningRowsFrame(f) || wholeFrame(f) {
+		return true
+	}
+	_, ok = suffixRowsFrame(f)
+	return ok
 }
 
 // windowLiteralInt returns the value of an integer literal (a window
@@ -609,6 +719,9 @@ func (c *Catalog) finishWindowStage(ws *windowStream, selectCols []selectColInfo
 		}
 		we := selectCols[a.col].windowExpr
 		a.proto = c.windowAccumulator(we, table)
+		if a.suffix && (a.fn == "SUM" || a.fn == "AVG") && !exactSumArg(a.arg, table) {
+			return false // a float sum depends on the order it is added in
+		}
 		if a.arg != nil {
 			a.fold = c.windowExprFolds(a.arg, selectCols, table)
 		}
@@ -627,6 +740,21 @@ func (c *Catalog) finishWindowStage(ws *windowStream, selectCols []selectColInfo
 	ws.pFolds = c.windowExprsFold(ws.we.PartitionBy, selectCols, table)
 	ws.oFolds = c.windowOrderFolds(ws.we, selectCols, table)
 	return true
+}
+
+// exactSumArg reports a SUM/AVG argument that is a column whose sums do
+// not depend on the order its values are added in (exactSumColumnDef).
+func exactSumArg(e query.Expression, table *TableDef) bool {
+	id, ok := e.(*query.Identifier)
+	if !ok || table == nil {
+		return false
+	}
+	for _, col := range table.Columns {
+		if strings.EqualFold(col.Name, id.Name) {
+			return exactSumColumnDef(col)
+		}
+	}
+	return false
 }
 
 // sameWindowKeys reports two windows partitioning and ordering rows
@@ -817,6 +945,8 @@ func (ws *windowStream) reset() {
 	ws.leadQ, ws.leadPart, ws.partKey = nil, "", ""
 	for _, a := range ws.aggs {
 		a.epos = 0
+		clear(a.vals)
+		a.vals, a.results = a.vals[:0], nil
 	}
 	ws.dropSpool()
 }
@@ -857,10 +987,8 @@ func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, e
 	if newPart {
 		ws.started, ws.part = true, part
 		ws.n, ws.rank, ws.dense = 0, 1, 1
+		ws.partitionEnded() // the previous partition just ended
 		for _, a := range ws.aggs {
-			if a.whole {
-				a.final = a.value() // the partition just ended
-			}
 			a.reset()
 		}
 	} else if newPeer {
@@ -920,6 +1048,10 @@ func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, e
 			}
 			continue
 		}
+		if a.suffix {
+			a.vals = append(a.vals, vals[i])
+			continue
+		}
 		a.add(vals[i])
 		if a.running {
 			row[a.col] = a.value()
@@ -954,6 +1086,7 @@ func (ws *windowStream) flushPart(out func([]interface{}) (bool, error)) (bool, 
 		return false, nil
 	}
 	n := ws.partRows.n
+	k := 0
 	return ws.partRows.take(func(row []interface{}) (bool, error) {
 		for _, pt := range ws.parts {
 			v, _ := row[pt.col].(int64)
@@ -962,8 +1095,11 @@ func (ws *windowStream) flushPart(out func([]interface{}) (bool, error)) (bool, 
 		for _, a := range ws.aggs {
 			if a.whole {
 				row[a.col] = a.final
+			} else if a.suffix {
+				row[a.col] = a.results[k]
 			}
 		}
+		k++
 		return ws.emit(row, out)
 	})
 }
@@ -1058,11 +1194,7 @@ func (ws *windowStream) flush(out func([]interface{}) (bool, error)) (bool, erro
 	if stop, err := ws.flushGroup(out); stop || err != nil {
 		return stop, err
 	}
-	for _, a := range ws.aggs {
-		if a.whole {
-			a.final = a.value() // the last partition ends with the rows
-		}
-	}
+	ws.partitionEnded() // the last partition ends with the rows
 	if stop, err := ws.flushPart(out); stop || err != nil {
 		return stop, err
 	}
@@ -1082,7 +1214,7 @@ func (ws *windowStream) flushGroup(out func([]interface{}) (bool, error)) (bool,
 	through := ws.n // the group is the partition's last rows so far
 	return ws.group.take(func(row []interface{}) (bool, error) {
 		for i, a := range ws.aggs {
-			if !a.running && !a.whole {
+			if !a.running && !a.whole && !a.suffix {
 				row[a.col] = vals[i]
 			}
 		}
