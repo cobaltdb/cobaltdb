@@ -145,6 +145,9 @@ func init() {
 	h["ST_LONGFROMGEOHASH"] = geoHashCoordinate("ST_LONGFROMGEOHASH", 0)
 	h["ST_POINTFROMGEOHASH"] = stPointFromGeoHash
 	h["ST_UNION"] = stUnion
+	h["ST_INTERSECTION"] = stIntersection
+	h["ST_DIFFERENCE"] = stDifference
+	h["ST_SYMDIFFERENCE"] = stSymDifference
 }
 
 // --- argument helpers ---
