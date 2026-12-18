@@ -69,10 +69,67 @@ func TestPrefixKeyedIndexLookupWithRecheck(t *testing.T) {
 		}
 	})
 
-	// 6. LIKE with literal prefix < prefixLen falls back safely and still finds the row.
-	rowsShort := queryPartitionSQL(t, c, `SELECT id FROM prefixes WHERE s LIKE 'ab%'`)
-	if len(rowsShort) != 1 || rowsShort[0][0] != int64(1) {
-		t.Fatalf("LIKE 'ab%%' got %v, want [[1]]", rowsShort)
+	// 6. Short LIKE prefix (< prefixLen) also uses prefix index range scan with 0 full scans!
+	assertZeroScan("LIKE short prefix", func() {
+		rowsShort := queryPartitionSQL(t, c, `SELECT id FROM prefixes WHERE s LIKE 'ab%'`)
+		if len(rowsShort) != 1 || rowsShort[0][0] != int64(1) {
+			t.Fatalf("LIKE 'ab%%' got %v, want [[1]]", rowsShort)
+		}
+	})
+
+	// 7. Range predicates (>=, <, BETWEEN) use prefix index range scan with 0 full scans + exact recheck!
+	assertZeroScan("range BETWEEN", func() {
+		rRows := queryPartitionSQL(t, c, `SELECT id FROM prefixes WHERE s BETWEEN 'abc-aaa' AND 'def-zzz' ORDER BY id`)
+		if len(rRows) != 2 || rRows[0][0] != int64(1) || rRows[1][0] != int64(3) {
+			t.Fatalf("BETWEEN got %v, want [[1] [3]]", rRows)
+		}
+		// Tight bound inside the same prefix ('abc-one' < 'abc-two') must recheck suffix!
+		rTight := queryPartitionSQL(t, c, `SELECT id FROM prefixes WHERE s > 'abc-one' AND s < 'abc-zzz'`)
+		if len(rTight) != 0 {
+			t.Fatalf("tight same-prefix range got %v, want empty", rTight)
+		}
+	})
+}
+
+func TestNonUniquePrefixIndexLookup(t *testing.T) {
+	c := newPartitionTestCatalog(t)
+	execPartitionSQL(t, c, `CREATE TABLE notes (
+		id INT PRIMARY KEY,
+		body TEXT COLLATE utf8mb4_bin
+	)`)
+	execPartitionSQL(t, c, `CREATE INDEX idx_body ON notes (body(5))`)
+	execPartitionSQL(t, c, `INSERT INTO notes VALUES
+		(1, 'hello-world-1'),
+		(2, 'hello-world-2'),
+		(3, 'hello-other-3'),
+		(4, 'zebra-tail-4')`)
+
+	// Verify non-unique prefix index recorded PrefixLengths = [5].
+	idx := c.indexes["idx_body"]
+	if idx == nil || !idx.prefixKeyed() || idx.prefixLength("body") != 5 {
+		t.Fatalf("expected non-unique prefix index PrefixLengths=[5], got %+v", idx)
+	}
+
+	before, _ := c.ScanCounts()
+	// Exact match among multiple rows sharing the same 5-char prefix 'hello'
+	rows := queryPartitionSQL(t, c, `SELECT id FROM notes WHERE body = 'hello-world-2'`)
+	// Short LIKE 'he%' (2 < 5)
+	likeRows := queryPartitionSQL(t, c, `SELECT id FROM notes WHERE body LIKE 'he%' ORDER BY id`)
+	// Range query
+	rangeRows := queryPartitionSQL(t, c, `SELECT id FROM notes WHERE body >= 'hello-world' ORDER BY id`)
+	after, _ := c.ScanCounts()
+
+	if after != before {
+		t.Fatalf("non-unique prefix index queries did %d full scans, want 0", after-before)
+	}
+	if len(rows) != 1 || rows[0][0] != int64(2) {
+		t.Fatalf("equality got %v, want [[2]]", rows)
+	}
+	if len(likeRows) != 3 || likeRows[0][0] != int64(1) || likeRows[2][0] != int64(3) {
+		t.Fatalf("LIKE 'he%%' got %v, want 3 rows [1,2,3]", likeRows)
+	}
+	if len(rangeRows) != 3 || rangeRows[0][0] != int64(1) || rangeRows[1][0] != int64(2) || rangeRows[2][0] != int64(4) {
+		t.Fatalf("range >= 'hello-world' got %v, want [1,2,4]", rangeRows)
 	}
 }
 

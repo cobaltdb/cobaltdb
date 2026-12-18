@@ -191,29 +191,158 @@ func (c *Catalog) prefixKeyedIndexKeys(tableName string, where query.Expression,
 				if !okLit {
 					continue
 				}
-				// Exact prefix lookup is sound whenever the LIKE literal prefix
-				// is at least as long as the index's prefix length.
+				// Exact prefix lookup when LIKE literal prefix >= index prefix length.
 				var litLen int
 				if binaryStringColumn(col) || (col.SQLType == "" && strings.EqualFold(col.Type, "BLOB")) {
 					litLen = len(litPrefix)
 				} else {
 					litLen = utf8.RuneCountInString(litPrefix)
 				}
-				if litLen < prefLen {
+				if litLen >= prefLen {
+					matched, used, scanErr := c.useIndexForExactMatch(idx.Name, litPrefix)
+					if scanErr != nil {
+						return "", nil, false, scanErr
+					}
+					if used {
+						return idx.Name, sortedUniqueKeys(matched), true, nil
+					}
 					continue
 				}
-				matched, used, scanErr := c.useIndexForExactMatch(idx.Name, litPrefix)
+				// Short LIKE prefix (< prefLen): range scan over all index keys
+				// starting with the folded/tagged literal prefix.
+				startKey := indexColumnKey(idx, col, litPrefix)
+				endKey := nextPrefixBound(startKey)
+				matched, scanErr := c.scanIndexKeyRange(idx.Name, startKey, endKey)
 				if scanErr != nil {
 					return "", nil, false, scanErr
 				}
-				if used {
-					return idx.Name, sortedUniqueKeys(matched), true, nil
+				return idx.Name, sortedUniqueKeys(matched), true, nil
+			}
+		}
+
+		// 3. Range predicates (<, <=, >, >=, BETWEEN) on an unfolded/binary
+		// single-column prefix-keyed index. Prefix truncation preserves
+		// byte-wise order, so [prefix(lo), nextPrefix(prefix(hi))) is a sound
+		// superset of all matching rows.
+		if columnFoldKind(col) == foldNone {
+			if loKey, hiKey, hasRange := prefixRangeBounds(idx, col, colName, conjuncts, args); hasRange {
+				matched, scanErr := c.scanIndexKeyRange(idx.Name, loKey, hiKey)
+				if scanErr != nil {
+					return "", nil, false, scanErr
 				}
+				return idx.Name, sortedUniqueKeys(matched), true, nil
 			}
 		}
 	}
 
 	return "", nil, false, nil
+}
+
+// nextPrefixBound returns the smallest byte string strictly greater than every
+// string sharing prefix (or "T:" if prefix ends with all 0xff bytes).
+func nextPrefixBound(prefix string) string {
+	b := []byte(prefix)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xff {
+			b[i]++
+			return string(b[:i+1])
+		}
+	}
+	return "T:"
+}
+
+func (c *Catalog) scanIndexKeyRange(idxName, startKey, endKey string) ([]string, error) {
+	tree := c.indexTrees[idxName]
+	if tree == nil {
+		return nil, nil
+	}
+	iter, err := tree.Scan([]byte(startKey), []byte(endKey))
+	if err != nil {
+		return nil, err
+	}
+	defer iter.Close()
+	var out []string
+	for iter.HasNext() {
+		_, pk, iterErr := iter.Next()
+		if iterErr != nil {
+			return nil, iterErr
+		}
+		out = append(out, string(pk))
+	}
+	return out, nil
+}
+
+func prefixRangeBounds(idx *IndexDef, col *ColumnDef, colName string, conjuncts []query.Expression, args []interface{}) (loKey, hiKey string, ok bool) {
+	hasLo, hasHi := false, false
+	loKey = "S:"
+	hiKey = "T:"
+
+	applyBound := func(op query.TokenType, val interface{}) {
+		strVal, isStr := val.(string)
+		if !isStr {
+			if b, isBytes := val.([]byte); isBytes {
+				strVal, isStr = string(b), true
+			}
+		}
+		if !isStr {
+			return
+		}
+		k := indexColumnKey(idx, col, strVal)
+		switch op {
+		case query.TokenGt, query.TokenGte:
+			if !hasLo || k > loKey {
+				loKey = k
+				hasLo = true
+			}
+		case query.TokenLt, query.TokenLte:
+			ub := nextPrefixBound(k)
+			if !hasHi || ub < hiKey {
+				hiKey = ub
+				hasHi = true
+			}
+		}
+	}
+
+	for _, cj := range conjuncts {
+		switch e := cj.(type) {
+		case *query.BinaryExpr:
+			switch e.Operator {
+			case query.TokenLt, query.TokenLte, query.TokenGt, query.TokenGte:
+				op := e.Operator
+				var valExpr query.Expression
+				if id, okID := e.Left.(*query.Identifier); okID && strings.EqualFold(id.Name, colName) {
+					valExpr = e.Right
+				} else if id, okID := e.Right.(*query.Identifier); okID && strings.EqualFold(id.Name, colName) {
+					valExpr = e.Left
+					op = flipComparisonOp(op)
+				} else {
+					continue
+				}
+				if v, isConst := evalPartitionConstExpr(valExpr, args); isConst && v != nil {
+					applyBound(op, v)
+				}
+			}
+		case *query.BetweenExpr:
+			if e.Not {
+				continue
+			}
+			id, okID := e.Expr.(*query.Identifier)
+			if !okID || !strings.EqualFold(id.Name, colName) {
+				continue
+			}
+			if lo, okLo := evalPartitionConstExpr(e.Lower, args); okLo && lo != nil {
+				applyBound(query.TokenGte, lo)
+			}
+			if hi, okHi := evalPartitionConstExpr(e.Upper, args); okHi && hi != nil {
+				applyBound(query.TokenLte, hi)
+			}
+		}
+	}
+
+	if !hasLo && !hasHi {
+		return "", "", false
+	}
+	return loKey, hiKey, true
 }
 
 // likeLiteralPrefix extracts the unescaped leading literal prefix of a LIKE
