@@ -780,6 +780,61 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		if attrs := c.currentSchemaView().accountConnectAttrs; attrs != nil {
 			rs.rows = append(rs.rows, attrs()...)
 		}
+	case "events_statements_summary_global_by_event_name":
+		// Serves performance_schema.events_statements_summary_global_by_event_name
+		// (rewritten in parser.go), backed by live statusProvider Com_* counters.
+		rs.columns = []string{
+			"EVENT_NAME", "COUNT_STAR", "SUM_TIMER_WAIT", "MIN_TIMER_WAIT",
+			"AVG_TIMER_WAIT", "MAX_TIMER_WAIT", "SUM_LOCK_TIME", "SUM_ERRORS",
+			"SUM_WARNINGS", "SUM_ROWS_AFFECTED", "SUM_ROWS_SENT", "SUM_ROWS_EXAMINED",
+			"SUM_CREATED_TMP_DISK_TABLES", "SUM_CREATED_TMP_TABLES",
+			"SUM_SELECT_FULL_JOIN", "SUM_SELECT_FULL_RANGE_JOIN", "SUM_SELECT_RANGE",
+			"SUM_SELECT_RANGE_CHECK", "SUM_SELECT_SCAN", "SUM_SORT_MERGE_PASSES",
+			"SUM_SORT_RANGE", "SUM_SORT_ROWS", "SUM_SORT_SCAN",
+			"SUM_NO_INDEX_USED", "SUM_NO_GOOD_INDEX_USED", "SUM_CPU_TIME",
+			"MAX_CONTROLLED_MEMORY", "MAX_TOTAL_MEMORY", "COUNT_SECONDARY",
+		}
+		if fn, _ := c.statusProvider.Load().(func() [][2]string); fn != nil {
+			stats := make(map[string]int64)
+			for _, kv := range fn() {
+				var v int64
+				if _, err := fmt.Sscanf(kv[1], "%d", &v); err == nil {
+					stats[kv[0]] = v
+				}
+			}
+			stmtEvents := []struct {
+				eventName string
+				statusKey string
+				rowsAff   int64
+				fullJoin  int64
+				selScan   int64
+			}{
+				{"statement/sql/select", "Com_select", 0, stats["Select_full_join"], stats["Select_scan"]},
+				{"statement/sql/insert", "Com_insert", stats["Innodb_rows_inserted"], 0, 0},
+				{"statement/sql/update", "Com_update", stats["Innodb_rows_updated"], 0, 0},
+				{"statement/sql/delete", "Com_delete", stats["Innodb_rows_deleted"], 0, 0},
+				{"statement/sql/create_table", "Com_create_table", 0, 0, 0},
+				{"statement/sql/drop_table", "Com_drop_table", 0, 0, 0},
+				{"statement/sql/alter_table", "Com_alter_table", 0, 0, 0},
+				{"statement/sql/begin", "Com_begin", 0, 0, 0},
+				{"statement/sql/commit", "Com_commit", 0, 0, 0},
+				{"statement/sql/rollback", "Com_rollback", 0, 0, 0},
+				{"statement/sql/show_status", "Com_show_status", 0, 0, 0},
+			}
+			for _, ev := range stmtEvents {
+				add(
+					ev.eventName, stats[ev.statusKey], int64(0), int64(0),
+					int64(0), int64(0), int64(0), int64(0),
+					int64(0), ev.rowsAff, int64(0), int64(0),
+					int64(0), int64(0),
+					ev.fullJoin, int64(0), int64(0),
+					int64(0), ev.selScan, int64(0),
+					int64(0), int64(0), int64(0),
+					ev.selScan, int64(0), int64(0),
+					int64(0), int64(0), int64(0),
+				)
+			}
+		}
 	case "partitions":
 		// MySQL's columns (Atlas reads PARTITION_DESCRIPTION): one row
 		// per partition, and one row of NULL partition columns for an
