@@ -401,6 +401,14 @@ func slidingRowsFrame(f *query.WindowFrame) (sOff, eOff int, ok bool) {
 	return sOff, eOff, sOff <= eOff
 }
 
+// defaultRangeFrame reports a RANGE frame from UNBOUNDED PRECEDING to the
+// current row (peers included), which is the frame a window with no frame
+// clause has: it is evaluated as one.
+func defaultRangeFrame(f *query.WindowFrame) bool {
+	return f != nil && f.Mode == "RANGE" && f.Start != nil && f.Start.Type == "UNBOUNDED_PRECEDING" &&
+		(f.End == nil || f.End.Type == "CURRENT_ROW")
+}
+
 // streamableRowsFrame reports a frame whose rows' values are their own.
 func streamableRowsFrame(f *query.WindowFrame) bool {
 	_, _, ok := slidingRowsFrame(f)
@@ -444,6 +452,11 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 		we := ci.windowExpr
 		if we == nil || we.Filter != nil {
 			return nil
+		}
+		if defaultRangeFrame(we.Frame) {
+			plain := *we
+			plain.Frame = nil
+			we = &plain
 		}
 		if ws == nil || !sameWindowKeys(ws.we, we) {
 			ws = &windowStream{cat: c, width: len(selectCols), we: we}
