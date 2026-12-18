@@ -661,6 +661,15 @@ func decodeVersionedRowFast(data []byte, numCols int, out []interface{}) (Versio
 // the heap allocation that Go requires when boxing a multi-word string value.
 // Returns the updated stringIdx so callers can track consumption.
 func decodeVersionedRowFastEx(data []byte, numCols int, out []interface{}, stringBuf []string, stringIdx int) (VersionedRow, int, bool) {
+	return decodeVersionedRowColumns(data, numCols, out, stringBuf, stringIdx, nil)
+}
+
+// decodeVersionedRowColumns is decodeVersionedRowFastEx decoding only the
+// columns need marks (nil: every column): the others are skipped without
+// being parsed and read as NULL. A JSON document or a string with escapes
+// costs a json.Unmarshal each, which a scan reading two columns of a wide
+// table paid for every row (catalog_scan_columns.go).
+func decodeVersionedRowColumns(data []byte, numCols int, out []interface{}, stringBuf []string, stringIdx int, need []bool) (VersionedRow, int, bool) {
 	if cap(out) < numCols {
 		return VersionedRow{}, stringIdx, false
 	}
@@ -687,6 +696,16 @@ func decodeVersionedRowFastEx(data []byte, numCols int, out []interface{}, strin
 		}
 		if colIdx >= numCols {
 			return VersionedRow{}, stringIdx, false
+		}
+		if need != nil && (colIdx >= len(need) || !need[colIdx]) {
+			next := skipJSONValue(data, pos)
+			if next < 0 {
+				return VersionedRow{}, stringIdx, false
+			}
+			rowData[colIdx] = nil
+			colIdx++
+			pos = next
+			goto afterAppend
 		}
 
 		switch data[pos] {

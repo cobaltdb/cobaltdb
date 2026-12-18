@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -53,6 +54,7 @@ func (c *Catalog) walkTableKeys(table *TableDef, stmt *query.SelectStmt, args []
 	var out []string
 	scanned := 0
 	from := ""
+	var dec *prunedRowDecoder // only the columns the WHERE can read
 	for len(out) < want {
 		keys, err := tree.KeysPage(from, batch, desc)
 		if err != nil {
@@ -71,10 +73,14 @@ func (c *Catalog) walkTableKeys(table *TableDef, stmt *query.SelectStmt, args []
 				out = append(out, k)
 			} else {
 				// Deleted rows stay in the tree as tombstones.
-				row, live, err := decodeLiveRow(value, len(table.Columns))
+				if dec == nil {
+					dec = newPrunedRowDecoder(len(table.Columns), c.scanReadColumns(stmt, table, nil))
+				}
+				vrow, err := dec.decode(value)
 				if err != nil {
 					return nil, false
 				}
+				row, live := vrow.Data, vrow.Version.DeletedAt <= 0
 				matched := live
 				if live && stmt.Where != nil {
 					if matched, err = evaluateWhere(c, row, table.Columns, stmt.Where, args); err != nil {
@@ -248,6 +254,11 @@ func (c *Catalog) indexValueHasAtLeast(idxName string, value interface{}, n int)
 	return err == nil && (!ok || len(keys) >= n)
 }
 
+// maxPagedLimitWalk is the largest LIMIT + OFFSET without WHERE that
+// walks a paged tree's keys (unorderedLimitCandidates): past it the scan
+// is faster (LIMIT 20 OFFSET 1000: 3.6 ms walking, 1.6 ms scanning).
+const maxPagedLimitWalk = 256
+
 // unorderedLimitCandidates serves SELECT ... [WHERE ...] LIMIT n [OFFSET m]
 // without ORDER BY: an unordered scan returns rows in key order, so
 // walking the sorted keys from the start until n+m rows match gives the
@@ -263,6 +274,14 @@ func (c *Catalog) unorderedLimitCandidates(table *TableDef, stmt *query.SelectSt
 	probe.OrderBy = []*query.OrderByExpr{{Expr: &query.Identifier{Name: table.Columns[0].Name}}}
 	_, _, want, ok := c.orderedLimitShape(table, &probe, args, hasWindowFuncs)
 	if !ok || stmt.CalcFoundRows {
+		return nil, false
+	}
+	if bt, isBT := c.tableTrees[table.Name].(*btree.BTree); isBT && bt.IsPaged() && (stmt.Where != nil || want > maxPagedLimitWalk) {
+		// A paged tree's scan reads a batch at a time and stops at the
+		// LIMIT, decoding only the columns read; the walk looks each key
+		// up and decodes the matches twice: `WHERE a = 7 LIMIT 5` took
+		// 0.86 ms walking and 0.35 ms scanning, and a WHERE matching
+		// fewer rows than wanted walked half the table, then scanned it.
 		return nil, false
 	}
 	tree, ok := c.tableTreeForRead(table.Name, c.tableTrees[table.Name]).(keyPager)

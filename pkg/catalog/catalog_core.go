@@ -2215,6 +2215,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	if len(trees) == 0 && !isMV {
 		return nil, nil, nil
 	}
+	// The columns decoded from stored rows: those the statement reads.
+	readCols := cat.scanReadColumns(stmt, table, selectCols)
 
 	// LIMIT 0 returns no rows whatever else the query does (LIMIT applies
 	// after sorting, grouping and DISTINCT), so nothing is read. A MySQL
@@ -2314,7 +2316,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			if !found {
 				continue
 			}
-			selectedRow, fullRow, ok, err := cat.filterAndProjectRow(valueData, table, stmt, selectCols, args, queryTime, hasWindowFuncs)
+			selectedRow, fullRow, ok, err := cat.filterAndProjectRow(valueData, table, stmt, selectCols, args, queryTime, hasWindowFuncs, readCols)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -2448,7 +2450,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 					row = flatBuf[start:end]
 				}
 
-				vrow, sidx, ok := decodeVersionedRowFastEx(valueData, numCols, row, stringBuf, stringIdx)
+				vrow, sidx, ok := decodeVersionedRowColumns(valueData, numCols, row, stringBuf, stringIdx, readCols)
 				stringIdx = sidx
 				if !ok {
 					vrow, err = decodeVersionedRow(valueData, numCols)
@@ -2596,7 +2598,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 					windowFullRows = make([][]interface{}, 0, len(pairs))
 				}
 				for _, p := range pairs {
-					selectedRow, fullRow, ok, err := cat.filterAndProjectRow(p.value, table, stmt, selectCols, args, queryTime, hasWindowFuncs)
+					selectedRow, fullRow, ok, err := cat.filterAndProjectRow(p.value, table, stmt, selectCols, args, queryTime, hasWindowFuncs, readCols)
 					if err != nil {
 						return nil, nil, err
 					}
@@ -2668,10 +2670,17 @@ type multiGetter interface {
 //
 // This consolidates the decode → visibility → WHERE → project pattern used
 // across index scans, MV scans, and B-tree sequential scans.
-func (cat *Catalog) filterAndProjectRow(valueData []byte, table *TableDef, stmt *query.SelectStmt, selectCols []selectColInfo, args []interface{}, queryTime time.Time, hasWindowFuncs bool) (selectedRow []interface{}, fullRow []interface{}, ok bool, err error) {
-	vrow, err := decodeVersionedRow(valueData, len(table.Columns))
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("select: failed to decode row in table %s: %w", table.Name, err)
+func (cat *Catalog) filterAndProjectRow(valueData []byte, table *TableDef, stmt *query.SelectStmt, selectCols []selectColInfo, args []interface{}, queryTime time.Time, hasWindowFuncs bool, need []bool) (selectedRow []interface{}, fullRow []interface{}, ok bool, err error) {
+	var vrow VersionedRow
+	decoded := false
+	if need != nil && len(valueData) > 2 && valueData[0] == '{' {
+		// Only the columns the statement reads (catalog_scan_columns.go).
+		vrow, _, decoded = decodeVersionedRowColumns(valueData, len(table.Columns), make([]interface{}, len(table.Columns)), nil, 0, need)
+	}
+	if !decoded {
+		if vrow, err = decodeVersionedRow(valueData, len(table.Columns)); err != nil {
+			return nil, nil, false, fmt.Errorf("select: failed to decode row in table %s: %w", table.Name, err)
+		}
 	}
 	if !vrow.Version.isVisibleAt(queryTime) {
 		return nil, nil, false, nil

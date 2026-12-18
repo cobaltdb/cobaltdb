@@ -70,6 +70,9 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 	if ae, ok := stmt.Columns[0].(*query.AliasExpr); ok {
 		colName = ae.Alias
 	}
+	// Rows are decoded for the WHERE only: the columns it reads
+	// (catalog_scan_columns.go), into one reused row.
+	dec := newPrunedRowDecoder(len(table.Columns), cat.scanReadColumns(stmt, table, nil))
 
 	// An index on the WHERE condition (WHERE col = ?) gives the candidate
 	// rows; counting used to scan the whole table even when the same
@@ -92,7 +95,7 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 				if err != nil {
 					continue // listed by the index, gone from the table
 				}
-				matched, err := cat.countRowMatches(table, valueData, stmt.Where, args, queryTime)
+				matched, err := cat.countRowMatches(table, dec, valueData, stmt.Where, args, queryTime)
 				if err != nil {
 					return nil, nil, true, err
 				}
@@ -154,7 +157,7 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 			}
 		} else if hasWhere {
 			// WHERE clause requires row data
-			matched, err := cat.countRowMatches(table, valueData, stmt.Where, args, queryTime)
+			matched, err := cat.countRowMatches(table, dec, valueData, stmt.Where, args, queryTime)
 			if err != nil {
 				iter.Close()
 				return nil, nil, true, err
@@ -182,8 +185,8 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 
 // countRowMatches reports whether a stored row is visible at queryTime and
 // satisfies where.
-func (cat *Catalog) countRowMatches(table *TableDef, valueData []byte, where query.Expression, args []interface{}, queryTime time.Time) (bool, error) {
-	vrow, err := decodeVersionedRow(valueData, len(table.Columns))
+func (cat *Catalog) countRowMatches(table *TableDef, dec *prunedRowDecoder, valueData []byte, where query.Expression, args []interface{}, queryTime time.Time) (bool, error) {
+	vrow, err := dec.decode(valueData)
 	if err != nil {
 		return false, fmt.Errorf("count fast path: failed to decode row in table %s: %w", table.Name, err)
 	}

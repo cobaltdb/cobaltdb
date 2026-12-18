@@ -300,6 +300,20 @@ go test ./pkg/query/ -bench=. -benchmem
 - Falls back to `json.Unmarshal` for edge cases (1051ns/row)
 - Integers parsed directly as `int64` (no float64→int64 roundtrip)
 - Do NOT convert write paths to `encodeRowFast` (known to cause failures)
+- Single-table scans (the full scan, index candidates, the unordered LIMIT
+  walk, the COUNT fast path) decode only the columns the statement names
+  (`scanReadColumns`, `catalog_scan_columns.go`, over `joinReadColumns`;
+  `decodeVersionedRowColumns` skips the rest, which read NULL, so a JSON
+  document or escaped text no longer costs a json.Unmarshal per row: 3-4x
+  on a wide table); RLS decodes every column. Code reading a scanned
+  row's columns past the WHERE, projection and window keys must name
+  them in the statement (`SetScanColumnPruning`,
+  `TestScanColumnPruningMatchesFullDecode`).
+- `SELECT ... LIMIT n` without ORDER BY walks the table's sorted keys
+  (`unorderedLimitCandidates`) only for legacy trees, or for a paged tree
+  without WHERE and up to `maxPagedLimitWalk` rows: a paged tree's scan
+  reads a batch at a time and stops at the LIMIT, and a WHERE matching
+  fewer rows than wanted walked half the table before scanning it.
 
 ### Fast Paths
 - **COUNT(*)** - `tryCountStarFastPath()`: `WHERE col = value` on a
