@@ -1283,7 +1283,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     kept by `zeroInDateKept` from the bound mode; DEFAULTs
     (`validateColumnDefault`, 1067) and the ADD COLUMN backfill check
     `zeroDateRefused`. Unbound code (no session) keeps zero dates.
-    ONLY_FULL_GROUP_BY is reported, not enforced.
+    ONLY_FULL_GROUP_BY is enforced for MySQL protocol sessions whose
+    sql_mode has it (`catalog_group_check.go`, `checkOnlyFullGroupBy`:
+    1055/1140 from definitions and the statement only, functional
+    dependencies as MySQL proves them); embedded calls are not checked.
   - **Strict mode** — sessions are strict (STRICT_TRANS_TABLES) until
     they set sql_mode (SET x = DEFAULT restores the server's value:
     `setAssignmentValue` passes "DEFAULT"; `@@GLOBAL.x` reads the
@@ -2571,6 +2574,29 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   Composite indexes are searched by prefix, unique ones too. AS OF queries
   never use indexes (they hold live rows only). Any change here should be
   run against `integration/index_differential_test.go`.
+- **Covering index scans, prefix lookups, partition pruning** — a
+  single-table SELECT, simple aggregate or GROUP BY with a WHERE whose
+  columns an index holds whole is answered from the index tree alone
+  (`catalog_covering_index.go`: `planCoveringIndex`, `tryCoveringIndexScan`,
+  `tryCoveringAggregateRows`, `tryCoveringGroupByRows`; ordered
+  `ORDER BY <indexed text column> LIMIT n`, text ranges and IN lists have
+  their own planners; keys decode back to values only for columns whose
+  keys round-trip, `canDecodeIndexColumn`). Not with joins, HAVING, AS OF,
+  subqueries, partitioned/foreign tables, RLS needing full rows, or while
+  the transaction has buffered writes to the table (index trees do not
+  hold them); counted by `CoveringIndexScans`, reported as Using index.
+  A prefix-keyed index (`UNIQUE KEY u (s(3))`, also non-unique) never
+  covers or walks in order, but narrows `=`, IN and LIKE 'prefix%' (also
+  shorter than the prefix, and ranges) to candidate rows that the WHERE
+  rechecks (`catalog_prefix_lookup.go`, `prefixKeyedIndexCandidates`;
+  only when truncating the literal commutes with the column's folding,
+  `prefixLookupCollationSafe`; EXPLAIN `PrefixRecheck`). Partitioned
+  tables read only the partitions a WHERE over the partitioning column
+  (or KEY ()'s first primary key column) can match
+  (`catalog_partition_pruning.go`, `prunePartitionTreeNames`: comparisons,
+  IN, BETWEEN, IS NULL, AND/OR; no pruning for expression partitioning
+  such as YEAR(d)); SELECT, UPDATE and DELETE use it, EXPLAIN lists the
+  surviving partitions and `PartitionPrunes` counts it.
 - **Tree range scans** — `btree.BTree` keeps its data in hash shards. A
   `Scan` with a start key (index lookups) builds the tree's sorted key set
   on first use (`keyOrder`, `pkg/btree/key_order.go`; every shard locked
@@ -3609,11 +3635,17 @@ FULLTEXT index covers its columns: `prepareFullTextStats` (start of
 `selectLockedInternal`, under the lock) counts rows and per-term rows with
 a nested SELECT and keeps them in the statement's subquery cache
 (`subqueryCache.fts`, keyed by columns + search + mode), which
-`fullTextRelevance` reads per row; without them MATCH is true/false. The inverted index built by `CREATE FULLTEXT INDEX`
-is **not maintained on INSERT/UPDATE/DELETE**, so it is not used to filter or
-accelerate matching — it must not gate results (doing so previously produced
-false negatives for any term added after index creation). Consequence: FTS is
-always correct against current data but is a full scan, not index-accelerated.
-Maintaining the inverted index on writes (and using it for acceleration) is
-scoped follow-up work.
+`fullTextRelevance` reads per row; without them MATCH is true/false. The inverted index stored by `CREATE FULLTEXT INDEX`
+is still not maintained on writes. Candidate pruning uses in-memory
+postings instead (`catalog_fts_postings.go`): `ensureFTSPostings` builds
+them from a full scan of the table and keeps them while the table's and
+the global applyGuard versions are unchanged (any commit to the table
+rebuilds them on the next MATCH; none are built while an apply runs, under
+a bound snapshot, or for partitioned/foreign tables), and
+`ftsCandidateKeys` turns a MATCH (or `MATCH > c`, `>= c`, `!= 0`; natural
+mode, or BOOLEAN MODE with required or plain optional words) into
+candidate row keys, which `indexCandidateKeys` reports incomplete so the
+transaction's own writes are added and every row is still checked by the
+WHERE. The postings are not persisted and have no memory bound (a map of
+every word to its row keys); counted by `FTSIndexPrunes`.
 

@@ -1076,8 +1076,8 @@ const DefaultSchemaName = "cobaltdb"
 
 // systemVariableValue returns a value for a MySQL @@/@ variable reference.
 // DefaultSQLMode is MySQL 8.4's default sql_mode, the server's unless it
-// sets another (ServerSQLMode). ONLY_FULL_GROUP_BY is reported, not
-// enforced: queries MySQL refuses with 1055 run.
+// sets another (ServerSQLMode). ONLY_FULL_GROUP_BY is enforced for
+// sessions whose sql_mode has it (catalog_group_check.go: 1055/1140).
 const DefaultSQLMode = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
 
 // Known server variables get sensible defaults; unknown ones return NULL.
