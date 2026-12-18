@@ -108,6 +108,7 @@ type windowStream struct {
 	leadPart       string          // the partition of leadQ's rows
 	maxLead        int             // the largest LEAD offset
 	lead           bool            // a LEAD function (maxLead may be 0)
+	wholeAggs      int             // aggregates over the whole partition (windowStreamAgg.whole)
 }
 
 // windowStreamPart is an NTILE, PERCENT_RANK or CUME_DIST function of a
@@ -250,6 +251,11 @@ type windowStreamAgg struct {
 	// running: a ROWS frame from the partition's start to the current row,
 	// whose value is each row's own, not its peer group's.
 	running bool
+	// whole: a frame of the whole partition (UNBOUNDED PRECEDING to
+	// UNBOUNDED FOLLOWING): the value is the partition's, known at its end,
+	// when the held rows get final (windowStream.partRows).
+	whole bool
+	final interface{}
 	// slide: a ROWS frame [row+sOff, row+eOff] with bounds counted in rows
 	// (n PRECEDING, CURRENT ROW, m FOLLOWING); ring holds the partition's
 	// argument values by position and each row's frame is added from it in
@@ -351,6 +357,11 @@ func (ws *windowStream) setFrame(a *windowStreamAgg, f *query.WindowFrame) bool 
 		return true
 	}
 	a.running = runningRowsFrame(f)
+	if wholeFrame(f) {
+		a.whole = true
+		ws.wholeAggs++
+		return true
+	}
 	if sOff, eOff, ok := slidingRowsFrame(f); ok {
 		a.slide, a.running, a.sOff, a.eOff, a.delay = true, true, sOff, eOff, max(eOff, 0)
 		if a.delay > 0 {
@@ -409,10 +420,22 @@ func defaultRangeFrame(f *query.WindowFrame) bool {
 		(f.End == nil || f.End.Type == "CURRENT_ROW")
 }
 
+// wholeFrame reports a frame of the whole partition, from UNBOUNDED
+// PRECEDING to UNBOUNDED FOLLOWING (ROWS or RANGE: the same rows).
+func wholeFrame(f *query.WindowFrame) bool {
+	return f != nil && (f.Mode == "ROWS" || f.Mode == "RANGE") && f.Start != nil && f.Start.Type == "UNBOUNDED_PRECEDING" &&
+		f.End != nil && f.End.Type == "UNBOUNDED_FOLLOWING"
+}
+
+// holdsPartition reports whether the partition's rows wait for its end.
+func (ws *windowStream) holdsPartition() bool {
+	return len(ws.parts) > 0 || ws.wholeAggs > 0
+}
+
 // streamableRowsFrame reports a frame whose rows' values are their own.
 func streamableRowsFrame(f *query.WindowFrame) bool {
 	_, _, ok := slidingRowsFrame(f)
-	return ok || runningRowsFrame(f)
+	return ok || runningRowsFrame(f) || wholeFrame(f)
 }
 
 // windowLiteralInt returns the value of an integer literal (a window
@@ -835,6 +858,9 @@ func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, e
 		ws.started, ws.part = true, part
 		ws.n, ws.rank, ws.dense = 0, 1, 1
 		for _, a := range ws.aggs {
+			if a.whole {
+				a.final = a.value() // the partition just ended
+			}
 			a.reset()
 		}
 	} else if newPeer {
@@ -905,7 +931,7 @@ func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, e
 // toPart passes a row on: at once, or, with NTILE, PERCENT_RANK or
 // CUME_DIST, once its partition has ended.
 func (ws *windowStream) toPart(row []interface{}, out func([]interface{}) (bool, error)) (bool, error) {
-	if len(ws.parts) == 0 {
+	if !ws.holdsPartition() {
 		return ws.emit(row, out)
 	}
 	part := ""
@@ -924,7 +950,7 @@ func (ws *windowStream) toPart(row []interface{}, out func([]interface{}) (bool,
 // flushPart passes the held partition's rows on with their NTILE,
 // PERCENT_RANK and CUME_DIST values.
 func (ws *windowStream) flushPart(out func([]interface{}) (bool, error)) (bool, error) {
-	if len(ws.parts) == 0 {
+	if !ws.holdsPartition() {
 		return false, nil
 	}
 	n := ws.partRows.n
@@ -932,6 +958,11 @@ func (ws *windowStream) flushPart(out func([]interface{}) (bool, error)) (bool, 
 		for _, pt := range ws.parts {
 			v, _ := row[pt.col].(int64)
 			row[pt.col] = pt.value(v, n)
+		}
+		for _, a := range ws.aggs {
+			if a.whole {
+				row[a.col] = a.final
+			}
 		}
 		return ws.emit(row, out)
 	})
@@ -1027,6 +1058,11 @@ func (ws *windowStream) flush(out func([]interface{}) (bool, error)) (bool, erro
 	if stop, err := ws.flushGroup(out); stop || err != nil {
 		return stop, err
 	}
+	for _, a := range ws.aggs {
+		if a.whole {
+			a.final = a.value() // the last partition ends with the rows
+		}
+	}
 	if stop, err := ws.flushPart(out); stop || err != nil {
 		return stop, err
 	}
@@ -1046,7 +1082,7 @@ func (ws *windowStream) flushGroup(out func([]interface{}) (bool, error)) (bool,
 	through := ws.n // the group is the partition's last rows so far
 	return ws.group.take(func(row []interface{}) (bool, error) {
 		for i, a := range ws.aggs {
-			if !a.running {
+			if !a.running && !a.whole {
 				row[a.col] = vals[i]
 			}
 		}
