@@ -18,6 +18,11 @@ type ftsPostingsCache struct {
 	ready     bool
 	tableVer  uint64
 	globalVer uint64
+	// commits is the table's applyGuard commit count the postings were
+	// built at: a commit of one row with no index update (the single-write
+	// path of CommitTransaction) applies without an applyGuard version
+	// bump, so the versions alone let MATCH miss rows written since.
+	commits uint64
 }
 
 func (c *Catalog) ftsPostingsCacheFor(name string) *ftsPostingsCache {
@@ -159,11 +164,12 @@ func (c *Catalog) ensureFTSPostings(idx *FTSIndexDef, table *TableDef, parser ft
 
 	tVer := tblGuard.version.Load()
 	gVer := globGuard.version.Load()
+	tCommits := tblGuard.commits.Load()
 	cache := c.ftsPostingsCacheFor(idx.Name)
 
 	// Fast path: check cached postings under RLock.
 	cache.mu.RLock()
-	if cache.ready && cache.tableVer == tVer && cache.globalVer == gVer {
+	if cache.ready && cache.tableVer == tVer && cache.globalVer == gVer && cache.commits == tCommits {
 		postings := cache.postings
 		docs := cache.docs
 		cache.mu.RUnlock()
@@ -180,7 +186,10 @@ func (c *Catalog) ensureFTSPostings(idx *FTSIndexDef, table *TableDef, parser ft
 	}
 	tVer1 := tblGuard.version.Load()
 	gVer1 := globGuard.version.Load()
-	if cache.ready && cache.tableVer == tVer1 && cache.globalVer == gVer1 {
+	// Read before the scan: commits count after their tree writes, so a
+	// commit counted by now is in the scan, and a later one changes it.
+	tCommits1 := tblGuard.commits.Load()
+	if cache.ready && cache.tableVer == tVer1 && cache.globalVer == gVer1 && cache.commits == tCommits1 {
 		return cache.postings, cache.docs, true
 	}
 
@@ -239,11 +248,13 @@ func (c *Catalog) ensureFTSPostings(idx *FTSIndexDef, table *TableDef, parser ft
 
 	// Only cache if no commit ran concurrently during the scan.
 	if tblGuard.active.Load() == 0 && globGuard.active.Load() == 0 &&
-		tblGuard.version.Load() == tVer1 && globGuard.version.Load() == gVer1 {
+		tblGuard.version.Load() == tVer1 && globGuard.version.Load() == gVer1 &&
+		tblGuard.commits.Load() == tCommits1 {
 		cache.postings = postings
 		cache.docs = docCount
 		cache.tableVer = tVer1
 		cache.globalVer = gVer1
+		cache.commits = tCommits1
 		cache.ready = true
 		return postings, docCount, true
 	}
