@@ -260,12 +260,8 @@ func (a *explainActualStats) format() string {
 	return fmt.Sprintf(" (actual time=%.3f..%.3f rows=%d loops=%d)", a.ElapsedMs, a.ElapsedMs, a.Rows, a.Loops)
 }
 
-// explainAsTree is EXPLAIN FORMAT=TREE: MySQL's indented iterator lines.
-func explainAsTree(rows *Rows, stmt query.Statement) *Rows {
-	return explainAsTreeWithActual(rows, stmt, nil)
-}
-
-// explainAsTreeWithActual formats EXPLAIN FORMAT=TREE, annotating the root
+// explainAsTreeWithActual formats EXPLAIN FORMAT=TREE (MySQL's indented
+// iterator lines), annotating the root
 // iterator with actual execution time and row count when actual != nil.
 func explainAsTreeWithActual(rows *Rows, stmt query.Statement, actual *explainActualStats) *Rows {
 	var b strings.Builder

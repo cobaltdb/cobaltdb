@@ -275,22 +275,16 @@ func (cat *Catalog) planCoveringIndex(
 	if len(conjuncts) == 0 {
 		return nil, nil
 	}
-	eqs := make(map[string]coveringIndexedEq, len(conjuncts))
-	var residual []query.Expression
+	// Leave early unless some conjunct is an index equality; the shared
+	// planner below collects the equalities and residual conjuncts itself.
+	hasEq := false
 	for _, cj := range conjuncts {
-		eq, isEq := extractExactIndexEquality(table, alias, cj, args)
-		if !isEq {
-			residual = append(residual, cj)
-			continue
+		if _, isEq := extractExactIndexEquality(table, alias, cj, args); isEq {
+			hasEq = true
+			break
 		}
-		lower := strings.ToLower(eq.col.Name)
-		if _, dup := eqs[lower]; dup {
-			residual = append(residual, cj)
-			continue
-		}
-		eqs[lower] = coveringIndexedEq{exactIndexEq: eq, expr: cj}
 	}
-	if len(eqs) == 0 {
+	if !hasEq {
 		return nil, nil
 	}
 

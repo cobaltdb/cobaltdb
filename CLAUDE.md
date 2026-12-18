@@ -2569,7 +2569,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   MySQL protocol sessions (`Session.SetMySQLExplain`) get MySQL's
   traditional twelve columns from the same calls (`explain_mysql.go`);
   FORMAT=JSON / TREE and EXPLAIN ANALYZE (`ExplainStmt.Format`) are built
-  from those rows (`explainAsJSON`, `explainAsTree`, `explain_formats.go`;
+  from those rows (`explainAsJSON`, `explainAsTreeWithActual`, `explain_formats.go`;
   costs estimated from the row counts).
   Composite indexes are searched by prefix, unique ones too. AS OF queries
   never use indexes (they hold live rows only). Any change here should be

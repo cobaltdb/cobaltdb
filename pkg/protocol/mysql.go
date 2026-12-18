@@ -2730,10 +2730,6 @@ func (c *MySQLClient) updateInfo(result engine.Result) string {
 	return fmt.Sprintf("Rows matched: %d  Changed: %d  Warnings: %d", result.RowsAffected, result.ChangedRows(), c.warningCount())
 }
 
-func (c *MySQLClient) buildOKPacket(affectedRows, lastInsertID uint64) []byte {
-	return c.buildOKPacketWithStatus(affectedRows, lastInsertID, false)
-}
-
 func (c *MySQLClient) buildOKPacketWithStatus(affectedRows, lastInsertID uint64, sessionStateChanged bool) []byte {
 	pkt := make([]byte, 0, 32)
 	pkt = append(pkt, 0x00)
