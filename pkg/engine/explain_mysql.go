@@ -126,12 +126,8 @@ func (db *DB) mysqlExplainTable(ctx context.Context, id int64, selectType string
 // explainAccessRow describes reading table (named alias in the
 // statement) filtered by where.
 func (db *DB) explainAccessRow(ctx context.Context, id int64, selectType, table, alias string, where query.Expression, sorts bool) []interface{} {
-	index, indexed, rows := db.catalog.TableAccess(table, alias, where)
-	return db.explainAccessRowWithInfo(id, selectType, table, alias, where, sorts, catalog.SelectAccessInfo{
-		Index:   index,
-		Indexed: indexed,
-		Rows:    rows,
-	})
+	acc := db.catalog.TableAccessInfo(table, alias, where)
+	return db.explainAccessRowWithInfo(id, selectType, table, alias, where, sorts, acc)
 }
 
 func (db *DB) explainAccessRowWithInfo(id int64, selectType, table, alias string, where query.Expression, sorts bool, acc catalog.SelectAccessInfo) []interface{} {
@@ -212,14 +208,19 @@ func (db *DB) mysqlExplainJoin(ctx context.Context, id int64, selectType string,
 	if err != nil {
 		return []interface{}{id, selectType, name, nil, "ALL", nil, nil, nil, nil, nil, explainFiltered(100), nil}
 	}
-	_, _, size := db.catalog.TableAccess(t.Name, name, nil)
+	acc := db.catalog.TableAccessInfo(t.Name, name, nil)
+	size := acc.Rows
+	var partitionsVal interface{}
+	if acc.Partitions != nil {
+		partitionsVal = strings.Join(acc.Partitions, ",")
+	}
 	index := db.catalog.JoinAccess(j)
 	if index == "" {
 		extra := interface{}(nil)
 		if j.Condition != nil {
 			extra = "Using where; Using join buffer (hash join)"
 		}
-		return []interface{}{id, selectType, name, nil, "ALL", nil, nil, nil, nil, size, explainFiltered(100), extra}
+		return []interface{}{id, selectType, name, partitionsVal, "ALL", nil, nil, nil, nil, size, explainFiltered(100), extra}
 	}
 	unique, col := db.explainIndexInfo(t.Name, index)
 	typ, rows := "ref", int64(1)
@@ -230,7 +231,7 @@ func (db *DB) mysqlExplainJoin(ctx context.Context, id int64, selectType string,
 	if other := joinEqualityOther(j.Condition, name, col); other != "" {
 		ref = schemaName(ctx) + "." + other
 	}
-	return []interface{}{id, selectType, name, nil, typ, index, index, db.explainKeyLen(t.Name, col), ref, rows, explainFiltered(100), nil}
+	return []interface{}{id, selectType, name, partitionsVal, typ, index, index, db.explainKeyLen(t.Name, col), ref, rows, explainFiltered(100), nil}
 }
 
 // mysqlExplainWrite is the row of an UPDATE or DELETE: MySQL reads a

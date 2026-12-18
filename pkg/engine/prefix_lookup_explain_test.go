@@ -56,6 +56,29 @@ func TestPrefixKeyedIndexExplainAndReopen(t *testing.T) {
 		t.Fatalf("prefix EXPLAIN = (type=%q key=%q extra=%q), want (ref, u_slug, Using where without Using index)", typ, key, extra)
 	}
 
+	// Verify EXPLAIN UPDATE and EXPLAIN DELETE also pick up the prefix-keyed index with Using where.
+	for _, sql := range []string{
+		`EXPLAIN UPDATE docs SET id = 10 WHERE slug = 'alpha-one'`,
+		`EXPLAIN DELETE FROM docs WHERE slug = 'alpha-one'`,
+	} {
+		er, err := db.Query(mctx, sql)
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		if !er.Next() {
+			t.Fatalf("%s: expected row", sql)
+		}
+		if err := er.Scan(ptrs...); err != nil {
+			t.Fatalf("%s scan: %v", sql, err)
+		}
+		er.Close()
+		ekey, _ := vals[6].(string)
+		eextra, _ := vals[11].(string)
+		if ekey != "u_slug" || !strings.Contains(eextra, "Using where") {
+			t.Fatalf("%s = (key=%q extra=%q), want (u_slug, Using where)", sql, ekey, eextra)
+		}
+	}
+
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}

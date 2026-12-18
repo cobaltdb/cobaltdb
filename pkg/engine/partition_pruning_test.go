@@ -128,4 +128,50 @@ func TestMySQLExplainPartitionsPruning(t *testing.T) {
 	if stName != "Select_partition_prunes" || stVal == "0" {
 		t.Fatalf("SHOW STATUS = (%q, %q), want Select_partition_prunes >= 1", stName, stVal)
 	}
+
+	// 7. EXPLAIN UPDATE and EXPLAIN DELETE on partitioned table show pruned partitions and rows
+	for _, sql := range []string{
+		`EXPLAIN UPDATE orders SET total = 999 WHERE id = 120`,
+		`EXPLAIN DELETE FROM orders WHERE id BETWEEN 100 AND 199`,
+	} {
+		er, err := db.Query(mctx, sql)
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		if !er.Next() {
+			t.Fatalf("%s: expected row", sql)
+		}
+		if err := er.Scan(ptrs...); err != nil {
+			t.Fatalf("%s scan: %v", sql, err)
+		}
+		er.Close()
+		if gotParts, _ := vals[3].(string); gotParts != "p1" {
+			t.Fatalf("%s partitions = %v, want p1", sql, vals[3])
+		}
+		if gotRows, _ := vals[9].(int64); gotRows != 3 {
+			t.Fatalf("%s rows = %v, want 3", sql, vals[9])
+		}
+	}
+
+	// 8. EXPLAIN JOIN against a partitioned table reports its partitions
+	jr, err := db.Query(mctx, `EXPLAIN SELECT * FROM plain_t JOIN orders ON plain_t.id = orders.id`)
+	if err != nil {
+		t.Fatalf("EXPLAIN JOIN partitioned: %v", err)
+	}
+	defer jr.Close()
+	rowIdx := 0
+	for jr.Next() {
+		if err := jr.Scan(ptrs...); err != nil {
+			t.Fatalf("Scan JOIN EXPLAIN row %d: %v", rowIdx, err)
+		}
+		if rowIdx == 1 {
+			if gotParts, _ := vals[3].(string); gotParts != "p0,p1,p2,p3" {
+				t.Fatalf("JOIN partitioned table partitions = %v, want p0,p1,p2,p3", vals[3])
+			}
+		}
+		rowIdx++
+	}
+	if rowIdx != 2 {
+		t.Fatalf("expected 2 JOIN EXPLAIN rows, got %d", rowIdx)
+	}
 }

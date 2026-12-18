@@ -73,6 +73,38 @@ func (c *Catalog) TableAccess(tableName, alias string, where query.Expression) (
 	return index, indexed, rows
 }
 
+// TableAccessInfo is TableAccess returning full SelectAccessInfo metadata,
+// including pruned partition names (for partitioned tables) and PrefixRecheck
+// (for prefix-keyed indexes). Used by EXPLAIN UPDATE, DELETE, and JOIN.
+func (c *Catalog) TableAccessInfo(tableName, alias string, where query.Expression) SelectAccessInfo {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	idx, indexed, fulltext, rows := c.tableAccessLocked(tableName, alias, where)
+	info := SelectAccessInfo{
+		Index:    idx,
+		Indexed:  indexed,
+		FullText: fulltext,
+		Rows:     rows,
+	}
+	if idx != "" && idx != PrimaryKeyAccess {
+		if idxDef := c.indexes[idx]; idxDef != nil && idxDef.prefixKeyed() {
+			info.PrefixRecheck = true
+		}
+	}
+	if table, ok := c.tables[tableName]; ok && table.Partition != nil {
+		treeNames, partNames, _ := c.prunePartitionTreeNames(table, alias, where, nil)
+		info.Partitions = partNames
+		var prunedRows int64
+		for _, tn := range treeNames {
+			if tr, exists := c.tableTrees[tn]; exists {
+				prunedRows += int64(tr.Size())
+			}
+		}
+		info.Rows = prunedRows
+	}
+	return info
+}
+
 func (c *Catalog) tableAccessLocked(tableName, alias string, where query.Expression) (index string, indexed bool, fulltext bool, rows int64) {
 	table, ok := c.tables[tableName]
 	if !ok {
