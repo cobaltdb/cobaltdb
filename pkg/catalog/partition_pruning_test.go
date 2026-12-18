@@ -32,6 +32,10 @@ func execPartitionSQL(t *testing.T, c *Catalog, sql string, args ...interface{})
 		if err := c.CreateTable(s); err != nil {
 			t.Fatalf("CreateTable(%q): %v", sql, err)
 		}
+	case *query.CreateIndexStmt:
+		if err := c.CreateIndex(s); err != nil {
+			t.Fatalf("CreateIndex(%q): %v", sql, err)
+		}
 	case *query.InsertStmt:
 		if _, _, err := c.Insert(nil, s, args); err != nil {
 			t.Fatalf("Insert(%q): %v", sql, err)

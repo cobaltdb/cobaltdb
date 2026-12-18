@@ -591,10 +591,18 @@ func (c *Catalog) indexKeysForWhereFrom(tableName string, where query.Expression
 	}
 
 	keys, ok, complete, err := c.indexCandidateKeys(tableName, where, args)
-	if err != nil || !ok {
+	if err != nil {
 		return nil, false, false, err
 	}
-	return sortedUniqueKeys(keys), true, complete, nil
+	if ok {
+		return sortedUniqueKeys(keys), true, complete, nil
+	}
+	if _, pkeys, pok, perr := c.prefixKeyedIndexKeys(tableName, where, args); perr != nil {
+		return nil, false, false, perr
+	} else if pok {
+		return pkeys, true, false, nil
+	}
+	return nil, false, false, nil
 }
 
 // isAndExpr reports a top-level AND.

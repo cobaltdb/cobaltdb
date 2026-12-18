@@ -17,13 +17,14 @@ const PrimaryKeyAccess = "PRIMARY"
 
 // SelectAccessInfo describes how a SELECT's main table is accessed for EXPLAIN.
 type SelectAccessInfo struct {
-	Index        string
-	Indexed      bool
-	Covering     bool
-	IndexOrdered bool
-	FullText     bool
-	Rows         int64
-	Partitions   []string // non-nil for partitioned tables: surviving partition names after pruning
+	Index         string
+	Indexed       bool
+	Covering      bool
+	IndexOrdered  bool
+	FullText      bool
+	PrefixRecheck bool     // true when served by a prefix-keyed index requiring table predicate recheck
+	Rows          int64
+	Partitions    []string // non-nil for partitioned tables: surviving partition names after pruning
 }
 
 // matchExprInWhere returns the first top-level AND conjunct that is a positive
@@ -100,6 +101,8 @@ func (c *Catalog) tableAccessLocked(tableName, alias string, where query.Express
 			index = ftsIdx.DisplayName()
 			fulltext = true
 		}
+	} else if pIdx := c.findPrefixKeyedIndexName(table.Name, unqualified, nil); pIdx != "" {
+		index = pIdx
 	}
 	if index == "__PK__" {
 		index = PrimaryKeyAccess
@@ -126,6 +129,11 @@ func (c *Catalog) SelectAccess(stmt *query.SelectStmt) SelectAccessInfo {
 		Indexed:  indexed,
 		FullText: fulltext,
 		Rows:     rows,
+	}
+	if idx != "" && idx != PrimaryKeyAccess {
+		if idxDef := c.indexes[idx]; idxDef != nil && idxDef.prefixKeyed() {
+			info.PrefixRecheck = true
+		}
 	}
 
 	table, ok := c.tables[stmt.From.Name]

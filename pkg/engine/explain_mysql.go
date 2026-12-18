@@ -175,13 +175,13 @@ func (db *DB) explainAccessRowWithInfo(id int64, selectType, table, alias string
 		typ = "index"
 	} else if eq := equalityOnColumn(where, col); eq {
 		ref = "const"
-		if unique {
+		if unique && !acc.PrefixRecheck {
 			typ, rows = "const", 1
 		} else {
 			typ = "ref"
 		}
 	}
-	if typ == "range" {
+	if typ == "range" || acc.PrefixRecheck {
 		extras = append(extras, "Using where")
 	}
 	if acc.Covering {
