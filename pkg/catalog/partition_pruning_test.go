@@ -204,3 +204,50 @@ func TestPartitionPruningRangeColumnsStringAndListHash(t *testing.T) {
 		t.Fatalf("HASH pruned query = %v, want [[50]]", hRows)
 	}
 }
+
+func TestPartitionPruningMonotonicExpressions(t *testing.T) {
+	c := newPartitionTestCatalog(t)
+
+	// 1. RANGE (YEAR(created))
+	execPartitionSQL(t, c, `CREATE TABLE yearly_events (
+		id INT,
+		created DATE
+	) PARTITION BY RANGE (YEAR(created)) (
+		PARTITION p2023 VALUES LESS THAN (2024),
+		PARTITION p2024 VALUES LESS THAN (2025),
+		PARTITION p2025 VALUES LESS THAN (2026),
+		PARTITION pmax VALUES LESS THAN MAXVALUE
+	)`)
+	execPartitionSQL(t, c, `INSERT INTO yearly_events VALUES
+		(1, NULL),
+		(2, '2023-05-10'),
+		(3, '2024-01-01'),
+		(4, '2024-12-31'),
+		(5, '2025-07-04'),
+		(6, '2026-02-01')`)
+
+	assertPrunedParts(t, c, "SELECT * FROM yearly_events WHERE created = '2024-06-15'", nil, []string{"p2024"})
+	assertPrunedParts(t, c, "SELECT * FROM yearly_events WHERE created BETWEEN '2024-01-01' AND '2024-12-31'", nil, []string{"p2024"})
+	assertPrunedParts(t, c, "SELECT * FROM yearly_events WHERE created >= '2025-01-01'", nil, []string{"p2025", "pmax"})
+	// Non-strict monotonicity: created < '2024-06-01' keeps p2023 AND p2024 (2024-01-01 < 2024-06-01 is in p2024!).
+	assertPrunedParts(t, c, "SELECT * FROM yearly_events WHERE created < '2024-06-01'", nil, []string{"p2023", "p2024"})
+	assertPrunedParts(t, c, "SELECT * FROM yearly_events WHERE created IS NULL", nil, []string{"p2023"})
+	assertPrunedParts(t, c, "SELECT * FROM yearly_events WHERE created IN ('2023-05-10', '2025-07-04')", nil, []string{"p2023", "p2025"})
+	assertPrunedParts(t, c, "SELECT * FROM yearly_events WHERE YEAR(created) = 2024", nil, []string{"p2024"})
+	assertPrunedParts(t, c, "SELECT * FROM yearly_events WHERE YEAR(created) >= 2026", nil, []string{"pmax"})
+
+	before := c.PartitionPrunes()
+	rows := queryPartitionSQL(t, c, "SELECT id FROM yearly_events WHERE created BETWEEN '2024-01-01' AND '2024-12-31' ORDER BY id")
+	if c.PartitionPrunes() <= before {
+		t.Fatalf("expected PartitionPrunes to increment for YEAR(created)")
+	}
+	if len(rows) != 2 || rows[0][0] != int64(3) || rows[1][0] != int64(4) {
+		t.Fatalf("YEAR(created) pruned BETWEEN = %v, want [[3] [4]]", rows)
+	}
+
+	// Verify non-strict boundary does NOT miss 2024-01-01.
+	ltRows := queryPartitionSQL(t, c, "SELECT id FROM yearly_events WHERE created < '2024-06-01' ORDER BY id")
+	if len(ltRows) != 2 || ltRows[0][0] != int64(2) || ltRows[1][0] != int64(3) {
+		t.Fatalf("YEAR(created) < '2024-06-01' = %v, want [[2] [3]]", ltRows)
+	}
+}

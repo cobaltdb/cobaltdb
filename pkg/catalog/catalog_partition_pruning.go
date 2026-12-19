@@ -94,8 +94,24 @@ func (c *Catalog) prunePartitionTreeNames(table *TableDef, alias string, where q
 		return tn, pn, false
 	}
 
-	// Only prune column-partitioned tables (not arbitrary expressions like YEAR(d)).
-	if where == nil || table.Partition.Expr != "" {
+	if where == nil {
+		return allResult()
+	}
+
+	// Support monotonic expression-based RANGE partitioning:
+	// RANGE (YEAR(col)), RANGE (TO_DAYS(col)), RANGE (UNIX_TIMESTAMP(col)).
+	if table.Partition.Expr != "" {
+		if keep, ok := pruneMonotonicExprPartitions(table, alias, where, args); ok {
+			treeNames = make([]string, 0, len(parts))
+			partNames = make([]string, 0, len(parts))
+			for i, p := range parts {
+				if keep[i] {
+					treeNames = append(treeNames, table.Name+":"+p.Name)
+					partNames = append(partNames, p.Name)
+				}
+			}
+			return treeNames, partNames, len(treeNames) < len(parts)
+		}
 		return allResult()
 	}
 	partCol := table.Partition.Column
@@ -565,4 +581,230 @@ func compareBoundToValue(p *PartitionDef, val interface{}) (int, bool) {
 		return 1, true
 	}
 	return 0, true
+}
+
+// monotonicPartExpr holds the parsed form of a single-argument monotonic
+// RANGE partitioning expression such as YEAR(d), TO_DAYS(d), or UNIX_TIMESTAMP(d).
+type monotonicPartExpr struct {
+	fn  string // uppercase: "YEAR", "TO_DAYS", "UNIX_TIMESTAMP"
+	col string // referenced column name
+}
+
+func parseMonotonicPartExpr(exprText string) (monotonicPartExpr, bool) {
+	cached, ok := partitionExprs.Load(exprText)
+	if !ok {
+		e, err := query.ParseExpression(exprText)
+		if err != nil {
+			return monotonicPartExpr{}, false
+		}
+		cached, _ = partitionExprs.LoadOrStore(exprText, e)
+	}
+	fc, ok := cached.(*query.FunctionCall)
+	if !ok || len(fc.Args) != 1 {
+		return monotonicPartExpr{}, false
+	}
+	fn := strings.ToUpper(fc.Name)
+	switch fn {
+	case "YEAR", "TO_DAYS", "UNIX_TIMESTAMP":
+	default:
+		return monotonicPartExpr{}, false
+	}
+	id, ok := fc.Args[0].(*query.Identifier)
+	if !ok || id.Name == "" {
+		return monotonicPartExpr{}, false
+	}
+	return monotonicPartExpr{fn: fn, col: id.Name}, true
+}
+
+func (m monotonicPartExpr) eval(v interface{}) (interface{}, bool) {
+	if v == nil {
+		return nil, true
+	}
+	handler, ok := scalarFunctionHandlers[m.fn]
+	if !ok {
+		return nil, false
+	}
+	out, err := handler([]interface{}{v})
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+func (m monotonicPartExpr) matchesCall(expr query.Expression, tableName, alias string) bool {
+	fc, ok := expr.(*query.FunctionCall)
+	if !ok || len(fc.Args) != 1 || !strings.EqualFold(fc.Name, m.fn) {
+		return false
+	}
+	return isPartitionColExpr(fc.Args[0], tableName, alias, m.col)
+}
+
+func pruneMonotonicExprPartitions(table *TableDef, alias string, where query.Expression, args []interface{}) ([]bool, bool) {
+	if table.Partition.Type != query.PartitionTypeRange {
+		return nil, false
+	}
+	mp, ok := parseMonotonicPartExpr(table.Partition.Expr)
+	if !ok {
+		return nil, false
+	}
+	return pruneMonotonicExpr(table, mp, alias, where, args)
+}
+
+func pruneMonotonicExpr(table *TableDef, mp monotonicPartExpr, alias string, expr query.Expression, args []interface{}) ([]bool, bool) {
+	if expr == nil {
+		return nil, false
+	}
+	n := len(table.Partition.Partitions)
+	switch e := expr.(type) {
+	case *query.BinaryExpr:
+		switch e.Operator {
+		case query.TokenAnd:
+			lMask, lOk := pruneMonotonicExpr(table, mp, alias, e.Left, args)
+			rMask, rOk := pruneMonotonicExpr(table, mp, alias, e.Right, args)
+			if !lOk && !rOk {
+				return nil, false
+			}
+			if !lOk {
+				return rMask, true
+			}
+			if !rOk {
+				return lMask, true
+			}
+			out := make([]bool, n)
+			for i := 0; i < n; i++ {
+				out[i] = lMask[i] && rMask[i]
+			}
+			return out, true
+
+		case query.TokenOr:
+			lMask, lOk := pruneMonotonicExpr(table, mp, alias, e.Left, args)
+			rMask, rOk := pruneMonotonicExpr(table, mp, alias, e.Right, args)
+			if !lOk || !rOk {
+				return nil, false
+			}
+			out := make([]bool, n)
+			for i := 0; i < n; i++ {
+				out[i] = lMask[i] || rMask[i]
+			}
+			return out, true
+
+		case query.TokenEq, query.TokenNullSafeEq, query.TokenLt, query.TokenLte, query.TokenGt, query.TokenGte:
+			op := e.Operator
+			var valExpr query.Expression
+			direct := false
+			switch {
+			case mp.matchesCall(e.Left, table.Name, alias):
+				valExpr, direct = e.Right, true
+			case mp.matchesCall(e.Right, table.Name, alias):
+				valExpr, op, direct = e.Left, flipComparisonOp(op), true
+			case isPartitionColExpr(e.Left, table.Name, alias, mp.col):
+				valExpr = e.Right
+			case isPartitionColExpr(e.Right, table.Name, alias, mp.col):
+				valExpr, op = e.Left, flipComparisonOp(op)
+			default:
+				return nil, false
+			}
+			val, isConst := evalPartitionConstExpr(valExpr, args)
+			if !isConst {
+				return nil, false
+			}
+			if direct {
+				return prunePartitionsForComparison(table, mp.col, op, val)
+			}
+			if val == nil {
+				if op == query.TokenNullSafeEq {
+					return prunePartitionsForNull(table)
+				}
+				return make([]bool, n), true
+			}
+			mapped, okEval := mp.eval(val)
+			if !okEval || mapped == nil {
+				return nil, false
+			}
+			// Non-strict monotonicity: col < hi implies f(col) <= f(hi),
+			// and col > lo implies f(col) >= f(lo).
+			if op == query.TokenLt {
+				op = query.TokenLte
+			} else if op == query.TokenGt {
+				op = query.TokenGte
+			}
+			return prunePartitionsForComparison(table, mp.col, op, mapped)
+		}
+
+	case *query.IsNullExpr:
+		if e.Not || !isPartitionColExpr(e.Expr, table.Name, alias, mp.col) {
+			return nil, false
+		}
+		return prunePartitionsForNull(table)
+
+	case *query.BetweenExpr:
+		if e.Not {
+			return nil, false
+		}
+		direct := mp.matchesCall(e.Expr, table.Name, alias)
+		if !direct && !isPartitionColExpr(e.Expr, table.Name, alias, mp.col) {
+			return nil, false
+		}
+		lo, loConst := evalPartitionConstExpr(e.Lower, args)
+		hi, hiConst := evalPartitionConstExpr(e.Upper, args)
+		if !loConst || !hiConst || lo == nil || hi == nil {
+			return nil, false
+		}
+		if !direct {
+			var okLo, okHi bool
+			lo, okLo = mp.eval(lo)
+			hi, okHi = mp.eval(hi)
+			if !okLo || !okHi || lo == nil || hi == nil {
+				return nil, false
+			}
+		}
+		loMask, loOk := prunePartitionsForComparison(table, mp.col, query.TokenGte, lo)
+		hiMask, hiOk := prunePartitionsForComparison(table, mp.col, query.TokenLte, hi)
+		if !loOk && !hiOk {
+			return nil, false
+		}
+		if !loOk {
+			return hiMask, true
+		}
+		if !hiOk {
+			return loMask, true
+		}
+		out := make([]bool, n)
+		for i := 0; i < n; i++ {
+			out[i] = loMask[i] && hiMask[i]
+		}
+		return out, true
+
+	case *query.InExpr:
+		if e.Not || e.Subquery != nil || e.Compare != 0 || len(e.List) == 0 {
+			return nil, false
+		}
+		direct := mp.matchesCall(e.Expr, table.Name, alias)
+		if !direct && !isPartitionColExpr(e.Expr, table.Name, alias, mp.col) {
+			return nil, false
+		}
+		out := make([]bool, n)
+		for _, item := range e.List {
+			val, isConst := evalPartitionConstExpr(item, args)
+			if !isConst {
+				return nil, false
+			}
+			if !direct && val != nil {
+				mapped, okEval := mp.eval(val)
+				if !okEval || mapped == nil {
+					return nil, false
+				}
+				val = mapped
+			}
+			mask, ok := prunePartitionsForComparison(table, mp.col, query.TokenEq, val)
+			if !ok {
+				return nil, false
+			}
+			for i := 0; i < n; i++ {
+				out[i] = out[i] || mask[i]
+			}
+		}
+		return out, true
+	}
+	return nil, false
 }
