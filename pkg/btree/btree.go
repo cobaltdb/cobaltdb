@@ -160,7 +160,8 @@ type BTree struct {
 	// private: a transaction's own scratch tree (NewPrivateBTree), whose
 	// writes the write observer (replication) never sees.
 	private        bool
-	flushMu        sync.Mutex // serializes flushInternal and eviction flush
+	observers      atomic.Pointer[[]treeObserver] // AddWriteObserver (write_observer.go)
+	flushMu        sync.Mutex                     // serializes flushInternal and eviction flush
 	rootPageID     uint32
 	pool           *storage.BufferPool
 	order          int
@@ -838,7 +839,7 @@ func (t *BTree) PutString(keyCopy string, value []byte) error {
 	if err := t.putStringInternal(keyCopy, valCopy); err != nil {
 		return err
 	}
-	if writeObserver.Load() != nil {
+	if t.observed() {
 		t.observeWrite(keyCopy, valCopy, false)
 	}
 	return nil
@@ -861,7 +862,7 @@ func (t *BTree) PutStringNoCopy(keyCopy string, value []byte) error {
 	if err := t.putStringInternal(keyCopy, value); err != nil {
 		return err
 	}
-	if writeObserver.Load() != nil {
+	if t.observed() {
 		t.observeWrite(keyCopy, value, false)
 	}
 	return nil
@@ -1002,7 +1003,7 @@ func (t *BTree) PutBatch(keys [][]byte, values [][]byte) error {
 	if err := t.putBatchInternal(keys, values); err != nil {
 		return err
 	}
-	if writeObserver.Load() != nil {
+	if t.observed() {
 		for i := range keys {
 			t.observeWrite(string(keys[i]), values[i], false)
 		}
@@ -1171,7 +1172,7 @@ func (t *BTree) DeleteBatch(keys [][]byte) error {
 	if err := t.deleteBatchInternal(keys); err != nil {
 		return err
 	}
-	if writeObserver.Load() != nil {
+	if t.observed() {
 		for _, k := range keys {
 			t.observeWrite(string(k), nil, true)
 		}
@@ -1848,7 +1849,7 @@ func (t *BTree) Delete(key []byte) error {
 // DeleteString removes a key from the tree without allocating a string copy.
 func (t *BTree) DeleteString(keyStr string) error {
 	existed, err := t.deleteStringInternal(keyStr)
-	if err == nil && existed && writeObserver.Load() != nil {
+	if err == nil && existed && t.observed() {
 		t.observeWrite(keyStr, nil, true)
 	}
 	return err

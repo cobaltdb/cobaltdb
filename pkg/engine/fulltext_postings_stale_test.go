@@ -7,7 +7,8 @@ import (
 )
 
 // TestFullTextPostingsSeeSingleRowCommits: MATCH prunes candidates with
-// in-memory postings cached by the table's applyGuard version. A commit of
+// in-memory postings, once cached by the table's applyGuard version (now
+// kept current by a tree write observer). A commit of
 // one row with no index update (the single-write fast path of
 // CommitTransaction, which every disk autocommit INSERT/UPDATE of such a
 // table takes) applies without bumping that version, so on a disk database

@@ -3637,15 +3637,25 @@ a nested SELECT and keeps them in the statement's subquery cache
 (`subqueryCache.fts`, keyed by columns + search + mode), which
 `fullTextRelevance` reads per row; without them MATCH is true/false. The inverted index stored by `CREATE FULLTEXT INDEX`
 is still not maintained on writes. Candidate pruning uses in-memory
-postings instead (`catalog_fts_postings.go`): `ensureFTSPostings` builds
-them from a full scan of the table and keeps them while the table's and
-the global applyGuard versions are unchanged (any commit to the table
-rebuilds them on the next MATCH; none are built while an apply runs, under
-a bound snapshot, or for partitioned/foreign tables), and
+postings instead (`catalog_fts_postings.go`): `withFTSPostings` builds
+them from a full scan of the table once (`FTSPostingsBuilds`), and a
+write observer on the table's tree (`btree.AddWriteObserver`, called by
+every Put/Delete of the tree after the write) records each stored row's
+words, folded into the postings by the next MATCH, so a write costs
+O(row), not a rebuild. The postings are a superset: deleted and changed
+rows keep their old words until a rebuild, which comes once the writes
+since the build pass the rows it counted plus `ftsChurnSlack`, or when
+the tree or the indexed columns change. None are used while an apply
+runs, under a bound snapshot, or for partitioned/foreign tables. When
+building, the observer records before the scan starts, so a write the
+scan misses is folded afterwards. Words become map keys only as clones
+held by pointer or position: assigning a map's string key again stores
+the new string, and words alias tree buffers that are recycled.
 `ftsCandidateKeys` turns a MATCH (or `MATCH > c`, `>= c`, `!= 0`; natural
 mode, or BOOLEAN MODE with required or plain optional words) into
 candidate row keys, which `indexCandidateKeys` reports incomplete so the
 transaction's own writes are added and every row is still checked by the
-WHERE. The postings are not persisted and have no memory bound (a map of
-every word to its row keys); counted by `FTSIndexPrunes`.
+WHERE. The postings are not persisted; one index's are bounded by
+`SetFTSPostingsMaxBytes` (256 MiB by default, an estimate; past it MATCH
+scans, and no build is tried for a minute); counted by `FTSIndexPrunes`.
 

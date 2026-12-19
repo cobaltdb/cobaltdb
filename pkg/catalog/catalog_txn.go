@@ -1507,6 +1507,7 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 		return c.undoDropIndexEntry(entry, errorPrefix)
 	case undoCreateFTSIndex:
 		delete(c.ftsIndexes, entry.indexName)
+		c.dropFTSPostings(entry.indexName)
 		if err := c.deleteCatalogDef("fts:" + entry.indexName); err != nil {
 			return fmt.Errorf("%s dropping full-text index %s: %w", errorPrefix, entry.indexName, err)
 		}

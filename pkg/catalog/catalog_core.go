@@ -726,6 +726,7 @@ type Catalog struct {
 	materializedViewSQL  map[string]string                                     // Original CREATE MATERIALIZED VIEW SQL for persistence
 	ftsIndexes           map[string]*FTSIndexDef                               // Full-text search indexes
 	ftsPostings          sync.Map                                              // FTS index name -> *ftsPostingsCache (catalog_fts_postings.go)
+	ftsPostingsBuilds    atomic.Int64                                          // scans building FTS postings (FTSPostingsBuilds)
 	jsonIndexes          map[string]*JSONIndexDef                              // JSON indexes for fast JSON queries
 	vectorIndexes        map[string]*VectorIndexDef                            // Vector (HNSW) indexes for similarity search
 	stats                map[string]*StatsTableStats                           // Table statistics for ANALYZE

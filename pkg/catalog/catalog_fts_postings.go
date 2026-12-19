@@ -4,6 +4,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -11,19 +13,65 @@ import (
 
 // ftsPostingsCache holds the runtime inverted-index postings for one FTS index,
 // stored in Catalog.ftsPostings so FTSIndexDef stays value-copyable.
+//
+// The postings are built once by a scan of the table and then kept current
+// by a write observer on the table's tree (btree.AddWriteObserver): every
+// row the tree stores has its words recorded in delta, which the next
+// MATCH folds into postings. They are a superset of the words of the rows
+// the tree holds: a deleted or changed row keeps its old words until a
+// rebuild (callers check every candidate against the row), and a rebuild
+// comes once writes since the last one pass the rows counted
+// (ftsChurnRebuild), so stale keys stay bounded.
 type ftsPostingsCache struct {
-	mu        sync.RWMutex
-	postings  map[string][]string
-	docs      int
-	ready     bool
-	tableVer  uint64
-	globalVer uint64
-	// commits is the table's applyGuard commit count the postings were
-	// built at: a commit of one row with no index update (the single-write
-	// path of CommitTransaction) applies without an applyGuard version
-	// bump, so the versions alone let MATCH miss rows written since.
-	commits uint64
+	mu       sync.RWMutex // postings, docs, bytes, ready, tree, cols, ncols, parser, oversizeAt, obsID
+	postings map[string][]string
+	docs     int
+	bytes    int64
+	ready    bool
+	tree     *btree.BTree
+	cols     []int
+	ncols    int
+	parser   ftsParser
+	obsID    uint64
+	// oversizeAt is when a build passed ftsPostingsMaxBytes; no build is
+	// tried again for ftsOversizeRetry.
+	oversizeAt time.Time
+
+	// dmu guards what the write observer changes. Writers take it alone
+	// (never mu), so a long build or MATCH does not hold commits back.
+	dmu       sync.Mutex
+	recording bool
+	gen       uint64               // bumped by each build: words of an older config are dropped
+	delta     map[string]*[]string // a pointer: assigning a map's string key again stores the new string, which may alias the tree's buffer
+	deltaN    int                  // keys in delta
+	churn     int                  // writes observed since the build
+	overflow  bool
+	dcols     []int
+	dncols    int
+	dparser   ftsParser
 }
+
+// ftsPostingsMaxBytes bounds one index's postings (an estimate: words,
+// key strings and slice entries). Past it the index serves no pruning and
+// MATCH scans, as without postings.
+var ftsPostingsMaxBytes atomic.Int64
+
+func init() { ftsPostingsMaxBytes.Store(256 << 20) }
+
+// SetFTSPostingsMaxBytes sets the bound of one full-text index's in-memory
+// postings (n <= 0: no bound) and returns the previous one.
+func SetFTSPostingsMaxBytes(n int64) int64 { return ftsPostingsMaxBytes.Swap(n) }
+
+const (
+	ftsOversizeRetry = time.Minute
+	// ftsChurnSlack is added to the rows counted at the build to give
+	// the writes a cache absorbs before it is rebuilt.
+	ftsChurnSlack = 4096
+	// ftsEntryBytes estimates a posting entry (a string header) and
+	// ftsWordBytes a word's map entry and slice header beyond its text.
+	ftsEntryBytes = 16
+	ftsWordBytes  = 64
+)
 
 func (c *Catalog) ftsPostingsCacheFor(name string) *ftsPostingsCache {
 	if v, ok := c.ftsPostings.Load(name); ok {
@@ -31,6 +79,121 @@ func (c *Catalog) ftsPostingsCacheFor(name string) *ftsPostingsCache {
 	}
 	v, _ := c.ftsPostings.LoadOrStore(name, &ftsPostingsCache{})
 	return v.(*ftsPostingsCache)
+}
+
+// dropFTSPostings forgets an index's postings and detaches its observer.
+func (c *Catalog) dropFTSPostings(name string) {
+	v, ok := c.ftsPostings.LoadAndDelete(name)
+	if !ok {
+		return
+	}
+	cache := v.(*ftsPostingsCache)
+	cache.mu.Lock()
+	cache.detachLocked()
+	cache.mu.Unlock()
+}
+
+// FTSPostingsBuilds returns how many times full-text postings were built
+// by a scan of their table.
+func (c *Catalog) FTSPostingsBuilds() int64 {
+	return c.ftsPostingsBuilds.Load()
+}
+
+// detachLocked stops recording and removes the tree observer. Callers
+// hold mu.
+func (cache *ftsPostingsCache) detachLocked() {
+	cache.dmu.Lock()
+	cache.recording = false
+	cache.delta = nil
+	cache.deltaN = 0
+	cache.dmu.Unlock()
+	if cache.tree != nil && cache.obsID != 0 {
+		cache.tree.RemoveWriteObserver(cache.obsID)
+	}
+	cache.tree = nil
+	cache.obsID = 0
+	cache.ready = false
+	cache.postings = nil
+	cache.bytes = 0
+}
+
+// observe records the words of a row the tree stored (or counts a delete).
+// It runs on the writing goroutine after the tree write.
+func (cache *ftsPostingsCache) observe(key string, value []byte, deleted bool) {
+	cache.dmu.Lock()
+	if !cache.recording {
+		cache.dmu.Unlock()
+		return
+	}
+	cache.churn++
+	if deleted || cache.overflow {
+		cache.dmu.Unlock()
+		return
+	}
+	gen, cols, ncols, parser := cache.gen, cache.dcols, cache.dncols, cache.dparser
+	cache.dmu.Unlock()
+
+	row, live, err := decodeLiveRow(value, ncols)
+	if err != nil {
+		cache.dmu.Lock()
+		if cache.gen == gen {
+			// A row the postings cannot read: rebuild rather than miss it.
+			cache.overflow = true
+			cache.delta = nil
+		}
+		cache.dmu.Unlock()
+		return
+	}
+	if !live {
+		return
+	}
+	words := ftsRowWords(row, cols, parser)
+	if len(words) == 0 {
+		return
+	}
+	cache.dmu.Lock()
+	defer cache.dmu.Unlock()
+	if !cache.recording || cache.overflow || cache.gen != gen {
+		return
+	}
+	if cache.delta == nil {
+		cache.delta = make(map[string]*[]string)
+	}
+	key = strings.Clone(key)
+	for _, w := range words {
+		list := cache.delta[w]
+		if list == nil {
+			list = new([]string)
+			cache.delta[strings.Clone(w)] = list
+		}
+		*list = append(*list, key)
+	}
+	cache.deltaN++
+}
+
+// ftsRowWords returns the distinct indexed words of row's columns cols.
+func ftsRowWords(row []interface{}, cols []int, parser ftsParser) []string {
+	var out []string
+	var seen map[string]struct{}
+	for _, ci := range cols {
+		if ci >= len(row) || row[ci] == nil {
+			continue
+		}
+		for _, w := range parser.words(ValueToStringKey(row[ci])) {
+			if !parser.indexed(w) {
+				continue
+			}
+			if seen == nil {
+				seen = make(map[string]struct{}, 16)
+			}
+			if _, dup := seen[w]; dup {
+				continue
+			}
+			seen[w] = struct{}{}
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // FTSIndexPrunes returns the number of MATCH ... AGAINST predicates whose
@@ -139,126 +302,251 @@ func (c *Catalog) matchFTSIndexFor(tableName string, m *query.MatchExpr) (*FTSIn
 	return matched, parser
 }
 
-// ensureFTSPostings returns a live, version-verified inverted postings map
-// (folded token -> sorted unique row keys) for idx. The postings cache is
-// lazily built on first search and automatically rebuilt after any committed
-// mutation to table (tracked via applyGuard versions). When an MVCC read
-// snapshot is bound or a commit is actively applying, ok is false so the query
-// falls back cleanly to scanning its snapshot.
-func (c *Catalog) ensureFTSPostings(idx *FTSIndexDef, table *TableDef, parser ftsParser) (map[string][]string, int, bool) {
+// withFTSPostings runs fn over idx's inverted postings (folded token ->
+// sorted unique row keys, a superset of the rows the table holds) and the
+// rows counted at their build, holding the cache's lock so a concurrent
+// fold cannot change them; fn must not keep the map or its slices. The
+// postings are built on first use and kept current by a tree observer
+// (see ftsPostingsCache). It returns false, without calling fn, when no
+// postings can serve: an MVCC read snapshot is bound, a commit is
+// applying, the table is partitioned, foreign or not a btree, or the
+// postings would pass ftsPostingsMaxBytes.
+func (c *Catalog) withFTSPostings(idx *FTSIndexDef, table *TableDef, parser ftsParser, fn func(map[string][]string, int)) bool {
 	if idx == nil || table == nil || table.Partition != nil || table.Type == "foreign" {
-		return nil, 0, false
+		return false
 	}
 	rawTree, exists := c.tableTrees[table.Name]
 	if !exists || rawTree == nil {
-		return nil, 0, false
+		return false
 	}
-	if bt, ok := rawTree.(*btree.BTree); ok && bt.HasBoundSnapshot() {
-		return nil, 0, false
+	tree, ok := rawTree.(*btree.BTree)
+	if !ok || tree.HasBoundSnapshot() {
+		return false
 	}
 	tblGuard := c.applyGuardFor(strings.ToLower(table.Name))
 	globGuard := c.applyGuardFor("")
 	if tblGuard.active.Load() != 0 || globGuard.active.Load() != 0 {
-		return nil, 0, false
+		return false
 	}
-
-	tVer := tblGuard.version.Load()
-	gVer := globGuard.version.Load()
-	tCommits := tblGuard.commits.Load()
-	cache := c.ftsPostingsCacheFor(idx.Name)
-
-	// Fast path: check cached postings under RLock.
-	cache.mu.RLock()
-	if cache.ready && cache.tableVer == tVer && cache.globalVer == gVer && cache.commits == tCommits {
-		postings := cache.postings
-		docs := cache.docs
-		cache.mu.RUnlock()
-		return postings, docs, true
-	}
-	cache.mu.RUnlock()
-
-	// Slow path: rebuild under Lock with double-check.
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-
-	if tblGuard.active.Load() != 0 || globGuard.active.Load() != 0 {
-		return nil, 0, false
-	}
-	tVer1 := tblGuard.version.Load()
-	gVer1 := globGuard.version.Load()
-	// Read before the scan: commits count after their tree writes, so a
-	// commit counted by now is in the scan, and a later one changes it.
-	tCommits1 := tblGuard.commits.Load()
-	if cache.ready && cache.tableVer == tVer1 && cache.globalVer == gVer1 && cache.commits == tCommits1 {
-		return cache.postings, cache.docs, true
-	}
-
-	colIndices := make([]int, len(idx.Columns))
+	cols := make([]int, len(idx.Columns))
 	for i, colName := range idx.Columns {
 		ci := table.GetColumnIndex(colName)
 		if ci < 0 || ci >= len(table.Columns) {
-			return nil, 0, false
+			return false
 		}
-		colIndices[i] = ci
+		cols[i] = ci
 	}
+	ncols := len(table.Columns)
+	cache := c.ftsPostingsCacheFor(idx.Name)
 
-	iter, err := scanUnordered(rawTree)
+	// Fast path: current postings and nothing to fold, under the read lock.
+	cache.mu.RLock()
+	if cache.currentLocked(tree, cols, ncols, parser) && !cache.foldDue() {
+		fn(cache.postings, cache.docs)
+		cache.mu.RUnlock()
+		return true
+	}
+	cache.mu.RUnlock()
+
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if !cache.currentLocked(tree, cols, ncols, parser) || cache.rebuildDue() {
+		if !cache.oversizeAt.IsZero() && time.Since(cache.oversizeAt) < ftsOversizeRetry &&
+			cache.tree == tree {
+			return false
+		}
+		if !c.buildFTSPostingsLocked(cache, tree, cols, ncols, parser) {
+			return false
+		}
+	}
+	if !cache.foldLocked() {
+		return false
+	}
+	fn(cache.postings, cache.docs)
+	return true
+}
+
+// currentLocked reports whether the cache holds postings of tree built
+// for these columns. Callers hold mu.
+func (cache *ftsPostingsCache) currentLocked(tree *btree.BTree, cols []int, ncols int, parser ftsParser) bool {
+	if !cache.ready || cache.tree != tree || cache.ncols != ncols || cache.parser != parser || len(cache.cols) != len(cols) {
+		return false
+	}
+	for i := range cols {
+		if cache.cols[i] != cols[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// foldDue reports whether the observer recorded anything to fold or
+// asked for a rebuild.
+func (cache *ftsPostingsCache) foldDue() bool {
+	cache.dmu.Lock()
+	defer cache.dmu.Unlock()
+	return cache.deltaN > 0 || cache.overflow || cache.churn > cache.docs+ftsChurnSlack
+}
+
+// rebuildDue reports whether the observer gave up on a row or the writes
+// since the build passed the rows it counted.
+func (cache *ftsPostingsCache) rebuildDue() bool {
+	cache.dmu.Lock()
+	defer cache.dmu.Unlock()
+	return cache.overflow || cache.churn > cache.docs+ftsChurnSlack
+}
+
+// buildFTSPostingsLocked scans tree into new postings. The observer is
+// recording before the scan starts, so a write the scan misses is in the
+// delta folded afterwards. Callers hold mu.
+func (c *Catalog) buildFTSPostingsLocked(cache *ftsPostingsCache, tree *btree.BTree, cols []int, ncols int, parser ftsParser) bool {
+	if cache.tree != tree || cache.obsID == 0 {
+		cache.detachLocked()
+		cache.tree = tree
+		cache.obsID = tree.AddWriteObserver(cache.observe)
+	}
+	cache.ready = false
+	cache.postings = nil
+	cache.bytes = 0
+	cache.dmu.Lock()
+	cache.gen++
+	cache.recording = true
+	cache.overflow = false
+	cache.delta = nil
+	cache.deltaN = 0
+	cache.churn = 0
+	cache.dcols = cols
+	cache.dncols = ncols
+	cache.dparser = parser
+	cache.dmu.Unlock()
+
+	maxBytes := ftsPostingsMaxBytes.Load()
+	iter, err := scanUnordered(tree)
 	if err != nil {
-		return nil, 0, false
+		cache.detachLocked()
+		return false
 	}
 	defer iter.Close()
 
-	postings := make(map[string][]string)
+	// Words map to positions in lists: assigning a map's string key again
+	// stores the new string, and words may alias the scanned value.
+	wordAt := make(map[string]int)
+	var lists [][]string
 	docCount := 0
+	var bytes int64
 	for iter.HasNext() {
 		kBytes, valBytes, iterErr := iter.Next()
 		if iterErr != nil {
-			return nil, 0, false
+			cache.detachLocked()
+			return false
 		}
 		if kBytes == nil {
 			break
 		}
-		row, live, decErr := decodeLiveRow(valBytes, len(table.Columns))
+		row, live, decErr := decodeLiveRow(valBytes, ncols)
 		if decErr != nil || !live {
 			continue
 		}
 		docCount++
+		words := ftsRowWords(row, cols, parser)
+		if len(words) == 0 {
+			continue
+		}
 		rowKey := string(kBytes)
-		seen := make(map[string]struct{}, 16)
-		for _, ci := range colIndices {
-			if ci >= len(row) || row[ci] == nil {
-				continue
+		bytes += int64(len(rowKey))
+		for _, w := range words {
+			i, ok := wordAt[w]
+			if !ok {
+				i = len(lists)
+				wordAt[strings.Clone(w)] = i
+				lists = append(lists, nil)
+				bytes += int64(len(w)) + ftsWordBytes
 			}
-			for _, w := range parser.words(ValueToStringKey(row[ci])) {
-				if !parser.indexed(w) {
-					continue
-				}
-				if _, dup := seen[w]; dup {
-					continue
-				}
-				seen[w] = struct{}{}
-				postings[w] = append(postings[w], rowKey)
-			}
+			lists[i] = append(lists[i], rowKey)
+			bytes += ftsEntryBytes
+		}
+		if maxBytes > 0 && bytes > maxBytes {
+			cache.detachLocked()
+			cache.oversizeAt = time.Now()
+			cache.tree = tree // remembered so the retry wait applies to this tree
+			return false
 		}
 	}
-	for w, list := range postings {
-		sort.Strings(list)
-		postings[w] = list
+	postings := make(map[string][]string, len(wordAt))
+	for w, i := range wordAt {
+		sort.Strings(lists[i])
+		postings[w] = lists[i]
 	}
+	c.ftsPostingsBuilds.Add(1)
+	cache.postings = postings
+	cache.docs = docCount
+	cache.bytes = bytes
+	cache.cols = cols
+	cache.ncols = ncols
+	cache.parser = parser
+	cache.oversizeAt = time.Time{}
+	cache.ready = true
+	return true
+}
 
-	// Only cache if no commit ran concurrently during the scan.
-	if tblGuard.active.Load() == 0 && globGuard.active.Load() == 0 &&
-		tblGuard.version.Load() == tVer1 && globGuard.version.Load() == gVer1 &&
-		tblGuard.commits.Load() == tCommits1 {
-		cache.postings = postings
-		cache.docs = docCount
-		cache.tableVer = tVer1
-		cache.globalVer = gVer1
-		cache.commits = tCommits1
-		cache.ready = true
-		return postings, docCount, true
+// foldLocked merges the observer's recorded words into the postings. It
+// returns false when the observer gave up meanwhile or the postings pass
+// ftsPostingsMaxBytes. Callers hold mu.
+func (cache *ftsPostingsCache) foldLocked() bool {
+	cache.dmu.Lock()
+	delta, overflow := cache.delta, cache.overflow
+	cache.delta = nil
+	cache.deltaN = 0
+	cache.dmu.Unlock()
+	if overflow {
+		// A row the observer could not read: the next MATCH rebuilds.
+		return false
 	}
-	return nil, 0, false
+	maxBytes := ftsPostingsMaxBytes.Load()
+	for w, list := range delta {
+		add := sortedUniqueKeys(*list)
+		base, ok := cache.postings[w]
+		if !ok {
+			cache.bytes += int64(len(w)) + ftsWordBytes
+		}
+		merged := mergeSortedUniqueStrings(base, add)
+		cache.bytes += int64(len(merged)-len(base)) * ftsEntryBytes
+		cache.postings[w] = merged
+	}
+	if maxBytes > 0 && cache.bytes > maxBytes {
+		tree := cache.tree
+		cache.detachLocked()
+		cache.oversizeAt = time.Now()
+		cache.tree = tree
+		return false
+	}
+	return true
+}
+
+// mergeSortedUniqueStrings returns the sorted union of two sorted unique
+// slices in a new slice (a is never written).
+func mergeSortedUniqueStrings(a, b []string) []string {
+	if len(b) == 0 {
+		return a
+	}
+	out := make([]string, 0, len(a)+len(b))
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		switch {
+		case a[i] == b[j]:
+			out = append(out, a[i])
+			i++
+			j++
+		case a[i] < b[j]:
+			out = append(out, a[i])
+			i++
+		default:
+			out = append(out, b[j])
+			j++
+		}
+	}
+	out = append(out, a[i:]...)
+	return append(out, b[j:]...)
 }
 
 // intersectSortedStrings returns the intersection of two sorted unique string slices.
@@ -314,11 +602,19 @@ func (c *Catalog) ftsCandidateKeys(tableName string, m *query.MatchExpr, args []
 	}
 	pattern := ValueToStringKey(pv)
 
-	postings, docCount, ok := c.ensureFTSPostings(idx, table, parser)
-	if !ok {
+	var keys []string
+	var served bool
+	if !c.withFTSPostings(idx, table, parser, func(postings map[string][]string, docCount int) {
+		keys, served = c.ftsCandidatesFrom(postings, docCount, m, pattern, parser)
+	}) {
 		return nil, false, nil
 	}
+	return keys, served, nil
+}
 
+// ftsCandidatesFrom turns a MATCH into candidate row keys from postings,
+// or reports false when the search shape cannot be narrowed.
+func (c *Catalog) ftsCandidatesFrom(postings map[string][]string, docCount int, m *query.MatchExpr, pattern string, parser ftsParser) ([]string, bool) {
 	var candidates []string
 	if !strings.HasPrefix(strings.ToUpper(m.Mode), "BOOLEAN") {
 		// Natural language mode (and query expansion): row must contain at least
@@ -326,7 +622,7 @@ func (c *Catalog) ftsCandidateKeys(tableName string, m *query.MatchExpr, args []
 		terms := ftsSearchTerms(pattern, m.Mode, parser)
 		if len(terms) == 0 {
 			c.ftsIndexPrunes.Add(1)
-			return []string{}, true, nil
+			return []string{}, true
 		}
 		for _, t := range terms {
 			candidates = append(candidates, postings[t.word]...)
@@ -365,13 +661,13 @@ func (c *Catalog) ftsCandidateKeys(tableName string, m *query.MatchExpr, args []
 					if indexedInPhrase == 0 {
 						// Required phrase with no indexed word matches nothing.
 						c.ftsIndexPrunes.Add(1)
-						return []string{}, true, nil
+						return []string{}, true
 					}
 				default:
 					if !parser.indexed(t.word) {
 						// Required unindexed word matches nothing in InnoDB.
 						c.ftsIndexPrunes.Add(1)
-						return []string{}, true, nil
+						return []string{}, true
 					}
 					reqWords = append(reqWords, t.word)
 				}
@@ -388,7 +684,7 @@ func (c *Catalog) ftsCandidateKeys(tableName string, m *query.MatchExpr, args []
 
 		if hasRequired {
 			if len(reqWords) == 0 {
-				return nil, false, nil
+				return nil, false
 			}
 			// Intersect starting from the smallest posting list.
 			sort.Slice(reqWords, func(i, j int) bool {
@@ -397,36 +693,36 @@ func (c *Catalog) ftsCandidateKeys(tableName string, m *query.MatchExpr, args []
 			cur := postings[reqWords[0]]
 			if len(cur) == 0 {
 				c.ftsIndexPrunes.Add(1)
-				return []string{}, true, nil
+				return []string{}, true
 			}
 			cur = append([]string(nil), cur...)
 			for _, w := range reqWords[1:] {
 				cur = intersectSortedStrings(cur, postings[w])
 				if len(cur) == 0 {
 					c.ftsIndexPrunes.Add(1)
-					return []string{}, true, nil
+					return []string{}, true
 				}
 			}
 			candidates = cur
 		} else if allSimpleOptional {
 			if len(optWords) == 0 {
 				c.ftsIndexPrunes.Add(1)
-				return []string{}, true, nil
+				return []string{}, true
 			}
 			for _, w := range optWords {
 				candidates = append(candidates, postings[w]...)
 			}
 			candidates = sortedUniqueKeys(candidates)
 		} else {
-			return nil, false, nil
+			return nil, false
 		}
 	}
 
 	// If more than half the table matches (e.g. a very frequent token on a
 	// non-trivial table), a sequential scan is cheaper than random lookups.
 	if docCount >= 64 && len(candidates) > docCount/2 {
-		return nil, false, nil
+		return nil, false
 	}
 	c.ftsIndexPrunes.Add(1)
-	return candidates, true, nil
+	return candidates, true
 }

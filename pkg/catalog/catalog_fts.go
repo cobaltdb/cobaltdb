@@ -87,7 +87,7 @@ func (c *Catalog) CreateFTSIndexAs(name, keyName, tableName string, columns []st
 	}
 
 	c.ftsIndexes[name] = ftsIndex
-	c.ftsPostings.Delete(name)
+	c.dropFTSPostings(name)
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
 			action:    undoCreateFTSIndex,
@@ -165,7 +165,7 @@ func (c *Catalog) dropFTSIndexLocked(name string, ftsIndex *FTSIndexDef) error {
 		})
 	}
 	delete(c.ftsIndexes, name)
-	c.ftsPostings.Delete(name)
+	c.dropFTSPostings(name)
 	return nil
 }
 
