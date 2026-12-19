@@ -640,6 +640,72 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				order[key], nil, tr.body, "ROW", tr.timing, created, tr.sqlMode, "root@localhost",
 				collationCharset(dbColl), dbColl, dbColl)
 		}
+	case "innodb_tables":
+		// Live table metadata in MySQL 8.4 INNODB_TABLES layout.
+		rs.columns = []string{
+			"TABLE_ID", "NAME", "FLAG", "N_COLS", "SPACE",
+			"ROW_FORMAT", "ZIP_PAGE_SIZE", "SPACE_TYPE", "INSTANT_COLS", "TOTAL_ROW_VERSIONS",
+		}
+		for i, t := range sorted {
+			if t.Temporary {
+				continue
+			}
+			rowFmt := t.RowFormat
+			if rowFmt == "" {
+				rowFmt = "Dynamic"
+			}
+			add(
+				int64(i+1), schema+"/"+t.Name, int64(33), int64(len(t.Columns)), int64(i+1),
+				rowFmt, int64(0), "Single", int64(0), int64(0),
+			)
+		}
+	case "innodb_indexes":
+		// Live index metadata in MySQL 8.4 INNODB_INDEXES layout.
+		rs.columns = []string{
+			"INDEX_ID", "NAME", "TABLE_ID", "TYPE", "N_FIELDS", "PAGE_NO", "SPACE", "MERGE_THRESHOLD",
+		}
+		idxID := int64(1)
+		for i, t := range sorted {
+			if t.Temporary {
+				continue
+			}
+			tableID := int64(i + 1)
+			spaceID := tableID
+			if len(t.PrimaryKey) > 0 {
+				add(idxID, "PRIMARY", tableID, int64(3), int64(len(t.PrimaryKey)), int64(0), spaceID, int64(50))
+				idxID++
+			}
+			for _, idx := range c.indexes {
+				if idx == nil || !strings.EqualFold(idx.TableName, t.Name) || idx.Hidden {
+					continue
+				}
+				idxType := int64(0) // secondary
+				if idx.Unique {
+					idxType = 2
+				}
+				if idx.Spatial {
+					idxType = 64
+				}
+				add(idxID, idx.DisplayName(), tableID, idxType, int64(len(idx.Columns)), int64(0), spaceID, int64(50))
+				idxID++
+			}
+			for _, fts := range c.ftsIndexes {
+				if fts == nil || !strings.EqualFold(fts.TableName, t.Name) {
+					continue
+				}
+				add(idxID, fts.DisplayName(), tableID, int64(32), int64(len(fts.Columns)), int64(0), spaceID, int64(50))
+				idxID++
+			}
+		}
+	case "setup_consumers":
+		// Serves performance_schema.setup_consumers (rewritten in parser.go).
+		rs.columns = []string{"NAME", "ENABLED"}
+		add("events_statements_current", "NO")
+		add("events_statements_history", "NO")
+		add("events_statements_history_long", "NO")
+		add("global_instrumentation", "YES")
+		add("thread_instrumentation", "YES")
+		add("statements_digest", "NO")
 	case "innodb_trx":
 		// No InnoDB transaction list (monitoring tools and pt-kill read
 		// it; a missing table failed them with 1146): an empty set with

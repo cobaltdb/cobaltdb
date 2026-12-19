@@ -74,4 +74,45 @@ func TestPerfSchemaProcesslistAndStatementSummary(t *testing.T) {
 	if _, ok := got["statement/sql/update"]; !ok {
 		t.Fatalf("missing statement/sql/update in summary: %+v", got)
 	}
+
+	// 3. information_schema.INNODB_TABLES & INNODB_INDEXES expose live tables and indexes.
+	if _, err := db.Exec(mctx, `CREATE INDEX idx_ps_name ON ps_items (name)`); err != nil {
+		t.Fatalf("create index: %v", err)
+	}
+	var tblName, rowFmt string
+	var nCols int64
+	if err := db.QueryRow(mctx,
+		`SELECT NAME, N_COLS, ROW_FORMAT FROM information_schema.INNODB_TABLES WHERE NAME LIKE '%ps_items'`,
+	).Scan(&tblName, &nCols, &rowFmt); err != nil {
+		t.Fatalf("query INNODB_TABLES: %v", err)
+	}
+	if nCols != 2 || rowFmt != "Dynamic" {
+		t.Fatalf("INNODB_TABLES row = (%q, %d, %q), want (*ps_items, 2, Dynamic)", tblName, nCols, rowFmt)
+	}
+
+	idxRows, err := db.Query(mctx, `SELECT NAME, TYPE FROM information_schema.INNODB_INDEXES`)
+	if err != nil {
+		t.Fatalf("query INNODB_INDEXES: %v", err)
+	}
+	defer idxRows.Close()
+	idxTypes := make(map[string]int64)
+	for idxRows.Next() {
+		var iname string
+		var itype int64
+		if err := idxRows.Scan(&iname, &itype); err != nil {
+			t.Fatalf("scan INNODB_INDEXES: %v", err)
+		}
+		idxTypes[iname] = itype
+	}
+	if idxTypes["PRIMARY"] != 3 || idxTypes["idx_ps_name"] != 0 {
+		t.Fatalf("INNODB_INDEXES = %+v, want PRIMARY=3 and idx_ps_name=0", idxTypes)
+	}
+
+	// 4. performance_schema.setup_consumers reports active global/thread instrumentation.
+	var enabled string
+	if err := db.QueryRow(mctx,
+		`SELECT ENABLED FROM performance_schema.setup_consumers WHERE NAME = 'global_instrumentation'`,
+	).Scan(&enabled); err != nil || enabled != "YES" {
+		t.Fatalf("setup_consumers global_instrumentation = (%q, %v), want (YES, nil)", enabled, err)
+	}
 }

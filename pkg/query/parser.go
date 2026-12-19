@@ -1503,7 +1503,7 @@ func stripSchemaQualifiers(tokens []Token) []Token {
 		if strings.EqualFold(tokens[i].Literal, "performance_schema") && tokens[i+1].Type == TokenDot {
 			switch strings.ToLower(tokens[i+2].Literal) {
 			case "session_variables", "global_variables", "session_status", "global_status", "threads",
-				"processlist", "events_statements_summary_global_by_event_name",
+				"processlist", "events_statements_summary_global_by_event_name", "setup_consumers",
 				"session_connect_attrs", "session_account_connect_attrs":
 				tokens[i].Literal = "information_schema"
 			}
