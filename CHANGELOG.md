@@ -18,8 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `COBALTDB_BACKUP_ENCRYPT` / `COBALTDB_BACKUP_KEY_FILE`) compresses and
   encrypts backup files and their WAL copies with AES-256-GCM. Backups
   record the WAL LSN window they cover.
-- The MySQL server supports `CLIENT_DEPRECATE_EOF` and no longer
-  advertises `CLIENT_COMPRESS`, which it never implemented.
+- The MySQL server supports `CLIENT_DEPRECATE_EOF`, `CLIENT_COMPRESS`
+  (zlib framing from the authentication OK packet on),
+  `CLIENT_SESSION_TRACK` (OK packets report changes of the default
+  database and of the tracked system variables: MySQL's default list and
+  `sql_mode`) and `CLIENT_CONNECT_ATTRS` (attributes listed in
+  `performance_schema.session_connect_attrs` and
+  `session_account_connect_attrs`).
   `-circuit-breaker` now also protects MySQL protocol statements (error
   1040 while open), and `-addr ""` runs a MySQL-only server.
 - `SET TRANSACTION ISOLATION LEVEL` and `transaction_isolation` are kept;
@@ -30,6 +35,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ErrNoRows`, `sql.Scanner` scan targets; the `database/sql` driver
   implements `Pinger`, `Validator`, `SessionResetter` and
   `NamedValueChecker`.
+- Point-in-time recovery to a wall-clock time:
+  `CoreStorage.RecoverUntilTime` (CLI `-recover-until`, RFC 3339)
+  replays committed transactions only up to that time. With
+  `CoreStorage.WALArchiveDir` (server and CLI `-wal-archive-dir`,
+  `COBALTDB_WAL_ARCHIVE_DIR`) every checkpoint first copies the log it
+  retires into the directory as `wal_<first LSN>_<last LSN>.wal`, and
+  `CoreStorage.RecoverWALArchiveDir` (CLI `-recover-wal-archive-dir`)
+  replays those segments before the active log, so a recovery can reach
+  back past several checkpoints. The CLI's `backup verify <id>` checks a
+  backup and its chain; the Go SDK takes the same options.
+- `ST_Union`, `ST_Intersection`, `ST_Difference` and `ST_SymDifference`
+  of Cartesian geometries. Polygons go through a boolean overlay and give
+  MySQL 8.4's point sets in its orientation (shells counterclockwise,
+  holes clockwise); Boost's vertex order and the last digit of a computed
+  crossing point can differ. Lines in a result lose the parts a polygon
+  covers. Geographic spatial reference systems are refused.
+- `performance_schema.processlist`, `setup_consumers` and
+  `events_statements_summary_global_by_event_name`, and
+  `information_schema.INNODB_TABLES` and `INNODB_INDEXES`.
+- `EXPLAIN ANALYZE` adds the statement's measured time and rows
+  (`actual time=... rows=... loops=...`), and the tree format names
+  covering index scans and full-text index searches.
+- Status variables `Select_covering_index`, `Select_fulltext_prune` and
+  `Select_partition_prunes`, and the Prometheus counters
+  `cobaltdb_select_scans_total`, `cobaltdb_covering_index_scans_total`,
+  `cobaltdb_fts_index_prunes_total` and `cobaltdb_partition_prunes_total`.
 
 ### Security
 
@@ -338,6 +369,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   budget is slower (the file is read once per block of the main table:
   5.9 s to 8.3 s at 1M x 1M). RIGHT and FULL joins and joined
   derived tables, CTEs and views keep the table in memory.
+
+- A single-table `SELECT`, simple aggregate or `GROUP BY` whose columns,
+  the WHERE's included, one index holds whole is answered from the index
+  without reading rows (`Using index` in EXPLAIN). Joins, `HAVING`,
+  `AS OF`, subqueries, partitioned tables, row-level security and tables
+  the transaction has written to still read rows.
+
+- A prefix-keyed index (`KEY k (s(10))`, unique or not) now narrows `=`,
+  `IN`, `LIKE 'prefix%'` (also with a prefix shorter than the key's) and
+  ranges on its column to candidate rows that the WHERE checks again;
+  such indexes were not used for lookups. EXPLAIN, of `UPDATE`, `DELETE`
+  and joins too, reports the recheck.
+
+- `SELECT`, `UPDATE` and `DELETE` on a partitioned table read only the
+  partitions a WHERE over the partitioning column can match
+  (comparisons, `IN`, `BETWEEN`, `IS NULL`, `AND`/`OR`), also for RANGE
+  partitioning by `YEAR()`, `TO_DAYS()` or `UNIX_TIMESTAMP()` of a
+  column; they read every partition before. EXPLAIN lists the partitions
+  read.
+
+- `MATCH ... AGAINST` over the columns of a FULLTEXT index reads only the
+  rows that in-memory postings name instead of every row. The postings
+  are built from one scan of the table and then kept current by its
+  writes, each write costing only its row's words: on an 80,000-row disk
+  table a write followed by a `MATCH` takes 7.2 ms, as long as the write
+  alone. They are not persisted, and past 256 MiB per index
+  (`catalog.SetFTSPostingsMaxBytes`) `MATCH` scans the table as before.
+
+- Single-table scans decode only the columns the statement names, so an
+  unnamed JSON or escaped text column no longer costs a full decode per
+  row. On a 200,000-row wide table, `SELECT id ... WHERE a = 7` went from
+  677 ms to 173 ms and `COUNT(*)` with a WHERE from 787 ms to 245 ms. A
+  `LIMIT` without `ORDER BY` stops the paged scan at the limit instead of
+  first walking the table's keys (`WHERE a = 7 LIMIT 100000`: 1954 ms to
+  about 200 ms).
+
+- Window functions with a ROWS frame (`n PRECEDING`, `CURRENT ROW`,
+  `m FOLLOWING` up to 4096 rows, `UNBOUNDED PRECEDING` or
+  `UNBOUNDED FOLLOWING`), a whole-partition frame or the default RANGE
+  frame, including framed `FIRST_VALUE`, `LAST_VALUE` and `NTH_VALUE`,
+  are computed as the rows stream out instead of over every row held in
+  memory. Results are unchanged.
+
+- A goroutine reading under a snapshot (a statement re-run on a read
+  snapshot, a `WITH CONSISTENT SNAPSHOT` transaction) reads index
+  candidates through the leaf cursor instead of one descent per key:
+  2.2 times faster on 20,000 sorted keys.
 
 ### Fixed
 
