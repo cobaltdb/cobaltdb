@@ -2647,7 +2647,20 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   an area split at its edges, `linePiecesAgainstArea`); relations with an
   empty argument are NULL (`geomRelation`), and points touch by their
   OGC location (`pointLocationOGC`);
-  line/polygon buffers and set operations are not implemented. Result
+  ST_Union/ST_Intersection/ST_Difference/ST_SymDifference are Cartesian
+  only (`catalog_spatial_union.go`): polygons go through a boolean
+  overlay (`overlayPolygons`, `catalog_spatial_overlay.go`: edges split
+  where they meet the other operand, pieces classified inside/outside/
+  shared, rings traced taking the sharpest left turn and cut at repeated
+  vertices, shells counterclockwise and holes clockwise as MySQL prints
+  them), lines lose the parts a polygon covers (`lineMinus`, pieces
+  joined back), and collections list polygons, then lines, then points.
+  The point sets are MySQL's; Boost's vertex order and the last digit of
+  crossing points are not always (`TestSpatialOverlayEqualsMySQL`), and
+  where a hole touches the other operand at a point MySQL 8.4 itself
+  drops whole pieces (its ST_Difference of such a case is empty) while
+  the overlay does not (`TestSpatialOverlayPointMembership`).
+  line/polygon buffers are not implemented. Result
   types: `spatialFunctionTypes`
   (`pkg/engine/result_types.go`).
   Writes to a spatial column are checked by `checkGeometryColumnValue`

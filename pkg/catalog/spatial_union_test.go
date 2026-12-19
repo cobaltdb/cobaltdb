@@ -65,9 +65,9 @@ func TestSTUnionCartesian(t *testing.T) {
 		t.Fatalf("point on line ST_Union = %q, want LINESTRING(0 0,2 0)", got)
 	}
 
-	// Point outside a linestring -> GEOMETRYCOLLECTION
+	// Point outside a linestring -> GEOMETRYCOLLECTION, lines before points as in MySQL
 	got = fmt.Sprint(evalOne(`SELECT ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,2 0)'), ST_GeomFromText('POINT(5 5)')))`))
-	if got != "GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(0 0,2 0))" {
+	if got != "GEOMETRYCOLLECTION(LINESTRING(0 0,2 0),POINT(5 5))" {
 		t.Fatalf("mixed point+line ST_Union = %q", got)
 	}
 

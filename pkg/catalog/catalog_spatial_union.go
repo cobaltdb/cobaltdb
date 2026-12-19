@@ -30,96 +30,7 @@ func stUnion(args []interface{}) (interface{}, error) {
 		return a.encode(), nil
 	}
 
-	var pts [][2]float64
-	var lines [][][2]float64
-	var polys []*geometry
-	collectUnionParts(a, &pts, &lines, &polys)
-	collectUnionParts(b, &pts, &lines, &polys)
-
-	// Deduplicate / absorb polygons covered by another polygon.
-	var keptPolys []*geometry
-	for i, p := range polys {
-		absorbed := false
-		for j, other := range polys {
-			if i == j {
-				continue
-			}
-			if coversGeometry(other, p) {
-				// If mutually equal, keep only the earlier index.
-				if !coversGeometry(p, other) || j < i {
-					absorbed = true
-					break
-				}
-			}
-		}
-		if !absorbed {
-			keptPolys = append(keptPolys, p)
-		}
-	}
-
-	// Deduplicate identical or reversed linestrings, and drop linestrings fully
-	// covered by a kept polygon.
-	var keptLines [][][2]float64
-	for _, ln := range lines {
-		lnGeom := &geometry{kind: geomLineString, srid: a.srid, pts: ln}
-		covered := false
-		for _, poly := range keptPolys {
-			if coversGeometry(poly, lnGeom) {
-				covered = true
-				break
-			}
-		}
-		if covered {
-			continue
-		}
-		dup := false
-		for _, existing := range keptLines {
-			if lineStringsEqual(existing, ln) {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			keptLines = append(keptLines, ln)
-		}
-	}
-
-	// Deduplicate points and drop points already covered by a kept line or polygon.
-	var keptPts [][2]float64
-	for _, pt := range pts {
-		ptGeom := &geometry{kind: geomPoint, srid: a.srid, pts: [][2]float64{pt}}
-		covered := false
-		for _, poly := range keptPolys {
-			if coversGeometry(poly, ptGeom) {
-				covered = true
-				break
-			}
-		}
-		if !covered {
-			for _, ln := range keptLines {
-				lnGeom := &geometry{kind: geomLineString, srid: a.srid, pts: ln}
-				if coversGeometry(lnGeom, ptGeom) {
-					covered = true
-					break
-				}
-			}
-		}
-		if covered {
-			continue
-		}
-		dup := false
-		for _, existing := range keptPts {
-			if pointsNearEqual(existing, pt) {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			keptPts = append(keptPts, pt)
-		}
-	}
-
-	return buildUnionGeometry(a.srid, keptPts, keptLines, keptPolys).encode(), nil
+	return unionGeometries(a, b).encode(), nil
 }
 
 func collectUnionParts(g *geometry, pts *[][2]float64, lines *[][][2]float64, polys *[]*geometry) {
@@ -209,15 +120,16 @@ func buildUnionGeometry(srid uint32, pts [][2]float64, lines [][][2]float64, pol
 		}
 	}
 
+	// MySQL lists a collection's polygons, then its lines, then its points.
 	var parts []*geometry
-	for _, p := range pts {
-		parts = append(parts, &geometry{kind: geomPoint, srid: srid, pts: [][2]float64{p}})
+	for _, p := range polys {
+		parts = append(parts, &geometry{kind: geomPolygon, srid: srid, rings: p.rings})
 	}
 	for _, ln := range lines {
 		parts = append(parts, &geometry{kind: geomLineString, srid: srid, pts: ln})
 	}
-	for _, p := range polys {
-		parts = append(parts, &geometry{kind: geomPolygon, srid: srid, rings: p.rings})
+	for _, p := range pts {
+		parts = append(parts, &geometry{kind: geomPoint, srid: srid, pts: [][2]float64{p}})
 	}
 	return &geometry{kind: geomGeometryCollection, srid: srid, parts: parts}
 }
@@ -281,60 +193,46 @@ func unionGeometries(a, b *geometry) *geometry {
 	}
 	var pts [][2]float64
 	var lines [][][2]float64
-	var polys []*geometry
-	collectUnionParts(a, &pts, &lines, &polys)
-	collectUnionParts(b, &pts, &lines, &polys)
+	var aPolys, bPolys []*geometry
+	collectUnionParts(a, &pts, &lines, &aPolys)
+	collectUnionParts(b, &pts, &lines, &bPolys)
+	polys := unionPolygonSet(a.srid, aPolys)
+	if bU := unionPolygonSet(a.srid, bPolys); len(polys) == 0 {
+		polys = bU
+	} else if len(bU) > 0 {
+		polys = overlayPolygons(a.srid, polys, bU, overlayUnion)
+	}
 	return assembleDeduplicated(a.srid, pts, lines, polys)
 }
 
+// assembleDeduplicated builds a result from non-overlapping polygons and the
+// lines and points left over, dropping what the polygons cover.
 func assembleDeduplicated(srid uint32, pts [][2]float64, lines [][][2]float64, polys []*geometry) *geometry {
 	var keptPolys []*geometry
-	for i, p := range polys {
-		if p == nil || p.isEmpty() {
-			continue
-		}
-		absorbed := false
-		for j, other := range polys {
-			if i == j || other == nil || other.isEmpty() {
-				continue
-			}
-			if coversGeometry(other, p) {
-				if !coversGeometry(p, other) || j < i {
-					absorbed = true
-					break
-				}
-			}
-		}
-		if !absorbed {
+	for _, p := range polys {
+		if p != nil && !p.isEmpty() {
 			keptPolys = append(keptPolys, p)
 		}
 	}
 
+	// Lines lose the parts a polygon covers (MySQL returns the rest of a
+	// line crossing a polygon), and repeated lines are dropped.
 	var keptLines [][][2]float64
 	for _, ln := range lines {
 		if len(ln) < 2 {
 			continue
 		}
-		lnGeom := &geometry{kind: geomLineString, srid: srid, pts: ln}
-		covered := false
-		for _, poly := range keptPolys {
-			if coversGeometry(poly, lnGeom) {
-				covered = true
-				break
+		for _, piece := range lineMinus(ln, nil, keptPolys) {
+			dup := false
+			for _, existing := range keptLines {
+				if lineStringsEqual(existing, piece) {
+					dup = true
+					break
+				}
 			}
-		}
-		if covered {
-			continue
-		}
-		dup := false
-		for _, existing := range keptLines {
-			if lineStringsEqual(existing, ln) {
-				dup = true
-				break
+			if !dup {
+				keptLines = append(keptLines, piece)
 			}
-		}
-		if !dup {
-			keptLines = append(keptLines, ln)
 		}
 	}
 
@@ -421,44 +319,49 @@ func intersectGeometries(a, b *geometry) *geometry {
 	// 3. Line x Polygon intersections (a lines against b polys, b lines against a polys).
 	clipLinesAgainstPolys := func(lines [][][2]float64, polys []*geometry) {
 		for _, ln := range lines {
-			for _, poly := range polys {
-				pts, segs := clipLineToPolygon(ln, poly)
-				outPts = append(outPts, pts...)
-				outLines = append(outLines, segs...)
+			var pieces [][][2]float64
+			for i := 0; i+1 < len(ln); i++ {
+				var segs [][][2]float64
+				for _, poly := range polys {
+					pts, ss := clipLineToPolygon(ln[i:i+2], poly)
+					outPts = append(outPts, pts...)
+					segs = append(segs, ss...)
+				}
+				a := ln[i]
+				sort.SliceStable(segs, func(x, y int) bool {
+					return sqDist(segs[x][0], a) < sqDist(segs[y][0], a)
+				})
+				pieces = append(pieces, segs...)
 			}
+			outLines = append(outLines, joinLinePieces(pieces)...)
 		}
 	}
 	clipLinesAgainstPolys(aLines, bPolys)
 	clipLinesAgainstPolys(bLines, aPolys)
 
-	// 4. Polygon x Polygon intersections.
-	for _, pa := range aPolys {
-		for _, pb := range bPolys {
-			if !intersectsGeometry(pa, pb) {
-				continue
-			}
-			switch {
-			case coversGeometry(pa, pb):
-				outPolys = append(outPolys, pb)
-			case coversGeometry(pb, pa):
-				outPolys = append(outPolys, pa)
-			default:
-				if clipped := clipConvexPolygons(pa, pb); clipped != nil {
-					outPolys = append(outPolys, clipped)
-				} else {
-					// Boundary-only touch between polygons -> collect shared segments/points.
-					pa.eachSegment(func(p1, p2 [2]float64) {
-						pb.eachSegment(func(q1, q2 [2]float64) {
-							pt, seg, kind := segmentSegmentIntersection(p1, p2, q1, q2)
-							switch kind {
-							case 1:
-								outPts = append(outPts, pt)
-							case 2:
-								outLines = append(outLines, seg)
-							}
-						}, true)
-					}, true)
+	// 4. Polygon x Polygon: the overlay's areas, plus the points and
+	// segments where boundaries meet; those an area covers are dropped by
+	// assembleDeduplicated, the rest are touches without a common area.
+	if len(aPolys) > 0 && len(bPolys) > 0 {
+		aU := unionPolygonSet(a.srid, aPolys)
+		bU := unionPolygonSet(a.srid, bPolys)
+		outPolys = append(outPolys, overlayPolygons(a.srid, aU, bU, overlayIntersection)...)
+		for _, pa := range aU {
+			for _, pb := range bU {
+				if !intersectsGeometry(pa, pb) {
+					continue
 				}
+				pa.eachSegment(func(p1, p2 [2]float64) {
+					pb.eachSegment(func(q1, q2 [2]float64) {
+						pt, seg, kind := segmentSegmentIntersection(p1, p2, q1, q2)
+						switch kind {
+						case 1:
+							outPts = append(outPts, pt)
+						case 2:
+							outLines = append(outLines, seg)
+						}
+					}, true)
+				}, true)
 			}
 		}
 	}
@@ -492,33 +395,16 @@ func differenceGeometries(a, b *geometry) *geometry {
 
 	// 2. Lines of a minus lines and polygons of b.
 	for _, ln := range aLines {
-		for i := 0; i+1 < len(ln); i++ {
-			rem := subtractFromSegment(ln[i], ln[i+1], bLines, bPolys)
-			outLines = append(outLines, rem...)
-		}
+		outLines = append(outLines, lineMinus(ln, bLines, bPolys)...)
 	}
 
 	// 3. Polygons of a minus polygons of b.
-	for _, pa := range aPolys {
-		covered := false
-		for _, pb := range bPolys {
-			if coversGeometry(pb, pa) {
-				covered = true
-				break
-			}
+	if len(aPolys) > 0 {
+		if len(bPolys) == 0 {
+			outPolys = aPolys
+		} else {
+			outPolys = overlayPolygons(a.srid, unionPolygonSet(a.srid, aPolys), unionPolygonSet(a.srid, bPolys), overlayDifference)
 		}
-		if covered {
-			continue
-		}
-		// If simple polygon(s) of b lie strictly inside pa, punch them as interior holes.
-		rings := make([][][2]float64, len(pa.rings))
-		copy(rings, pa.rings)
-		for _, pb := range bPolys {
-			if len(pb.rings) == 1 && coversGeometry(pa, pb) && !touchesGeometry(pa, pb) {
-				rings = append(rings, pb.rings[0])
-			}
-		}
-		outPolys = append(outPolys, &geometry{kind: geomPolygon, srid: a.srid, rings: rings})
 	}
 
 	return assembleDeduplicated(a.srid, outPts, outLines, outPolys)
@@ -697,71 +583,6 @@ func subtractFromSegment(a, b [2]float64, bLines [][][2]float64, bPolys []*geome
 	return out
 }
 
-// clipConvexPolygons computes the area intersection of two simple convex
-// polygons using Sutherland-Hodgman clipping. Returns nil if the intersection
-// has zero area (e.g. boundary touch only) or either polygon has holes.
-func clipConvexPolygons(pa, pb *geometry) *geometry {
-	if len(pa.rings) != 1 || len(pb.rings) != 1 {
-		return nil
-	}
-	subj := openRing(pa.rings[0])
-	clip := openRing(pb.rings[0])
-	if len(subj) < 3 || len(clip) < 3 {
-		return nil
-	}
-	// Ensure clip ring is counter-clockwise so "left of edge" is inside.
-	if signedRingArea(clip) < 0 {
-		for i, j := 0, len(clip)-1; i < j; i, j = i+1, j-1 {
-			clip[i], clip[j] = clip[j], clip[i]
-		}
-	}
-	output := subj
-	for i := range clip {
-		a := clip[i]
-		b := clip[(i+1)%len(clip)]
-		input := output
-		output = nil
-		if len(input) == 0 {
-			break
-		}
-		s := input[len(input)-1]
-		for _, e := range input {
-			eIn := cross2D(a, b, e) >= -spatialUnionEps
-			sIn := cross2D(a, b, s) >= -spatialUnionEps
-			if eIn {
-				if !sIn {
-					output = append(output, lineLineIntersect(s, e, a, b))
-				}
-				output = append(output, e)
-			} else if sIn {
-				output = append(output, lineLineIntersect(s, e, a, b))
-			}
-			s = e
-		}
-	}
-	if len(output) < 3 {
-		return nil
-	}
-	// Remove near-duplicate consecutive vertices and close the ring.
-	var ring [][2]float64
-	for _, p := range output {
-		if len(ring) == 0 || !pointsNearEqual(ring[len(ring)-1], p) {
-			ring = append(ring, p)
-		}
-	}
-	if len(ring) >= 2 && pointsNearEqual(ring[0], ring[len(ring)-1]) {
-		ring = ring[:len(ring)-1]
-	}
-	if len(ring) < 3 {
-		return nil
-	}
-	closed := append(ring, ring[0])
-	if ringArea(closed) <= spatialUnionEps {
-		return nil
-	}
-	return &geometry{kind: geomPolygon, srid: pa.srid, rings: [][][2]float64{closed}}
-}
-
 func openRing(r [][2]float64) [][2]float64 {
 	if len(r) >= 2 && pointsNearEqual(r[0], r[len(r)-1]) {
 		return append([][2]float64(nil), r[:len(r)-1]...)
@@ -782,15 +603,32 @@ func cross2D(a, b, c [2]float64) float64 {
 	return (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0])
 }
 
-func lineLineIntersect(p1, p2, p3, p4 [2]float64) [2]float64 {
-	x1, y1 := p1[0], p1[1]
-	x2, y2 := p2[0], p2[1]
-	x3, y3 := p3[0], p3[1]
-	x4, y4 := p4[0], p4[1]
-	denom := (x1-x2)*(y3-y4) - (y1-y2)*(x3-x4)
-	if math.Abs(denom) <= spatialUnionEps {
-		return p1
+// joinLinePieces joins consecutive two-point pieces that share an endpoint.
+func joinLinePieces(pieces [][][2]float64) [][][2]float64 {
+	var out [][][2]float64
+	var cur [][2]float64
+	for _, piece := range pieces {
+		if len(cur) > 0 && pointsNearEqual(cur[len(cur)-1], piece[0]) {
+			cur = append(cur, piece[1])
+			continue
+		}
+		if len(cur) >= 2 {
+			out = append(out, cur)
+		}
+		cur = [][2]float64{piece[0], piece[1]}
 	}
-	t := ((x1-x3)*(y3-y4) - (y1-y3)*(x3-x4)) / denom
-	return [2]float64{x1 + t*(x2-x1), y1 + t*(y2-y1)}
+	if len(cur) >= 2 {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// lineMinus returns the parts of linestring ln outside bLines and bPolys,
+// consecutive pieces joined back into linestrings.
+func lineMinus(ln [][2]float64, bLines [][][2]float64, bPolys []*geometry) [][][2]float64 {
+	var pieces [][][2]float64
+	for i := 0; i+1 < len(ln); i++ {
+		pieces = append(pieces, subtractFromSegment(ln[i], ln[i+1], bLines, bPolys)...)
+	}
+	return joinLinePieces(pieces)
 }
