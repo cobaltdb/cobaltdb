@@ -114,7 +114,7 @@ func TestSpatialOverlayPointMembership(t *testing.T) {
 			for s := 0; s < 60; s++ {
 				pt := [2]float64{rng.Float64()*14 - 2, rng.Float64()*14 - 2}
 				la, lb := polygonLocation(pt, a), polygonLocation(pt, b)
-				lr := regionLocation(pt, res)
+				lr := newRegionIndex(res).locate(pt)
 				if la == locBoundary || lb == locBoundary || lr == locBoundary {
 					continue
 				}

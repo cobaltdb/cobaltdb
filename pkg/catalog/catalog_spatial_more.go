@@ -269,6 +269,9 @@ const (
 	bufferPointSquare = 6
 )
 
+// maxBufferPoints is the most points per circle a strategy may ask for.
+const maxBufferPoints = 65536
+
 // stBufferStrategy is ST_Buffer_Strategy: a little-endian code and, but
 // for flat ends and square points, a double parameter.
 func stBufferStrategy(args []interface{}) (interface{}, error) {
@@ -297,14 +300,18 @@ func stBufferStrategy(args []interface{}) (interface{}, error) {
 		if v, ok = toFloat64(arithmeticOperand(args[1])); !ok || v <= 0 {
 			return nil, fmt.Errorf("Incorrect arguments to st_buffer_strategy") //nolint:staticcheck // MySQL's message (1210)
 		}
+		if code != bufferJoinMiter && v > maxBufferPoints {
+			return nil, fmt.Errorf("Parameter points_per_circle exceeds the maximum number of points in a geometry (%d) in function st_buffer_strategy.", maxBufferPoints) //nolint:staticcheck // MySQL's message (3134)
+		}
 	}
 	buf = binary.LittleEndian.AppendUint64(buf, math.Float64bits(v))
 	return string(buf), nil
 }
 
-// stBuffer is ST_Buffer of a point: a circle of 32 points (point_circle's
-// count) or a square, counter-clockwise from the point at angle 0, as
-// MySQL reverses Boost's clockwise ring. A distance of 0 is the point.
+// stBuffer is ST_Buffer. A point's buffer is a circle of point_circle's
+// points (32 by default) or a square, counter-clockwise from the point at
+// angle 0, as MySQL reverses Boost's clockwise ring; other geometries go
+// through bufferGeometry. A distance of 0 is the geometry itself.
 func stBuffer(args []interface{}) (interface{}, error) {
 	const fn = "ST_BUFFER"
 	if len(args) < 2 || len(args) > 5 {
@@ -323,38 +330,32 @@ func stBuffer(args []interface{}) (interface{}, error) {
 	if !ok {
 		return nil, errInvalidGIS(fn)
 	}
-	circle, count := true, 32.0
-	for _, s := range args[2:] {
-		b, _ := toString(s)
-		if len(b) < 4 {
-			return nil, fmt.Errorf("Incorrect arguments to st_buffer") //nolint:staticcheck // MySQL's message (1210)
-		}
-		switch binary.LittleEndian.Uint32([]byte(b[:4])) {
-		case bufferPointCircle:
-			if len(b) >= 12 {
-				count = math.Float64frombits(binary.LittleEndian.Uint64([]byte(b[4:12])))
-			}
-		case bufferPointSquare:
-			circle = false
-		}
+	s, err := readBufferStrategies(args[2:])
+	if err != nil {
+		return nil, err
 	}
-	if g.kind != geomPoint || geographicSRID(g.srid) {
-		return nil, errSpatialNotSupported
+	if geographicSRID(g.srid) {
+		if g.kind == geomPoint {
+			return nil, errSpatialNotSupported
+		}
+		return nil, fmt.Errorf("st_buffer(%s) has not been implemented for geographic spatial reference systems.", geometryTypeName(g.kind)) //nolint:staticcheck // MySQL's message (3618)
+	}
+	if err := checkBufferArguments(g, s, d); err != nil {
+		return nil, err
+	}
+	if g.isEmpty() {
+		return (&geometry{kind: geomGeometryCollection, srid: g.srid}).encode(), nil
 	}
 	if d == 0 {
 		return g.encode(), nil
 	}
-	if d < 0 {
-		return nil, fmt.Errorf("Incorrect arguments to st_buffer") //nolint:staticcheck // MySQL's message (1210): a point has no negative buffer
+	if g.kind != geomPoint {
+		return bufferGeometry(g, d, s).encode(), nil
 	}
 	x, y := g.pts[0][0], g.pts[0][1]
 	var cw [][2]float64 // Boost's clockwise ring
-	if circle {
-		n := int(count)
-		if n < 3 {
-			n = 3
-		}
-		for _, u := range unitCircle(n) {
+	if s.pointCircle {
+		for _, u := range unitCircle(s.pointCount) {
 			cw = append(cw, [2]float64{x + d*u[0], y + d*u[1]})
 		}
 	} else {

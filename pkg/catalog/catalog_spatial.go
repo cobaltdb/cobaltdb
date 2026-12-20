@@ -614,12 +614,29 @@ func parseWKT(s string, srid uint32) (*geometry, bool) {
 	return g, true
 }
 
-// wktNumber writes a coordinate as MySQL's WKT does.
+// wktNumber writes a coordinate as MySQL's WKT does: as a double, except
+// that a value below 1 whose fixed form would pass 25 characters is written
+// with an exponent (my_gcvt's field width for WKT): -1.0718754395722282e-15
+// and 1.2345678901234566e-9, but 0.0000000000000012345.
 func wktNumber(f float64) string {
 	if f == 0 {
 		return "0" // -0 too
 	}
-	return query.MySQLDoubleText(f)
+	text := query.MySQLDoubleText(f)
+	if math.Abs(f) < 1 && !strings.Contains(text, "e") {
+		e := strconv.FormatFloat(f, 'e', -1, 64) // -1.0718754395722282e-15
+		mantissa, exp, _ := strings.Cut(e, "e")
+		digits := strings.TrimPrefix(strings.Replace(mantissa, ".", "", 1), "-")
+		n, _ := strconv.Atoi(exp)
+		width := len(digits) - (n + 1) + 2 // "0." and the zeros before the digits
+		if f < 0 {
+			width++
+		}
+		if width > 25 {
+			return mantissa + "e" + strconv.Itoa(n)
+		}
+	}
+	return text
 }
 
 // wkt writes g (coordinates as held) as MySQL's WKT.

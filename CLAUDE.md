@@ -2660,7 +2660,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   where a hole touches the other operand at a point MySQL 8.4 itself
   drops whole pieces (its ST_Difference of such a case is empty) while
   the overlay does not (`TestSpatialOverlayPointMembership`).
-  line/polygon buffers are not implemented. Result
+  ST_Buffer of lines, polygons and collections is Cartesian only
+  (`catalog_spatial_buffer.go`, Boost's buffer: the input simplified by
+  Douglas-Peucker at a thousandth of the distance, `simplifyForBuffer`;
+  each segment's rectangle, round or miter joins, round or flat ends, an
+  end cap where a line turns back, point circles or squares, merged with
+  the polygons by the overlay, `unionPieces`; a negative distance keeps a
+  polygon less the inner side pieces of its rings). The strategy rules
+  and errors are MySQL's (`readBufferStrategies`,
+  `checkBufferArguments`); areas match MySQL, vertex order not always
+  (`TestSTBufferMatchesMySQL`). The overlay locates pieces through
+  `regionIndex` (edges in bands), or a buffer's merges were quadratic.
+  WKT writes a coordinate below 1 with an exponent when its fixed form
+  passes 25 characters (`wktNumber`, unlike SELECT's doubles). Result
   types: `spatialFunctionTypes`
   (`pkg/engine/result_types.go`).
   Writes to a spatial column are checked by `checkGeometryColumnValue`

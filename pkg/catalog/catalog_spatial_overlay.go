@@ -222,7 +222,7 @@ func overlayPolygons(srid uint32, a, b []*geometry, op overlayOp) []*geometry {
 			aPieces[pieceKey{pc.a, pc.b}] = true
 		}
 	}
-	other := [2][]*geometry{b, a}
+	other := [2]*regionIndex{newRegionIndex(b), newRegionIndex(a)}
 	shared := map[pieceKey]bool{} // pieces on both boundaries, either direction
 	classify := func(pc ovPiece) int {
 		src := rings[pc.ring].src
@@ -237,7 +237,7 @@ func overlayPolygons(srid uint32, a, b []*geometry, op overlayOp) []*geometry {
 			return clsOpposite
 		}
 		mid := [2]float64{(pc.a[0] + pc.b[0]) / 2, (pc.a[1] + pc.b[1]) / 2}
-		switch regionLocation(mid, other[src]) {
+		switch other[src].locate(mid) {
 		case locInside:
 			return clsInside
 		case locOutside:
@@ -249,7 +249,7 @@ func overlayPolygons(srid uint32, a, b []*geometry, op overlayOp) []*geometry {
 		l := math.Hypot(dx, dy)
 		off := math.Max(l*1e-6, snap.q*1e3)
 		left := [2]float64{mid[0] - dy/l*off, mid[1] + dx/l*off}
-		if regionLocation(left, other[src]) == locInside {
+		if other[src].locate(left) == locInside {
 			return clsSame
 		}
 		return clsOpposite
@@ -493,15 +493,87 @@ func ovEdgeMeets(a1, a2, b1, b2 [2]float64, snap *ovSnap) [][2]float64 {
 	return pts
 }
 
-// regionLocation locates p against a set of non-overlapping polygons.
-func regionLocation(p [2]float64, polys []*geometry) int {
-	for _, poly := range polys {
-		switch polygonLocation(p, poly) {
-		case locInside:
-			return locInside
-		case locBoundary:
+// regionIndex locates points against a set of non-overlapping polygons
+// (inside, on the boundary or outside), with the rings' edges filed in bands so
+// that a point meets only the edges its band crosses: classifying every
+// piece by scanning every edge made large overlays (a buffer's merges)
+// quadratic. Inside the region is an odd count of ring crossings to the
+// right of the point, holes included, since the polygons do not overlap.
+type regionIndex struct {
+	minY, h float64
+	swap    bool           // bands run along x (x and y swapped): the region is wider than tall
+	bands   [][][4]float64 // edges a.x, a.y, b.x, b.y
+}
+
+func newRegionIndex(polys []*geometry) *regionIndex {
+	var edges [][4]float64
+	minX, maxX := math.Inf(1), math.Inf(-1)
+	minY, maxY := math.Inf(1), math.Inf(-1)
+	for _, p := range polys {
+		for _, r := range p.rings {
+			for i := 1; i < len(r); i++ {
+				edges = append(edges, [4]float64{r[i-1][0], r[i-1][1], r[i][0], r[i][1]})
+				minX = math.Min(minX, math.Min(r[i-1][0], r[i][0]))
+				maxX = math.Max(maxX, math.Max(r[i-1][0], r[i][0]))
+				minY = math.Min(minY, math.Min(r[i-1][1], r[i][1]))
+				maxY = math.Max(maxY, math.Max(r[i-1][1], r[i][1]))
+			}
+		}
+	}
+	ix := &regionIndex{}
+	if len(edges) == 0 {
+		return ix
+	}
+	if maxX-minX > maxY-minY {
+		ix.swap = true
+		minY, maxY = minX, maxX
+		for i, e := range edges {
+			edges[i] = [4]float64{e[1], e[0], e[3], e[2]}
+		}
+	}
+	n := min(max(int(math.Sqrt(float64(len(edges)))), 1), 4096)
+	ix.minY = minY - geomEpsilon
+	ix.h = (maxY + geomEpsilon - ix.minY) / float64(n)
+	if !(ix.h > 0) {
+		n, ix.h = 1, 1
+	}
+	ix.bands = make([][][4]float64, n)
+	for _, e := range edges {
+		lo := ix.band(math.Min(e[1], e[3]) - geomEpsilon)
+		hi := ix.band(math.Max(e[1], e[3]) + geomEpsilon)
+		for k := lo; k <= hi; k++ {
+			ix.bands[k] = append(ix.bands[k], e)
+		}
+	}
+	return ix
+}
+
+func (ix *regionIndex) band(y float64) int {
+	k := int(math.Floor((y - ix.minY) / ix.h))
+	return min(max(k, 0), len(ix.bands)-1)
+}
+
+func (ix *regionIndex) locate(p [2]float64) int {
+	if len(ix.bands) == 0 {
+		return locOutside
+	}
+	if ix.swap {
+		p = [2]float64{p[1], p[0]}
+	}
+	inside := false
+	for _, e := range ix.bands[ix.band(p[1])] {
+		a, b := [2]float64{e[0], e[1]}, [2]float64{e[2], e[3]}
+		if onSegment(p, a, b) {
 			return locBoundary
 		}
+		if (a[1] > p[1]) != (b[1] > p[1]) {
+			if x := a[0] + (p[1]-a[1])*(b[0]-a[0])/(b[1]-a[1]); p[0] < x {
+				inside = !inside
+			}
+		}
+	}
+	if inside {
+		return locInside
 	}
 	return locOutside
 }

@@ -51,6 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holes clockwise); Boost's vertex order and the last digit of a computed
   crossing point can differ. Lines in a result lose the parts a polygon
   covers. Geographic spatial reference systems are refused.
+- `ST_Buffer` of linestrings, polygons, multi-geometries and collections
+  (Cartesian), with MySQL's join, end and point strategies and its
+  argument errors; a negative distance shrinks polygons. The areas are
+  MySQL 8.4's; the vertex order can differ. `ST_Buffer_Strategy` refuses
+  more than 65,536 points per circle (3134).
 - `performance_schema.processlist`, `setup_consumers` and
   `events_statements_summary_global_by_event_name`, and
   `information_schema.INNODB_TABLES` and `INNODB_INDEXES`.
@@ -419,6 +424,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WKT output writes coordinates below 1 whose fixed form would pass 25
+  characters with an exponent, as MySQL does: `POINT(-1.0718754395722282e-15 0)`.
 - Rows of a query with window functions that its ORDER BY finds equal
   come in the window's order, as in MySQL: `SELECT id, g, ROW_NUMBER()
   OVER (ORDER BY v) FROM t ORDER BY g` lists each `g`'s rows by `v`. They
