@@ -95,6 +95,21 @@ func TestWKTSmallNumbers(t *testing.T) {
 	}
 }
 
+// MySQL 8.4.13 refuses a MULTIPOINT mixing its two point forms and the
+// GEOMCOLLECTION keyword in WKT (it names only the type).
+func TestWKTRefusesMixedForms(t *testing.T) {
+	for _, text := range []string{"MULTIPOINT((1 2),3 4)", "MULTIPOINT(1 2,(3 4))", "GEOMCOLLECTION(POINT(1 2))", "GEOMCOLLECTION EMPTY"} {
+		if _, ok := parseWKT(text, 0); ok {
+			t.Errorf("parseWKT(%q) accepted", text)
+		}
+	}
+	for _, text := range []string{"MULTIPOINT((1 2),(3 4))", "MULTIPOINT(1 2,3 4)", "GEOMETRYCOLLECTION(POINT(1 2))"} {
+		if _, ok := parseWKT(text, 0); !ok {
+			t.Errorf("parseWKT(%q) refused", text)
+		}
+	}
+}
+
 // TestSTBufferPointMembership checks random buffers of linestrings and
 // polygons against the distance they stand for: a point well within the
 // distance of the geometry is in its buffer, a point beyond it is not

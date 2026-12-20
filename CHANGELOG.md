@@ -424,6 +424,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WKT input refuses a MULTIPOINT that mixes `(x y)` and bare `x y`
+  points and the `GEOMCOLLECTION` keyword, as MySQL does (3037).
 - WKT output writes coordinates below 1 whose fixed form would pass 25
   characters with an exponent, as MySQL does: `POINT(-1.0718754395722282e-15 0)`.
 - Rows of a query with window functions that its ORDER BY finds equal

@@ -522,9 +522,19 @@ func (p *wktParser) geometry(srid uint32, depth int) (*geometry, bool) {
 		if !p.eat('(') {
 			return nil, false
 		}
+		form := 0 // 1: MULTIPOINT((1 1), (2 2)); 2: MULTIPOINT(1 1, 2 2)
 		for {
-			// Both MULTIPOINT(1 1, 2 2) and MULTIPOINT((1 1), (2 2)).
+			// Either form, the same for every point: MySQL refuses
+			// MULTIPOINT((1 2), 3 4).
 			wrapped := p.eat('(')
+			f := 2
+			if wrapped {
+				f = 1
+			}
+			if form != 0 && f != form {
+				return nil, false
+			}
+			form = f
 			pt, ok := p.point()
 			if !ok || (wrapped && !p.eat(')')) {
 				return nil, false
@@ -564,7 +574,7 @@ func (p *wktParser) geometry(srid uint32, depth int) (*geometry, bool) {
 				return nil, false
 			}
 		}
-	case "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
+	case "GEOMETRYCOLLECTION": // GEOMCOLLECTION names only the type, not WKT
 		g.kind = geomGeometryCollection
 		if p.word() == "EMPTY" {
 			break
