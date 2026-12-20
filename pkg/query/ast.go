@@ -2625,8 +2625,14 @@ func caseInsensitiveRegexp(name string, exprs []Expression, args []interface{}, 
 	if comparisonFold(ev, exprs[0], exprs[1]) == nil {
 		return
 	}
-	args[1] = "(?i)" + pattern
+	args[1] = RegexpFoldPrefix + pattern
 }
+
+// RegexpFoldPrefix marks a pattern caseInsensitiveRegexp made
+// case-insensitive: the catalog compiles it with ICU's case-insensitive
+// flag, as MySQL does, so error positions still count from the
+// pattern's start.
+const RegexpFoldPrefix = "\x00(?i)"
 
 // textArgument is an evaluated argument as text when it is a string.
 func textArgument(v interface{}) (string, bool) {

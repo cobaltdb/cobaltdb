@@ -19,26 +19,11 @@ func init() {
 // character position pos. It returns the match's byte offsets in s, or
 // ok=false when there is none.
 func regexpMatchAt(fn, s, pattern string, pos, occurrence int64, matchType string) (start, end int, ok bool, err error) {
-	flags := ""
-	for _, c := range matchType {
-		switch c {
-		case 'i':
-			flags += "i"
-		case 'c':
-			flags = ""
-		case 'm':
-			flags += "m"
-		case 'n':
-			flags += "s"
-		case 'u':
-		default:
-			return 0, 0, false, errRegexpArguments(fn, "")
-		}
+	opt, err := regexpOptions(fn, matchType)
+	if err != nil {
+		return 0, 0, false, err
 	}
-	if flags != "" {
-		pattern = "(?" + flags + ")" + pattern
-	}
-	re, err := getCachedRegexp(pattern)
+	re, err := compileRegexp(pattern, opt)
 	if err != nil {
 		return 0, 0, false, err
 	}
@@ -51,17 +36,16 @@ func regexpMatchAt(fn, s, pattern string, pos, occurrence int64, matchType strin
 	if occurrence < 1 {
 		occurrence = 1
 	}
-	offset := 0
-	for i := int64(1); i < pos; i++ {
-		_, size := utf8.DecodeRuneInString(s[offset:])
-		offset += size
+	offset, _ := runeOffset(s, int(pos))
+	matches, err := re.FindAll(s, offset, true, int(occurrence), regexpLimits)
+	if err != nil {
+		return 0, 0, false, regexpError(err)
 	}
-	matches := re.FindAllStringIndex(s[offset:], int(occurrence))
 	if int64(len(matches)) < occurrence {
 		return 0, 0, false, nil
 	}
 	m := matches[occurrence-1]
-	return offset + m[0], offset + m[1], true, nil
+	return m[0], m[1], true, nil
 }
 
 // regexpArgs reads (expr, pattern, [pos, [occurrence, ...]]) and reports

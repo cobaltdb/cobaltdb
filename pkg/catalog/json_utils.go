@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/cobaltdb/cobaltdb/pkg/icuregex"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"math"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,72 +23,6 @@ const (
 )
 
 var errJSONInputTooLarge = errors.New("JSON input too large")
-
-// regexpCache caches compiled regexps for GLOB and similar per-row operations.
-var regexpCache = newBoundedRegexpCache(maxCachedRegexps)
-
-func getCachedRegexp(pattern string) (*regexp.Regexp, error) {
-	if re, ok := regexpCache.get(pattern); ok {
-		return re, nil
-	}
-	if err := icuPatternCheck(pattern); err != nil {
-		return nil, err
-	}
-	re, err := regexp.Compile(icuRegexp(pattern))
-	if err != nil {
-		return nil, mysqlRegexpError(pattern, err)
-	}
-	regexpCache.set(pattern, re)
-	return re, nil
-}
-
-type boundedRegexpCache struct {
-	mu    sync.Mutex
-	limit int
-	order []string
-	items map[string]*regexp.Regexp
-}
-
-func newBoundedRegexpCache(limit int) *boundedRegexpCache {
-	return &boundedRegexpCache{
-		limit: limit,
-		order: make([]string, 0, limit),
-		items: make(map[string]*regexp.Regexp),
-	}
-}
-
-func (c *boundedRegexpCache) get(key string) (*regexp.Regexp, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	re, ok := c.items[key]
-	return re, ok
-}
-
-func (c *boundedRegexpCache) set(key string, value *regexp.Regexp) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, exists := c.items[key]; exists {
-		c.items[key] = value
-		return
-	}
-	c.evictIfFull()
-	c.items[key] = value
-	c.order = append(c.order, key)
-}
-
-func (c *boundedRegexpCache) evictIfFull() {
-	if c.limit <= 0 {
-		clear(c.items)
-		c.order = c.order[:0]
-		return
-	}
-	for len(c.items) >= c.limit && len(c.order) > 0 {
-		key := c.order[0]
-		copy(c.order, c.order[1:])
-		c.order = c.order[:len(c.order)-1]
-		delete(c.items, key)
-	}
-}
 
 func unmarshalJSONInput(input string, target interface{}) error {
 	if len(input) > maxJSONDocumentBytes {
@@ -1238,87 +1172,18 @@ func IsValidJSON(jsonData string) bool {
 	return unmarshalJSONInput(jsonData, &data) == nil
 }
 
-// RegexMatch checks if a string matches a regex pattern (uses package-level cache)
+// RegexMatch reports whether pattern matches somewhere in str.
 func RegexMatch(str, pattern string) (bool, error) {
-	re, err := getCachedRegexp(pattern)
-	if err != nil {
-		return false, err
-	}
-	return re.MatchString(str), nil
+	return regexpMatches(str, pattern, icuregex.Options{})
 }
 
-// RegexReplace replaces matches of a regex pattern (uses package-level cache)
+// RegexReplace replaces every match of pattern in str.
 func RegexReplace(str, pattern, replacement string) (string, error) {
-	re, err := getCachedRegexp(pattern)
+	v, err := regexpReplace(str, pattern, replacement, 1, 0, icuregex.Options{})
 	if err != nil {
 		return "", err
 	}
-	if !re.MatchString(str) {
-		return str, nil
-	}
-	template, err := icuReplacement(replacement, re)
-	if err != nil {
-		return "", err
-	}
-	return re.ReplaceAllString(str, template), nil
-}
-
-// icuReplacement turns a REGEXP_REPLACE replacement, written in ICU's
-// syntax, into a Go template: a backslash makes the next character
-// literal ('a\\b' is ab, '\\$1' a dollar and 1; a trailing one is
-// dropped), $n names the longest group number that exists ($10 with one
-// group is group 1 and 0; a group past them is 3686) and ${name} a named
-// group; any other $ is 3887, as in MySQL. Go's $1x named group "1x".
-func icuReplacement(repl string, re *regexp.Regexp) (string, error) {
-	if !strings.ContainsAny(repl, "\\$") {
-		return repl, nil
-	}
-	groups := re.NumSubexp()
-	var b strings.Builder
-	rs := []rune(repl)
-	for i := 0; i < len(rs); i++ {
-		switch c := rs[i]; {
-		case c == '\\':
-			if i+1 < len(rs) {
-				i++
-				if rs[i] == '$' {
-					b.WriteString("$$")
-				} else {
-					b.WriteRune(rs[i])
-				}
-			}
-		case c == '$':
-			switch {
-			case i+1 < len(rs) && rs[i+1] >= '0' && rs[i+1] <= '9':
-				n := int(rs[i+1] - '0')
-				i++
-				for i+1 < len(rs) && rs[i+1] >= '0' && rs[i+1] <= '9' && n*10+int(rs[i+1]-'0') <= groups {
-					n = n*10 + int(rs[i+1]-'0')
-					i++
-				}
-				if n > groups {
-					return "", errRegexpIndexOutOfBound
-				}
-				b.WriteString("${" + strconv.Itoa(n) + "}")
-			case i+1 < len(rs) && rs[i+1] == '{':
-				end := strings.IndexRune(string(rs[i+2:]), '}')
-				if end < 0 {
-					return "", errRegexpBadGroupName
-				}
-				name := string(rs[i+2:])[:end]
-				if re.SubexpIndex(name) < 0 {
-					return "", errRegexpBadGroupName
-				}
-				b.WriteString("${" + name + "}")
-				i += 2 + len([]rune(name))
-			default:
-				return "", errRegexpBadGroupName
-			}
-		default:
-			b.WriteRune(c)
-		}
-	}
-	return b.String(), nil
+	return v.(string), nil
 }
 
 // regexpReplaceAt is REGEXP_REPLACE(expr, pat, repl, pos[, occurrence[,
@@ -1344,59 +1209,31 @@ func regexpReplaceAt(str, pattern, replacement string, opt []interface{}) (inter
 			occ = o
 		}
 	}
+	var flags icuregex.Options
 	if len(opt) > 2 && opt[2] != nil {
-		flags := ""
-		for _, c := range ValueToStringKey(opt[2]) {
-			switch c {
-			case 'i':
-				flags = strings.ReplaceAll(flags, "-i", "") + "i"
-			case 'c':
-				flags = strings.ReplaceAll(flags, "i", "")
-			case 'm':
-				flags += "m"
-			case 'n':
-				flags += "s"
-			case 'u':
-			default:
-				return nil, errRegexpArguments("REGEXP_REPLACE", "")
-			}
-		}
-		if flags != "" {
-			pattern = "(?" + flags + ")" + pattern
+		var err error
+		if flags, err = regexpOptions("REGEXP_REPLACE", ValueToStringKey(opt[2])); err != nil {
+			return nil, err
 		}
 	}
-	re, err := getCachedRegexp(pattern)
-	if err != nil {
-		return nil, err
-	}
-	runes := []rune(str)
-	if pos > len(runes)+1 {
-		return nil, errRegexpIndexOutOfBound
-	}
-	head, rest := string(runes[:pos-1]), string(runes[pos-1:])
-	matches := re.FindAllStringSubmatchIndex(rest, -1)
-	if len(matches) == 0 || occ > len(matches) {
-		return str, nil
-	}
-	replacement, err = icuReplacement(replacement, re)
-	if err != nil {
-		return nil, err
-	}
-	if occ == 0 {
-		return head + re.ReplaceAllString(rest, replacement), nil
-	}
-	m := matches[occ-1]
-	repl := re.ExpandString(nil, replacement, rest, m)
-	return head + rest[:m[0]] + string(repl) + rest[m[1]:], nil
+	return regexpReplace(str, pattern, replacement, pos, occ, flags)
 }
 
-// RegexExtract extracts matches from a string using regex (uses package-level cache)
+// RegexExtract returns every match of pattern in str.
 func RegexExtract(str, pattern string) ([]string, error) {
-	re, err := getCachedRegexp(pattern)
+	re, err := compileRegexp(pattern, icuregex.Options{})
 	if err != nil {
 		return nil, err
 	}
-	return re.FindAllString(str, -1), nil
+	ms, err := re.FindAll(str, 0, false, -1, regexpLimits)
+	if err != nil {
+		return nil, regexpError(err)
+	}
+	var out []string
+	for _, m := range ms {
+		out = append(out, str[m[0]:m[1]])
+	}
+	return out, nil
 }
 
 // unmarshalJSONExact decodes a document with its numbers as

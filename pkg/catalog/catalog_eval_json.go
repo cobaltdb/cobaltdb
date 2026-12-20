@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"github.com/cobaltdb/cobaltdb/pkg/icuregex"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 
 	"encoding/json"
@@ -423,7 +424,7 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 			return nil, errRegexpIllegalArgument
 		}
 		if str == "" {
-			if _, err := getCachedRegexp(pattern); err != nil {
+			if _, err := compileRegexp(pattern, icuregex.Options{}); err != nil {
 				return nil, err
 			}
 			return str, nil

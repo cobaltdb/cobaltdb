@@ -21,6 +21,8 @@ func TestRegexpErrorCodes(t *testing.T) {
 		"The look-behind assertion exceeds the limit in regular expression.":                         3695,
 		"The regular expression contains an unclosed bracket expression.":                            3696,
 		"The regular expression contains an [x-y] character range where x comes after y.":            3697,
+		"Overflow in the regular expression backtrack stack.":                                        3698,
+		"Timeout exceeded in regular expression match.":                                              3699,
 		"A capture group has an invalid name.":                                                       3887,
 		"Incorrect parameters in the call to native function 'regexp_substr'":                        1583,
 		"Incorrect arguments to regexp_like":                                                         1210,

@@ -1415,17 +1415,25 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `pkg/query/ast.go`; INSTR/LOCATE/POSITION compare same-byte-length
     stretches, as MySQL's my_instr_mb, `foldedLocate`); REPLACE stays case-sensitive, as in MySQL. GREATEST/LEAST of strings
     compare folded and return the argument as given (`foldedExtreme`). Regular expression functions
-    (REGEXP/RLIKE, REGEXP_LIKE/INSTR/SUBSTR/REPLACE) get a `(?i)` pattern
-    prefix when subject and pattern compare folded and match_type has no
-    'c' (`caseInsensitiveRegexp`, `pkg/query/ast.go`); `getCachedRegexp`
-    rewrites ICU's Unicode classes (POSIX classes, \w \d \s) into Go's
-    (`icuRegexp`, `catalog_regexp_icu.go`), since Go's are ASCII. Pattern
-    errors are ICU's (`catalog_regexp_errors.go`: `icuPatternCheck`
-    refuses what ICU refuses and Go accepts, `mysqlRegexpError` words Go's
-    syntax errors; the protocol maps them by message,
-    `mysqlRegexpErrorCode`); Go cannot run counts past 1000, back-references
-    or look-around (3690). REGEXP_REPLACE replacements are ICU's
-    (`icuReplacement` turns them into Go templates). ORDER BY
+    (REGEXP/RLIKE, REGEXP_LIKE/INSTR/SUBSTR/REPLACE) are compiled
+    case-insensitively when subject and pattern compare folded and
+    match_type has no 'c' (`caseInsensitiveRegexp`, `pkg/query/ast.go`,
+    marks the pattern with `query.RegexpFoldPrefix`). They run on
+    `pkg/icuregex`, a backtracking matcher written to ICU's behavior
+    (`catalog_regexp_engine.go`: `compileRegexp` caches by pattern and
+    `icuregex.Options`, match types c/i/m/n/u by `regexpOptions`):
+    ICU's syntax and errors with their positions (look-around,
+    back-references, possessive/atomic groups, \Q...\E, set operations,
+    Unicode classes, full case folding; `\N{name}` is 3690), empty-match
+    iteration (REGEXP_INSTR/SUBSTR search their `pos` suffix as a region,
+    REGEXP_REPLACE the whole text from `pos`), and MySQL's default
+    regexp_time_limit/regexp_stack_limit (32 / 8000000, `regexpLimits`:
+    3699/3698, counted in ICU's units: one tick per saved state, frames
+    of ICU's size; `pkg/icuregex/limits_test.go` holds MySQL's thresholds;
+    the variables are global in MySQL and not settable here). Errors keep
+    MySQL's wording (`regexpError`, `catalog_regexp_errors.go`) and the
+    protocol maps them by message (`mysqlRegexpErrorCode`).
+    REGEXP_REPLACE replacements are ICU's (`regexpReplacement`). ORDER BY
     of joins, grouped queries (`markGroupOrderByFolds`, through the grouped
     resolver, so ORDER BY 1 counts; grouped joins call it from
     `executeSelectWithJoinAndGroupBy`) and derived results
@@ -1563,7 +1571,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (set operation) in `parseWithCTE`). `FROM DUAL` is dropped by the parser (`isDualContinuation` keeps a
     real table named dual usable in joins); `REGEXP_SUBSTR`/`REGEXP_INSTR`
     live in `catalog_eval_regexp_mysql.go` (character positions, match
-    types i/c/m/n). Hex and bit-value literals (`0x41`, `x'41'`,
+    types c/i/m/n/u). Hex and bit-value literals (`0x41`, `x'41'`,
     `b'1'`) parse to a `*query.StringLiteral` with `Hex` set: a binary
     string, read as an unsigned number (`HexNumber`) only by arithmetic and
     numeric comparisons (`query.NumericHexOperands`), numeric columns

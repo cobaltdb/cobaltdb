@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Regular expressions run on a new ICU-compatible matcher
+  (`pkg/icuregex`) instead of Go's `regexp`: back-references,
+  look-ahead and look-behind, possessive quantifiers, atomic groups,
+  `\Q...\E`, character set operations, ICU's Unicode classes and full
+  case folding, the `u` match type, ICU's empty-match iteration in
+  REGEXP_REPLACE and REGEXP_INSTR, and MySQL's default
+  `regexp_time_limit` / `regexp_stack_limit` (errors 3699 / 3698). Patterns
+  that used to fail with 3690 now run, and errors carry ICU's codes and
+  positions.
 - Read-only opens: `CoreStorage.ReadOnly` (CLI `-readonly`) opens an
   existing database under a shared file lock without writing anything
   (no WAL replay, salt, journal or page writes); writes fail with

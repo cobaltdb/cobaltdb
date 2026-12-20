@@ -1178,6 +1178,8 @@ var mysqlRegexpErrors = []struct {
 	{"the look-behind assertion exceeds the limit in regular expression.", 3695},
 	{"the regular expression contains an unclosed bracket expression.", 3696},
 	{"the regular expression contains an [x-y] character range", 3697},
+	{"overflow in the regular expression backtrack stack.", 3698},
+	{"timeout exceeded in regular expression match.", 3699},
 	{"a capture group has an invalid name.", 3887},
 	{"incorrect parameters in the call to native function '", 1583},
 	{"you can't specify target table '", 1093},
