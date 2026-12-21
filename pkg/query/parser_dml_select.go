@@ -2702,11 +2702,13 @@ func (p *Parser) parseShow() (Statement, error) {
 			stmt.Like, stmt.Where, err = p.parseShowFilter()
 			return stmt, err
 		}
+		global := false
 		if upperVar == "SESSION" || upperVar == "GLOBAL" {
 			// SHOW SESSION|GLOBAL VARIABLES|STATUS
 			if p.current().Type != TokenIdentifier {
 				return nil, fmt.Errorf("unsupported SHOW %s", varName)
 			}
+			global = upperVar == "GLOBAL"
 			upperVar = toUpperFast(p.current().Literal)
 			p.advance()
 		}
@@ -2793,7 +2795,7 @@ func (p *Parser) parseShow() (Statement, error) {
 		default:
 			return nil, fmt.Errorf("unsupported SHOW %s", varName)
 		}
-		stmt := &ShowInfoStmt{Kind: upperVar}
+		stmt := &ShowInfoStmt{Kind: upperVar, Global: global}
 		if (upperVar == "WARNINGS" || upperVar == "ERRORS") && p.current().Type == TokenLimit {
 			// SHOW WARNINGS LIMIT [offset,] n
 			p.advance()

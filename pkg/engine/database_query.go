@@ -579,6 +579,10 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 		collectWarnings, releaseWarnings = catalog.BindWarnings()
 		defer releaseWarnings()
 	}
+	if sess != nil {
+		wasActive := db.catalog.IsTransactionActive()
+		defer func() { db.endAutocommitStatement(sess, stmt, wasActive, err) }()
+	}
 	var after func(context.Context) error
 	if sess != nil {
 		var done bool
@@ -674,6 +678,10 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 		var releaseWarnings func()
 		collectWarnings, releaseWarnings = catalog.BindWarnings()
 		defer releaseWarnings()
+	}
+	if sess := sessionFrom(runCtx); sess != nil {
+		wasActive := db.catalog.IsTransactionActive()
+		defer func() { db.endAutocommitStatement(sess, stmt, wasActive, err) }()
 	}
 	if sess := sessionFrom(runCtx); sess != nil {
 		// The after step only concerns SET, which is not a query (callers

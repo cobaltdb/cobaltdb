@@ -1526,6 +1526,9 @@ func (c *MySQLClient) authorizeStatement(sql string) error {
 	}
 	action, needsCheck := requiredMySQLPermission(sql)
 	if !needsCheck {
+		if stmt, err := query.Parse(sql); err == nil && engine.SetsServerVariables(stmt) {
+			return &mysqlCodeError{code: 1227, msg: "Access denied; you need (at least one of) the SUPER or SYSTEM_VARIABLES_ADMIN privilege(s) for this operation"}
+		}
 		return nil
 	}
 	globalCheck := func() error {
@@ -1740,6 +1743,10 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	// Per-statement authorization: without this check any authenticated MySQL
 	// user (e.g. SELECT-only) could execute arbitrary statements.
 	if err := c.authorizeStatement(sql); err != nil {
+		var coded *mysqlCodeError
+		if errors.As(err, &coded) {
+			return c.sendErrorPacket(coded.code, coded.msg)
+		}
 		return c.sendErrorPacket(mysqlErrAccessDenied, sanitizeMySQLError(err))
 	}
 

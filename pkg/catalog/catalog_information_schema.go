@@ -526,8 +526,16 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		}
 	case "session_variables", "global_variables":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
+		session, _ := boundUserVariables().(SessionVariableReader)
 		for _, name := range knownSystemVariables {
-			v := c.systemVariable(name)
+			var v interface{}
+			if table == "global_variables" {
+				v = c.systemVariable("global." + name)
+			} else if sv, ok := sessionValue(session, name); ok {
+				v = sv
+			} else {
+				v = c.systemVariable(name)
+			}
 			value := ""
 			if v != nil {
 				value = fmt.Sprint(v)
@@ -2036,6 +2044,7 @@ var mysqlBooleanVariables = map[string]bool{
 	"slow_query_log": true, "explicit_defaults_for_timestamp": true, "require_secure_transport": true,
 	"sql_require_primary_key": true, "session_track_schema": true, "session_track_state_change": true,
 	"big_tables": true, "sql_log_bin": true, "sql_warnings": true, "sql_notes": true,
+	"transaction_read_only": true,
 }
 
 // mysqlCollationIDs are MySQL's ids of the collations commonly declared.
@@ -2505,4 +2514,14 @@ func ZerofillWidth(sqlType string) (int, bool) {
 		}
 	}
 	return w, true
+}
+
+// sessionValue is the session's own value of system variable name, when
+// the statement's session holds one.
+func sessionValue(session SessionVariableReader, name string) (interface{}, bool) {
+	if session == nil {
+		return nil, false
+	}
+	v, ok := session.SessionSystemVariable(name)
+	return v, ok && v != nil
 }

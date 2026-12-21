@@ -765,6 +765,13 @@ type SessionSQLModeReader interface {
 	SessionSQLMode() string
 }
 
+// SessionVariableReader is implemented by a bound user variable store
+// that holds the session's own system variable values
+// (information_schema.SESSION_VARIABLES).
+type SessionVariableReader interface {
+	SessionSystemVariable(name string) (interface{}, bool)
+}
+
 // systemVariable is systemVariableValue with the variables that depend on
 // the catalog's configuration.
 func (c *Catalog) systemVariable(name string) interface{} {

@@ -1,0 +1,165 @@
+# MySQL 8.4.13's answers to transaction isolation and access mode scope
+# scenarios, run by TestIsolationScopesMatchMySQL: each '== ' line opens
+# fresh connections A, B and C; each other line is 'conn: statement => result'.
+== setup
+A: DROP TABLE IF EXISTS t => ok
+A: CREATE TABLE t (id INT PRIMARY KEY, v INT) => ok
+A: INSERT INTO t VALUES (1,10) => ok
+A: SET GLOBAL transaction_isolation = 'REPEATABLE-READ' => ok
+== a scopes
+A: SELECT @@transaction_isolation, @@global.transaction_isolation, @@session.transaction_isolation => [REPEATABLE-READ,REPEATABLE-READ,REPEATABLE-READ]
+A: SHOW VARIABLES LIKE 'transaction_isolation' => [transaction_isolation,REPEATABLE-READ]
+A: SHOW GLOBAL VARIABLES LIKE 'transaction_isolation' => [transaction_isolation,REPEATABLE-READ]
+A: SET SESSION transaction_isolation = 'READ-COMMITTED' => ok
+A: SHOW VARIABLES LIKE 'transaction_isolation' => [transaction_isolation,READ-COMMITTED]
+A: SHOW GLOBAL VARIABLES LIKE 'transaction_isolation' => [transaction_isolation,REPEATABLE-READ]
+A: SELECT VARIABLE_VALUE FROM performance_schema.session_variables WHERE VARIABLE_NAME = 'transaction_isolation' => [READ-COMMITTED]
+A: SELECT VARIABLE_VALUE FROM performance_schema.global_variables WHERE VARIABLE_NAME = 'transaction_isolation' => [REPEATABLE-READ]
+== b next transaction only
+A: SET TRANSACTION ISOLATION LEVEL READ COMMITTED => ok
+A: SELECT @@transaction_isolation, @@session.transaction_isolation => [REPEATABLE-READ,REPEATABLE-READ]
+A: BEGIN => ok
+A: SELECT @@transaction_isolation => [REPEATABLE-READ]
+A: SELECT v FROM t => [10]
+B: UPDATE t SET v = v + 1 => ok
+A: SELECT v FROM t => [11]
+A: COMMIT => ok
+A: SELECT @@transaction_isolation => [REPEATABLE-READ]
+A: BEGIN => ok
+A: SELECT v FROM t => [11]
+B: UPDATE t SET v = v + 1 => ok
+A: SELECT v FROM t => [11]
+A: COMMIT => ok
+== c no-scope @@ form
+A: SET @@transaction_isolation = 'READ-COMMITTED' => ok
+A: SELECT @@transaction_isolation, @@session.transaction_isolation => [REPEATABLE-READ,REPEATABLE-READ]
+A: BEGIN => ok
+A: SELECT v FROM t => [12]
+B: UPDATE t SET v = v + 1 => ok
+A: SELECT v FROM t => [13]
+A: COMMIT => ok
+A: SELECT @@transaction_isolation => [REPEATABLE-READ]
+A: SET transaction_isolation = 'READ-COMMITTED' => ok
+A: SELECT @@transaction_isolation, @@session.transaction_isolation => [READ-COMMITTED,READ-COMMITTED]
+A: SET @@session.transaction_isolation = 'SERIALIZABLE' => ok
+A: SELECT @@transaction_isolation => [SERIALIZABLE]
+A: SET LOCAL transaction_isolation = 'READ-UNCOMMITTED' => ok
+A: SELECT @@transaction_isolation => [READ-UNCOMMITTED]
+== d inside a transaction
+A: BEGIN => ok
+A: SET TRANSACTION ISOLATION LEVEL READ COMMITTED => ERR 1568
+A: SET @@transaction_isolation = 'READ-COMMITTED' => ERR 1568
+A: SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED => ok
+A: SELECT @@transaction_isolation => [READ-COMMITTED]
+A: SET SESSION transaction_isolation = 'SERIALIZABLE' => ok
+A: SELECT @@transaction_isolation => [SERIALIZABLE]
+A: COMMIT => ok
+A: SELECT @@transaction_isolation => [SERIALIZABLE]
+== e global affects new sessions only
+A: SET GLOBAL transaction_isolation = 'READ-COMMITTED' => ok
+A: SELECT @@transaction_isolation, @@global.transaction_isolation => [REPEATABLE-READ,READ-COMMITTED]
+== e2 new session
+A: SELECT @@transaction_isolation, @@global.transaction_isolation => [READ-COMMITTED,READ-COMMITTED]
+A: BEGIN => ok
+A: SELECT v FROM t => [13]
+B: UPDATE t SET v = v + 1 => ok
+A: SELECT v FROM t => [14]
+A: COMMIT => ok
+A: SET SESSION transaction_isolation = DEFAULT => ok
+A: SELECT @@transaction_isolation => [READ-COMMITTED]
+A: SET GLOBAL TRANSACTION ISOLATION LEVEL SERIALIZABLE => ok
+A: SELECT @@transaction_isolation, @@global.transaction_isolation => [READ-COMMITTED,SERIALIZABLE]
+A: SET GLOBAL transaction_isolation = 'REPEATABLE-READ' => ok
+== f values
+A: SET transaction_isolation = 'FOO' => ERR 1231
+A: SET transaction_isolation = 1 => ok
+A: SELECT @@transaction_isolation => [READ-COMMITTED]
+A: SET transaction_isolation = 3 => ok
+A: SELECT @@transaction_isolation => [SERIALIZABLE]
+A: SET transaction_isolation = 4 => ERR 1231
+A: SET transaction_isolation = 'read committed' => ERR 1231
+A: SET transaction_isolation = 'read-committed' => ok
+A: SELECT @@transaction_isolation => [READ-COMMITTED]
+A: SET transaction_isolation = NULL => ERR 1231
+A: SET transaction_isolation = '' => ERR 1231
+A: SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED, READ ONLY => ok
+A: SELECT @@transaction_isolation, @@transaction_read_only => [READ-UNCOMMITTED,1]
+A: SET SESSION TRANSACTION READ WRITE => ok
+A: SET transaction_isolation = DEFAULT => ok
+A: SELECT @@transaction_isolation => [REPEATABLE-READ]
+== g set transaction twice and rollback
+A: SET TRANSACTION ISOLATION LEVEL READ COMMITTED => ok
+A: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE => ok
+A: START TRANSACTION => ok
+A: SELECT COUNT(*) FROM performance_schema.threads WHERE 0 => [0]
+A: ROLLBACK => ok
+A: SET TRANSACTION ISOLATION LEVEL READ COMMITTED => ok
+A: SELECT 1 => [1]
+A: BEGIN => ok
+A: SELECT v FROM t => [14]
+B: UPDATE t SET v = v + 1 => ok
+A: SELECT v FROM t => [15]
+A: COMMIT => ok
+== h autocommit statement consumes next-transaction setting
+A: SET TRANSACTION ISOLATION LEVEL READ COMMITTED => ok
+A: SELECT v FROM t => [15]
+A: BEGIN => ok
+A: SELECT v FROM t => [15]
+B: UPDATE t SET v = v + 1 => ok
+A: SELECT v FROM t => [15]
+A: COMMIT => ok
+== j global access mode affects new sessions only
+A: SET GLOBAL transaction_read_only = 1 => ok
+A: SELECT @@transaction_read_only, @@global.transaction_read_only => [0,1]
+A: INSERT INTO t VALUES (9, 9) => ok
+A: DELETE FROM t WHERE id = 9 => ok
+== j2 new session
+A: SELECT @@transaction_read_only, @@global.transaction_read_only => [1,1]
+A: INSERT INTO t VALUES (9, 9) => ERR 1792
+A: SHOW GLOBAL VARIABLES LIKE 'transaction_read_only' => [transaction_read_only,ON]
+A: SHOW VARIABLES LIKE 'transaction_read_only' => [transaction_read_only,ON]
+A: SET GLOBAL TRANSACTION READ WRITE => ok
+A: SELECT @@global.transaction_read_only, @@transaction_read_only => [0,1]
+A: SET transaction_read_only = DEFAULT => ok
+A: SELECT @@transaction_read_only => [0]
+A: SET @@transaction_read_only = 1 => ok
+A: SELECT @@transaction_read_only => [0]
+A: INSERT INTO t VALUES (9, 9) => ERR 1792
+A: SET transaction_read_only = 'ON' => ok
+A: SET transaction_read_only = 'OFF' => ok
+A: SET transaction_read_only = 2 => ERR 1231
+A: SET transaction_read_only = NULL => ERR 1231
+A: SELECT @@transaction_read_only => [0]
+A: SET @@global.transaction_isolation = 'SERIALIZABLE' => ok
+A: SELECT @@global.transaction_isolation, @@transaction_isolation => [SERIALIZABLE,REPEATABLE-READ]
+A: SET @@global.transaction_isolation = 'REPEATABLE-READ' => ok
+== k autocommit statements use up SET TRANSACTION
+A: SET TRANSACTION READ ONLY => ok
+A: INSERT INTO t VALUES (9, 9) => ERR 1792
+A: INSERT INTO t VALUES (9, 9) => ERR 1792
+A: DELETE FROM t WHERE id = 9 => ERR 1792
+A: SET TRANSACTION READ ONLY => ok
+A: SELECT 1 => [1]
+A: INSERT INTO t VALUES (9, 9) => ERR 1792
+A: SET TRANSACTION READ ONLY => ok
+A: SELECT COUNT(*) FROM t => [1]
+A: INSERT INTO t VALUES (10, 9) => ok
+A: DELETE FROM t WHERE id >= 9 => ok
+A: SET TRANSACTION READ ONLY => ok
+A: SELECT * FROM nosuch => ERR 1146
+A: INSERT INTO t VALUES (10, 9) => ERR 1792
+A: DELETE FROM t WHERE id >= 9 => ERR 1792
+A: SET TRANSACTION READ ONLY => ok
+A: SET autocommit = 0 => ok
+A: INSERT INTO t VALUES (10, 9) => ERR 1792
+A: ROLLBACK => ok
+A: INSERT INTO t VALUES (10, 9) => ok
+A: ROLLBACK => ok
+A: SET autocommit = 1 => ok
+A: SET TRANSACTION READ ONLY => ok
+A: SHOW TABLES => [t]
+A: INSERT INTO t VALUES (10, 9) => ok
+A: DELETE FROM t WHERE id >= 9 => ok
+== z restore the server's default
+A: SET GLOBAL transaction_read_only = DEFAULT => ok
+A: SET GLOBAL transaction_isolation = DEFAULT => ok

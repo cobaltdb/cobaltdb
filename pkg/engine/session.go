@@ -27,6 +27,7 @@ type Session struct {
 	autocommitOff    bool   // SET autocommit = 0
 	nextTxnReadOnly  *bool  // SET TRANSACTION READ ONLY|WRITE until the next transaction ends (session_txn_mode.go)
 	nextTxnIsolation string // SET TRANSACTION ISOLATION LEVEL ... until the next transaction ends (session_txn_mode.go)
+	isolationDefault bool   // transaction_isolation is the built-in default the session started with, not chosen (session_txn_mode.go)
 	safeUpdates      bool   // SET sql_safe_updates = 1 (safe_updates.go)
 	selectLimit      int64  // SET sql_select_limit = n; 0 = unlimited (the default)
 	// doubleQuotedStrings reads "text" as a string (MySQL's default
@@ -96,6 +97,19 @@ func NewSession() *Session {
 	if mode := catalog.ServerSQLMode(); mode != catalog.DefaultSQLMode {
 		s.setSwitchLocked("SQL_MODE", mode) // the server's sql_mode (SetServerSQLMode)
 	}
+	// The server's transaction characteristics (SET GLOBAL, the server's
+	// configuration), as of the session's start.
+	// SET GLOBAL afterwards leaves the session's alone. A session that
+	// starts with the built-in default has chosen no level
+	// (isolationDefault), so WITH CONSISTENT SNAPSHOT still takes its view.
+	iso := catalog.ServerTransactionIsolation()
+	s.setSwitchLocked("TRANSACTION_ISOLATION", iso)
+	s.isolationDefault = iso == catalog.DefaultTransactionIsolation
+	readOnly := int64(0)
+	if catalog.ServerTransactionReadOnly() {
+		readOnly = 1
+	}
+	s.setSwitchLocked("TRANSACTION_READ_ONLY", readOnly)
 	return s
 }
 
@@ -502,6 +516,12 @@ func (s *Session) systemVariableLocked(name string) (interface{}, bool) {
 		return nil, false
 	}
 	n := systemVarName(name)
+	switch n {
+	case "TX_ISOLATION":
+		n = "TRANSACTION_ISOLATION" // the names MySQL 5.7 used
+	case "TX_READ_ONLY":
+		n = "TRANSACTION_READ_ONLY"
+	}
 	if n == "SQL_SELECT_LIMIT" {
 		switch {
 		case s.selectLimit > 0:
@@ -631,7 +651,7 @@ func (s *Session) SetUserVariableScaled(name string, v interface{}, scale int) {
 // to X.
 func systemVarName(name string) string {
 	n := strings.ToUpper(strings.TrimPrefix(name, "@@"))
-	for _, p := range []string{"SESSION.", "LOCAL.", "GLOBAL.", "SESSION", "LOCAL", "GLOBAL"} {
+	for _, p := range []string{"SESSION.", "LOCAL.", "GLOBAL.", "PERSIST_ONLY.", "PERSIST.", "SESSION", "LOCAL", "GLOBAL", "PERSIST_ONLY", "PERSIST"} {
 		if strings.HasPrefix(n, p) && len(n) > len(p) {
 			n = n[len(p):]
 			break
@@ -660,6 +680,7 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, ar
 	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_SAFE_UPDATES" && n != "SQL_SELECT_LIMIT" && n != "SQL_MODE" && n != "TIME_ZONE" && n != "TIMESTAMP" &&
 		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" && n != "CTE_MAX_RECURSION_DEPTH" &&
 		n != "INNODB_LOCK_WAIT_TIMEOUT" && n != "GROUP_CONCAT_MAX_LEN" && n != "MAX_EXECUTION_TIME" && n != "COLLATION_CONNECTION" &&
+		transactionVariable(a.Name) == "" &&
 		globalScope(a.Name) {
 		return nil, -1, nil // SET GLOBAL / PERSIST: no effect on the session
 	}
@@ -913,6 +934,12 @@ func (s *Session) effectiveSQLMode() string {
 // SessionSQLMode implements catalog.SessionSQLModeReader: @@sql_mode read
 // in a stored program body.
 func (s *Session) SessionSQLMode() string { return s.effectiveSQLMode() }
+
+// SessionSystemVariable is the session's own value of system variable
+// name, if it holds one (catalog.SessionVariableReader).
+func (s *Session) SessionSystemVariable(name string) (interface{}, bool) {
+	return s.SystemVariable("@@" + name)
+}
 
 // enterRoutineSQLMode makes mode, a procedure's creation sql_mode, the
 // session's while the procedure runs (callers restore the caller's with

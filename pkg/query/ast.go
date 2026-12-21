@@ -4186,9 +4186,11 @@ type ShowTablesStmt struct {
 // TABLE STATUS, ENGINES, COLLATION, CHARACTER SET or PROCESSLIST. Like and Where filter
 // the rows as in MySQL.
 type ShowInfoStmt struct {
-	Kind  string
-	Like  Expression
-	Where Expression
+	Kind string
+	// Global: SHOW GLOBAL VARIABLES|STATUS, the server's values.
+	Global bool
+	Like   Expression
+	Where  Expression
 	// Limit and Offset: SHOW WARNINGS|ERRORS LIMIT [offset,] n (Limited).
 	Limit, Offset int
 	Limited       bool

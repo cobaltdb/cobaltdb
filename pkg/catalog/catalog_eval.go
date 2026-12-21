@@ -1115,7 +1115,7 @@ func systemVariableValue(name string) interface{} {
 	case "time_zone":
 		return "SYSTEM"
 	case "tx_isolation", "transaction_isolation":
-		return "READ-COMMITTED"
+		return ServerTransactionIsolation()
 	case "lower_case_table_names":
 		return int64(0)
 	case "wait_timeout":
@@ -1144,7 +1144,12 @@ func systemVariableValue(name string) interface{} {
 		return ""
 	case "license":
 		return "MIT"
-	case "transaction_read_only", "tx_read_only", "read_only", "super_read_only":
+	case "transaction_read_only", "tx_read_only":
+		if ServerTransactionReadOnly() {
+			return int64(1)
+		}
+		return int64(0)
+	case "read_only", "super_read_only":
 		return int64(0)
 	case "character_set_system":
 		return "utf8mb3" // MySQL 8.4 names it so

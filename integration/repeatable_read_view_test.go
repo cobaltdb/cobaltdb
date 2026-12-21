@@ -26,7 +26,15 @@ import (
 // ROLLBACK TO a savepoint set before the transaction did anything ends
 // the view. The transcript holds MySQL 8.4.13's answers.
 func TestRepeatableReadViewMatchesMySQL(t *testing.T) {
-	data, err := os.ReadFile("testdata/repeatable_read_view.txt")
+	runMySQLTranscript(t, "testdata/repeatable_read_view.txt")
+}
+
+// runMySQLTranscript runs a transcript of MySQL's answers (testdata) on a
+// fresh server: each '== ' line opens fresh connections A, B and C; each
+// other line is 'conn: statement => result'.
+func runMySQLTranscript(t *testing.T, file string) {
+	t.Helper()
+	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}

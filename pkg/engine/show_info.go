@@ -158,7 +158,11 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		// Connections belong to the protocol servers; the engine lists none.
 		return &Rows{columns: []string{"Id", "User", "Host", "db", "Command", "Time", "State", "Info"}}, nil
 	case "VARIABLES":
-		q = showQuery{table: "session_variables", likeCol: "VARIABLE_NAME", orderBy: "VARIABLE_NAME",
+		table := "session_variables"
+		if stmt.Global {
+			table = "global_variables"
+		}
+		q = showQuery{table: table, likeCol: "VARIABLE_NAME", orderBy: "VARIABLE_NAME",
 			columns: []showColumn{{"VARIABLE_NAME", "Variable_name"}, {"VARIABLE_VALUE", "Value"}}}
 	case "STATUS":
 		q = showQuery{table: "session_status", likeCol: "VARIABLE_NAME", orderBy: "VARIABLE_NAME",
@@ -272,7 +276,7 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		return nil, fmt.Errorf("unsupported SHOW %s", stmt.Kind)
 	}
 	rows, err := db.runShowQuery(ctx, q, stmt.Like, stmt.Where, args)
-	if err != nil || stmt.Kind != "VARIABLES" {
+	if err != nil || stmt.Kind != "VARIABLES" || stmt.Global {
 		return rows, err
 	}
 	// Values the session overrides (its @@version, FOREIGN_KEY_CHECKS).

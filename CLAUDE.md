@@ -926,7 +926,24 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   another level is ignored with warning 138 (one that chose none, the
   server's READ-COMMITTED default, still takes it).
   `integration/testdata/repeatable_read_view.txt` holds MySQL 8.4's
-  answers (`TestRepeatableReadViewMatchesMySQL`). Table locks (`pkg/engine/table_locks.go`): `LOCK TABLES t READ|WRITE`
+  answers (`TestRepeatableReadViewMatchesMySQL`). transaction_isolation
+  and transaction_read_only have MySQL's three scopes
+  (`setTransactionVariable`, `session_txn_mode.go`): GLOBAL/PERSIST set
+  the server's value (`catalog.SetServerTransactionIsolation`/
+  `...ReadOnly`; server `-transaction-isolation`, `[mysql]
+  transaction_isolation`; admin-only over the MySQL protocol, 1227,
+  `engine.SetsServerVariables`), which `NewSession` copies (a session
+  starting with the built-in READ-COMMITTED has chosen no level,
+  `Session.isolationDefault`); SET [SESSION] sets the session's; SET
+  TRANSACTION and `SET @@transaction_isolation` with no scope the next
+  transaction's (1568 inside one), used up by it or by an autocommit
+  statement that succeeds and reads or writes a table
+  (`endAutocommitStatement`). tx_isolation/tx_read_only are aliases (MySQL
+  8.4 has removed them, 1193). SHOW GLOBAL VARIABLES and
+  GLOBAL_VARIABLES read the server's values, SESSION_VARIABLES the
+  session's (`catalog.SessionVariableReader`).
+  `integration/testdata/isolation_scopes.txt` holds MySQL 8.4's answers
+  (`TestIsolationScopesMatchMySQL`). Table locks (`pkg/engine/table_locks.go`): `LOCK TABLES t READ|WRITE`
   and `FLUSH TABLES WITH READ LOCK` belong to the session and hold back
   other sessions' writes to the locked tables (any table for the global
   lock) - statements in `DB.execute` (`enterTableWrite`, by

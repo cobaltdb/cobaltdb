@@ -109,6 +109,7 @@ func main() {
 	defaultTimeZone := flag.String("default-time-zone", "", "zone of a session's time_zone SYSTEM, read by NOW() and CURRENT_TIMESTAMP: UTC (default), an offset such as +03:00, or a zone name such as Europe/Istanbul")
 	defaultCollation := flag.String("default-collation", "", "collation of tables created without COLLATE/CHARSET, e.g. utf8mb4_0900_ai_ci for MySQL's case-insensitive comparisons (default: utf8mb4_bin, byte-wise)")
 	sqlMode := flag.String("sql-mode", "", "the server's sql_mode (@@GLOBAL.sql_mode), which MySQL sessions start with (default: MySQL 8.4's, ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION; e.g. STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION keeps zero dates)")
+	transactionIsolation := flag.String("transaction-isolation", "", "the server's transaction isolation level (@@GLOBAL.transaction_isolation), which MySQL sessions start with: READ-COMMITTED (default), REPEATABLE-READ (MySQL's default: one read view per transaction), SERIALIZABLE or READ-UNCOMMITTED")
 	flag.Var(&fdwAllowedDirs, "fdw-allowed-dir", "directory the csv foreign data wrapper may read from (repeatable; default: csv FDW disabled)")
 	replFlags := registerReplicationFlags()
 	flag.Parse()
@@ -270,6 +271,14 @@ func main() {
 		}
 		if err := engine.SetServerSQLMode(mode); err != nil {
 			log.Fatalf("Invalid sql_mode %q: %v", mode, err)
+		}
+	}
+	if level, set := *transactionIsolation, explicitFlags["transaction-isolation"]; set || (fileCfg != nil && fileCfg.TransactionIsolation != nil) {
+		if !set {
+			level = *fileCfg.TransactionIsolation
+		}
+		if err := engine.SetServerTransactionIsolation(level); err != nil {
+			log.Fatalf("Invalid transaction_isolation: %v", err)
 		}
 	}
 	if explicitFlags["default-collation"] {

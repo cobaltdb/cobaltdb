@@ -1156,6 +1156,12 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				if scope, readOnly, isolation, ok := transactionCharacteristics(s.Variable); ok && s.Value == "" {
 					return Result{}, sess.applyTransactionCharacteristics(scope, readOnly, isolation, explicitTxn)
 				}
+				if kind := transactionVariable(s.Variable); kind != "" && s.Value != "" && !strings.ContainsAny(s.Variable+s.Value, ",'") {
+					// A keyword value (SET GLOBAL transaction_read_only = ON)
+					// does not parse as an expression: it is its word.
+					a := &query.SetAssignment{Name: s.Variable, Value: &query.Identifier{Name: s.Value}}
+					return Result{}, db.setTransactionVariable(ctx, sess, a, args, kind, explicitTxn)
+				}
 				if s.Value == "" {
 					if err := CharsetStatementError(s.Variable); err != nil {
 						return Result{}, err
@@ -1165,6 +1171,12 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				return Result{}, nil
 			}
 			for _, a := range s.Assignments {
+				if kind := transactionVariable(a.Name); kind != "" {
+					if err := db.setTransactionVariable(ctx, sess, a, args, kind, explicitTxn); err != nil {
+						return Result{}, err
+					}
+					continue
+				}
 				if globalScope(a.Name) {
 					// SET GLOBAL / PERSIST: accepted, and the session's own
 					// value is left alone, as in MySQL (it cleared it).
@@ -1191,15 +1203,6 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 					if _, err := ParseTimeZone(fmt.Sprint(v), db.systemLocation()); err != nil || v == nil {
 						return Result{}, fmt.Errorf("Unknown or incorrect time zone: '%v'", v) //nolint:staticcheck // MySQL's message (1298)
 					}
-				}
-				if varName := systemVarName(strings.ReplaceAll(a.Name, " ", "")); (varName == "TRANSACTION_ISOLATION" || varName == "TX_ISOLATION") && v != nil {
-					norm, valid := normalizeIsolationLevel(fmt.Sprint(v))
-					if !valid {
-						return Result{}, fmt.Errorf("Variable '%s' can't be set to the value of '%v'", strings.ToLower(varName), v) //nolint:staticcheck // MySQL's message (1231)
-					}
-					sess.SetSystemVariable("TRANSACTION_ISOLATION", norm)
-					sess.SetSystemVariable("TX_ISOLATION", norm)
-					continue
 				}
 				sess.assign(a.Name, v, scale)
 			}

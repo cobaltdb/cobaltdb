@@ -37,8 +37,11 @@ type configFileValues struct {
 	// MultiDatabase is [mysql] multi_database.
 	MultiDatabase *bool
 	// SQLMode is [mysql] sql_mode, the server's sql_mode.
-	SQLMode  *string
-	MaxConns int
+	SQLMode *string
+	// TransactionIsolation is [mysql] transaction_isolation, the server's
+	// isolation level.
+	TransactionIsolation *string
+	MaxConns             int
 	// MemoryLimit is [server] memory_limit in bytes (memory_limit.go);
 	// MemoryLimitSet tells a given 0 (no limit) from an absent key.
 	MemoryLimit    int64
@@ -74,7 +77,7 @@ type configFileValues struct {
 var knownConfigKeys = map[string]map[string]bool{
 	"server": {"host": true, "port": true, "max_connections": true, "connection_timeout": true,
 		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true, "memory_limit": true, "memory_return": true},
-	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true, "wait_timeout": true, "auto_tls": true, "multi_database": true, "sql_mode": true},
+	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true, "wait_timeout": true, "auto_tls": true, "multi_database": true, "sql_mode": true, "transaction_isolation": true},
 	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "default_collation": true, "default_time_zone": true, "checkpoint_interval": true},
 	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
 	"monitoring": {"metrics_port": true, "slow_query_enabled": true, "slow_query_threshold": true},
@@ -241,6 +244,13 @@ func loadConfigFile(path string) (*configFileValues, error) {
 			badValue("mysql", "sql_mode", v, err)
 		} else {
 			cv.SQLMode = &v
+		}
+	}
+	if v, ok := vals[entry{"mysql", "transaction_isolation"}]; ok {
+		if err := engine.ValidateTransactionIsolation(v); err != nil {
+			badValue("mysql", "transaction_isolation", v, err)
+		} else {
+			cv.TransactionIsolation = &v
 		}
 	}
 	cv.DataDir = vals[entry{"storage", "data_dir"}]

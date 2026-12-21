@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Transaction isolation and access mode follow MySQL's scopes: `SET
+  GLOBAL transaction_isolation` / `transaction_read_only` (and `SET
+  GLOBAL TRANSACTION ...`) set the server's values, which new sessions
+  start with and `@@GLOBAL`, `SHOW GLOBAL VARIABLES` and
+  `GLOBAL_VARIABLES` report (administrators only over the MySQL protocol,
+  1227); `SET @@transaction_isolation` without a scope applies to the next
+  transaction only, as `SET TRANSACTION` does, and an autocommit
+  statement reading or writing a table uses that setting up; levels may be
+  given by number (0-3) or `DEFAULT`, other values fail with 1231. The
+  server takes its level from `-transaction-isolation` or `[mysql]
+  transaction_isolation` (READ-COMMITTED by default).
 - MySQL connections convert every MySQL 8.4 character set, not only
   latin1: SET NAMES sjis, cp932, ujis, eucjpms, gbk, gb2312, gb18030,
   big5, euckr and the single-byte sets (cp1250, cp1251, koi8r, latin2,

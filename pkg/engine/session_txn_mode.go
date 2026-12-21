@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -81,8 +83,18 @@ func normalizeIsolationLevel(raw string) (string, bool) {
 // sess; active reports an open transaction.
 func (s *Session) applyTransactionCharacteristics(scope string, readOnly *bool, isolation string, active bool) error {
 	switch scope {
-	case "GLOBAL", "PERSIST", "PERSIST_ONLY":
-		return nil // the server's default: sessions keep theirs
+	case "GLOBAL", "PERSIST":
+		// The server's value, which sessions created afterwards start
+		// with; this session keeps its own.
+		if isolation != "" {
+			catalog.SetServerTransactionIsolation(isolation)
+		}
+		if readOnly != nil {
+			catalog.SetServerTransactionReadOnly(*readOnly)
+		}
+		return nil
+	case "PERSIST_ONLY":
+		return nil // only the persisted value, which is not kept here
 	case "SESSION", "LOCAL":
 		if readOnly != nil {
 			v := int64(0)
@@ -92,8 +104,7 @@ func (s *Session) applyTransactionCharacteristics(scope string, readOnly *bool, 
 			s.SetSystemVariable("TRANSACTION_READ_ONLY", v)
 		}
 		if isolation != "" {
-			s.SetSystemVariable("TRANSACTION_ISOLATION", isolation)
-			s.SetSystemVariable("TX_ISOLATION", isolation)
+			s.setSessionIsolation(isolation)
 		}
 		return nil
 	}
@@ -137,14 +148,21 @@ func (s *Session) isolationNow() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	iso := s.nextTxnIsolation
-	if iso == "" {
+	if iso == "" && !s.isolationDefault {
 		if v, ok := s.systemVars["TRANSACTION_ISOLATION"]; ok {
-			iso = fmt.Sprint(v)
-		} else if v, ok := s.systemVars["TX_ISOLATION"]; ok {
 			iso = fmt.Sprint(v)
 		}
 	}
 	return iso
+}
+
+// setSessionIsolation sets the session's transaction_isolation, a level
+// it chose.
+func (s *Session) setSessionIsolation(level string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setSwitchLocked("TRANSACTION_ISOLATION", level)
+	s.isolationDefault = false
 }
 
 // transactionEnded forgets SET TRANSACTION's one-shot access mode and
@@ -174,6 +192,206 @@ func (db *DB) writesTemporaryOnly(stmt query.Statement) bool {
 		return s.Temporary
 	case *query.DropTableStmt:
 		return s.Temporary
+	}
+	return false
+}
+
+// isolationLevels are transaction_isolation's values by their numbers.
+var isolationLevels = []string{"READ-UNCOMMITTED", "READ-COMMITTED", "REPEATABLE-READ", "SERIALIZABLE"}
+
+// transactionVariable reports which transaction characteristic a SET
+// assignment names: "isolation" (transaction_isolation, tx_isolation),
+// "readonly" (transaction_read_only, tx_read_only) or "".
+func transactionVariable(name string) string {
+	switch systemVarName(strings.ReplaceAll(name, " ", "")) {
+	case "TRANSACTION_ISOLATION", "TX_ISOLATION":
+		return "isolation"
+	case "TRANSACTION_READ_ONLY", "TX_READ_ONLY":
+		return "readonly"
+	}
+	return ""
+}
+
+// nextTransactionScope reports SET @@transaction_isolation (or
+// @@transaction_read_only) with no scope, which MySQL applies to the next
+// transaction only, as SET TRANSACTION does (SET transaction_isolation is
+// the session's).
+func nextTransactionScope(name string) bool {
+	n := strings.ToUpper(strings.ReplaceAll(name, " ", ""))
+	if !strings.HasPrefix(n, "@@") {
+		return false
+	}
+	n = n[2:]
+	for _, p := range []string{"SESSION", "LOCAL", "GLOBAL", "PERSIST"} {
+		if strings.HasPrefix(n, p) {
+			return false
+		}
+	}
+	return true
+}
+
+// variableValueError is MySQL's 1231 for a value a variable does not take.
+func variableValueError(name string, v interface{}) error {
+	text := "NULL"
+	if v != nil {
+		text = fmt.Sprint(v)
+	}
+	return fmt.Errorf("Variable '%s' can't be set to the value of '%s'", strings.ToLower(name), text) //nolint:staticcheck // MySQL's message (1231)
+}
+
+// isolationValue reads a value assigned to transaction_isolation: a level
+// as MySQL names it (any case, hyphenated), its number (0-3), or DEFAULT,
+// the server's level for a session and the built-in default for the
+// server.
+func isolationValue(name string, v interface{}, global bool) (string, error) {
+	switch x := v.(type) {
+	case int64:
+		if x >= 0 && int(x) < len(isolationLevels) {
+			return isolationLevels[x], nil
+		}
+	case string:
+		up := strings.ToUpper(x)
+		if up == "DEFAULT" {
+			if global {
+				return catalog.DefaultTransactionIsolation, nil
+			}
+			return catalog.ServerTransactionIsolation(), nil
+		}
+		for _, level := range isolationLevels {
+			if up == level {
+				return level, nil
+			}
+		}
+	}
+	return "", variableValueError(name, v)
+}
+
+// readOnlyValue reads a value assigned to transaction_read_only: 0/1,
+// ON/OFF, TRUE/FALSE or DEFAULT (the server's value for a session, off
+// for the server).
+func readOnlyValue(name string, v interface{}, global bool) (bool, error) {
+	switch x := v.(type) {
+	case int64:
+		if x == 0 || x == 1 {
+			return x == 1, nil
+		}
+	case bool:
+		return x, nil
+	case string:
+		switch strings.ToUpper(x) {
+		case "DEFAULT":
+			return !global && catalog.ServerTransactionReadOnly(), nil
+		case "ON", "TRUE", "1":
+			return true, nil
+		case "OFF", "FALSE", "0":
+			return false, nil
+		}
+	}
+	return false, variableValueError(name, v)
+}
+
+// setTransactionVariable runs a SET assignment of transaction_isolation or
+// transaction_read_only (kind, transactionVariable): GLOBAL/PERSIST set
+// the server's value for new sessions, SET @@transaction_isolation the
+// next transaction's (1568 inside one), any other form the session's.
+func (db *DB) setTransactionVariable(ctx context.Context, sess *Session, a *query.SetAssignment, args []interface{}, kind string, inTxn bool) error {
+	v, _, err := db.setAssignmentValue(ctx, a, args)
+	if err != nil {
+		return err
+	}
+	name := systemVarName(strings.ReplaceAll(a.Name, " ", ""))
+	upper := strings.ToUpper(strings.ReplaceAll(a.Name, " ", ""))
+	persistOnly := strings.Contains(upper, "PERSIST_ONLY")
+	global := globalScope(a.Name)
+	if kind == "isolation" {
+		level, err := isolationValue(name, v, global)
+		if err != nil {
+			return err
+		}
+		switch {
+		case persistOnly:
+		case global:
+			catalog.SetServerTransactionIsolation(level)
+		case nextTransactionScope(a.Name):
+			return sess.applyTransactionCharacteristics("", nil, level, inTxn)
+		default:
+			sess.setSessionIsolation(level)
+		}
+		return nil
+	}
+	on, err := readOnlyValue(name, v, global)
+	if err != nil {
+		return err
+	}
+	switch {
+	case persistOnly:
+	case global:
+		catalog.SetServerTransactionReadOnly(on)
+	case nextTransactionScope(a.Name):
+		return sess.applyTransactionCharacteristics("", &on, "", inTxn)
+	default:
+		n := int64(0)
+		if on {
+			n = 1
+		}
+		sess.SetSystemVariable("TRANSACTION_READ_ONLY", n)
+	}
+	return nil
+}
+
+// consumesNextTransaction reports an autocommit statement that runs a
+// transaction of its own, which uses up SET TRANSACTION's one-shot
+// characteristics when it succeeds, as MySQL's does: data changes, reads
+// of a table (information_schema and SHOW TABLES too), not SELECT 1, SET
+// or a failed statement.
+func (db *DB) consumesNextTransaction(stmt query.Statement) bool {
+	switch stmt.(type) {
+	case *query.InsertStmt, *query.UpdateStmt, *query.DeleteStmt, *query.LoadDataStmt,
+		*query.ShowTablesStmt, *query.ShowInfoStmt:
+		return true
+	case *query.SelectStmt, *query.UnionStmt, *query.SelectStmtWithCTE:
+		for _, name := range db.catalog.ReadTables(stmt) {
+			if name != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// endAutocommitStatement forgets the session's one-shot transaction
+// characteristics after an autocommit statement that used them
+// (consumesNextTransaction); wasActive tells whether a transaction was
+// open when the statement began.
+func (db *DB) endAutocommitStatement(sess *Session, stmt query.Statement, wasActive bool, err error) {
+	if sess == nil || err != nil || wasActive || db.catalog.IsTransactionActive() {
+		return
+	}
+	sess.mu.Lock()
+	pending := sess.nextTxnIsolation != "" || sess.nextTxnReadOnly != nil
+	sess.mu.Unlock()
+	if pending && db.consumesNextTransaction(stmt) {
+		sess.transactionEnded()
+	}
+}
+
+// SetsServerVariables reports a SET statement that changes the server's
+// own values (SET GLOBAL|PERSIST transaction_isolation or
+// transaction_read_only, SET GLOBAL TRANSACTION ...), which MySQL allows
+// only to holders of SYSTEM_VARIABLES_ADMIN: protocol servers refuse it to
+// other users (1227).
+func SetsServerVariables(stmt query.Statement) bool {
+	set, ok := stmt.(*query.SetVarStmt)
+	if !ok {
+		return false
+	}
+	if scope, _, _, ok := transactionCharacteristics(set.Variable); ok {
+		return scope == "GLOBAL" || scope == "PERSIST" || scope == "PERSIST_ONLY"
+	}
+	for _, a := range set.Assignments {
+		if globalScope(a.Name) && transactionVariable(a.Name) != "" {
+			return true
+		}
 	}
 	return false
 }
