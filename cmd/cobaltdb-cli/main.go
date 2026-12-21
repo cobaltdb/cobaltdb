@@ -145,6 +145,7 @@ Subcommands:
   export <table> <file.csv> [--format csv|json]  Export table to file
   dump [file.sql]                                Export database as SQL dump
   restore <file.sql>                             Restore database from SQL dump
+  rekey -old-key-file <f> -new-key-file <f>      Rotate encryption key offline (no uncheckpointed WAL)
 
 SQL Commands:
   DDL:

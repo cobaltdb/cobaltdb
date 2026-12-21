@@ -139,4 +139,5 @@ func init() {
 	RegisterCommand(&exportCommand{})
 	RegisterCommand(&dumpCommand{})
 	RegisterCommand(&restoreCommand{})
+	RegisterCommand(&rekeyCommand{})
 }
