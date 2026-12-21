@@ -99,6 +99,7 @@ var mysqlSQLStates = map[uint16]string{
 	1369: "HY000", // ER_VIEW_CHECK_FAILED
 	1288: "HY000", // ER_NON_UPDATABLE_TABLE
 	1138: "22004", // ER_INVALID_USE_OF_NULL
+	1193: "HY000", // ER_UNKNOWN_SYSTEM_VARIABLE
 	1242: "21000", // ER_SUBQUERY_NO_1_ROW
 	1243: "HY000", // ER_UNKNOWN_STMT_HANDLER
 	1061: "42000", // ER_DUP_KEYNAME
@@ -518,6 +519,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3013
 	case msg == "datetime function: time field overflow":
 		return 1441
+	case strings.HasPrefix(msg, "unknown system variable '"):
+		return 1193
 	case strings.HasPrefix(msg, "transaction characteristics can't be changed while a transaction is in progress"):
 		return 1568
 	case strings.HasPrefix(msg, "column '") && has("' has duplicated value '"):

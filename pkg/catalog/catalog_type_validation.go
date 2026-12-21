@@ -36,6 +36,12 @@ func validateDeclaredType(col *query.ColumnDef, tableCollation string) error {
 			args = t[i+1 : i+j]
 		}
 	}
+	if col.AutoIncrement {
+		switch base {
+		case "FLOAT", "DOUBLE", "REAL", "DOUBLE PRECISION":
+			return fmt.Errorf("Incorrect column specifier for column '%s'", col.Name) //nolint:staticcheck // MySQL's message (1063)
+		}
+	}
 	if args == "" {
 		return nil
 	}

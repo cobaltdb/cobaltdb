@@ -1620,7 +1620,7 @@ func tableNamePosition(prev []Token, stmtStart, depth int) bool {
 }
 
 // parseLockTables parses LOCK TABLES t [[AS] alias] {READ [LOCAL] |
-// [LOW_PRIORITY] WRITE}, ... and UNLOCK TABLES.
+// WRITE}, ... and UNLOCK TABLES. MySQL 8.4 removed LOW_PRIORITY WRITE.
 func (p *Parser) parseLockTables() (Statement, error) {
 	if isKeywordIdentifier(p.current(), "UNLOCK") {
 		p.advance()
@@ -1650,13 +1650,7 @@ func (p *Parser) parseLockTables() (Statement, error) {
 			if isKeywordIdentifier(p.current(), "LOCAL") {
 				p.advance()
 			}
-		case isKeywordIdentifier(p.current(), "LOW_PRIORITY"), isKeywordIdentifier(p.current(), "WRITE"):
-			if isKeywordIdentifier(p.current(), "LOW_PRIORITY") {
-				p.advance()
-			}
-			if !isKeywordIdentifier(p.current(), "WRITE") {
-				return nil, fmt.Errorf("expected WRITE in LOCK TABLES, got %s", p.current().Literal)
-			}
+		case isKeywordIdentifier(p.current(), "WRITE"):
 			p.advance()
 			write = true
 		default:

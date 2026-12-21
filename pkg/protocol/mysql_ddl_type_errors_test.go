@@ -42,6 +42,11 @@ func TestMySQLColumnDefinitionErrors(t *testing.T) {
 		{"CREATE TABLE e15 (a SET('a','b','a'))", 1291, "Column 'a' has duplicated value 'a' in SET"},
 		{"CREATE TABLE e16 (a ENUM('a','A')) COLLATE utf8mb4_0900_ai_ci", 1291, "Column 'a' has duplicated value 'A' in ENUM"},
 		{"CREATE TABLE e17 (a BIT(0))", 3013, "Invalid size for column 'a'."},
+		{"CREATE TABLE e18 (f FLOAT AUTO_INCREMENT PRIMARY KEY)", 1063, "Incorrect column specifier for column 'f'"},
+		{"CREATE TABLE e19 (d DOUBLE AUTO_INCREMENT PRIMARY KEY)", 1063, "Incorrect column specifier for column 'd'"},
+		{"CREATE TABLE e20 (r REAL AUTO_INCREMENT PRIMARY KEY)", 1063, "Incorrect column specifier for column 'r'"},
+		{"CREATE TABLE e21 (p DOUBLE PRECISION AUTO_INCREMENT PRIMARY KEY)", 1063, "Incorrect column specifier for column 'p'"},
+		{"CREATE TABLE e22 (f FLOAT(24) AUTO_INCREMENT PRIMARY KEY)", 1063, "Incorrect column specifier for column 'f'"},
 	}
 	for _, c := range cases {
 		_, err := db.Exec(ctx, c.q)
