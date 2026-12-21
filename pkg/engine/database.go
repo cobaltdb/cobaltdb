@@ -1171,6 +1171,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				if scope, readOnly, isolation, ok := transactionCharacteristics(s.Variable); ok && s.Value == "" {
 					return Result{}, sess.applyTransactionCharacteristics(scope, readOnly, isolation, explicitTxn)
 				}
+				if s.Value == "" {
+					if err := CharsetStatementError(s.Variable); err != nil {
+						return Result{}, err
+					}
+				}
 				sess.applySet(s.Variable, s.Value)
 				return Result{}, nil
 			}
@@ -1185,6 +1190,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				}
 				v, scale, err := db.setAssignmentValue(ctx, a, args)
 				if err != nil {
+					return Result{}, err
+				}
+				if err := CharsetVariableError(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
 					return Result{}, err
 				}
 				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "SQL_MODE" && v != nil {

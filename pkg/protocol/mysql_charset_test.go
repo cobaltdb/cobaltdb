@@ -7,23 +7,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cobaltdb/cobaltdb/pkg/charset"
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 	_ "github.com/go-sql-driver/mysql"
 )
 
 func TestLatin1Conversion(t *testing.T) {
+	latin1 := charset.Lookup("latin1")
 	for _, s := range []string{"", "plain", "çağrı €ÿ", "\u0081x\u009d"} {
-		l := utf8ToLatin1(s)
-		if back := latin1ToUTF8(l); back != s && s != "çağrı €ÿ" {
+		l := latin1.Encode(s)
+		if back := latin1.Decode(l); back != s && s != "çağrı €ÿ" {
 			t.Errorf("%q -> %q -> %q", s, l, back)
 		}
 	}
 	// ğ and ı are not latin1: MySQL writes '?'.
-	if got := utf8ToLatin1("çağrı €ÿ"); got != "\xe7a?r? \x80\xff" {
-		t.Errorf("utf8ToLatin1 = %q", got)
+	if got := latin1.Encode("çağrı €ÿ"); got != "\xe7a?r? \x80\xff" {
+		t.Errorf("latin1 Encode = %q", got)
 	}
-	if got := latin1ToUTF8("\xe7\x80\xff"); got != "ç€ÿ" {
-		t.Errorf("latin1ToUTF8 = %q", got)
+	if got := latin1.Decode("\xe7\x80\xff"); got != "ç€ÿ" {
+		t.Errorf("latin1 Decode = %q", got)
 	}
 }
 

@@ -1996,12 +1996,13 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 // EOF. A streamed result (textRowStreamer) writes its rows while the
 // statement runs.
 type textResultWriter struct {
-	c                                    *MySQLClient
-	seq                                  byte
-	scales                               []int
-	jsonCols, jsonStringCols, latin1Cols []bool
-	yearCols                             []bool
-	zerofillCols                         []int
+	c                        *MySQLClient
+	seq                      byte
+	scales                   []int
+	jsonCols, jsonStringCols []bool
+	conv                     *resultConversion
+	yearCols                 []bool
+	zerofillCols             []int
 }
 
 var errResultValueTooLarge = errors.New("result value too large")
@@ -2030,7 +2031,7 @@ func (c *MySQLClient) beginTextResult(rows *engine.Rows, warnings uint16) (*text
 		scales:         textFloatScales(decimalScales(defs), defs),
 		jsonCols:       jsonColumns(defs),
 		jsonStringCols: rows.JSONStringColumns(),
-		latin1Cols:     c.latin1Columns(defs),
+		conv:           c.resultConversionFor(defs),
 		yearCols:       yearColumns(defs),
 		zerofillCols:   zerofillColumns(defs),
 	}
@@ -2066,7 +2067,7 @@ func (w *textResultWriter) writeRow(row []interface{}) error {
 	}
 	formatDecimals(row, w.scales)
 	formatJSONValues(row, w.jsonCols, w.jsonStringCols)
-	latin1Row(row, w.latin1Cols)
+	w.conv.apply(row)
 	formatYears(row, w.yearCols)
 	formatZerofill(row, w.zerofillCols)
 	pkt := w.c.buildRowPacket(row)
@@ -2868,7 +2869,7 @@ type stmtCursor struct {
 	jsonCols []bool // jsonColumns of the columns
 	// jsonStringCols are the JSON extraction columns (Rows.JSONStringColumns).
 	jsonStringCols []bool
-	latin1Cols     []bool // latin1Columns: values sent as latin1
+	conv           *resultConversion // values sent in character_set_results
 	pending        []interface{}
 }
 
@@ -3471,13 +3472,14 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 // final EOF. A streamed result (binaryRowStreamer) writes its rows while
 // the statement runs and checks that each value fits its column's type.
 type binaryResultWriter struct {
-	c                                    *MySQLClient
-	seq                                  byte
-	defs                                 []mysqlColumnDefinition
-	colTypes                             []byte
-	scales                               []int
-	jsonCols, jsonStringCols, latin1Cols []bool
-	checkFit                             bool
+	c                        *MySQLClient
+	seq                      byte
+	defs                     []mysqlColumnDefinition
+	colTypes                 []byte
+	scales                   []int
+	jsonCols, jsonStringCols []bool
+	conv                     *resultConversion
+	checkFit                 bool
 }
 
 // errResultValueMisfit ends a streamed binary result at a value its
@@ -3496,7 +3498,7 @@ func (c *MySQLClient) beginBinaryResult(rows *engine.Rows, hints []string, warni
 		scales:         decimalScales(defs),
 		jsonCols:       jsonColumns(defs),
 		jsonStringCols: rows.JSONStringColumns(),
-		latin1Cols:     c.latin1Columns(defs),
+		conv:           c.resultConversionFor(defs),
 	}
 	seq, err := c.sendBinaryResultSetMetadataWarnings(defs, c.statusFlags(), warnings)
 	if err != nil {
@@ -3520,7 +3522,7 @@ func (w *binaryResultWriter) writeRow(row []interface{}) error {
 	}
 	formatDecimals(row, w.scales)
 	formatJSONValues(row, w.jsonCols, w.jsonStringCols)
-	latin1Row(row, w.latin1Cols)
+	w.conv.apply(row)
 	if err := w.c.writePacket(w.c.buildBinaryRowPacket(row, w.colTypes), w.seq); err != nil {
 		return err
 	}
@@ -3641,7 +3643,7 @@ func (c *MySQLClient) openStmtCursor(stmt *preparedStmt, rows *engine.Rows) erro
 	c.applyColumnOrigins(defs, rows)
 	colTypes := columnDefTypes(defs)
 	stmt.cursor = &stmtCursor{rows: rows, colTypes: colTypes, scales: decimalScales(defs), jsonCols: jsonColumns(defs),
-		jsonStringCols: rows.JSONStringColumns(), latin1Cols: c.latin1Columns(defs)}
+		jsonStringCols: rows.JSONStringColumns(), conv: c.resultConversionFor(defs)}
 	return c.sendBinaryResultSetMetadataOnly(defs, c.statusFlags()|MySQLServerStatusCursorExists)
 }
 
@@ -4000,7 +4002,7 @@ func (c *MySQLClient) handleStmtFetch(data []byte) error {
 		}
 		formatDecimals(row, stmt.cursor.scales)
 		formatJSONValues(row, stmt.cursor.jsonCols, stmt.cursor.jsonStringCols)
-		latin1Row(row, stmt.cursor.latin1Cols)
+		stmt.cursor.conv.apply(row)
 		if err := c.writePacket(c.buildBinaryRowPacket(row, stmt.cursor.colTypes), seq); err != nil {
 			return err
 		}

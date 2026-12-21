@@ -3434,15 +3434,27 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - Connection character sets: the session keeps character_set_client and
   character_set_results (handshake collation, SET NAMES / CHARACTER SET,
   `engine/session_charset.go`; SET NAMES cs sets collation_connection to
-  `charsetDefaultCollation[cs]`, utf8 is utf8mb3, and the bound
-  connection collation's name is COLLATION() of a literal,
-  `Catalog.literalCollation`); the handshake's collation is also
+  cs's default collation, `connectionCollationOf`, utf8 is utf8mb3, and
+  the bound connection collation's name is COLLATION() of a literal,
+  `Catalog.literalCollation`; an unknown set is 1115 and ucs2/utf16/
+  utf16le/utf32 as the client set 1231, `CharsetStatementError`,
+  `CharsetVariableError`); the handshake's collation is also
   collation_connection (`collationNameForID`, `Session.SetConnectionCollation`:
-  go-sql-driver's utf8mb4_general_ci makes literals compare under it); with latin1 the MySQL protocol converts
+  go-sql-driver's utf8mb4_general_ci makes literals compare under it). The
+  session's codecs (`Session.ClientCodec`/`ResultsCodec`, `pkg/charset`:
+  every MySQL 8.4 set but utf8mb4/utf8mb3/binary, converted with MySQL's
+  own tables, extracted from a MySQL server by `pkg/charset/mkdata` and
+  packed into `tables.bin`; sjis writes '\' as 0x815F as MySQL does, a
+  missing character is '?', bytes that are no character stay as they are
+  and fail as invalid UTF-8 when written to text columns) convert
   COM_QUERY/PREPARE text, VARCHAR/STRING execute parameters, text result
-  values (columns whose charset is 45, `latin1Columns`), column names and
-  error messages (`pkg/protocol/mysql_charset.go`). Storage is always
-  UTF-8; other character sets are not converted.
+  values (columns whose charset is 45, `resultConversionFor`, which
+  rewrites their charset id and lengths), column names and error messages
+  (`pkg/protocol/mysql_charset.go`). Storage is always UTF-8. An
+  introduced hex literal (`_utf8mb4 0xC3A7`, `_latin1 x'E7'`) and
+  `CONVERT(0x.. USING cs)` of a constant are text decoded from that set
+  (`introducedHexText`, lexer), not binary strings; `_binary` and the
+  wide sets stay binary.
 - Text result columns are utf8mb4 (charset 45); declared VARCHAR/CHAR/
   TEXT/ENUM/SET columns get typed hints (`declaredHint`: VARCHAR(n),
   CHAR(n), DECLTEXT for a declared TEXT, TINY/MEDIUM/LONGTEXT, ENUM(n)/

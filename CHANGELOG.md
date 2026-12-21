@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL connections convert every MySQL 8.4 character set, not only
+  latin1: SET NAMES sjis, cp932, ujis, eucjpms, gbk, gb2312, gb18030,
+  big5, euckr and the single-byte sets (cp1250, cp1251, koi8r, latin2,
+  ...) convert statement text, prepared parameters, results, column
+  metadata and errors with MySQL's own conversion tables (`pkg/charset`);
+  character_set_results may also be ucs2/utf16/utf16le/utf32. Unknown
+  character sets fail with 1115 and client sets MySQL refuses with 1231.
+  `_utf8mb4 0x...`-style introduced hex literals are text, as in MySQL.
 - Regular expressions run on a new ICU-compatible matcher
   (`pkg/icuregex`) instead of Go's `regexp`: back-references,
   look-ahead and look-behind, possessive quantifiers, atomic groups,

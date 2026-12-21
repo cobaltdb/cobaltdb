@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/charset"
 )
 
 // Statement size limits. They match the MySQL server's default
@@ -438,8 +440,26 @@ func (l *Lexer) nextToken() Token {
 				// generated column and view definitions and binary data).
 				// The string keeps it for MySQL's canonical view text.
 				next := l.NextToken()
+				if next.Type == TokenNumber && len(next.Literal) > 2 && next.Literal[0] == '0' && next.Literal[1]|0x20 == 'x' {
+					// _utf8mb4 0xC3A7: the hex number form as a string.
+					digits := next.Literal[2:]
+					if len(digits)%2 != 0 {
+						digits = "0" + digits
+					}
+					if b, err := hex.DecodeString(digits); err == nil {
+						next.Type, next.Literal, next.Hex = TokenString, string(b), true
+					}
+				}
 				if next.Type == TokenString {
 					next.Introducer = literal
+					if next.Hex {
+						// _utf8mb4 0xC3A7 is the text 'ç', not a binary
+						// string: its bytes read in the introduced
+						// character set (_binary keeps them binary).
+						if text, ok := introducedHexText(literal[1:], next.Literal); ok {
+							next.Literal, next.Hex = text, false
+						}
+					}
 				}
 				return next
 			}
@@ -643,12 +663,23 @@ func (l *Lexer) readBacktickString() (string, bool) {
 // isCharsetIntroducer reports whether name (after its leading _) is a
 // character set usable as a MySQL string introducer.
 func isCharsetIntroducer(name string) bool {
-	switch strings.ToLower(name) {
-	case "binary", "utf8mb4", "utf8mb3", "utf8", "latin1", "ascii", "ucs2", "utf16", "utf16le", "utf32",
-		"latin2", "cp1250", "cp1251", "cp1256", "cp1257", "cp850", "greek", "hebrew", "koi8r", "gbk", "big5", "sjis", "euckr":
-		return true
+	name = strings.ToLower(name)
+	return name == "utf8" || charset.Known(name)
+}
+
+// introducedHexText is the text a hexadecimal or bit-value literal
+// introduced by a character set stands for: its bytes decoded from the
+// set (utf8mb4's are UTF-8 already). Binary and the wide sets (ucs2,
+// utf16, utf32) keep the literal binary.
+func introducedHexText(name, bytes string) (string, bool) {
+	name = strings.ToLower(name)
+	if name == "binary" || !charset.ClientAllowed(name) {
+		return "", false
 	}
-	return false
+	if c := charset.Lookup(name); c != nil {
+		return c.Decode(bytes), true
+	}
+	return bytes, true
 }
 
 // introducesLiteral reports whether a string or hexadecimal literal comes

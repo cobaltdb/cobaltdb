@@ -3,6 +3,8 @@ package engine
 import (
 	"fmt"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/charset"
 )
 
 // Connection character sets. MySQL converts statement text from
@@ -12,8 +14,8 @@ import (
 // and expects latin1 back. Text is stored as UTF-8 either way. The
 // session keeps the two names (handshake, SET NAMES, SET CHARACTER SET,
 // SET character_set_client / character_set_results); the MySQL protocol
-// converts with them (pkg/protocol/mysql_charset.go). Only latin1 is
-// converted: every other name is read and written as UTF-8.
+// converts with their codecs (pkg/charset, MySQL 8.4's tables):
+// utf8mb4/utf8mb3 text is UTF-8 already and binary is passed through.
 
 // SetConnectionCharset sets character_set_client and character_set_results,
 // as the handshake's character set and SET NAMES do.
@@ -40,16 +42,74 @@ func (s *Session) SetConnectionCollation(name string) {
 	s.systemVars["COLLATION_CONNECTION"] = name
 }
 
-// ClientLatin1 reports character_set_client latin1 (lock-free).
-func (s *Session) ClientLatin1() bool { return s.clientLatin1.Load() }
+// ClientCodec converts statement text from character_set_client; nil when
+// it is UTF-8 already (lock-free).
+func (s *Session) ClientCodec() *charset.Codec { return s.clientCodec.Load() }
 
-// ResultsLatin1 reports character_set_results latin1 (lock-free).
-func (s *Session) ResultsLatin1() bool { return s.resultsLatin1.Load() }
+// ResultsCodec converts result text to character_set_results; nil when
+// it is sent as stored (lock-free).
+func (s *Session) ResultsCodec() *charset.Codec { return s.resultsCodec.Load() }
 
-// syncLatin1Locked refreshes the lock-free flags.
-func (s *Session) syncLatin1Locked() {
-	s.clientLatin1.Store(s.clientCharset == "latin1")
-	s.resultsLatin1.Store(s.resultsCharset == "latin1")
+// syncCodecsLocked refreshes the lock-free codecs.
+func (s *Session) syncCodecsLocked() {
+	client := charset.Lookup(s.clientCharset)
+	if client != nil && !charset.ClientAllowed(client.Name()) {
+		client = nil
+	}
+	s.clientCodec.Store(client)
+	s.resultsCodec.Store(charset.Lookup(s.resultsCharset))
+}
+
+// CharsetStatementError is MySQL's error for SET NAMES cs, SET CHARACTER
+// SET cs or SET CHARSET cs naming a character set it does not know (1115)
+// or one that cannot be a client character set (1231); nil for other
+// statements.
+func CharsetStatementError(variable string) error {
+	fields := strings.Fields(variable)
+	if len(fields) < 2 {
+		return nil
+	}
+	cs := fields[1]
+	switch strings.ToUpper(fields[0]) {
+	case "NAMES", "CHARSET":
+	case "CHARACTER":
+		if len(fields) < 3 || !strings.EqualFold(fields[1], "SET") {
+			return nil
+		}
+		cs = fields[2]
+	default:
+		return nil
+	}
+	return charsetValueError("character_set_client", cs)
+}
+
+// charsetValueError checks a value given to a character set variable
+// (character_set_client, _results, _connection).
+func charsetValueError(variable, value string) error {
+	cs := normalizeCharsetName(value)
+	if cs == "" {
+		return nil // DEFAULT
+	}
+	if !charset.Known(cs) {
+		return fmt.Errorf("Unknown character set: '%s'", strings.Trim(strings.TrimSpace(value), "'\"`,;")) //nolint:staticcheck // MySQL's message (1115)
+	}
+	if variable != "character_set_results" && !charset.ClientAllowed(cs) {
+		return fmt.Errorf("Variable '%s' can't be set to the value of '%s'", variable, cs) //nolint:staticcheck // MySQL's message (1231)
+	}
+	return nil
+}
+
+// CharsetVariableError checks SET character_set_client/_results/
+// _connection = value (nil for other variables and NULL).
+func CharsetVariableError(name string, v interface{}) error {
+	switch name {
+	case "CHARACTER_SET_CLIENT", "CHARACTER_SET_RESULTS", "CHARACTER_SET_CONNECTION":
+		if v == nil {
+			return nil
+		}
+		return charsetValueError(strings.ToLower(name), fmt.Sprint(v))
+	}
+	return nil
 }
 
 // ClientCharset is character_set_client ("" when the session never set one).
@@ -124,7 +184,7 @@ func (s *Session) setCharsetVariableLocked(name string, v interface{}) bool {
 // @@collation_connection) read the session's character sets; unset ones
 // read the server defaults.
 func (s *Session) reportCharsetsLocked(connection bool) {
-	s.syncLatin1Locked()
+	s.syncCodecsLocked()
 	if s.systemVars == nil {
 		s.systemVars = make(map[string]interface{})
 	}
@@ -139,7 +199,7 @@ func (s *Session) reportCharsetsLocked(connection bool) {
 	set("CHARACTER_SET_RESULTS", s.resultsCharset)
 	if connection {
 		set("CHARACTER_SET_CONNECTION", s.clientCharset)
-		set("COLLATION_CONNECTION", charsetDefaultCollation[s.clientCharset])
+		set("COLLATION_CONNECTION", connectionCollationOf(s.clientCharset))
 	}
 }
 
@@ -153,15 +213,16 @@ func normalizeCollationName(c string) string {
 	return c
 }
 
-// charsetDefaultCollation is the collation_connection SET NAMES cs (and
-// the handshake's character set) gives, MySQL's default collation of cs;
-// utf8mb4 is not listed: it takes the server's default collation, which
+// connectionCollationOf is the collation_connection SET NAMES cs (and the
+// handshake's character set) gives, MySQL's default collation of cs;
+// utf8mb4 has none here: it takes the server's default collation, which
 // is what its literals compare under.
-var charsetDefaultCollation = map[string]string{
-	"latin1":  "latin1_swedish_ci",
-	"utf8mb3": "utf8mb3_general_ci",
-	"ascii":   "ascii_general_ci",
-	"binary":  "binary",
+func connectionCollationOf(cs string) string {
+	if cs == "utf8mb4" {
+		return ""
+	}
+	name, _ := charset.DefaultCollation(cs)
+	return name
 }
 
 // normalizeCharsetName lower-cases a character set name and drops quotes

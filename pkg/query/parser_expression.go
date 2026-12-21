@@ -1297,7 +1297,16 @@ func (p *Parser) parseConvert() (Expression, error) {
 		result = cast
 	case p.current().Type == TokenUsing:
 		p.advance()
+		cs := p.current().Literal
 		p.advance() // charset name
+		// CONVERT(0xC3A7 USING utf8mb4) is the text 'ç', as the
+		// introduced literal _utf8mb4 0xC3A7 is; other operands are
+		// stored as UTF-8 already.
+		if lit, ok := expr.(*StringLiteral); ok && lit.Hex {
+			if text, ok := introducedHexText(cs, lit.Value); ok {
+				result = &StringLiteral{Value: text}
+			}
+		}
 	default:
 		return nil, fmt.Errorf("expected , or USING in CONVERT, got %s", p.current().Literal)
 	}

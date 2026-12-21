@@ -125,6 +125,7 @@ var packageFloors = map[string]map[string]int{
 	"github.com/cobaltdb/cobaltdb/pkg/btree":             {"statements": 754},
 	"github.com/cobaltdb/cobaltdb/pkg/cache":             {"statements": 312},
 	"github.com/cobaltdb/cobaltdb/pkg/catalog":           {"statements": 13975},
+	"github.com/cobaltdb/cobaltdb/pkg/charset":           {"statements": 200},
 	"github.com/cobaltdb/cobaltdb/pkg/engine":            {"statements": 3274},
 	"github.com/cobaltdb/cobaltdb/pkg/fdw":               {"statements": 257},
 	"github.com/cobaltdb/cobaltdb/pkg/icuregex":          {"statements": 1410},

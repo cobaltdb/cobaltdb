@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+	"github.com/cobaltdb/cobaltdb/pkg/charset"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -71,9 +72,9 @@ type Session struct {
 	// clientCharset and resultsCharset are character_set_client and
 	// character_set_results (session_charset.go); "" is the default.
 	clientCharset, resultsCharset string
-	// clientLatin1/resultsLatin1 mirror them for the protocol's per-query
-	// checks without the mutex.
-	clientLatin1, resultsLatin1 atomic.Bool
+	// clientCodec/resultsCodec are their converters (nil: UTF-8 or
+	// binary), read by the protocol per statement without the mutex.
+	clientCodec, resultsCodec atomic.Pointer[charset.Codec]
 	// diag and diagCount are the last statement's conditions and their
 	// number (diagnostics.go).
 	diag      []Diagnostic
