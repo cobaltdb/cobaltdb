@@ -63,9 +63,20 @@ type declaredResult struct {
 	slots []int
 }
 
+// outerResultScope holds one enclosing query's sources so correlated scalar
+// subqueries can inherit the declared type of an outer column.
+type outerResultScope struct {
+	sources []resultSource
+	unknown bool
+}
+
 // declaredResultInfo is declaredResultTypesWith with the columns of bare
 // NULL items and each item's result column.
 func (db *DB) declaredResultInfo(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource) declaredResult {
+	return db.declaredResultInfoWithOuter(stmt, columns, ctes, nil)
+}
+
+func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource, outerScopes []outerResultScope) declaredResult {
 	type source = resultSource
 	var sources []source
 	// unknown is set when a source's columns are not known (a derived
@@ -165,9 +176,27 @@ func (db *DB) declaredResultInfo(stmt *query.SelectStmt, columns []string, ctes 
 	for _, expr := range stmt.Columns {
 		collectScalarSubqueries(expr, subqueries, 0)
 	}
+	innerOuter := make([]outerResultScope, 0, len(outerScopes)+1)
+	innerOuter = append(innerOuter, outerResultScope{sources: sources, unknown: unknown})
+	innerOuter = append(innerOuter, outerScopes...)
+	lookupIn := func(srcs []source, qualifier, column string) (int, string) {
+		found, typ := 0, ""
+		for _, s := range srcs {
+			if !matches(s, qualifier) {
+				continue
+			}
+			for i, c := range s.cols {
+				if strings.EqualFold(c, column) {
+					found++
+					typ = s.types[i]
+				}
+			}
+		}
+		return found, typ
+	}
 	lookup := func(qualifier, column string) string {
 		if qualifier == subqueryQualifier {
-			return db.scalarSubqueryType(subqueries[column], ctes)
+			return db.scalarSubqueryType(subqueries[column], ctes, innerOuter)
 		}
 		if qualifier == paramQualifier {
 			// A placeholder bound to an integer is an integer operand:
@@ -181,22 +210,24 @@ func (db *DB) declaredResultInfo(stmt *query.SelectStmt, columns []string, ctes 
 		if qualifier == "" && unknown {
 			return ""
 		}
-		found, typ := 0, ""
-		for _, s := range sources {
-			if !matches(s, qualifier) {
-				continue
+		if found, typ := lookupIn(sources, qualifier, column); found > 0 {
+			if found != 1 {
+				return ""
 			}
-			for i, c := range s.cols {
-				if strings.EqualFold(c, column) {
-					found++
-					typ = s.types[i]
+			return typ
+		}
+		for _, os := range outerScopes {
+			if qualifier == "" && os.unknown {
+				return ""
+			}
+			if found, typ := lookupIn(os.sources, qualifier, column); found > 0 {
+				if found != 1 {
+					return ""
 				}
+				return typ
 			}
 		}
-		if found != 1 {
-			return ""
-		}
-		return typ
+		return ""
 	}
 
 	var out []string
@@ -250,10 +281,11 @@ func (db *DB) declaredResultInfo(stmt *query.SelectStmt, columns []string, ctes 
 			}
 			out = append(out, lookup(e.Table, e.Column))
 		case *query.SubqueryExpr:
-			// A scalar subquery has its single column's type.
+			// A scalar subquery has its single column's type, including
+			// correlated references to enclosing scopes (#36).
 			typ := ""
 			if e.Query != nil && len(e.Query.Columns) == 1 {
-				if inner := db.declaredResultTypes(e.Query, []string{""}); len(inner) == 1 {
+				if inner := db.declaredResultInfoWithOuter(e.Query, []string{""}, ctes, innerOuter).types; len(inner) == 1 {
 					typ = inner[0]
 				}
 			}
@@ -2329,12 +2361,12 @@ func collectScalarSubqueries(e query.Expression, out map[string]*query.SubqueryE
 
 // scalarSubqueryType is the declared type of a scalar subquery's single
 // column ("" when unknown); COUNT is a BIGINT.
-func (db *DB) scalarSubqueryType(sub *query.SubqueryExpr, ctes map[string]resultSource) string {
+func (db *DB) scalarSubqueryType(sub *query.SubqueryExpr, ctes map[string]resultSource, outerScopes []outerResultScope) string {
 	if sub == nil || sub.Query == nil || len(sub.Query.Columns) != 1 {
 		return ""
 	}
-	// The statement's CTEs are visible to the subquery.
-	if types := db.declaredResultTypesWith(sub.Query, []string{""}, ctes); len(types) == 1 && types[0] != "" {
+	// The statement's CTEs and enclosing scopes are visible to the subquery.
+	if types := db.declaredResultInfoWithOuter(sub.Query, []string{""}, ctes, outerScopes).types; len(types) == 1 && types[0] != "" {
 		return types[0]
 	}
 	col := sub.Query.Columns[0]
