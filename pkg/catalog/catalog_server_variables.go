@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -22,17 +23,123 @@ var serverUUIDOnce struct {
 	uuid string
 }
 
+// newUUIDv4 generates a random RFC 4122 version 4 UUID string.
+func newUUIDv4() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
 // serverUUID is a random UUID for this process (MySQL keeps one per data
-// directory in auto.cnf).
+// directory in auto.cnf; disk databases persist it via LoadOrCreateServerUUID).
 func serverUUID() string {
 	serverUUIDOnce.Do(func() {
-		var b [16]byte
-		_, _ = rand.Read(b[:])
-		b[6] = b[6]&0x0f | 0x40
-		b[8] = b[8]&0x3f | 0x80
-		serverUUIDOnce.uuid = fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+		serverUUIDOnce.uuid = newUUIDv4()
 	})
 	return serverUUIDOnce.uuid
+}
+
+// SetServerUUID sets the persisted @@server_uuid for this catalog instance.
+func (c *Catalog) SetServerUUID(uuid string) {
+	if c == nil || uuid == "" {
+		return
+	}
+	v := uuid
+	c.serverUUID.Store(&v)
+}
+
+// ServerUUID returns this catalog's persisted server UUID, or the process
+// fallback UUID when none has been configured (e.g. :memory: databases).
+func (c *Catalog) ServerUUID() string {
+	if c != nil {
+		if p := c.serverUUID.Load(); p != nil && *p != "" {
+			return *p
+		}
+	}
+	return serverUUID()
+}
+
+// LoadOrCreateServerUUID reads server-uuid from <dataDir>/auto.cnf in MySQL's
+// format ("[auto]\nserver-uuid=<uuid>\n"). When auto.cnf is absent and
+// readOnly is false, a new UUIDv4 is generated and persisted atomically with
+// 0600 permissions. When readOnly is true and the file is absent, an ephemeral
+// UUID is returned without writing to disk.
+func LoadOrCreateServerUUID(dataDir string, readOnly bool) (string, error) {
+	if dataDir == "" || dataDir == ":memory:" {
+		return serverUUID(), nil
+	}
+	path := filepath.Join(dataDir, "auto.cnf")
+	data, err := os.ReadFile(path) // #nosec G304 -- dataDir is the configured database directory.
+	if err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(strings.ToLower(line), "server-uuid=") {
+				val := strings.TrimSpace(line[len("server-uuid="):])
+				if isValidUUID(val) {
+					return val, nil
+				}
+			}
+		}
+		return "", fmt.Errorf("invalid auto.cnf: missing valid server-uuid in %s", path)
+	}
+	if !os.IsNotExist(err) {
+		return "", fmt.Errorf("read auto.cnf: %w", err)
+	}
+	if readOnly {
+		return serverUUID(), nil
+	}
+	uuid := newUUIDv4()
+	content := fmt.Sprintf("[auto]\nserver-uuid=%s\n", uuid)
+	tmp, err := os.CreateTemp(dataDir, ".auto.cnf-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("create temp auto.cnf: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("chmod temp auto.cnf: %w", err)
+	}
+	if _, err := tmp.WriteString(content); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("write temp auto.cnf: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("sync temp auto.cnf: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("close temp auto.cnf: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("persist auto.cnf: %w", err)
+	}
+	return uuid, nil
+}
+
+func isValidUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+			continue
+		}
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 func serverInfoVariable(name string) (interface{}, bool) {

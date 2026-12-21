@@ -702,6 +702,7 @@ type Catalog struct {
 	serverDefault     string                          // the server's table default (SetDefaultCollation)
 	scratchPrefix     atomic.Pointer[string]          // scratch files of spilled transactions (SetScratchPrefix)
 	secureFilePriv    atomic.Pointer[string]          // per-database @@secure_file_priv (SetSecureFilePriv)
+	serverUUID        atomic.Pointer[string]          // per-database @@server_uuid from auto.cnf (SetServerUUID)
 	eventCount        atomic.Int32                    // len(c.events); avoids RLock in idle event scheduler ticks
 	mu                sync.RWMutex
 	tree              btree.TreeStore

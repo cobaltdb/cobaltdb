@@ -890,6 +890,11 @@ func (db *DB) createNew() error {
 		}
 	}
 	db.catalog.SetSecureFilePriv(priv)
+	if db.path != "" && db.path != ":memory:" {
+		if uuid, err := catalog.LoadOrCreateServerUUID(filepath.Dir(db.path), false); err == nil {
+			db.catalog.SetServerUUID(uuid)
+		}
+	}
 	db.catalog.SetStatusProvider(db.statusRows)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
 	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())
@@ -1209,6 +1214,11 @@ func (db *DB) loadExisting() error {
 		}
 	}
 	db.catalog.SetSecureFilePriv(priv)
+	if db.path != "" && db.path != ":memory:" {
+		if uuid, err := catalog.LoadOrCreateServerUUID(filepath.Dir(db.path), db.options.CoreStorage.ReadOnly); err == nil {
+			db.catalog.SetServerUUID(uuid)
+		}
+	}
 	db.catalog.SetStatusProvider(db.statusRows)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
 	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())
