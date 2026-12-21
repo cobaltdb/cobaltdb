@@ -441,6 +441,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An aggregate inside a subquery with its own FROM whose arguments read
+  only the outer query's columns (`SELECT (SELECT COUNT(*) FROM c WHERE
+  c.z < SUM(a.x)) FROM a`) now aggregates the outer query, as in MySQL:
+  it failed with "unknown function: SUM", or, as the subquery's own
+  aggregate, summed the outer row's value once per subquery row
+  (`SELECT (SELECT SUM(a.x) FROM c LIMIT 1) FROM a` gave one row per row
+  of a). Such an aggregate in WHERE, ON or GROUP BY, and a subquery's own
+  aggregate in its WHERE, is error 1111.
 - Correlated subqueries whose derived tables read the outer query
   (`(SELECT COUNT(*) FROM (SELECT * FROM b WHERE b.aid = a.id) d)`) and
   subqueries with UNION, INTERSECT or EXCEPT that read it now see the

@@ -354,6 +354,9 @@ type SelectStmt struct {
 	// Outfile is SELECT ... INTO OUTFILE 'file' [FIELDS ...] [LINES ...]
 	// or INTO DUMPFILE 'file' (nil otherwise).
 	Outfile *OutfileClause
+	// OuterAggregates marks a nested query that holds, itself or in a
+	// query nested in it, an aggregate set FunctionCall.OuterAggregate.
+	OuterAggregates bool
 }
 
 func (s *SelectStmt) nodeType() string { return "SelectStmt" }
@@ -2019,6 +2022,11 @@ type FunctionCall struct {
 	// ScaledResult marks an IF that is a select item: its DECIMAL branch's
 	// value keeps the branch's scale (scaledBranchValue).
 	ScaledResult bool
+	// OuterAggregate marks an aggregate in a nested query whose arguments
+	// read only columns of an enclosing query: it is that query's
+	// aggregate, as in MySQL (SELECT (SELECT COUNT(*) FROM c WHERE c.z <
+	// SUM(a.x)) FROM a). Set by the catalog on its copy of the statement.
+	OuterAggregate bool
 }
 
 func (e *FunctionCall) nodeType() string { return "FunctionCall" }

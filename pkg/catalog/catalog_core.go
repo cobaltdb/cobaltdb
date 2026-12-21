@@ -1491,6 +1491,12 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// run (#408).
 	written := stmt
 	stmt = numberConstantsNotOrdinals(stmt)
+	// Aggregates of this statement inside its subqueries
+	// (catalog_outer_aggregate_nested.go).
+	stmt, err := cat.markNestedOuterAggregates(stmt)
+	if err != nil {
+		return nil, nil, err
+	}
 	// ONLY_FULL_GROUP_BY, before rollup, fast paths, LIMIT 0 and streams
 	// (catalog_group_check.go); off for the statement's nested selects.
 	restoreGroupCheck, err := cat.checkOnlyFullGroupBy(stmt)

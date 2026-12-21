@@ -1530,6 +1530,9 @@ func literalStringValue(expr query.Expression) (string, bool) {
 }
 
 func (c *Catalog) evaluateExprWithGroupAggregates(expr query.Expression, groupRows [][]interface{}, table *TableDef, args []interface{}) (interface{}, error) {
+	if len(groupRows) == 0 && emptyGroupNullItem(expr) {
+		return nil, nil
+	}
 	aggResults, err := c.computeAggregatesForExpr(expr, groupRows, table.Columns, args)
 	if err != nil {
 		return nil, err
@@ -1547,6 +1550,9 @@ func (c *Catalog) evaluateExprWithGroupAggregates(expr query.Expression, groupRo
 }
 
 func (c *Catalog) evaluateExprWithGroupAggregatesJoin(expr query.Expression, groupRows [][]interface{}, allColumns []ColumnDef, args []interface{}) (interface{}, error) {
+	if len(groupRows) == 0 && emptyGroupNullItem(expr) {
+		return nil, nil
+	}
 	aggResults, err := c.computeAggregatesForExpr(expr, groupRows, allColumns, args)
 	if err != nil {
 		return nil, err
@@ -2258,6 +2264,13 @@ func collectAggregatesFromExpr(expr query.Expression, result *[]*query.FunctionC
 		for _, v := range e.List {
 			collectAggregatesFromExpr(v, result)
 		}
+		collectOuterAggregates(e.Subquery, result)
+	case *query.SubqueryExpr:
+		// Aggregates of this query inside the subquery
+		// (catalog_outer_aggregate_nested.go).
+		collectOuterAggregates(e.Query, result)
+	case *query.ExistsExpr:
+		collectOuterAggregates(e.Subquery, result)
 	case *query.IsNullExpr:
 		collectAggregatesFromExpr(e.Expr, result)
 	case *query.CaseExpr:
@@ -2495,11 +2508,21 @@ func resolveAggregateInExpr(expr query.Expression, selectCols []selectColInfo, r
 		return query.MapRow(e, func(x query.Expression) query.Expression {
 			return resolveAggregateInExpr(x, selectCols, row)
 		})
+	case *query.SubqueryExpr:
+		if q := resolveOuterAggregatesIn(e.Query, selectCols, row); q != e.Query {
+			return &query.SubqueryExpr{Query: q}
+		}
+		return e
+	case *query.ExistsExpr:
+		if q := resolveOuterAggregatesIn(e.Subquery, selectCols, row); q != e.Subquery {
+			return &query.ExistsExpr{Subquery: q, Not: e.Not}
+		}
+		return e
 	case *query.InExpr:
 		resolved := &query.InExpr{
 			Expr:     resolveAggregateInExpr(e.Expr, selectCols, row),
 			Not:      e.Not,
-			Subquery: e.Subquery,
+			Subquery: resolveOuterAggregatesIn(e.Subquery, selectCols, row),
 			Compare:  e.Compare,
 			All:      e.All,
 		}
@@ -2636,7 +2659,22 @@ func replaceAggregatesInExpr(expr query.Expression, aggResults map[*query.Functi
 		for i, item := range e.List {
 			cp.List[i] = replaceAggregatesInExpr(item, aggResults)
 		}
+		cp.Subquery = replaceOuterAggregates(e.Subquery, aggResults)
 		return &cp
+	case *query.SubqueryExpr:
+		if q := replaceOuterAggregates(e.Query, aggResults); q != e.Query {
+			cp := *e
+			cp.Query = q
+			return &cp
+		}
+		return e
+	case *query.ExistsExpr:
+		if q := replaceOuterAggregates(e.Subquery, aggResults); q != e.Subquery {
+			cp := *e
+			cp.Subquery = q
+			return &cp
+		}
+		return e
 	case *query.CastExpr:
 		cp := *e
 		cp.Expr = replaceAggregatesInExpr(e.Expr, aggResults)

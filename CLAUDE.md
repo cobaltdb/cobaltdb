@@ -1837,9 +1837,24 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   before anything runs (`checkUnknownQualifiers`, whole statements only:
   `selectLockedInternal` with canReleaseLock), since a qualified name is
   otherwise read by column name from a single source's row. An aggregate
-  of outer columns inside a subquery with its own FROM (`SELECT (SELECT
-  COUNT(*) FROM c WHERE c.z < SUM(a.x)) FROM a`) is not aggregated in the
-  outer query (it fails). Outer JSON columns are
+  in a subquery whose arguments read only the statement's columns
+  (`SELECT (SELECT COUNT(*) FROM c WHERE c.z < SUM(a.x)) FROM a`)
+  aggregates the statement, as in MySQL (`markNestedOuterAggregates`,
+  `catalog_outer_aggregate_nested.go`, at the start of
+  `selectLockedInternal`): on a copy, it is marked
+  `FunctionCall.OuterAggregate` and the queries down to it
+  `SelectStmt.OuterAggregates`; `collectAggregatesFromExpr` lists marked
+  aggregates of the subqueries an expression holds, and
+  `replaceAggregatesInExpr`/`resolveAggregateInExpr` put the group's
+  values into the subquery before it runs (`replaceOuterAggregates`,
+  copying only what changes), so every grouped path computes them as its
+  own. One in the statement's WHERE, ON or GROUP BY, or one of the
+  subquery's own in its WHERE, is 1111 (a COUNT(*) there counts the
+  statement, as MySQL moves it out); over no rows a select item that is
+  such a subquery is NULL (`emptyGroupNullItem`). Not done: MySQL's 3029
+  for one in ORDER BY of an otherwise ungrouped statement, window
+  specifications holding one, and the DECIMAL scale of AVG of an outer
+  INT column (20.0000 in MySQL, 20 here). Outer JSON columns are
   substituted as `CAST(v AS JSON)` (`outerValueExpr`), so they stay JSON.
 - **Numeric column types are enforced on write** (`enforceColumnTypes`,
   `pkg/catalog/catalog_column_types.go`, called from every row validator):

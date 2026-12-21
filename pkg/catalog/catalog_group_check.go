@@ -248,10 +248,13 @@ func groupHasAggregate(e query.Expression) bool {
 		if isAggregateCall(x) {
 			return true
 		}
-	case *query.SubqueryExpr, *query.ExistsExpr:
-		return false
+	case *query.SubqueryExpr:
+		// An aggregate of this block inside it (markNestedOuterAggregates).
+		return x.Query != nil && x.Query.OuterAggregates
+	case *query.ExistsExpr:
+		return x.Subquery != nil && x.Subquery.OuterAggregates
 	case *query.InExpr:
-		if groupHasAggregate(x.Expr) {
+		if groupHasAggregate(x.Expr) || (x.Subquery != nil && x.Subquery.OuterAggregates) {
 			return true
 		}
 		for _, item := range x.List {

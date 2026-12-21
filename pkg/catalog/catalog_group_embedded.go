@@ -124,6 +124,9 @@ func plainGroupItem(e query.Expression) bool {
 // embedded aggregates, for the group st (first: its first row over
 // columns).
 func (c *Catalog) embeddedAggregateValue(g *groupFolder, st *groupState, i int, ci selectColInfo, first []interface{}, columns []ColumnDef, args []interface{}) (interface{}, error) {
+	if first == nil && emptyGroupNullItem(ci.originalExpr) {
+		return nil, nil
+	}
 	values := make(map[*query.FunctionCall]interface{}, len(g.embedded[i]))
 	for _, e := range g.embedded[i] {
 		v := st.aggregateResult(g.aggIdx[e.col], g.selectCols[e.col])
