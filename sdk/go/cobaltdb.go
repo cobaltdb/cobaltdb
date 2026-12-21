@@ -123,10 +123,10 @@ type Config struct {
 	MaxLifetime     time.Duration
 	ApplicationName string
 	// Engine-specific options
-	CacheSize        int       // buffer pool pages of 4 KiB (default 32768 = 128 MiB)
-	WALEnabled       *bool     // nil = use default (true)
-	SyncMode         string
-	ReadOnly         bool      // open existing database strictly read-only
+	CacheSize            int   // buffer pool pages of 4 KiB (default 32768 = 128 MiB)
+	WALEnabled           *bool // nil = use default (true)
+	SyncMode             string
+	ReadOnly             bool      // open existing database strictly read-only
 	RecoverMaxLSN        uint64    // optional WAL PITR upper LSN bound (0 = full recovery)
 	RecoverUntilTime     time.Time // optional WAL PITR commit timestamp bound (zero = full recovery)
 	WALArchiveDir        string    // optional directory where checkpoints archive retired WAL segments
