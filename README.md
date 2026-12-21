@@ -456,10 +456,13 @@ Layout:
 ## Limitations
 
 - Single node: no sharding, consensus or automatic failover.
-- Full-text indexes are not maintained on writes, so `MATCH` scans rows.
+- Full-text inverted postings are maintained in memory (bounded, not
+  persisted across restarts); beyond that limit `MATCH` falls back to
+  scanning rows.
 - A hash join's build side and a `GROUP BY` that returns every group are
   still held in memory.
-- Encryption keys cannot yet be rotated in place.
+- Encryption keys support offline rotation via `cobaltdb-cli rekey`;
+  online/in-place rotation is not yet supported.
 
 ## License
 

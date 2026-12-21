@@ -68,6 +68,54 @@ Gate policy:
 
 ## Results
 
+### Current Snapshot (2026-12-21)
+
+Measured with `GOMAXPROCS=4 BENCHTIME=200ms COUNT=1 ./scripts/benchmark-gate.sh`
+on `linux/amd64`, Go `1.26.10`, AMD Ryzen 7 PRO 6850H. Single-sample indicative
+snapshot; run `COUNT=5 BENCHTIME=500ms` with `benchstat` for release gating.
+
+#### Storage & Buffer Pool (`pkg/storage`)
+
+| Benchmark | ns/op | B/op | allocs/op |
+|---|---|---|---|
+| `BufferPoolGetPage` | 23.69 ns | 0 | 0 |
+| `BufferPoolNewPage` | 824.7 ns | 4,296 | 5 |
+| `WALAppend` (fsync) | 8.62 ms | 0 | 0 |
+| `WALAppendBatch` | 2.18 µs | 640 | 10 |
+
+#### B-Tree (`pkg/btree`)
+
+| Benchmark | ns/op | B/op | allocs/op |
+|---|---|---|---|
+| `Put` / `BTreePut` | 649.7 / 791.4 ns | 311 / 308 | 1 / 5 |
+| `Get` / `BTreeGet` | 78.97 / 184.9 ns | 15 / 39 | 1 / 2 |
+| `Scan` / `BTreeScan` | 219.1 / 74.8 µs | 65,419 / 92,665 | 1,003 / 15 |
+
+#### Lexer & Parser (`pkg/query`)
+
+| Benchmark | ns/op | B/op | allocs/op |
+|---|---|---|---|
+| `LexerTokenize` | 1.05 µs | 56 | 7 |
+| `ParseInsert` | 2.90 µs | 2,736 | 14 |
+| `ParseSelect` | 3.62 µs | 2,792 | 25 |
+| `ParseComplexSelect` | 16.34 µs | 14,808 | 95 |
+
+#### SQL Engine (`pkg/engine`, in-memory unless noted)
+
+| Benchmark | Latency / Throughput | B/op | allocs/op |
+|---|---|---|---|
+| `ExecInsert` | 11.37 µs/op | 3,422 | 60 |
+| `ExecSelect` | 596.7 µs/op | 499,702 | 2,129 |
+| `ExecSelectIndexed` | 19.91 µs/op | 8,626 | 109 |
+| `TransactionCommit` | 15.92 µs/op | 5,057 | 81 |
+| `PreparedStatement` | 16.05 µs/op | 5,922 | 100 |
+| `WriteLatencyUnderReaders` (0 readers) | 114,838 writes/s (p95 0.015 ms, p99 0.022 ms) | 3,181 | 60 |
+| `WriteLatencyUnderReaders` (4 readers) | 8,257 writes/s (p95 0.336 ms, p99 0.592 ms) | 139,914 | 1,503 |
+| `WriteLatencyUnderReaders` (16 readers) | 4,513 writes/s (p95 0.617 ms, p99 1.170 ms) | 275,417 | 2,927 |
+| `WriteLatencyUnderOrderedReaders` (4 readers) | 12,977 writes/s (p95 0.299 ms, p99 0.588 ms) | 71,843 | 914 |
+| `WriteLatencyUnderOrderedReaders` (16 readers) | 7,100 writes/s (p95 0.535 ms, p99 1.169 ms) | 139,022 | 1,752 |
+| `ConcurrentWriters` (disk, 1 / 2 / 4 / 8 workers) | 116.1 / 230.4 / 223.5 / 438.2 ops/s | — | — |
+
 > **Historical (March-April 2026).** These figures were measured before tables and indexes became disk-paged B+trees, before row locks and before WAL group commit; the B-tree rows are for the in-memory tree implementation. Re-run `scripts/benchmark-gate.sh` for current numbers.
 
 ### B-Tree Core Operations

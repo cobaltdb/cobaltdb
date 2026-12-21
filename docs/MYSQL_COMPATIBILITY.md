@@ -123,13 +123,13 @@ These MySQL SQL forms are covered by parser and engine regression tests:
 
 | Area | Behavior |
 |---|---|
-| Isolation | Read committed with lost-update prevention; `WITH CONSISTENT SNAPSHOT` transactions read one snapshot; no repeatable read otherwise; `SERIALIZABLE` is refused |
+| Isolation | Read committed with lost-update prevention by default; `SET TRANSACTION ISOLATION LEVEL` and `transaction_isolation` are kept, and `REPEATABLE READ`, `SERIALIZABLE` and `WITH CONSISTENT SNAPSHOT` transactions read one snapshot (no gap/next-key locking) |
 | `INTEGER` | 64-bit (SQLite's meaning); `INT` and the other declared integer types keep MySQL's ranges |
-| Full-text | Matching and relevance follow InnoDB, but the FULLTEXT index is not maintained on writes, so `MATCH` reads every row |
+| Full-text | Matching and relevance follow InnoDB; live inverted postings are kept in memory (bounded, not persisted across restarts) and `MATCH` falls back to scanning rows past the limit |
 | `ONLY_FULL_GROUP_BY` | Reported in `sql_mode`, not enforced |
 | Replication | CobaltDB's own protocol; no binlog, GTIDs or `CHANGE REPLICATION SOURCE` |
-| Spatial | MySQL's internal format, relations and measurements; buffers and set operations of lines and polygons are not implemented |
-| Character sets | Storage is UTF-8; latin1 connections are converted, other character sets are not |
+| Spatial | MySQL's internal format, relations, measurements, Cartesian `ST_Union` / `ST_Intersection` / `ST_Difference` / `ST_SymDifference` and `ST_Buffer`; geographic spatial reference systems are refused |
+| Character sets | Storage is UTF-8; connection character sets are converted through `pkg/charset` (MySQL 8.4 tables) |
 | Window functions | `FROM LAST`, `IGNORE NULLS` and `GROUPS` frames are 1235, as in MySQL |
 
 ## Release Checks
