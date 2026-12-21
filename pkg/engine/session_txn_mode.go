@@ -126,6 +126,14 @@ func (s *Session) readOnlyNow() bool {
 // repeatableReadNow reports whether the session's next transaction should
 // run with consistent snapshot isolation (REPEATABLE-READ or SERIALIZABLE).
 func (s *Session) repeatableReadNow() bool {
+	iso := s.isolationNow()
+	return iso == "REPEATABLE-READ" || iso == "SERIALIZABLE"
+}
+
+// isolationNow is the isolation level the session chose for its next
+// transaction (SET TRANSACTION, else the session's transaction_isolation),
+// or "" when it chose none and the server's default applies.
+func (s *Session) isolationNow() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	iso := s.nextTxnIsolation
@@ -136,7 +144,7 @@ func (s *Session) repeatableReadNow() bool {
 			iso = fmt.Sprint(v)
 		}
 	}
-	return iso == "REPEATABLE-READ" || iso == "SERIALIZABLE"
+	return iso
 }
 
 // transactionEnded forgets SET TRANSACTION's one-shot access mode and

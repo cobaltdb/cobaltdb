@@ -53,6 +53,9 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 		if err != nil {
 			return 0, 0, err
 		}
+		// InnoDB re-creates a truncated table: snapshots taken before
+		// cannot read it (1412, catalog_read_view.go).
+		c.noteTableDefinition(stmt.Table)
 	}
 	// DELETE reads matching rows and then removes them under only c.mu.RLock(),
 	// so concurrent autocommit deletes (and deletes racing an autocommit UPDATE)

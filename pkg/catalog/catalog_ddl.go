@@ -325,6 +325,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 	c.tables[stmt.Table] = tableDef
 	c.tableTrees[stmt.Table] = tree // Store the tree for data operations
 	c.resetTupleCounts(stmt.Table)
+	c.noteTableDefinition(stmt.Table)
 
 	// Store table definition in catalog tree before exposing the create as
 	// successful. If persistence fails, remove in-memory metadata so callers
@@ -2025,6 +2026,13 @@ func (c *Catalog) AlterTableRename(stmt *query.AlterTableStmt) error {
 	// Update table name in all maps
 	delete(c.tables, stmt.Table)
 	c.tables[stmt.NewName] = table
+	// A rename keeps the definition: read snapshots still read the table
+	// under its new name.
+	if v, ok := c.tableDefinedAt.LoadAndDelete(strings.ToLower(stmt.Table)); ok {
+		c.tableDefinedAt.Store(strings.ToLower(stmt.NewName), v)
+	} else {
+		c.tableDefinedAt.Delete(strings.ToLower(stmt.NewName))
+	}
 
 	if tree, exists := c.tableTrees[stmt.Table]; exists {
 		delete(c.tableTrees, stmt.Table)

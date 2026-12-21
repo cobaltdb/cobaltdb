@@ -92,8 +92,12 @@ func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.
 	case *query.InsertStmt, *query.UpdateStmt, *query.DeleteStmt:
 	case *query.SelectStmt:
 		if s.Locking == nil {
-			return false, nil, nil
+			// A consistent read begins a REPEATABLE READ transaction
+			// for its read view (read_view.go).
+			return false, nil, db.beginForReadView(ctx, sess, stmt, active)
 		}
+	case *query.UnionStmt, *query.SelectStmtWithCTE:
+		return false, nil, db.beginForReadView(ctx, sess, stmt, active)
 	default:
 		return false, nil, nil
 	}
@@ -101,6 +105,16 @@ func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.
 		_, err = db.execute(ctx, "", &query.BeginStmt{}, nil)
 	}
 	return false, nil, err
+}
+
+// beginForReadView begins the transaction a consistent read of stmt
+// starts with autocommit off (startsReadView).
+func (db *DB) beginForReadView(ctx context.Context, sess *Session, stmt query.Statement, active bool) error {
+	if active || sess.Autocommit() || !db.startsReadView(sess, stmt) {
+		return nil
+	}
+	_, err := db.execute(ctx, "", &query.BeginStmt{}, nil)
+	return err
 }
 
 // InTransaction reports whether the calling goroutine (a connection's

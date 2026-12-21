@@ -585,6 +585,11 @@ type catalogTxnState struct {
 	// readSnapshot, when set, is what the transaction's SELECTs read
 	// (catalog_read_snapshot.go); released when the transaction ends.
 	readSnapshot *ReadSnapshot
+	// snapshotOnRead defers the read snapshot to the transaction's first
+	// consistent read (REPEATABLE READ, catalog_read_view.go); ownDefs
+	// names the tables whose definitions the transaction changed itself.
+	snapshotOnRead bool
+	ownDefs        map[string]bool
 	// stmt marks the statement running (MarkStatement); rowLockSet holds
 	// the keys of the row locks the transaction holds
 	// (catalog_row_locks.go), released by putTxnState.
@@ -812,6 +817,11 @@ type Catalog struct {
 	// with a commit's check and apply or with a DML statement.
 	schemaSeq       atomic.Uint64
 	schemaChangedAt sync.Map
+	// tableDefinedAt maps a lower-case table name to the schemaSeq of the
+	// last change of its definition (CREATE, TRUNCATE, column and index
+	// DDL), which transaction read snapshots taken before it cannot read
+	// (MySQL's 1412, catalog_read_view.go).
+	tableDefinedAt sync.Map
 
 	// applyGuards maps a lower-case table name to its *applyGuard
 	// (catalog_apply_guard.go): statement-level read consistency.
@@ -904,6 +914,12 @@ type savepointEntry struct {
 	undoPos         int // Position in undoLog at time of savepoint creation
 	pendingWritePos int // Position in pendingWrites at time of savepoint creation (buffered mode)
 	readPos         int // Position in the transaction's readOrder at savepoint creation
+	// idle: the transaction had no read view, writes, reads or row locks
+	// yet. Rolling back to such a savepoint ends a read view taken since
+	// (the next consistent read takes a new one), as MySQL rolls back
+	// InnoDB's whole transaction when InnoDB joined it after the
+	// savepoint.
+	idle bool
 }
 
 // cteResultSet holds pre-computed results for recursive CTEs

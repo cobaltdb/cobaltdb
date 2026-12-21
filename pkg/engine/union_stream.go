@@ -252,7 +252,9 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 	// Stream every branch from one snapshot of the tables.
 	plain := ctx
 	ctx = context.WithValue(ctx, consistentReadKey{}, true)
-	if snap := db.catalog.TransactionSnapshot(); snap != nil {
+	if snap, err := db.transactionReadSnapshot(plain, stmt); err != nil {
+		return nil, err
+	} else if snap != nil {
 		defer snap.Bind()()
 	} else {
 		snap, ok := db.catalog.BeginReadSnapshot(db.catalog.ReadTables(stmt))

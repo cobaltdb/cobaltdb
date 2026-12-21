@@ -283,6 +283,10 @@ func mysqlErrorCode(err error) uint16 {
 		strings.HasPrefix(msg, "incorrect arguments to regexp_"), strings.HasPrefix(msg, "incorrect arguments to period_"),
 		windowArgumentsMessage(msg):
 		return 1210 // ER_WRONG_ARGUMENTS
+	case has("table definition has changed, please retry transaction"):
+		return 1412 // ER_TABLE_DEF_CHANGED: a table defined after the read view (catalog_read_view.go)
+	case has("with consistent snapshot was ignored because"):
+		return 138 // InnoDB's warning for WITH CONSISTENT SNAPSHOT outside REPEATABLE READ
 	case has("duplicate key name"): // an index name, not a row
 		return 1061
 	case has("duplicate foreign key constraint name"):
@@ -632,7 +636,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1052
 	case strings.HasPrefix(msg, "unknown column '"):
 		return 1054
-	case has("columns but", "column count doesn't match"):
+	case has("columns but", "column count doesn't match", "insert...select column count mismatch"):
 		return 1136
 	case has("value specified for generated column"):
 		return 3105

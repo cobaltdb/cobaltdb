@@ -22,6 +22,9 @@ const readSnapshotWait = 2 * time.Second
 // ReadSnapshot is a set of table snapshots.
 type ReadSnapshot struct {
 	set *btree.SnapshotSet
+	// schemaSeq is Catalog.schemaSeq when the snapshot was taken: tables
+	// defined later are not in it (catalog_read_view.go).
+	schemaSeq uint64
 }
 
 // Bind makes the calling goroutine's reads use the snapshot until the
@@ -36,6 +39,7 @@ func (r *ReadSnapshot) Release() { r.set.Release() }
 // nil. ok is false when a tree cannot be snapshotted (a tree with a memory
 // limit, a foreign or temporary table) or applies did not pause in time.
 func (c *Catalog) BeginReadSnapshot(tables []string) (*ReadSnapshot, bool) {
+	seq := c.schemaSeq.Load()
 	trees, guards, ok := c.snapshotTrees(tables)
 	if !ok {
 		return nil, false
@@ -49,7 +53,7 @@ func (c *Catalog) BeginReadSnapshot(tables []string) (*ReadSnapshot, bool) {
 	if err != nil {
 		return nil, false
 	}
-	return &ReadSnapshot{set: set}, true
+	return &ReadSnapshot{set: set, schemaSeq: seq}, true
 }
 
 // snapshotTrees lists the trees holding tables' rows and index entries,

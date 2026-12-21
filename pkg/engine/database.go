@@ -901,22 +901,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// memory could never be reclaimed.
 		db.catalog.BeginTransactionWithTxn(transaction.ID, transaction)
 		db.replTxnDiscard(transaction.ID) // defensive: start with an empty replication buffer
-		useSnapshot := s.ConsistentSnapshot
-		if !useSnapshot {
-			if sess := sessionFrom(ctx); sess != nil && sess.repeatableReadNow() {
-				useSnapshot = true
-			}
-		}
-		if useSnapshot {
-			// The transaction's SELECTs read the database as of now
-			// (catalog_read_snapshot.go); writes and locking reads see
-			// current rows, as in InnoDB.
-			if snap, ok := db.catalog.BeginReadSnapshot(nil); ok {
-				db.catalog.SetTransactionSnapshot(snap)
-			} else if log := db.options.CoreStorage.Logger; log != nil {
-				log.Warnf("consistent snapshot requested: no snapshot could be taken; reads are read committed")
-			}
-		}
+		db.beginReadView(sessionFrom(ctx), s.ConsistentSnapshot)
 		return Result{}, nil
 	case *query.CommitStmt:
 		if !db.catalog.IsTransactionActive() {

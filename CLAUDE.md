@@ -514,10 +514,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   catalog txn ID (the manager commits under its own ID). Remaining: `refactor.md` §1.16.
   Do not rely on
   snapshot/repeatable-read/serializable semantics or phantom protection,
-  except for transactions started `WITH CONSISTENT SNAPSHOT`, whose plain
-  SELECTs read one snapshot (see MySQL sessions below; the tree-level
-  version history is `pkg/btree/snapshot.go`). Other transactions are read
-  committed. `BeginWith` refuses `txn.Serializable` with
+  except for transactions started `WITH CONSISTENT SNAPSHOT` and those of
+  REPEATABLE READ sessions (or `BeginWith` `txn.RepeatableRead`), whose
+  plain SELECTs read one snapshot (see MySQL sessions below; the
+  tree-level version history is `pkg/btree/snapshot.go`). Other
+  transactions are read committed. `BeginWith` refuses `txn.Serializable` with
   `ErrIsolationNotSupported` rather than silently running it as read
   committed.
   - **Lost-update nuance (important).** Two *different* mechanisms deliver the
@@ -836,7 +837,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `holdsTableLocks`, or mysqldump --single-transaction loses its snapshot), while the embedded API keeps DDL
   transactional. With `autocommit = 0` a write,
   `SELECT ... FOR UPDATE` or SAVEPOINT begins a transaction (reads do not,
-  so an idle connection holds none; SAVEPOINT without a transaction under
+  so an idle connection holds none, except a REPEATABLE READ session's
+  SELECT of a table, `startsReadView`, which begins one for its read view; SAVEPOINT without a transaction under
   autocommit is a no-op, ROLLBACK TO one is 1305); turning autocommit on commits.
   Access modes (`session_txn_mode.go`): `SET SESSION TRANSACTION READ
   ONLY` / transaction_read_only make the session read-only, `SET
@@ -905,7 +907,26 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `SetTransactionSnapshot`, released by `unregisterGoroutineTxn`): its
   SELECTs read the database as of its start, while DML, locking reads and
   COMMIT validation read current rows (InnoDB's behavior), so `mysqldump
-  --single-transaction` is consistent across tables. Table locks (`pkg/engine/table_locks.go`): `LOCK TABLES t READ|WRITE`
+  --single-transaction` is consistent across tables. A REPEATABLE READ
+  or SERIALIZABLE session's transaction (SET [SESSION] TRANSACTION
+  ISOLATION LEVEL, transaction_isolation) takes that snapshot at its
+  first consistent read instead, as InnoDB assigns its read view
+  (`pkg/engine/read_view.go`, `Catalog.DeferTransactionSnapshot`,
+  `ConsistentReadSnapshot`, `catalog_read_view.go`); every SELECT path
+  gets its view through `DB.transactionReadSnapshot`, which skips reads a
+  data change or CREATE TABLE ... SELECT makes for itself
+  (`withCurrentRead`: current rows, as InnoDB's locking reads). A table
+  whose definition changed after the view was taken (CREATE, TRUNCATE,
+  column and index DDL: `noteTableDefinition`, `Catalog.tableDefinedAt`;
+  RENAME keeps it; the transaction's own changes and temporary tables
+  exempt) fails the read with 1412 (`ErrTableDefinitionChanged`). ROLLBACK
+  TO a savepoint set before the transaction did anything ends a view
+  taken since (`savepointEntry.idle`), as MySQL rolls back InnoDB's whole
+  transaction then. WITH CONSISTENT SNAPSHOT in a session that chose
+  another level is ignored with warning 138 (one that chose none, the
+  server's READ-COMMITTED default, still takes it).
+  `integration/testdata/repeatable_read_view.txt` holds MySQL 8.4's
+  answers (`TestRepeatableReadViewMatchesMySQL`). Table locks (`pkg/engine/table_locks.go`): `LOCK TABLES t READ|WRITE`
   and `FLUSH TABLES WITH READ LOCK` belong to the session and hold back
   other sessions' writes to the locked tables (any table for the global
   lock) - statements in `DB.execute` (`enterTableWrite`, by

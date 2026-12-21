@@ -28,7 +28,11 @@ func (db *DB) consistentRead(ctx context.Context, stmt query.Statement, read fun
 	}
 	// A transaction with a consistent snapshot reads it: one moment for
 	// every statement, so nothing to check.
-	if snap := db.catalog.TransactionSnapshot(); snap != nil {
+	snap, err := db.transactionReadSnapshot(ctx, stmt)
+	if err != nil {
+		return err
+	}
+	if snap != nil {
 		unbind := snap.Bind()
 		defer unbind()
 		return read(context.WithValue(ctx, consistentReadKey{}, true))

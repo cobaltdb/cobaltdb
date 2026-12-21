@@ -306,6 +306,9 @@ func (c *Catalog) unregisterGoroutineTxn() {
 		ts.readSnapshot.Release()
 		ts.readSnapshot = nil
 	}
+	if ts != nil {
+		ts.snapshotOnRead = false
+	}
 }
 
 func (c *Catalog) getGoroutineTxnState() *catalogTxnState {
@@ -397,6 +400,7 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	ts.pendingBytes = 0
 	ts.directWAL = false
 	ts.writeSchemaSeq, ts.hasWriteSchemaSeq = 0, false
+	ts.snapshotOnRead, ts.ownDefs = false, nil
 	ts.writtenTrees.Store(nil)
 	ts.fkChildScans = reuseTxnSlice(ts.fkChildScans)
 	ts.readOrder = reuseTxnSlice(ts.readOrder)
@@ -2326,15 +2330,20 @@ func (c *Catalog) Savepoint(name string) error {
 		return fmt.Errorf("SAVEPOINT can only be used within a transaction")
 	}
 	pwPos, readPos := 0, 0
+	idle := false
+	undoPos := len(c.getCurrentTxnUndoLog())
 	if ts := c.getCurrentTxn(); ts != nil {
 		pwPos = ts.pendingLen()
 		readPos = len(ts.readOrder)
+		idle = ts.readSnapshot == nil && pwPos == 0 && readPos == 0 && undoPos == 0 &&
+			len(ts.rowLockSet) == 0 && len(ts.sharedLockSet) == 0
 	}
 	sps := append(c.getCurrentTxnSavepoints(), savepointEntry{
 		name:            name,
-		undoPos:         len(c.getCurrentTxnUndoLog()),
+		undoPos:         undoPos,
 		pendingWritePos: pwPos,
 		readPos:         readPos,
+		idle:            idle,
 	})
 	c.setCurrentTxnSavepoints(sps)
 	return nil
@@ -2359,7 +2368,13 @@ func (c *Catalog) RollbackToSavepoint(name string) error {
 	}
 
 	sp := sps[spIdx]
-	err := c.rollbackToPositions(c.getCurrentTxn(), sp.undoPos, sp.pendingWritePos, sp.readPos, "rollback to savepoint")
+	ts := c.getCurrentTxn()
+	err := c.rollbackToPositions(ts, sp.undoPos, sp.pendingWritePos, sp.readPos, "rollback to savepoint")
+	if sp.idle && ts != nil && ts.readSnapshot != nil {
+		ts.readSnapshot.Release()
+		ts.readSnapshot = nil
+		ts.snapshotOnRead = true
+	}
 	// Remove savepoints after this one (but keep the current savepoint)
 	c.setCurrentTxnSavepoints(sps[:spIdx+1])
 	return err
@@ -3063,7 +3078,7 @@ func (c *Catalog) holdStatementLock(ctx context.Context) (context.Context, func(
 // depend on (see schemaSeq). Callers hold
 // forUpdateMu exclusively.
 func (c *Catalog) noteSchemaChange(table string) {
-	seq := c.schemaSeq.Add(1)
+	seq := c.noteTableDefinition(table)
 	c.schemaChangedAt.Store(strings.ToLower(table), seq)
 	// Made inside a transaction, the change covers that transaction's own
 	// pending writes (CREATE INDEX indexes them, ALTER TABLE rewrites them

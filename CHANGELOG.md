@@ -441,6 +441,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- REPEATABLE READ sessions take their read view at the transaction's first
+  consistent read, as InnoDB does, instead of at START TRANSACTION, so a
+  commit made in between is seen. With autocommit off a SELECT of a table
+  begins the transaction for its view. INSERT ... SELECT, UPDATE/DELETE
+  subqueries and CREATE TABLE ... SELECT read current rows. A table
+  created, truncated or altered after the view fails the read with 1412.
+  ROLLBACK TO a savepoint set before the transaction did anything ends
+  the view. WITH CONSISTENT SNAPSHOT under another chosen isolation level
+  is ignored with warning 138. INSERT ... SELECT with the wrong number of
+  columns is 1136, as in MySQL.
 - An aggregate inside a subquery with its own FROM whose arguments read
   only the outer query's columns (`SELECT (SELECT COUNT(*) FROM c WHERE
   c.z < SUM(a.x)) FROM a`) now aggregates the outer query, as in MySQL:

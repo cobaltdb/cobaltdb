@@ -217,7 +217,9 @@ func (db *DB) executeSelectStreamed(ctx context.Context, stmt *query.SelectStmt,
 	stream := &streamSink{db: db, stmt: stmt, args: args, streamer: streamer}
 	plain := ctx
 	ctx = context.WithValue(ctx, consistentReadKey{}, true)
-	if snap := db.catalog.TransactionSnapshot(); snap != nil {
+	if snap, err := db.transactionReadSnapshot(plain, stmt); err != nil {
+		return nil, err
+	} else if snap != nil {
 		defer snap.Bind()()
 		return stream.read(ctx)
 	}

@@ -810,9 +810,9 @@ func (db *DB) BeginWith(ctx context.Context, opts *txn.Options) (*Tx, error) {
 	db.catalog.BeginTransactionWithTxn(transaction.ID, transaction)
 
 	if effectiveOpts != nil && effectiveOpts.Isolation == txn.RepeatableRead {
-		if snap, ok := db.catalog.BeginReadSnapshot(nil); ok {
-			db.catalog.SetTransactionSnapshot(snap)
-		}
+		// Its read view is taken at its first consistent read, as
+		// InnoDB's (read_view.go).
+		db.catalog.DeferTransactionSnapshot()
 	}
 
 	return acquireTx(db, transaction), nil

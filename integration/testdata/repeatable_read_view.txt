@@ -1,0 +1,282 @@
+# MySQL 8.4.13's answers to REPEATABLE READ read view scenarios, run by
+# TestRepeatableReadViewMatchesMySQL: each '== ' line opens fresh
+# connections A, B and C; each other line is 'conn: statement => result'.
+== rr1.txt setup
+A: DROP TABLE IF EXISTS t => ok
+A: DROP TABLE IF EXISTS u => ok
+A: DROP TABLE IF EXISTS dst => ok
+A: DROP TABLE IF EXISTS later => ok
+A: DROP TABLE IF EXISTS n => ok
+A: CREATE TABLE t (id INT PRIMARY KEY, v INT) => ok
+A: INSERT INTO t VALUES (1,10),(2,20) => ok
+A: CREATE TABLE u (id INT PRIMARY KEY, w INT) => ok
+A: INSERT INTO u VALUES (1,100) => ok
+== 1 snapshot at first read, not at BEGIN
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+B: UPDATE t SET v = v + 1 WHERE id = 1 => ok
+A: SELECT v FROM t WHERE id = 1 => [11]
+B: UPDATE t SET v = v + 1 WHERE id = 1 => ok
+A: SELECT v FROM t WHERE id = 1 => [11]
+A: SELECT w FROM u => [100]
+A: COMMIT => ok
+A: SELECT v FROM t WHERE id = 1 => [12]
+== 2 autocommit=0 reads start the snapshot
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: SET autocommit = 0 => ok
+A: SELECT v FROM t WHERE id = 2 => [20]
+B: UPDATE t SET v = v + 1 WHERE id = 2 => ok
+A: SELECT v FROM t WHERE id = 2 => [20]
+A: COMMIT => ok
+A: SELECT v FROM t WHERE id = 2 => [21]
+A: ROLLBACK => ok
+== 3 other table untouched until first read: snapshot covers all tables
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT v FROM t WHERE id = 1 => [12]
+B: UPDATE u SET w = w + 1 => ok
+A: SELECT w FROM u => [100]
+A: COMMIT => ok
+== 4 own update over a newer committed row
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT v FROM t ORDER BY id => [12 | 21]
+B: UPDATE t SET v = v + 100 => ok
+A: SELECT v FROM t ORDER BY id => [12 | 21]
+A: UPDATE t SET v = v + 1 WHERE id = 1 => ok
+A: SELECT v FROM t ORDER BY id => [113 | 21]
+A: SELECT v FROM t WHERE id = 1 FOR UPDATE => [113]
+A: SELECT v FROM t WHERE id = 2 FOR SHARE => [121]
+A: SELECT v FROM t WHERE id = 2 => [21]
+A: COMMIT => ok
+== 5 phantom becomes visible after own update
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT COUNT(*) FROM t => [2]
+B: INSERT INTO t VALUES (3, 30) => ok
+A: SELECT COUNT(*) FROM t => [2]
+A: UPDATE t SET v = 0 WHERE id = 3 => ok
+A: SELECT id, v FROM t ORDER BY id => [1,113 | 2,121 | 3,0]
+A: COMMIT => ok
+== 6 deleted row under the snapshot
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT COUNT(*) FROM t => [3]
+B: DELETE FROM t WHERE id = 3 => ok
+A: SELECT COUNT(*) FROM t => [3]
+A: UPDATE t SET v = 5 WHERE id = 3 => ok
+A: SELECT ROW_COUNT() => [0]
+A: SELECT COUNT(*) FROM t => [3]
+A: COMMIT => ok
+== 7 consistent snapshot under read committed
+A: SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED => ok
+A: START TRANSACTION WITH CONSISTENT SNAPSHOT => ok
+A: SHOW WARNINGS => [Warning,138,InnoDB: WITH CONSISTENT SNAPSHOT was ignored because this phrase can only be used with REPEATABLE READ isolation level.]
+B: UPDATE t SET v = 7 WHERE id = 1 => ok
+A: SELECT v FROM t WHERE id = 1 => [7]
+A: COMMIT => ok
+== 8 table created after the snapshot
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT COUNT(*) FROM t => [2]
+B: CREATE TABLE n (id INT PRIMARY KEY) => ok
+B: INSERT INTO n VALUES (1) => ok
+A: SELECT COUNT(*) FROM n => ERR 1412
+A: COMMIT => ok
+B: DROP TABLE n => ok
+== 9 joins and subqueries in the snapshot
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT COUNT(*) FROM t => [2]
+B: UPDATE u SET w = 999 => ok
+B: INSERT INTO u VALUES (2, 5) => ok
+A: SELECT t.id, u.w FROM t JOIN u ON u.id = t.id ORDER BY t.id => [1,101]
+A: SELECT (SELECT MAX(w) FROM u), (SELECT COUNT(*) FROM u) => [101,1]
+A: SELECT * FROM (SELECT w FROM u) d ORDER BY w => [101]
+A: COMMIT => ok
+== 10 insert select and own insert visible
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT COUNT(*) FROM u => [2]
+B: INSERT INTO u VALUES (3, 6) => ok
+A: INSERT INTO u VALUES (4, 7) => ok
+A: SELECT id FROM u ORDER BY id => [1 | 2 | 4]
+A: CREATE TEMPORARY TABLE tmp AS SELECT id FROM u => ok
+A: SELECT COUNT(*) FROM tmp => [4]
+A: COMMIT => ok
+== 11 read only transaction
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: START TRANSACTION READ ONLY => ok
+A: SELECT COUNT(*) FROM u => [4]
+B: DELETE FROM u WHERE id = 4 => ok
+A: SELECT COUNT(*) FROM u => [4]
+A: COMMIT => ok
+== rr2.txt setup
+A: DROP TABLE IF EXISTS t => ok
+A: DROP TABLE IF EXISTS u => ok
+A: DROP TABLE IF EXISTS dst => ok
+A: DROP TABLE IF EXISTS later => ok
+A: DROP TABLE IF EXISTS n => ok
+A: CREATE TABLE t (id INT PRIMARY KEY, v INT) => ok
+A: INSERT INTO t VALUES (1,10),(2,20) => ok
+A: CREATE TABLE u (id INT PRIMARY KEY, w INT) => ok
+A: INSERT INTO u VALUES (1,100) => ok
+A: CREATE TABLE dst (id INT PRIMARY KEY, w INT) => ok
+== 1 serializable consistent snapshot
+A: SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE => ok
+A: START TRANSACTION WITH CONSISTENT SNAPSHOT => ok
+A: SHOW WARNINGS => [Warning,138,InnoDB: WITH CONSISTENT SNAPSHOT was ignored because this phrase can only be used with REPEATABLE READ isolation level.]
+A: COMMIT => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED => ok
+A: START TRANSACTION WITH CONSISTENT SNAPSHOT => ok
+A: SHOW WARNINGS => [Warning,138,InnoDB: WITH CONSISTENT SNAPSHOT was ignored because this phrase can only be used with REPEATABLE READ isolation level.]
+A: COMMIT => ok
+A: SET TRANSACTION ISOLATION LEVEL READ COMMITTED => ok
+A: START TRANSACTION WITH CONSISTENT SNAPSHOT => ok
+A: SHOW WARNINGS => [Warning,138,InnoDB: WITH CONSISTENT SNAPSHOT was ignored because this phrase can only be used with REPEATABLE READ isolation level.]
+A: COMMIT => ok
+== 2 truncate after snapshot
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: START TRANSACTION WITH CONSISTENT SNAPSHOT => ok
+B: TRUNCATE TABLE dst => ok
+A: SELECT COUNT(*) FROM dst => ERR 1412
+A: SELECT COUNT(*) FROM t => [2]
+A: COMMIT => ok
+== 3 add column after snapshot
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: START TRANSACTION WITH CONSISTENT SNAPSHOT => ok
+B: ALTER TABLE dst ADD COLUMN z INT => ok
+A: SELECT COUNT(*) FROM dst => ERR 1412
+A: COMMIT => ok
+== 4 rebuild after snapshot
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: START TRANSACTION WITH CONSISTENT SNAPSHOT => ok
+B: ALTER TABLE dst MODIFY w BIGINT => ok
+A: SELECT COUNT(*) FROM dst => ERR 1412
+A: COMMIT => ok
+== 5 rename after snapshot
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: START TRANSACTION WITH CONSISTENT SNAPSHOT => ok
+B: RENAME TABLE dst TO dst2 => ok
+A: SELECT COUNT(*) FROM dst2 => [0]
+A: COMMIT => ok
+B: RENAME TABLE dst2 TO dst => ok
+== 6 create index after snapshot
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: START TRANSACTION WITH CONSISTENT SNAPSHOT => ok
+B: CREATE INDEX iw ON u (w) => ok
+A: SELECT COUNT(*) FROM u => ERR 1412
+A: SELECT COUNT(*) FROM u WHERE w = 100 => ERR 1412
+A: COMMIT => ok
+== 7 insert select and update subquery read current rows
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT COUNT(*) FROM u => [1]
+B: INSERT INTO u VALUES (2, 200) => ok
+A: INSERT INTO dst SELECT * FROM u => ERR 1136
+A: INSERT INTO dst (id, w) SELECT * FROM u => ok
+A: SELECT COUNT(*) FROM dst => [2]
+A: UPDATE t SET v = (SELECT COUNT(*) FROM u) WHERE id = 1 => ok
+A: SELECT v FROM t WHERE id = 1 => [2]
+A: DELETE FROM dst WHERE id IN (SELECT id FROM u WHERE w = 200) => ok
+A: SELECT ROW_COUNT() => [1]
+A: SELECT COUNT(*) FROM u => [1]
+A: ROLLBACK => ok
+== 8 drop and recreate after first read
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT COUNT(*) FROM u => [2]
+B: DROP TABLE dst => ok
+B: CREATE TABLE dst (id INT PRIMARY KEY, w INT) => ok
+A: SELECT COUNT(*) FROM dst => ERR 1412
+A: SELECT COUNT(*) FROM u => [2]
+A: ROLLBACK => ok
+== 9 table created before first read is visible
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+B: CREATE TABLE later (id INT PRIMARY KEY) => ok
+B: INSERT INTO later VALUES (1) => ok
+A: SELECT COUNT(*) FROM later => [1]
+A: COMMIT => ok
+== 10 autocommit off, select 1 and information schema do not start
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: SET autocommit = 0 => ok
+A: SELECT 1 => [1]
+B: UPDATE t SET v = 55 WHERE id = 2 => ok
+A: SELECT v FROM t WHERE id = 2 => [55]
+B: UPDATE t SET v = 56 WHERE id = 2 => ok
+A: SELECT v FROM t WHERE id = 2 => [55]
+A: SET autocommit = 1 => ok
+A: SELECT v FROM t WHERE id = 2 => [56]
+== 11 rollback to savepoint keeps snapshot
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SAVEPOINT s1 => ok
+A: SELECT v FROM t WHERE id = 2 => [56]
+B: UPDATE t SET v = 57 WHERE id = 2 => ok
+A: ROLLBACK TO SAVEPOINT s1 => ok
+A: SELECT v FROM t WHERE id = 2 => [57]
+A: COMMIT => ok
+== 12 begin read only, show/with cte/union
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: WITH c AS (SELECT v FROM t WHERE id = 2) SELECT * FROM c => [57]
+B: UPDATE t SET v = 58 WHERE id = 2 => ok
+A: SELECT v FROM t WHERE id = 2 UNION ALL SELECT 0 => [57 | 0]
+A: WITH c AS (SELECT v FROM t WHERE id = 2) SELECT * FROM c => [57]
+A: COMMIT => ok
+== rr3.txt setup
+A: DROP TABLE IF EXISTS t => ok
+A: DROP TABLE IF EXISTS u => ok
+A: DROP TABLE IF EXISTS dst => ok
+A: DROP TABLE IF EXISTS later => ok
+A: DROP TABLE IF EXISTS n => ok
+A: CREATE TABLE t (id INT PRIMARY KEY, v INT) => ok
+A: INSERT INTO t VALUES (1,10),(2,20) => ok
+== 1 savepoint after the first read
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT v FROM t WHERE id = 2 => [20]
+A: SAVEPOINT s1 => ok
+B: UPDATE t SET v = 21 WHERE id = 2 => ok
+A: ROLLBACK TO SAVEPOINT s1 => ok
+A: SELECT v FROM t WHERE id = 2 => [20]
+A: COMMIT => ok
+== 2 savepoint before read, with a write before it
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: UPDATE t SET v = 11 WHERE id = 1 => ok
+A: SAVEPOINT s1 => ok
+A: SELECT v FROM t WHERE id = 2 => [21]
+B: UPDATE t SET v = 22 WHERE id = 2 => ok
+A: ROLLBACK TO SAVEPOINT s1 => ok
+A: SELECT v FROM t WHERE id = 2 => [21]
+A: COMMIT => ok
+== 3 savepoint before read, no write, consistent snapshot
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: START TRANSACTION WITH CONSISTENT SNAPSHOT => ok
+A: SAVEPOINT s1 => ok
+B: UPDATE t SET v = 23 WHERE id = 2 => ok
+A: SELECT v FROM t WHERE id = 2 => [22]
+A: ROLLBACK TO SAVEPOINT s1 => ok
+A: SELECT v FROM t WHERE id = 2 => [22]
+A: COMMIT => ok
+== 4 savepoint before read, write after it
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SAVEPOINT s1 => ok
+A: SELECT v FROM t WHERE id = 2 => [23]
+A: UPDATE t SET v = 12 WHERE id = 1 => ok
+B: UPDATE t SET v = 24 WHERE id = 2 => ok
+A: ROLLBACK TO SAVEPOINT s1 => ok
+A: SELECT v FROM t WHERE id = 2 => [24]
+A: COMMIT => ok
+== 5 autocommit off: savepoint first
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: SET autocommit = 0 => ok
+A: SAVEPOINT s1 => ok
+A: SELECT v FROM t WHERE id = 2 => [24]
+B: UPDATE t SET v = 25 WHERE id = 2 => ok
+A: ROLLBACK TO SAVEPOINT s1 => ok
+A: SELECT v FROM t WHERE id = 2 => [25]
+A: COMMIT => ok

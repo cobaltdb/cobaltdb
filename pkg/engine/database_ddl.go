@@ -267,7 +267,9 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 			return Result{RowsAffected: 0}, nil
 		}
 	}
-	rows, err := db.query(ctx, "", stmt.AsSelect, nil)
+	// MySQL reads the source rows as current (locking) reads, not
+	// from a REPEATABLE READ transaction's read view.
+	rows, err := db.query(withCurrentRead(ctx), "", stmt.AsSelect, nil)
 	if err != nil {
 		return Result{}, err
 	}
