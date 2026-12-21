@@ -43,6 +43,9 @@ func (c *Catalog) qualifiedSourceKeys(subquery *query.SelectStmt) map[string]boo
 				}
 			}
 		}
+		for _, d := range derivedQueriesOf(q) {
+			collect(d.q)
+		}
 	}
 	collect(subquery)
 	if len(qualifiers) == 0 {
@@ -88,6 +91,9 @@ func (c *Catalog) qualifiedSourceKeys(subquery *query.SelectStmt) map[string]boo
 					scan(nested, outerNestedKey+nestedQueryID(nested)+"\x00")
 				}
 			}
+		}
+		for _, d := range derivedQueriesOf(q) {
+			scan(d.q, outerNestedKey+nestedQueryID(d.q)+"\x00")
 		}
 	}
 	scan(subquery, "")

@@ -376,7 +376,7 @@ func subqueryChanged(q, resolved *query.SelectStmt) bool {
 	if q == resolved {
 		return false
 	}
-	if resolved.Where != q.Where || resolved.Having != q.Having ||
+	if resolved.Where != q.Where || resolved.Having != q.Having || resolved.From != q.From ||
 		len(resolved.Columns) != len(q.Columns) || len(resolved.GroupBy) != len(q.GroupBy) ||
 		len(resolved.OrderBy) != len(q.OrderBy) || len(resolved.Joins) != len(q.Joins) {
 		return true
@@ -397,7 +397,7 @@ func subqueryChanged(q, resolved *query.SelectStmt) bool {
 		}
 	}
 	for i := range q.Joins {
-		if resolved.Joins[i].Condition != q.Joins[i].Condition {
+		if resolved.Joins[i].Condition != q.Joins[i].Condition || resolved.Joins[i].Table != q.Joins[i].Table {
 			return true
 		}
 	}

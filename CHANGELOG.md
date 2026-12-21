@@ -441,6 +441,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Correlated subqueries whose derived tables read the outer query
+  (`(SELECT COUNT(*) FROM (SELECT * FROM b WHERE b.aid = a.id) d)`) and
+  subqueries with UNION, INTERSECT or EXCEPT that read it now see the
+  outer row, as MySQL 8.0.14 and later do; they returned wrong rows or
+  failed with "Unknown column". A column qualified by a name no table in
+  scope has (`SELECT * FROM b WHERE b.aid = a.id`) fails with 1054 instead
+  of reading the column of that name from another table.
 - WKT input refuses a MULTIPOINT that mixes `(x y)` and bare `x y`
   points and the `GEOMCOLLECTION` keyword, as MySQL does (3037).
 - WKT output writes coordinates below 1 whose fixed form would pass 25

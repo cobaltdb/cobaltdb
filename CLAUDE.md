@@ -1825,8 +1825,21 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `c`): `resolveOuterRefsInExpr` substitutes the outer row into nested
   `SubqueryExpr`/`ExistsExpr`/`IN (SELECT ...)` queries through
   `resolveOuterRefsInNestedQuery`, where a table the nested query declares
-  shadows the outer one. An *unqualified* name two levels up is not resolved
-  and fails with a clean `column not found` error. Outer JSON columns are
+  shadows the outer one; unqualified names at any depth resolve in the
+  nearest scope that has them (`outerUnqualifiedNames` scans the nested
+  queries). Derived tables' queries are resolved too (`derivedQueriesOf`,
+  `resolveOuterRefsInDerived`; MySQL 8.0.14's outer references): they skip
+  the sources of the query whose FROM holds them unless LATERAL, and the
+  SELECTs of a set operation in an expression subquery (parsed as SELECT *
+  FROM (... UNION ...)) are reached the same way; `subqueryChanged` compares
+  the FROM and JOIN sources, so such a subquery is not cached as
+  uncorrelated. A qualifier that no scope of the statement has is 1054
+  before anything runs (`checkUnknownQualifiers`, whole statements only:
+  `selectLockedInternal` with canReleaseLock), since a qualified name is
+  otherwise read by column name from a single source's row. An aggregate
+  of outer columns inside a subquery with its own FROM (`SELECT (SELECT
+  COUNT(*) FROM c WHERE c.z < SUM(a.x)) FROM a`) is not aggregated in the
+  outer query (it fails). Outer JSON columns are
   substituted as `CAST(v AS JSON)` (`outerValueExpr`), so they stay JSON.
 - **Numeric column types are enforced on write** (`enforceColumnTypes`,
   `pkg/catalog/catalog_column_types.go`, called from every row validator):

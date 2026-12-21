@@ -1477,6 +1477,13 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if err := cat.checkNestedOuterAmbiguity(stmt); err != nil {
 		return nil, nil, err
 	}
+	if canReleaseLock {
+		// The whole statement: a qualifier no scope has is 1054
+		// (catalog_unknown_qualifier.go).
+		if err := checkUnknownQualifiers(stmt); err != nil {
+			return nil, nil, err
+		}
+	}
 	// GROUP BY 1.0 / ORDER BY 1e0 are constants, not positions
 	// (catalog_number_constants.go). WITH ROLLUP gets the items as written:
 	// its levels compare each group expression with the select list and
@@ -3341,7 +3348,14 @@ func (c *Catalog) outerUnqualifiedNames(subquery *query.SelectStmt, outerColumns
 	scan = func(q *query.SelectStmt, prefix string, blocked map[string]bool) bool {
 		inner, ok := c.queryScopeColumns(q)
 		if !ok {
-			return false
+			if readsScopeNames(q) {
+				return false
+			}
+			// Nothing in q itself reads its sources' columns (the
+			// SELECT * FROM (... UNION ...) an expression subquery with
+			// a set operation is parsed into, whose branch columns may
+			// be literals): its derived tables are still scanned.
+			inner = map[string]bool{}
 		}
 		clauses := queryClauseExprs(q)
 		for i, exprs := range clauses {
@@ -3380,12 +3394,36 @@ func (c *Catalog) outerUnqualifiedNames(subquery *query.SelectStmt, outerColumns
 				}
 			}
 		}
+		// A derived table does not see the sources of the query whose FROM
+		// holds it (LATERAL ones do): its names skip only what the queries
+		// further out have.
+		for _, d := range derivedQueriesOf(q) {
+			derivedBlocked := blocked
+			if d.lateral {
+				derivedBlocked = childBlocked
+			}
+			scan(d.q, outerNestedKey+nestedQueryID(d.q)+"\x00", derivedBlocked)
+		}
 		return true
 	}
 	if !scan(subquery, "", nil) {
 		return nil
 	}
 	return names
+}
+
+// readsScopeNames reports whether q's own clauses hold an unqualified
+// column name or a nested expression query (whose names q's sources
+// would block).
+func readsScopeNames(q *query.SelectStmt) bool {
+	for _, exprs := range queryClauseExprs(q) {
+		for _, e := range exprs {
+			if len(unqualifiedColumnNames(e)) > 0 || len(nestedQueriesOf(e)) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // nestedQueriesOf lists the queries nested in expr that
@@ -3459,6 +3497,95 @@ func nestedQueriesOf(expr query.Expression) []*query.SelectStmt {
 	}
 	walk(expr)
 	return out
+}
+
+// derivedQuery is the query of a derived table among a query's FROM and
+// JOIN sources (each SELECT of a set operation's one by one).
+type derivedQuery struct {
+	q       *query.SelectStmt
+	lateral bool
+}
+
+// derivedQueriesOf lists q's derived tables' queries, whose outer
+// references MySQL (8.0.14 and later) resolves from the queries enclosing
+// q: FROM (SELECT ... WHERE b.aid = a.id) d inside a subquery of a's query,
+// and the set operation an expression subquery holding UNION is parsed
+// into (SELECT * FROM (... UNION ...)). Not those of WITH bodies.
+func derivedQueriesOf(q *query.SelectStmt) []derivedQuery {
+	var out []derivedQuery
+	add := func(ref *query.TableRef) {
+		if ref == nil {
+			return
+		}
+		if ref.Subquery != nil {
+			out = append(out, derivedQuery{q: ref.Subquery, lateral: ref.Lateral})
+			return
+		}
+		var walk func(s query.Statement)
+		walk = func(s query.Statement) {
+			switch x := s.(type) {
+			case *query.SelectStmt:
+				out = append(out, derivedQuery{q: x, lateral: ref.Lateral})
+			case *query.UnionStmt:
+				walk(x.Left)
+				walk(x.Right)
+			}
+		}
+		walk(ref.SubqueryStmt)
+	}
+	add(q.From)
+	for _, j := range q.Joins {
+		if j != nil {
+			add(j.Table)
+		}
+	}
+	return out
+}
+
+// resolveOuterRefsInDerived resolves the outer references of a derived
+// table's query (resolveOuterRefsInNestedQuery), returning ref itself when
+// none changed, so an uncorrelated subquery stays cached
+// (subqueryChanged).
+func resolveOuterRefsInDerived(ref *query.TableRef, outerRow []interface{}, outerColumns []ColumnDef, innerTables map[string]bool) *query.TableRef {
+	if ref == nil {
+		return nil
+	}
+	if ref.Subquery != nil {
+		resolved := resolveOuterRefsInNestedQuery(ref.Subquery, outerRow, outerColumns, innerTables)
+		if !subqueryChanged(ref.Subquery, resolved) {
+			return ref
+		}
+		copied := *ref
+		copied.Subquery = resolved
+		return &copied
+	}
+	if ref.SubqueryStmt == nil {
+		return ref
+	}
+	var resolve func(s query.Statement) query.Statement
+	resolve = func(s query.Statement) query.Statement {
+		switch x := s.(type) {
+		case *query.SelectStmt:
+			if resolved := resolveOuterRefsInNestedQuery(x, outerRow, outerColumns, innerTables); subqueryChanged(x, resolved) {
+				return resolved
+			}
+		case *query.UnionStmt:
+			left, right := resolve(x.Left), resolve(x.Right)
+			if left != x.Left || right != x.Right {
+				copied := *x
+				copied.Left, copied.Right = left, right
+				return &copied
+			}
+		}
+		return s
+	}
+	stmt := resolve(ref.SubqueryStmt)
+	if stmt == ref.SubqueryStmt {
+		return ref
+	}
+	copied := *ref
+	copied.SubqueryStmt = stmt
+	return &copied
 }
 
 func resolveOuterRefsInQueryScoped(subquery *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef, outerUnqualified map[string]string) *query.SelectStmt {
@@ -3601,7 +3728,8 @@ func resolveOuterRefsInQueryWith(subquery *query.SelectStmt, outerRow []interfac
 		result.GroupBy = newGroupBy
 	}
 
-	// Resolve in join conditions
+	// Resolve in join conditions and derived tables
+	result.From = resolveOuterRefsInDerived(result.From, outerRow, outerColumns, innerTables)
 	if len(result.Joins) > 0 {
 		newJoins := make([]*query.JoinClause, len(result.Joins))
 		for i, join := range result.Joins {
@@ -3609,6 +3737,7 @@ func resolveOuterRefsInQueryWith(subquery *query.SelectStmt, outerRow []interfac
 			if newJoin.Condition != nil {
 				newJoin.Condition = resolveOuterRefsInExpr(newJoin.Condition, outerRow, outerColumns, innerTables)
 			}
+			newJoin.Table = resolveOuterRefsInDerived(newJoin.Table, outerRow, outerColumns, innerTables)
 			newJoins[i] = &newJoin
 		}
 		result.Joins = newJoins
