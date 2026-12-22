@@ -70,6 +70,10 @@ type rowLock struct {
 	// for, and a channel per locked row was ~100 bytes of every row a
 	// large transaction wrote.
 	done chan struct{}
+	// val is the row the exclusive holder's latest write of the key
+	// stores (nil for a lock taken by a read): value locks look at it
+	// (catalog_gap_locks.go, registerPredicate).
+	val []byte
 }
 
 type rowLockShard struct {
@@ -98,6 +102,9 @@ type rowLockTable struct {
 	ownerSeq atomic.Uint64
 
 	timeoutNanos int64 // accessed under graphMu; 0 = default
+
+	// gaps are the gap locks (catalog_gap_locks.go).
+	gaps gapTable
 
 	// Wait statistics (RowLockStats): MySQL's Innodb_row_lock_* and
 	// Innodb_deadlocks.
@@ -134,6 +141,8 @@ type statementMark struct {
 	undoPos int
 	pwPos   int
 	readPos int
+	// gaps: the statement takes gap locks (MarkStatementGapLocks).
+	gaps bool
 }
 
 // StatementMark identifies the start of a statement for RollbackStatement.
@@ -176,6 +185,7 @@ func (c *Catalog) MarkStatement() StatementMark {
 		undoPos: len(ts.undoLog),
 		pwPos:   ts.pendingLen(),
 		readPos: len(ts.readOrder),
+		gaps:    ts.gapTxn,
 	}
 	return StatementMark{statementMark: ts.stmt, ok: true}
 }
@@ -208,7 +218,7 @@ func (c *Catalog) lockRowMode(ts *catalogTxnState, tree, key string, shared bool
 	}
 	me := ts.lockOwner
 	// A lock space another transaction holds whole is waited for.
-	if w := c.spaceWait(tree, me); w != nil {
+	if w := c.spaceWait(tree, me, shared); w != nil {
 		return false, w
 	}
 	k := rowLockKey(tree, key)
@@ -218,9 +228,11 @@ func (c *Catalog) lockRowMode(ts *catalogTxnState, tree, key string, shared bool
 	if _, held := ts.sharedLockSet[k]; held && shared {
 		return false, nil
 	}
-	// Held whole by this transaction: only another holder of the row
-	// (locked before the escalation) is waited for; no entry is made.
-	_, wholeSpace := ts.spaceLocks[tree]
+	// Held whole by this transaction (in a mode covering this lock): only
+	// another holder of the row (locked before) is waited for; no entry
+	// is made.
+	spaceExclusive, wholeSpace := ts.spaceLocks[tree]
+	wholeSpace = wholeSpace && (spaceExclusive || shared)
 	sh := c.rowLocks.shard(k)
 	sh.mu.Lock()
 	l, locked := sh.locks[k]
@@ -256,7 +268,7 @@ func (c *Catalog) lockRowMode(ts *catalogTxnState, tree, key string, shared bool
 		sh.locks[k] = l
 		sh.mu.Unlock()
 		ts.noteRowLock(k, shared)
-		return true, nil
+		return c.recheckSpace(ts, tree, k, shared)
 	}
 	if wholeSpace {
 		sh.mu.Unlock()
@@ -278,7 +290,48 @@ func (c *Catalog) lockRowMode(ts *catalogTxnState, tree, key string, shared bool
 	if !shared {
 		c.noteExclusiveRowLock(ts, tree)
 	}
+	return c.recheckSpace(ts, tree, k, shared)
+}
+
+// recheckSpace looks again, after ts took the lock of k, for a
+// transaction holding tree whole: one may have taken it between the
+// check before the lock and the lock, and its scan of the row locks
+// (lockSpace) then missed this one. The lock is given back and the
+// statement waits.
+func (c *Catalog) recheckSpace(ts *catalogTxnState, tree, k string, shared bool) (bool, error) {
+	if c.rowLocks.spaces.count.Load() == 0 {
+		return true, nil
+	}
+	if w := c.spaceWait(tree, ts.lockOwner, shared); w != nil {
+		c.undoRowLock(ts, tree, k, shared)
+		return false, w
+	}
 	return true, nil
+}
+
+// undoRowLock gives back the lock of k (a row of tree) that ts has just
+// taken in mode shared; an exclusive lock upgraded from a shared one
+// stays shared.
+func (c *Catalog) undoRowLock(ts *catalogTxnState, tree, k string, shared bool) {
+	sh := c.rowLocks.shard(k)
+	sh.mu.Lock()
+	if l, ok := sh.locks[k]; ok {
+		if shared {
+			l.shared = withoutOwner(l.shared, ts.lockOwner)
+		} else if l.owner == ts.lockOwner {
+			l.owner, l.val = 0, nil
+		}
+		c.rowLocks.storeOrDrop(sh, k, l)
+	}
+	sh.mu.Unlock()
+	if shared {
+		delete(ts.sharedLockSet, k)
+		return
+	}
+	delete(ts.rowLockSet, k)
+	if n := ts.spaceLockCounts[tree]; n > 0 {
+		ts.spaceLockCounts[tree] = n - 1
+	}
 }
 
 // otherSharer is a shared holder other than me, or 0.
@@ -319,7 +372,9 @@ func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
 			}
 		}
 	}
-	acquired, err := c.lockRow(ts, pw.TreeName, pw.Key)
+	// An insert waits for other transactions' gap locks
+	// (catalog_gap_locks.go).
+	acquired, err := c.lockGapWrite(ts, pw)
 	if err != nil || !acquired {
 		return err
 	}
@@ -406,6 +461,7 @@ func readInCurrentStatement(ts *catalogTxnState, wk txn.WriteKey) bool {
 
 // releaseRowLocks releases every row lock ts holds and wakes the waiters.
 func (c *Catalog) releaseRowLocks(ts *catalogTxnState) {
+	c.releaseGapLocks(ts)
 	c.releaseSharedRowLocks(ts)
 	c.releaseSpaceLocks(ts)
 	if len(ts.rowLockSet) == 0 {
@@ -415,7 +471,7 @@ func (c *Catalog) releaseRowLocks(ts *catalogTxnState) {
 		sh := c.rowLocks.shard(k)
 		sh.mu.Lock()
 		if l, locked := sh.locks[k]; locked && l.owner == ts.lockOwner {
-			l.owner = 0
+			l.owner, l.val = 0, nil
 			l.shared = withoutOwner(l.shared, ts.lockOwner)
 			c.rowLocks.storeOrDrop(sh, k, l)
 		}

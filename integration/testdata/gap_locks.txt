@@ -1,0 +1,356 @@
+# MySQL 8.4.13's answers to gap and next-key lock scenarios, run by
+# TestGapLocksMatchMySQL: each '== ' line opens fresh connections A, B
+# and C; each other line is 'conn: statement => result'.
+# Not here (known differences, catalog_gap_locks.go): a read through a
+# secondary index or a non-integer primary key locks the values it reads,
+# not the gaps to the neighbouring index entries (MySQL also holds back
+# INSERT INTO k VALUES (100, 60) and (2, 20) after k's v = 50, (101, 45)
+# after v BETWEEN 20 AND 40, and ('c', 0) after s's k = 'd'); a joined
+# table without a primary key condition of its own is locked whole
+# (MySQL lets INSERT INTO k VALUES (4, 40) through in g20).
+== setup
+A: DROP TABLE IF EXISTS t => ok
+A: DROP TABLE IF EXISTS k => ok
+A: DROP TABLE IF EXISTS e => ok
+A: DROP TABLE IF EXISTS s => ok
+A: CREATE TABLE t (id INT PRIMARY KEY, v INT) => ok
+A: INSERT INTO t VALUES (1,10),(5,50),(9,90) => ok
+A: CREATE TABLE k (id INT PRIMARY KEY, v INT, KEY kv (v)) => ok
+A: INSERT INTO k VALUES (1,10),(5,50),(9,90) => ok
+== g1 missing PK equality locks the gap
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id = 3 FOR UPDATE => []
+B: INSERT INTO t VALUES (2, 0) => ERR 1205
+B: INSERT INTO t VALUES (4, 0) => ERR 1205
+B: INSERT INTO t VALUES (6, 0) => ok
+B: INSERT INTO t VALUES (0, 0) => ok
+B: UPDATE t SET v = v WHERE id = 5 => ok
+B: UPDATE t SET v = v WHERE id = 1 => ok
+A: INSERT INTO t VALUES (3, 0) => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (0, 6) => ok
+== g2 existing PK equality locks the record only
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id = 5 FOR UPDATE => [5,50]
+B: INSERT INTO t VALUES (4, 0) => ok
+B: INSERT INTO t VALUES (6, 0) => ok
+B: UPDATE t SET v = v WHERE id = 5 => ERR 1205
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (4, 6) => ok
+== g3 PK BETWEEN with no row
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id BETWEEN 2 AND 4 FOR UPDATE => []
+B: INSERT INTO t VALUES (3, 0) => ERR 1205
+B: INSERT INTO t VALUES (0, 0) => ok
+B: INSERT INTO t VALUES (7, 0) => ok
+B: UPDATE t SET v = v WHERE id = 5 => ok
+B: UPDATE t SET v = v WHERE id = 1 => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (0, 7) => ok
+== g4 PK greater-than
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id > 5 FOR UPDATE => [9,90]
+B: INSERT INTO t VALUES (7, 0) => ERR 1205
+B: INSERT INTO t VALUES (100, 0) => ERR 1205
+B: INSERT INTO t VALUES (4, 0) => ok
+B: UPDATE t SET v = v WHERE id = 5 => ok
+B: UPDATE t SET v = v WHERE id = 9 => ERR 1205
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (4, 7, 100) => ok
+== g5 PK greater-or-equal
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id >= 5 FOR UPDATE => [5,50 | 9,90]
+B: INSERT INTO t VALUES (4, 0) => ok
+B: INSERT INTO t VALUES (6, 0) => ERR 1205
+B: UPDATE t SET v = v WHERE id = 5 => ERR 1205
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (4, 6) => ok
+== g6 PK less-than
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id < 3 FOR UPDATE => [1,10]
+B: INSERT INTO t VALUES (0, 0) => ERR 1205
+B: INSERT INTO t VALUES (4, 0) => ERR 1205
+B: INSERT INTO t VALUES (6, 0) => ok
+B: UPDATE t SET v = v WHERE id = 5 => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (0, 4, 6) => ok
+== g7 full scan (unindexed WHERE)
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE v = 50 FOR UPDATE => [5,50]
+B: INSERT INTO t VALUES (100, 0) => ERR 1205
+B: UPDATE t SET v = v WHERE id = 1 => ERR 1205
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id = 100 => ok
+== g8 COUNT(*) FOR SHARE
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT COUNT(*) FROM t FOR SHARE => [3]
+B: INSERT INTO t VALUES (100, 0) => ERR 1205
+B: SELECT * FROM t WHERE id = 1 FOR SHARE => [1,10]
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id = 100 => ok
+== g9 secondary index equality
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM k WHERE v = 50 FOR UPDATE => [5,50]
+B: INSERT INTO k VALUES (101, 95) => ok
+B: INSERT INTO k VALUES (102, 5) => ok
+B: INSERT INTO k VALUES (6, 0) => ok
+B: UPDATE k SET v = v WHERE id = 9 => ok
+A: ROLLBACK => ok
+B: DELETE FROM k WHERE id IN (2, 6, 100, 101, 102) => ok
+== g10 secondary index range
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM k WHERE v BETWEEN 20 AND 40 FOR UPDATE => []
+B: INSERT INTO k VALUES (100, 30) => ERR 1205
+B: INSERT INTO k VALUES (102, 55) => ok
+B: INSERT INTO k VALUES (3, 5) => ok
+A: ROLLBACK => ok
+B: DELETE FROM k WHERE id IN (3, 100, 101, 102) => ok
+== g11 UPDATE range with no row
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: UPDATE t SET v = v + 1 WHERE id BETWEEN 2 AND 4 => ok
+B: INSERT INTO t VALUES (3, 0) => ERR 1205
+B: INSERT INTO t VALUES (7, 0) => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id = 7 => ok
+== g12 DELETE missing key
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: DELETE FROM t WHERE id = 3 => ok
+B: INSERT INTO t VALUES (3, 0) => ERR 1205
+B: INSERT INTO t VALUES (7, 0) => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id = 7 => ok
+== g13 READ COMMITTED takes no gap locks
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id = 3 FOR UPDATE => []
+B: INSERT INTO t VALUES (3, 0) => ok
+A: SELECT * FROM t WHERE v = 50 FOR UPDATE => [5,50]
+B: INSERT INTO t VALUES (100, 0) => ok
+B: UPDATE t SET v = v WHERE id = 1 => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (3, 100) => ok
+== g14 gap locks are compatible
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+B: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+B: BEGIN => ok
+A: SELECT * FROM t WHERE id = 3 FOR UPDATE => []
+B: SELECT * FROM t WHERE id = 3 FOR UPDATE => []
+B: SELECT * FROM t WHERE id = 4 FOR SHARE => []
+B: INSERT INTO t VALUES (3, 0) => ERR 1205
+B: ROLLBACK => ok
+A: ROLLBACK => ok
+== g15 SERIALIZABLE plain range read
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id > 5 => [9,90]
+B: INSERT INTO t VALUES (7, 0) => ERR 1205
+B: INSERT INTO t VALUES (4, 0) => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id = 4 => ok
+== g16 IN list of PKs
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id IN (3, 5, 11) FOR UPDATE => [5,50]
+B: INSERT INTO t VALUES (2, 0) => ERR 1205
+B: INSERT INTO t VALUES (7, 0) => ok
+B: INSERT INTO t VALUES (12, 0) => ERR 1205
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (2, 7, 12) => ok
+== g17 ORDER BY LIMIT
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t ORDER BY id LIMIT 1 FOR UPDATE => [1,10]
+B: INSERT INTO t VALUES (0, 0) => ERR 1205
+B: INSERT INTO t VALUES (3, 0) => ok
+B: UPDATE t SET v = v WHERE id = 5 => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (0, 3) => ok
+== g18 own insert into own gap
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id = 3 FOR UPDATE => []
+A: INSERT INTO t VALUES (3, 0) => ok
+A: ROLLBACK => ok
+== g19 autocommit UPDATE takes no lasting gap lock
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: UPDATE t SET v = v WHERE id = 3 => ok
+B: INSERT INTO t VALUES (3, 0) => ok
+B: DELETE FROM t WHERE id = 3 => ok
+== g20 join locks inner table gaps
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT t.id FROM t JOIN k ON k.id = t.id WHERE t.id = 5 FOR UPDATE => [5]
+B: INSERT INTO t VALUES (4, 40) => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id = 4 => ok
+B: DELETE FROM k WHERE id = 4 => ok
+== setup
+A: DROP TABLE IF EXISTS t => ok
+A: CREATE TABLE t (id INT PRIMARY KEY, v INT) => ok
+A: INSERT INTO t VALUES (1,10),(5,50),(9,90) => ok
+A: DROP TABLE IF EXISTS e => ok
+A: CREATE TABLE e (id INT PRIMARY KEY, v INT) => ok
+== h1 BETWEEN ending on an existing key
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id BETWEEN 2 AND 5 FOR UPDATE => [5,50]
+B: INSERT INTO t VALUES (6, 0) => ok
+B: INSERT INTO t VALUES (3, 0) => ERR 1205
+B: UPDATE t SET v = v WHERE id = 9 => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (3, 6) => ok
+== h2 id <= 5
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id <= 5 FOR UPDATE => [1,10 | 5,50]
+B: INSERT INTO t VALUES (6, 0) => ok
+B: INSERT INTO t VALUES (0, 0) => ERR 1205
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (0, 6) => ok
+== h3 id > 9 (nothing above)
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id > 9 FOR UPDATE => []
+B: INSERT INTO t VALUES (100, 0) => ERR 1205
+B: INSERT INTO t VALUES (8, 0) => ok
+B: UPDATE t SET v = v WHERE id = 9 => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (8, 100) => ok
+== h4 id < 1 (nothing below)
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id < 1 FOR UPDATE => []
+B: INSERT INTO t VALUES (0, 0) => ERR 1205
+B: INSERT INTO t VALUES (2, 0) => ok
+B: UPDATE t SET v = v WHERE id = 1 => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (0, 2) => ok
+== h5 ORDER BY id DESC LIMIT 1
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t ORDER BY id DESC LIMIT 1 FOR UPDATE => [9,90]
+B: INSERT INTO t VALUES (100, 0) => ERR 1205
+B: INSERT INTO t VALUES (7, 0) => ERR 1205
+B: INSERT INTO t VALUES (3, 0) => ok
+B: UPDATE t SET v = v WHERE id = 5 => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (3, 7, 100) => ok
+== h6 empty table
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM e WHERE id = 3 FOR UPDATE => []
+B: INSERT INTO e VALUES (100, 0) => ERR 1205
+A: ROLLBACK => ok
+B: DELETE FROM e => ok
+== h8 PK hit, other conjunct fails
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id = 5 AND v = 999 FOR UPDATE => []
+B: UPDATE t SET v = v WHERE id = 5 => ERR 1205
+B: INSERT INTO t VALUES (4, 0) => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id = 4 => ok
+== h9 two range conjuncts
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id > 3 AND id < 7 FOR UPDATE => [5,50]
+B: INSERT INTO t VALUES (2, 0) => ERR 1205
+B: INSERT INTO t VALUES (4, 0) => ERR 1205
+B: INSERT INTO t VALUES (6, 0) => ERR 1205
+B: INSERT INTO t VALUES (8, 0) => ERR 1205
+B: UPDATE t SET v = v WHERE id = 5 => ERR 1205
+B: UPDATE t SET v = v WHERE id = 1 => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (2, 4, 6, 8) => ok
+== h14 FOR SHARE range
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id > 5 FOR SHARE => [9,90]
+B: SELECT * FROM t WHERE id = 9 FOR SHARE => [9,90]
+B: SELECT * FROM t WHERE id > 5 FOR SHARE => [9,90]
+B: UPDATE t SET v = v WHERE id = 9 => ERR 1205
+B: INSERT INTO t VALUES (7, 0) => ERR 1205
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id = 7 => ok
+== h15 DELETE range
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: DELETE FROM t WHERE id >= 9 => ok
+B: INSERT INTO t VALUES (100, 0) => ERR 1205
+B: INSERT INTO t VALUES (6, 0) => ok
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (6, 100) => ok
+== h16 update by unindexed column
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: UPDATE t SET v = v + 1 WHERE v = 50 => ok
+B: INSERT INTO t VALUES (100, 0) => ERR 1205
+B: UPDATE t SET v = v WHERE id = 9 => ERR 1205
+B: SELECT * FROM t WHERE id = 9 FOR SHARE => ERR 1205
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id = 100 => ok
+== h17 own gap then own insert then other insert
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM t WHERE id = 3 FOR UPDATE => []
+A: INSERT INTO t VALUES (3, 0) => ok
+B: INSERT INTO t VALUES (2, 0) => ERR 1205
+B: INSERT INTO t VALUES (4, 0) => ERR 1205
+A: ROLLBACK => ok
+B: DELETE FROM t WHERE id IN (2, 4) => ok
+== h18 string pk equality miss
+A: DROP TABLE IF EXISTS s => ok
+A: CREATE TABLE s (k VARCHAR(10) PRIMARY KEY, v INT) => ok
+A: INSERT INTO s VALUES ('b', 1), ('f', 2) => ok
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => ok
+A: BEGIN => ok
+A: SELECT * FROM s WHERE k = 'd' FOR UPDATE => []
+B: INSERT INTO s VALUES ('g', 0) => ok
+B: UPDATE s SET v = v WHERE k = 'b' => ok
+A: ROLLBACK => ok
+B: DELETE FROM s WHERE k IN ('c', 'g') => ok

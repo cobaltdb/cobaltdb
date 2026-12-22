@@ -16,8 +16,8 @@ import (
 // subqueries, derived tables, CTEs and set operation branches included.
 // An autocommitted SELECT stays a consistent read, as in InnoDB. Rows
 // are locked where FOR SHARE locks them (catalog_for_update_join.go:
-// base tables with a primary key; no gap locks, so inserts into a range
-// read are not held back).
+// base tables with a primary key), with the gaps they read
+// (catalog_gap_locks.go), so inserts into a range read are held back.
 
 // serializableReads returns stmt with every SELECT block that has no
 // locking clause read FOR SHARE when stmt is a query of a SERIALIZABLE

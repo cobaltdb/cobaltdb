@@ -1,9 +1,8 @@
 # MySQL 8.4.13's answers to SERIALIZABLE scenarios, run by
 # TestSerializableReadsMatchMySQL: each '== ' line opens fresh
 # connections A, B and C; each other line is 'conn: statement => result'.
-# Not here (known differences): an insert into a range a SERIALIZABLE
-# read scanned is not held back (no gap locks; MySQL: 1205), and READ
-# UNCOMMITTED reads committed rows (MySQL reads uncommitted ones).
+# Not here (known difference): READ UNCOMMITTED reads committed rows
+# (MySQL reads uncommitted ones).
 == setup
 A: DROP TABLE IF EXISTS t => ok
 A: DROP TABLE IF EXISTS u => ok
@@ -148,3 +147,11 @@ A: BEGIN => ok
 A: SELECT x.w FROM (SELECT w FROM u) AS x => [101]
 B: UPDATE u SET w = w + 1 => ERR 1205
 A: COMMIT => ok
+== s16 phantom insert (gap lock)
+B: SET innodb_lock_wait_timeout = 1 => ok
+A: SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE => ok
+A: BEGIN => ok
+A: SELECT COUNT(*) FROM t => [2]
+B: INSERT INTO t VALUES (9, 90) => ERR 1205
+A: COMMIT => ok
+B: DELETE FROM t WHERE id = 9 => ok

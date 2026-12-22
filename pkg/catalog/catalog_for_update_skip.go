@@ -97,14 +97,19 @@ func (c *Catalog) lockForUpdateOrdered(table *TableDef, stmt *query.SelectStmt, 
 	if err != nil {
 		return nil, err
 	}
+	// The key columns end each row; the SELECT's own come before them,
+	// a * expanded to the table's columns.
 	first := len(stmt.Columns)
-	if len(rows) > 0 && len(rows[0]) != first+len(cols) {
-		// A * that expanded differently: lock every matching row.
+	if len(rows) > 0 {
+		first = len(rows[0]) - len(cols)
+	}
+	if first < 0 {
 		return stmt, c.recordForUpdateReads(table, stmt, args, queryTime)
 	}
 	locked := make(map[string]bool)
 	row := make([]interface{}, len(table.Columns))
 	noWhere := &query.SelectStmt{}
+	var last interface{} // the primary key of the last row locked
 	for _, r := range rows {
 		if want >= 0 && len(locked) >= want {
 			break
@@ -116,6 +121,7 @@ func (c *Catalog) lockForUpdateOrdered(table *TableDef, stmt *query.SelectStmt, 
 		if !ok || locked[key] {
 			continue
 		}
+		last = row[pkIdx[0]]
 		valueData, gerr := tree.Get([]byte(key))
 		if gerr != nil || valueData == nil {
 			locked[key] = true // the transaction's own uncommitted row
@@ -134,6 +140,19 @@ func (c *Catalog) lockForUpdateOrdered(table *TableDef, stmt *query.SelectStmt, 
 			return nil, err
 		}
 		locked[key] = true
+	}
+	// REPEATABLE READ and SERIALIZABLE (catalog_gap_locks.go): the rows
+	// and gaps the ordered read covers. SKIP LOCKED takes none, as it
+	// would hold back the inserts it is used to leave alone.
+	if gapLocking(ts) && policy != "SKIP LOCKED" {
+		truncated := want >= 0 && len(locked) >= want
+		if err := c.lockOrderedGaps(ts, table, stmt, args, name, last, truncated); err != nil {
+			var wait *RowLockWait
+			if policy == "NOWAIT" && errors.As(err, &wait) && wait.owner != 0 {
+				return nil, ErrLockNowait
+			}
+			return nil, err
+		}
 	}
 	restricted := *stmt
 	restricted.Where = forUpdateKeyFilter(table, stmt.Where, locked)

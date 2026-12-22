@@ -819,8 +819,10 @@ func (db *DB) BeginWith(ctx context.Context, opts *txn.Options) (*Tx, error) {
 
 	if effectiveOpts != nil && effectiveOpts.Isolation == txn.RepeatableRead {
 		// Its read view is taken at its first consistent read, as
-		// InnoDB's (read_view.go).
+		// InnoDB's (read_view.go), and its locking reads, UPDATEs and
+		// DELETEs lock gaps (catalog_gap_locks.go).
 		db.catalog.DeferTransactionSnapshot()
+		db.catalog.SetTransactionGapLocks()
 	}
 
 	return acquireTx(db, transaction), nil

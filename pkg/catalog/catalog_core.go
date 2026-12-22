@@ -596,15 +596,21 @@ type catalogTxnState struct {
 	stmt       statementMark
 	rowLockSet map[string]struct{}
 	// spaceLockCounts counts the exclusive row locks taken per lock space,
-	// spaceLocks lists the spaces held whole (catalog_row_lock_escalation.go).
+	// spaceLocks lists the spaces held whole (catalog_row_lock_escalation.go),
+	// true when held exclusively; gapSpaces lists the lock spaces where the
+	// transaction holds gap locks (catalog_gap_locks.go).
 	spaceLockCounts map[string]int
-	spaceLocks      map[string]struct{}
+	spaceLocks      map[string]bool
+	gapSpaces       map[string]struct{}
 	lockOwner       uint64 // row lock owner ID, assigned at the first lock
 	// sharedLockSet holds the keys of the shared row locks (SELECT ... FOR
 	// SHARE) the transaction holds; shareLocking is set while a FOR SHARE
 	// statement locks its rows.
 	sharedLockSet map[string]struct{}
 	shareLocking  bool
+	// gapTxn: every statement the transaction marks takes gap locks
+	// (SetTransactionGapLocks: a REPEATABLE READ Tx of the embedded API).
+	gapTxn bool
 }
 
 // getPendingWriteMap returns the pending-write map, building it lazily from
@@ -4219,6 +4225,17 @@ func (c *Catalog) recordForUpdateReads(table *TableDef, stmt *query.SelectStmt, 
 	alias := ""
 	if stmt.From != nil {
 		alias = stmt.From.Alias
+	}
+	// REPEATABLE READ and SERIALIZABLE: the rows and gaps the read covers
+	// (catalog_gap_locks.go).
+	if ts := c.getCurrentTxn(); gapLocking(ts) {
+		names := []string{table.Name}
+		if alias != "" {
+			names = []string{alias}
+		}
+		if err := c.lockReadGaps(ts, table, stmt.Where, args, names, true, ts.shareLocking); err != nil {
+			return err
+		}
 	}
 	// Read only the rows an index or the primary key finds for the WHERE
 	// (a superset of the matching rows; the WHERE is evaluated on each).

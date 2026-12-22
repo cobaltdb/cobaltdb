@@ -385,6 +385,7 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	c.releaseRowLocks(ts)
 	ts.stmt = statementMark{}
 	ts.shareLocking = false
+	ts.gapTxn = false
 	ts.lockOwner = 0
 	ts.txnID = 0
 	ts.txnActive = false

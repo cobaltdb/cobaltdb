@@ -134,6 +134,14 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 		defer c.mu.RUnlock()
 		return c.deleteLocked(ctx, stmt, args, table)
 	}
+	// REPEATABLE READ and SERIALIZABLE: the rows and gaps the WHERE reads
+	// (catalog_gap_locks.go).
+	if gapLocking(ts) {
+		if err := c.lockReadGaps(ts, table, stmt.Where, args, dmlTableNames(stmt.Table, stmt.Alias), true, false); err != nil {
+			c.mu.RUnlock()
+			return 0, 0, err
+		}
+	}
 
 	// Buffered path: snapshot and release lock for scan.
 	snap, err := c.buildDeleteSnapshot(table, stmt, args)
@@ -470,6 +478,13 @@ func (c *Catalog) deleteLocked(ctx context.Context, stmt *query.DeleteStmt, args
 	trees, treeNames, err := c.getPartitionTreesAndNames(table, "", stmt.Where, args)
 	if err != nil {
 		return 0, 0, err
+	}
+	// REPEATABLE READ and SERIALIZABLE: the rows and gaps the WHERE reads
+	// (catalog_gap_locks.go).
+	if gapLocking(ts) {
+		if err := c.lockReadGaps(ts, table, stmt.Where, args, dmlTableNames(stmt.Table, stmt.Alias), true, false); err != nil {
+			return 0, 0, err
+		}
 	}
 
 	snap := &deleteSnapshot{

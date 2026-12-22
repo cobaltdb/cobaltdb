@@ -136,6 +136,14 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 		defer c.mu.RUnlock()
 		return c.updateLocked(ctx, stmt, args, table)
 	}
+	// REPEATABLE READ and SERIALIZABLE: the rows and gaps the WHERE reads
+	// (catalog_gap_locks.go).
+	if gapLocking(ts) {
+		if err := c.lockReadGaps(ts, table, stmt.Where, args, dmlTableNames(stmt.Table, stmt.Alias), true, false); err != nil {
+			c.mu.RUnlock()
+			return 0, 0, err
+		}
+	}
 
 	// Buffered path: snapshot and release lock for scan.
 	var snap updateSnapshot
@@ -827,6 +835,13 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 	trees, treeNames, err := c.getPartitionTreesAndNames(table, "", stmt.Where, args)
 	if err != nil {
 		return 0, 0, err
+	}
+	// REPEATABLE READ and SERIALIZABLE: the rows and gaps the WHERE reads
+	// (catalog_gap_locks.go).
+	if gapLocking(ts) {
+		if err := c.lockReadGaps(ts, table, stmt.Where, args, dmlTableNames(stmt.Table, stmt.Alias), true, false); err != nil {
+			return 0, 0, err
+		}
 	}
 
 	// Pre-calculate column indices for SET clauses

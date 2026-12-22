@@ -413,6 +413,36 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   backstop. An UPDATE builds no index update (so takes no such lock) for
   an index whose key and row key it leaves unchanged (`bufferUpdateEntry`,
   `applyUpdateEntryDirect`; `TestUpdateLeavesUnchangedIndexEntries`).
+  An autocommitted SELECT ... FOR UPDATE/SHARE runs in an implicit
+  transaction that takes its locks and rolls back
+  (`autocommitLockingRead`), so it waits for locked rows as InnoDB's does.
+- **Gap locks** (`catalog_gap_locks.go`): in REPEATABLE READ and
+  SERIALIZABLE sessions (`DB.markGapLocks` after each `MarkStatement`;
+  `BeginWith` `txn.RepeatableRead` sets `SetTransactionGapLocks`) a
+  locking read, UPDATE or DELETE also locks what it reads
+  (`lockReadGaps`, from `recordForUpdateReads`,
+  `recordForUpdateJoinReads`, `lockForUpdateOrdered` via
+  `lockOrderedGaps`, and the UPDATE/DELETE paths): through a single
+  INTEGER primary key, the rows in the key ranges and gap intervals of
+  the key order to the neighbouring live rows, MySQL 8.4's next-key
+  choices (`pkKeyRanges`, `lockKeyRanges`; an uncorrelated scalar
+  subquery's value counts as a literal, `scalarSubqueryInt`); through a
+  secondary index or another key type on an INTEGER/character column, a
+  value lock on the values read (`valuePredicate`, `registerPredicate`;
+  InnoDB also locks the neighbouring index gaps); otherwise the table
+  whole, shared or exclusive (`lockSpace`: the escalation's
+  `spaceLocks`, which have shared holders; row locks check them after
+  they are taken, `recheckSpace`). A write storing a live row waits for
+  another transaction's interval holding its new key or value lock
+  holding its row (`lockGapWrite`, `gapWriteWait`; the exclusive row
+  lock keeps the row the holder's latest write stores, `rowLock.val`, for
+  value locks taken later); gap locks never conflict with each other,
+  so two holders inserting into each other's gap deadlock (1213). Held
+  until the transaction ends (`releaseGapLocks`). Negative integer keys
+  (whose keys do not sort as numbers) and partitioned tables lock the
+  table whole; joined tables without a key condition of their own are
+  locked whole. `integration/testdata/gap_locks.txt` holds MySQL 8.4's
+  answers (`TestGapLocksMatchMySQL`).
 - A wait-for-graph deadlock detector with DFS cycle detection and youngest-victim
   abort exists in `pkg/txn/manager.go` and runs every 100ms in the background.
 - **Not on the production write path (verified):** `Manager.AcquireLock`/
@@ -518,7 +548,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   except for transactions started `WITH CONSISTENT SNAPSHOT` and those of
   REPEATABLE READ sessions (or `BeginWith` `txn.RepeatableRead`), whose
   plain SELECTs read one snapshot, and those of SERIALIZABLE sessions,
-  whose plain SELECTs lock what they read (see MySQL sessions below; the
+  whose plain SELECTs lock what they read; locking reads, UPDATEs and
+  DELETEs of both take gap locks against phantoms (see Gap locks above
+  and MySQL sessions below; the
   tree-level version history is `pkg/btree/snapshot.go`). Other
   transactions are read committed (READ UNCOMMITTED too: no dirty reads). `BeginWith` refuses `txn.Serializable` with
   `ErrIsolationNotSupported` rather than silently running it as read
@@ -939,8 +971,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   enclosing one's lock mode back when it ends), so another transaction's
   write to a row it read waits, and its read of a row another
   transaction wrote waits; an autocommitted SELECT stays a consistent
-  read. Rows are locked where FOR SHARE locks them (no gap locks: an
-  insert into a range it read is not held back, MySQL's 1205), and on a
+  read. Rows are locked where FOR SHARE locks them, with gap locks (an
+  insert into a range it read waits, MySQL's 1205), and on a
   database without a WAL autocommit writes take the direct path, which
   takes no row locks, so they do not wait for any transaction's locks.
   `integration/testdata/serializable_reads.txt` holds MySQL 8.4's answers

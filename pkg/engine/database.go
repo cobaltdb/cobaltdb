@@ -692,6 +692,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		db.catalog.BeginTransaction(db.nextTxnID.Add(1))
 		if takesRowLocks(ctx) {
 			db.catalog.MarkStatement() // executeAutocommitWithRetry handles the waits
+			db.markGapLocks(ctx)
 		}
 		defer func() {
 			if err != nil {
@@ -1382,6 +1383,8 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 				rows, err = db.executeSelect(ctx, s, args)
 				return err
 			})
+		} else if isForUpdateStatement(s) {
+			rows, err = db.autocommitLockingRead(ctx, s, args)
 		} else if streamer := db.claimRowStreamer(ctx, s); streamer != nil {
 			rows, err = db.executeSelectStreamed(ctx, s, args, streamer) // row_stream.go
 		} else {

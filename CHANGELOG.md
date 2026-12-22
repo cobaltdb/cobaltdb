@@ -16,8 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it read waits for its end (1205 after innodb_lock_wait_timeout), and
   its read of a row another transaction wrote waits; autocommitted
   SELECTs stay consistent reads. SERIALIZABLE transactions previously
-  read a REPEATABLE READ snapshot and locked nothing. Range inserts are
-  not held back yet (no gap locks).
+  read a REPEATABLE READ snapshot and locked nothing.
+- Gap locks: in REPEATABLE READ and SERIALIZABLE sessions, locking
+  reads, UPDATEs and DELETEs hold back other transactions' inserts into
+  what they read, as InnoDB's next-key locks do. Through an integer
+  primary key they lock the rows in the ranges read and the gaps to the
+  neighbouring rows, as MySQL 8.4 chooses them (a missing key locks the
+  gap around it, `id > 5` up to the end, an existing bound row ends the
+  range); through a secondary index or another key type they lock the
+  values read; a full scan locks the table. Two transactions inserting
+  into each other's gap deadlock (1213). READ COMMITTED takes no gap
+  locks. Autocommitted `SELECT ... FOR UPDATE` / `FOR SHARE` now wait for
+  rows other transactions hold instead of reading past their locks.
 - Transaction isolation and access mode follow MySQL's scopes: `SET
   GLOBAL transaction_isolation` / `transaction_read_only` (and `SET
   GLOBAL TRANSACTION ...`) set the server's values, which new sessions

@@ -82,6 +82,36 @@ func takesRowLocks(ctx context.Context) bool {
 	return v
 }
 
+// markGapLocks makes the statement just marked take gap locks
+// (catalog_gap_locks.go) when it runs in a REPEATABLE READ or
+// SERIALIZABLE session, as InnoDB's locking reads, UPDATEs and DELETEs
+// lock the gaps they read at those levels only.
+func (db *DB) markGapLocks(ctx context.Context) {
+	if sess := sessionFrom(ctx); sess != nil && sess.repeatableReadNow() {
+		db.catalog.MarkStatementGapLocks()
+	}
+}
+
+// autocommitLockingRead runs an autocommitted SELECT ... FOR UPDATE or
+// FOR SHARE in an implicit transaction that takes its locks, so it waits
+// for rows (and gaps) other transactions hold, as InnoDB's does, and
+// releases them when it ends; the locks are no use after it.
+func (db *DB) autocommitLockingRead(ctx context.Context, s *query.SelectStmt, args []interface{}) (rows *Rows, err error) {
+	db.catalog.BeginTransaction(db.nextTxnID.Add(1))
+	defer func() {
+		if db.catalog.IsTransactionActive() { // not after a deadlock
+			if rbErr := db.catalog.RollbackTransaction(); rbErr != nil && err == nil {
+				rows, err = nil, rbErr
+			}
+		}
+	}()
+	err = db.withRowLocks(ctx, func() (err error) {
+		rows, err = db.executeSelect(ctx, s, args)
+		return err
+	})
+	return rows, err
+}
+
 // rowLockingStatement reports whether stmt takes row locks in a
 // transaction: the writes MySQL locks rows for.
 func rowLockingStatement(stmt query.Statement) bool {
@@ -118,6 +148,7 @@ func (db *DB) executeInTransaction(ctx context.Context, sqlText string, stmt que
 func (db *DB) withRowLocks(ctx context.Context, run func() error) error {
 	for restarts := 0; ; restarts++ {
 		mark := db.catalog.MarkStatement()
+		db.markGapLocks(ctx)
 		err := run()
 		db.catalog.EndStatement()
 		if err == nil {

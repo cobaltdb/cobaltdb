@@ -35,14 +35,25 @@ func (c *Catalog) recordForUpdateJoinReads(stmt *query.SelectStmt, args []interf
 	// each table, so ORDER BY/LIMIT select the same rows here.
 	limited := stmt.Limit != nil && len(stmt.GroupBy) == 0 && stmt.Having == nil &&
 		!stmt.Distinct && !hasAggregates
+	ts := c.getCurrentTxn()
 	for _, ref := range refs {
-		table := c.joinBaseTable(ref)
-		if table == nil || len(table.PrimaryKey) == 0 {
-			continue
-		}
 		name := ref.Alias
 		if name == "" {
 			name = ref.Name
+		}
+		if gapLocking(ts) && forUpdateTargets(stmt.Locking, name, ref.Name) {
+			// REPEATABLE READ and SERIALIZABLE (catalog_gap_locks.go): a
+			// table's own key conditions bound what is locked of it;
+			// without them it is locked whole.
+			if gt := c.gapLockTable(ref); gt != nil {
+				if err := c.lockReadGaps(ts, gt, stmt.Where, args, []string{name}, len(refs) == 1, ts.shareLocking); err != nil {
+					return err
+				}
+			}
+		}
+		table := c.joinBaseTable(ref)
+		if table == nil || len(table.PrimaryKey) == 0 {
+			continue
 		}
 		if !forUpdateTargets(stmt.Locking, name, ref.Name) {
 			continue
@@ -100,6 +111,24 @@ func (c *Catalog) recordForUpdateJoinReads(stmt *query.SelectStmt, args []interf
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// gapLockTable is the base table ref reads, partitioned ones included,
+// or nil for views, derived tables and CTEs.
+func (c *Catalog) gapLockTable(ref *query.TableRef) *TableDef {
+	if t := c.joinBaseTable(ref); t != nil {
+		return t
+	}
+	if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil {
+		return nil
+	}
+	if _, ok := c.lookupCTEResult(ref.Name); ok {
+		return nil
+	}
+	if t, err := c.getTableLocked(ref.Name); err == nil && t.Partition != nil {
+		return t
 	}
 	return nil
 }
