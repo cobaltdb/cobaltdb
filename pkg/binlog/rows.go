@@ -1,0 +1,217 @@
+package binlog
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"math"
+	"time"
+)
+
+// MySQL v4 row-based binlog event types and column type codes.
+const (
+	EventTableMap    uint8 = 19
+	EventWriteRowsV2 uint8 = 30
+
+	ColumnTypeLong     uint8 = 3
+	ColumnTypeDouble   uint8 = 5
+	ColumnTypeLongLong uint8 = 8
+	ColumnTypeVarchar  uint8 = 15
+	ColumnTypeBlob     uint8 = 252
+)
+
+// ColumnSpec describes one column in a TABLE_MAP_EVENT / WRITE_ROWS_EVENTv2.
+type ColumnSpec struct {
+	Type     uint8
+	Metadata []byte // e.g., 2-byte max length for VARCHAR, 1-byte length size for BLOB
+}
+
+// WriteInsertRow writes a GTID-tagged TABLE_MAP_EVENT + WRITE_ROWS_EVENTv2 +
+// XID_EVENT transaction for a single inserted row and returns the assigned GNO.
+func (w *Writer) WriteInsertRow(tableID uint64, schema, table string, cols []ColumnSpec, row []interface{}, xid uint64, ts time.Time) (uint64, error) {
+	if len(cols) == 0 || len(cols) != len(row) {
+		return 0, fmt.Errorf("column spec count (%d) must match non-empty row length (%d)", len(cols), len(row))
+	}
+	tableMapBody := encodeTableMapBody(tableID, schema, table, cols)
+	writeRowsBody, err := encodeWriteRowsV2Body(tableID, cols, row)
+	if err != nil {
+		return 0, err
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return 0, fmt.Errorf("binlog writer is closed")
+	}
+	if err := w.maybeRotateLocked(); err != nil {
+		return 0, err
+	}
+	_, gno := w.alloc.Next()
+	if w.cfg.ServerUUID != "" {
+		if err := w.appendEventLocked(EventGTIDLog, ts, encodeGTIDBody(w.cfg.ServerUUID, gno)); err != nil {
+			return 0, err
+		}
+	}
+	if err := w.appendEventLocked(EventTableMap, ts, tableMapBody); err != nil {
+		return 0, err
+	}
+	if err := w.appendEventLocked(EventWriteRowsV2, ts, writeRowsBody); err != nil {
+		return 0, err
+	}
+	var xidBody [8]byte
+	binary.LittleEndian.PutUint64(xidBody[:], xid)
+	if err := w.appendEventLocked(EventXID, ts, xidBody[:]); err != nil {
+		return 0, err
+	}
+	if err := w.file.Sync(); err != nil {
+		return 0, fmt.Errorf("sync binlog: %w", err)
+	}
+	if w.cfg.ServerUUID != "" {
+		w.gtidSet.Add(w.cfg.ServerUUID, gno)
+	}
+	return gno, nil
+}
+
+func encodeTableMapBody(tableID uint64, schema, table string, cols []ColumnSpec) []byte {
+	var b bytes.Buffer
+	writeUint48(&b, tableID)
+	_ = binary.Write(&b, binary.LittleEndian, uint16(0)) // flags
+	b.WriteByte(byte(len(schema)))
+	b.WriteString(schema)
+	b.WriteByte(0)
+	b.WriteByte(byte(len(table)))
+	b.WriteString(table)
+	b.WriteByte(0)
+	writeLenEncInt(&b, uint64(len(cols)))
+	var meta bytes.Buffer
+	nullBitmap := make([]byte, (len(cols)+7)/8)
+	for i, c := range cols {
+		b.WriteByte(c.Type)
+		meta.Write(c.Metadata)
+		nullBitmap[i/8] |= 1 << uint(i%8)
+	}
+	writeLenEncInt(&b, uint64(meta.Len()))
+	b.Write(meta.Bytes())
+	b.Write(nullBitmap)
+	return b.Bytes()
+}
+
+func encodeWriteRowsV2Body(tableID uint64, cols []ColumnSpec, row []interface{}) ([]byte, error) {
+	var b bytes.Buffer
+	writeUint48(&b, tableID)
+	_ = binary.Write(&b, binary.LittleEndian, uint16(0)) // flags
+	_ = binary.Write(&b, binary.LittleEndian, uint16(2)) // extra_data_len (header only)
+	writeLenEncInt(&b, uint64(len(cols)))
+
+	bitmapLen := (len(cols) + 7) / 8
+	present := make([]byte, bitmapLen)
+	nulls := make([]byte, bitmapLen)
+	for i, v := range row {
+		present[i/8] |= 1 << uint(i%8)
+		if v == nil {
+			nulls[i/8] |= 1 << uint(i%8)
+		}
+	}
+	b.Write(present)
+	b.Write(nulls)
+
+	for i, c := range cols {
+		v := row[i]
+		if v == nil {
+			continue
+		}
+		if err := encodeRowValue(&b, c.Type, v); err != nil {
+			return nil, fmt.Errorf("column %d: %w", i, err)
+		}
+	}
+	return b.Bytes(), nil
+}
+
+func encodeRowValue(b *bytes.Buffer, colType uint8, v interface{}) error {
+	switch colType {
+	case ColumnTypeLong:
+		n, ok := asInt64(v)
+		if !ok {
+			return fmt.Errorf("expected integer for LONG, got %T", v)
+		}
+		return binary.Write(b, binary.LittleEndian, int32(n))
+	case ColumnTypeLongLong:
+		n, ok := asInt64(v)
+		if !ok {
+			return fmt.Errorf("expected integer for LONGLONG, got %T", v)
+		}
+		return binary.Write(b, binary.LittleEndian, n)
+	case ColumnTypeDouble:
+		f, ok := v.(float64)
+		if !ok {
+			return fmt.Errorf("expected float64 for DOUBLE, got %T", v)
+		}
+		return binary.Write(b, binary.LittleEndian, math.Float64bits(f))
+	case ColumnTypeVarchar:
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("expected string for VARCHAR, got %T", v)
+		}
+		if len(s) < 256 {
+			b.WriteByte(byte(len(s)))
+		} else {
+			_ = binary.Write(b, binary.LittleEndian, uint16(len(s)))
+		}
+		b.WriteString(s)
+		return nil
+	case ColumnTypeBlob:
+		var raw []byte
+		switch x := v.(type) {
+		case []byte:
+			raw = x
+		case string:
+			raw = []byte(x)
+		default:
+			return fmt.Errorf("expected []byte or string for BLOB, got %T", v)
+		}
+		var lenBuf [4]byte
+		binary.LittleEndian.PutUint32(lenBuf[:], uint32(len(raw)))
+		b.Write(lenBuf[:])
+		b.Write(raw)
+		return nil
+	default:
+		return fmt.Errorf("unsupported binlog column type %d", colType)
+	}
+}
+
+func asInt64(v interface{}) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int32:
+		return int64(n), true
+	case int64:
+		return n, true
+	default:
+		return 0, false
+	}
+}
+
+func writeUint48(b *bytes.Buffer, v uint64) {
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], v)
+	b.Write(buf[:6])
+}
+
+func writeLenEncInt(b *bytes.Buffer, v uint64) {
+	switch {
+	case v < 251:
+		b.WriteByte(byte(v))
+	case v < 1<<16:
+		b.WriteByte(0xfc)
+		_ = binary.Write(b, binary.LittleEndian, uint16(v))
+	case v < 1<<24:
+		b.WriteByte(0xfd)
+		b.WriteByte(byte(v))
+		b.WriteByte(byte(v >> 8))
+		b.WriteByte(byte(v >> 16))
+	default:
+		b.WriteByte(0xfe)
+		_ = binary.Write(b, binary.LittleEndian, v)
+	}
+}
