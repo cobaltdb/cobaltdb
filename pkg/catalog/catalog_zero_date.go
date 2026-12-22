@@ -522,6 +522,14 @@ func withColumnFraction(col *ColumnDef, s string) string {
 // as the date it names; when it names no date, the column's value is
 // compared as its number instead (colVal returned converted).
 func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other interface{}) (interface{}, interface{}, bool) {
+	return ctx.TemporalComparandOf(col, colVal, other, true)
+}
+
+// TemporalComparandOf implements query.TemporalOperandEvaluator: as
+// TemporalComparand, told whether other is a constant. Only a constant is
+// converted to a TIME column's digits; another column's value keeps its
+// own (a TIME '10:00:01' is not a TIME(1) '10:00:00.5').
+func (ctx *EvalContext) TemporalComparandOf(col query.Expression, colVal, other interface{}, constant bool) (interface{}, interface{}, bool) {
 	if ctx.Catalog != nil && ctx.Catalog.yearColumns.Load() {
 		if y, ok := ctx.yearComparand(col, other); ok {
 			return colVal, y, true
@@ -563,7 +571,7 @@ func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other in
 	}
 	if timeOperand && def != nil && def.SQLType != "" {
 		if l := declaredLimitsFor(def.SQLType); l.isTime {
-			if t, ok := timeComparand(other, l.timeFSP); ok {
+			if t, ok := timeComparandOf(other, l.timeFSP, constant); ok {
 				return colVal, t, true
 			}
 			return colVal, other, false
@@ -749,9 +757,16 @@ func mayBeTimeText(s string) bool {
 // stored form ('4:3:2' and 40302 are 04:03:02), so that equality, IN and
 // ranges compare as MySQL compares TIME values: TIME columns hold
 // canonical [-]HH:MM:SS[.frac] text. A value with more fractional digits
-// than fsp keeps them, so it equals no stored value. ok is false for a
-// value that is no time.
+// than fsp is rounded to fsp (truncated under TIME_TRUNCATE_FRACTIONAL),
+// as MySQL converts it to the column's type. ok is false for a value that
+// is no time.
 func timeComparand(v interface{}, fsp int) (string, bool) {
+	return timeComparandOf(v, fsp, true)
+}
+
+// timeComparandOf is timeComparand for a constant v; another value keeps
+// the fractional digits it has past fsp, so it equals no stored value.
+func timeComparandOf(v interface{}, fsp int, constant bool) (string, bool) {
 	var d time.Duration
 	var ok bool
 	switch x := v.(type) {
@@ -759,12 +774,27 @@ func timeComparand(v interface{}, fsp int) (string, bool) {
 		d, ok = parseTimeValue(x)
 	case int64, float64:
 		d, ok = parseTimeValue(x)
+	case query.Decimal:
+		d, ok = parseTimeValue(string(x))
 	}
-	if !ok || d > maxTimeValue || d < -maxTimeValue {
+	if !ok {
 		return "", false
 	}
-	if d != d.Round(time.Duration(math.Pow10(9-fsp))) {
-		fsp = 6
+	// MySQL converts the constant to the column's TIME(fsp): t1 =
+	// '10:00:00.47' holds for a TIME(1) '10:00:00.5' (it matched nothing).
+	unit := time.Duration(math.Pow10(9 - fsp))
+	switch {
+	case !constant:
+		if d != d.Truncate(unit) {
+			fsp = 6
+		}
+	case boundSQLModeFlags().TimeTruncateFractional:
+		d = d.Truncate(unit)
+	default:
+		d = d.Round(unit)
+	}
+	if d > maxTimeValue || d < -maxTimeValue {
+		return "", false
 	}
 	return formatTimeColumn(d, fsp), true
 }

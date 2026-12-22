@@ -2496,6 +2496,11 @@ func canonicalJoinString(s string) string {
 			return s[:19]
 		}
 	}
+	// So do TIME texts: a TIME '10:00:00' meets a TIME(1) '10:00:00.0'.
+	if len(s) > 9 && strings.IndexByte(s, '.') > 0 && timeText(s) {
+		t := strings.TrimRight(s, "0")
+		return strings.TrimSuffix(t, ".")
+	}
 	return s
 }
 

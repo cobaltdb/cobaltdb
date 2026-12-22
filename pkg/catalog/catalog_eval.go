@@ -2513,6 +2513,9 @@ func padDateAgainstDatetime(a, b string) (string, string, bool) {
 // precisions confirmed no pair).
 func padDatetimeFractions(a, b string) (string, string, bool) {
 	const zeros = ".000000"
+	if len(a) < 19 || len(b) < 19 {
+		return padTimeFractions(a, b)
+	}
 	if len(a) < 19 || len(b) < 19 || len(a) > 26 || len(b) > 26 || !isDatetimeText(a) || !isDatetimeText(b) {
 		return "", "", false
 	}
@@ -2523,6 +2526,37 @@ func padDatetimeFractions(a, b string) (string, string, bool) {
 		return a + zeros[len(a)-19:len(b)-19], b, true
 	}
 	return a, b + zeros[len(b)-19:len(a)-19], true
+}
+
+// padTimeFractions pads the shorter fraction of two TIME texts
+// ('[-]h:mm:ss[.f]') with zeros: a TIME '10:00:00' equals a TIME(1)
+// '10:00:00.0', as MySQL compares them.
+func padTimeFractions(a, b string) (string, string, bool) {
+	if len(a) > 16 || len(b) > 16 || !timeText(a) || !timeText(b) {
+		return "", "", false
+	}
+	fa, fb := timeFractionDigits(a), timeFractionDigits(b)
+	if fa == fb {
+		return "", "", false
+	}
+	pad := func(s string, have, want int) string {
+		if have == 0 {
+			s += "."
+		}
+		return s + strings.Repeat("0", want-have)
+	}
+	if fa < fb {
+		return pad(a, fa, fb), b, true
+	}
+	return a, pad(b, fb, fa), true
+}
+
+// timeFractionDigits is the number of fractional digits of a TIME text.
+func timeFractionDigits(s string) int {
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		return len(s) - dot - 1
+	}
+	return 0
 }
 
 func isDateText(s string) bool {

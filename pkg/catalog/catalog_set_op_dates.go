@@ -41,19 +41,28 @@ type temporalType struct {
 const maxTemporalTypeDepth = 32
 
 // setOpDateWidening returns, per column of stmt, the fractional digits
-// plus one of a DATETIME column whose DATE values are widened (0 for the
-// other columns), or nil when no column is.
+// plus one of a DATETIME column whose DATE values are widened or whose
+// sides have different digits, minus that for a TIME column whose sides
+// have different digits (0 for the other columns), or nil when no column
+// is.
 func (c *Catalog) setOpDateWidening(stmt *query.UnionStmt) []int {
 	left := c.statementTemporalTypes(stmt.Left, 1)
 	right := c.statementTemporalTypes(stmt.Right, 1)
 	var out []int
 	for i := 0; i < len(left) && i < len(right); i++ {
 		t := combineTemporal(left[i], right[i])
-		if t.kind == "DATETIME" && (left[i].kind == "DATE" || right[i].kind == "DATE") {
+		w := 0
+		switch {
+		case t.kind == "DATETIME" && (left[i].kind == "DATE" || right[i].kind == "DATE" || left[i].fsp != right[i].fsp):
+			w = t.fsp + 1
+		case t.kind == "TIME" && left[i].kind == "TIME" && right[i].kind == "TIME" && left[i].fsp != right[i].fsp:
+			w = -(t.fsp + 1)
+		}
+		if w != 0 {
 			if out == nil {
 				out = make([]int, len(left))
 			}
-			out[i] = t.fsp + 1
+			out[i] = w
 		}
 	}
 	return out
@@ -70,6 +79,10 @@ func combineTemporal(a, b temporalType) temporalType {
 		return temporalType{}
 	case a.kind == "DATE" && b.kind == "DATE":
 		return a
+	case a.kind == "TIME" && b.kind == "TIME":
+		return temporalType{kind: "TIME", fsp: max(a.fsp, b.fsp)}
+	case a.kind == "TIME" || b.kind == "TIME":
+		return temporalType{} // a TIME with a date: not modeled
 	}
 	return temporalType{kind: "DATETIME", fsp: max(a.fsp, b.fsp)}
 }
@@ -249,6 +262,9 @@ func declaredTemporal(sqlType string) temporalType {
 	case "DATETIME", "TIMESTAMP":
 		fsp, _ := strconv.Atoi(strings.TrimSpace(args))
 		return temporalType{kind: "DATETIME", fsp: fsp}
+	case "TIME":
+		fsp, _ := strconv.Atoi(strings.TrimSpace(args))
+		return temporalType{kind: "TIME", fsp: fsp}
 	}
 	return temporalType{}
 }
@@ -260,13 +276,16 @@ func castTemporal(e *query.CastExpr) temporalType {
 		return temporalType{kind: "DATE"}
 	case "DATETIME", "TIMESTAMP":
 		return temporalType{kind: "DATETIME", fsp: max(e.Length, 0)}
+	case "TIME":
+		return temporalType{kind: "TIME", fsp: max(e.Length, 0)}
 	}
 	return temporalType{}
 }
 
-// widenDates returns row with the DATE values ('YYYY-MM-DD' texts) of the
-// columns widen marks as midnight date-times of their digits (a copy when
-// one changes).
+// widenDates returns row with the values of the columns widen marks
+// (setOpDateWidening) in their column's type: DATE values ('YYYY-MM-DD')
+// as midnight date-times, and date-times and times with their digits (a
+// copy when one changes).
 func widenDates(row []interface{}, widen []int) []interface{} {
 	copied := false
 	for i, w := range widen {
@@ -282,18 +301,74 @@ func widenDates(row []interface{}, widen []int) []interface{} {
 		default:
 			continue
 		}
-		if len(text) != 10 || text[4] != '-' || text[7] != '-' {
+		isTime, fsp := w < 0, w-1
+		if isTime {
+			fsp = -w - 1
+		}
+		out, ok := PadTemporalDigits(text, isTime, fsp)
+		if !ok {
 			continue
 		}
 		if !copied {
 			row = append([]interface{}(nil), row...)
 			copied = true
 		}
-		suffix := " 00:00:00"
-		if w > 1 {
-			suffix += "." + strings.Repeat("0", w-1)
-		}
-		row[i] = text + suffix
+		row[i] = out
 	}
 	return row
+}
+
+// PadTemporalDigits is text, a value of a set operation column typed
+// DATETIME(fsp) (TIME(fsp) when isTime), in that type: a DATE
+// ('YYYY-MM-DD') as its midnight, and a date-time or time of fewer
+// fractional digits padded with zeros. ok is false when text needs no
+// change or is no such value.
+func PadTemporalDigits(text string, isTime bool, fsp int) (string, bool) {
+	if !isTime && len(text) == 10 && text[4] == '-' && text[7] == '-' {
+		text += " 00:00:00"
+		if fsp > 0 {
+			text += "." + strings.Repeat("0", fsp)
+		}
+		return text, true
+	}
+	if fsp <= 0 {
+		return "", false
+	}
+	if isTime {
+		if !timeText(text) {
+			return "", false
+		}
+	} else if !isDatetimeText(text) || len(text) > 26 {
+		return "", false
+	}
+	digits := 0
+	if dot := strings.IndexByte(text, '.'); dot >= 0 {
+		digits = len(text) - dot - 1
+	} else {
+		text += "."
+	}
+	if digits >= fsp {
+		return "", false
+	}
+	return text + strings.Repeat("0", fsp-digits), true
+}
+
+// timeText reports a '[-]h...h:mm:ss[.f]' text.
+func timeText(s string) bool {
+	s = strings.TrimPrefix(s, "-")
+	colon := strings.IndexByte(s, ':')
+	if colon < 1 || len(s) < colon+6 || s[colon+3] != ':' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9':
+		case (i == colon || i == colon+3) && c == ':':
+		case i == colon+6 && c == '.' && i < len(s)-1:
+		default:
+			return false
+		}
+	}
+	return true
 }

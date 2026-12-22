@@ -1563,7 +1563,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     column references, CAST, NULL, and temporal expressions through the
     engine's `staticTemporalType`, `catalog.SetTemporalExprTyper`; at the
     top level `commonSetOpType` reads a `temporalDecl`'s static type;
-    `TestSetOpDatesCompareAsDatetime`). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
+    `TestSetOpDatesCompareAsDatetime`). Sides of DATETIME/TIME types of
+    different fractional digits are padded to the wider type's
+    (`PadTemporalDigits`): DATETIME UNION DATETIME(3) keeps
+    '... 00:00:00.000' once. The engine's set operation sort orders TIME
+    texts as durations (`catalog.CompareTimeTexts` in
+    `compareUnionValues`). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
     `DB.executeUnion`, whose UNION de-duplicates through
     `distinctSetOpRows`, `set_op_dedupe.go`, and derived `executeCTEUnion`) compare and sort the
     columns that fold folded (`setOpFolds`, from the first branch's
@@ -2147,7 +2152,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   text index ranges or ordered index walks, `timeColumn`), and a string or number compared with one is
   converted to that form (`timeComparand` in `TemporalComparand`, IN lists
   and `datetimeSearchValue`; only once a table has a TIME column,
-  `Catalog.timeColumns`); a non-canonical date string ('2001-2-5',
+  `Catalog.timeColumns`), a constant rounded to the column's digits as
+  MySQL converts it (an IN list only when its items are constants of one
+  kind, no NULL; another column's value keeps its digits:
+  `query.TemporalOperandEvaluator`, `TemporalComparandOf`'s constant
+  flag); TIME texts of different digits compare and join equal
+  (`padTimeFractions`, `canonicalJoinString`); a non-canonical date string ('2001-2-5',
   '20010205') compared with a DATE/DATETIME/TIMESTAMP column is converted
   to its canonical text (`canonicalTemporalText`, `looseTemporalText`, in
   `TemporalComparand` and `datetimeSearchValue`); a canonical one with another

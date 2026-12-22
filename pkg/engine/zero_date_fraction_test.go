@@ -169,3 +169,76 @@ func TestTemporalComparisonsAsMySQL(t *testing.T) {
 		}
 	}
 }
+
+// Fractional digits of TIME columns and set operations as MySQL 8.4 has
+// them: a constant compared with a TIME(fsp) column is rounded to fsp
+// (only constants of one kind in an IN list; another column keeps its
+// digits), TIME columns of two precisions compare and join equal, and a
+// set operation column of DATETIME and DATETIME(3) (or TIME and TIME(1))
+// values is the wider type, so '... 00:00:00' and '... 00:00:00.000' are
+// one row.
+func TestTimeAndSetOpDigitsAsMySQL(t *testing.T) {
+	db, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := WithSession(context.Background(), NewSession())
+	for _, q := range []string{
+		"CREATE TABLE tp (id INT PRIMARY KEY, d DATETIME, d3 DATETIME(3), t1 TIME(1), t TIME)",
+		`INSERT INTO tp VALUES (1, '2024-01-31 00:00:00', '2024-01-31 00:00:00', '10:00:00', '10:00:00'),
+			(2, '2024-01-31 10:11:12', '2024-01-31 10:11:12.000', '10:00:00.5', '10:00:01'),
+			(3, '2024-02-01 00:00:00', '2024-01-31 10:11:12.250', '-01:00:00.5', '-01:00:00')`,
+		"CREATE TABLE tq (id INT PRIMARY KEY, t1 TIME(1), t TIME, KEY (t1), KEY (t))",
+		"INSERT INTO tq SELECT id, t1, t FROM tp",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	for _, tc := range []struct{ q, want string }{
+		{"SELECT id FROM tp WHERE t1 = '10:00:00.47'", "2"},
+		{"SELECT id FROM tp WHERE t1 = 100000.47", "2"},
+		{"SELECT id FROM tp WHERE t = 100001.4", "2"},
+		{"SELECT id FROM tp WHERE t > '10:00:00.4'", "2"},
+		{"SELECT id FROM tp WHERE t1 = '-1:00:00.46'", "3"},
+		{"SELECT id FROM tp WHERE t1 BETWEEN '10:00:00.46' AND '10:00:00.46'", "2"},
+		{"SELECT id FROM tp WHERE t IN ('10:00:00.5', '09:00')", "2"},
+		{"SELECT id FROM tp WHERE t IN ('10:00:00.5', 100000)", "1"},
+		{"SELECT id FROM tp WHERE t1 IN (t, '10:00:00.47')", "1"},
+		{"SELECT id FROM tp WHERE t = t1", "1"},
+		{"SELECT id FROM tq WHERE t1 = '10:00:00.47'", "2"},
+		{"SELECT id FROM tq WHERE t = 100000.5", "2"},
+		{"SELECT a.id, b.id FROM tq a JOIN tq b ON a.t = b.t1 ORDER BY 1", "1|1"},
+		{"SELECT d FROM tp UNION SELECT d3 FROM tp ORDER BY 1", "2024-01-31 00:00:00.000,2024-01-31 10:11:12.000,2024-01-31 10:11:12.250,2024-02-01 00:00:00.000"},
+		{"SELECT COUNT(*) FROM (SELECT d x FROM tp UNION SELECT d3 FROM tp) u", "4"},
+		{"SELECT x, COUNT(*) FROM (SELECT d x FROM tp UNION ALL SELECT d3 FROM tp) u GROUP BY x ORDER BY 1 LIMIT 1", "2024-01-31 00:00:00.000|2"},
+		{"SELECT t1 FROM tp UNION SELECT t FROM tp ORDER BY 1", "-01:00:00.5,-01:00:00.0,10:00:00.0,10:00:00.5,10:00:01.0"},
+		{"SELECT COUNT(*) FROM (SELECT t1 FROM tp INTERSECT SELECT t FROM tp) u", "1"},
+	} {
+		rows, err := db.Query(ctx, tc.q)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.q, err)
+		}
+		var got []string
+		for rows.Next() {
+			vals := make([]interface{}, len(rows.Columns()))
+			ptrs := make([]interface{}, len(vals))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			parts := make([]string, len(vals))
+			for i, v := range vals {
+				parts[i] = fmt.Sprint(v)
+			}
+			got = append(got, strings.Join(parts, "|"))
+		}
+		rows.Close()
+		if g := strings.Join(got, ","); g != tc.want {
+			t.Errorf("%s: %q, want %q", tc.q, g, tc.want)
+		}
+	}
+}

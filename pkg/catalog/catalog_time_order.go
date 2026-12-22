@@ -35,6 +35,13 @@ func compareLongTimes(a, b string) (int, bool) {
 	return 0, true
 }
 
+// CompareTimeTexts is compareLongTimes for the engine's set operation
+// sorts: ok is false unless a and b are TIME texts whose byte order may
+// differ from their time order.
+func CompareTimeTexts(a, b string) (int, bool) {
+	return compareLongTimes(a, b)
+}
+
 // unusualTimeText reports, cheaply, whether s may be a TIME text whose
 // byte order differs from its time order: a leading minus or a colon
 // after three or more digits.

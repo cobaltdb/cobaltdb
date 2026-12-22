@@ -1670,6 +1670,14 @@ type TemporalComparisonEvaluator interface {
 	TemporalComparand(col Expression, colVal, other interface{}) (newCol, newOther interface{}, ok bool)
 }
 
+// TemporalOperandEvaluator is TemporalComparand told whether the other
+// operand is a constant, which MySQL converts to the column's type (a
+// TIME(1) column = '10:00:00.47' compares with '10:00:00.5') while another
+// column's value keeps its own digits.
+type TemporalOperandEvaluator interface {
+	TemporalComparandOf(col Expression, colVal, other interface{}, constant bool) (newCol, newOther interface{}, ok bool)
+}
+
 // isTemporalExprShape reports an expression that may have a temporal
 // type: a CAST, a function call or arithmetic (d + INTERVAL 1 DAY).
 func isTemporalExprShape(e Expression) bool {
@@ -1688,6 +1696,15 @@ func isTemporalComparison(op TokenType) bool {
 	return false
 }
 
+// temporalComparand is tc.TemporalComparand, told through
+// TemporalOperandEvaluator whether otherExpr is a constant.
+func temporalComparand(tc TemporalComparisonEvaluator, col Expression, colVal, other interface{}, otherExpr Expression) (interface{}, interface{}, bool) {
+	if oe, ok := tc.(TemporalOperandEvaluator); ok {
+		return oe.TemporalComparandOf(col, colVal, other, otherExpr == nil || constantOperand(otherExpr))
+	}
+	return tc.TemporalComparand(col, colVal, other)
+}
+
 // temporalComparands applies TemporalComparand to whichever side is a
 // column reference.
 func temporalComparands(tc TemporalComparisonEvaluator, le, re Expression, left, right interface{}) (interface{}, interface{}) {
@@ -1698,12 +1715,12 @@ func temporalComparands(tc TemporalComparisonEvaluator, le, re Expression, left,
 	// compares 0 with the time, as 0 >= SEC_TO_TIME(1) does.
 	left, right = truthAsInteger(left), truthAsInteger(right)
 	if isColumnRef(le) {
-		if l, r, ok := tc.TemporalComparand(le, left, right); ok {
+		if l, r, ok := temporalComparand(tc, le, left, right, re); ok {
 			return l, r
 		}
 	}
 	if isColumnRef(re) {
-		if r, l, ok := tc.TemporalComparand(re, right, left); ok {
+		if r, l, ok := temporalComparand(tc, re, right, left, le); ok {
 			return l, r
 		}
 	}
@@ -1864,7 +1881,27 @@ func trimDatetimeFraction(s string, fsp int) string {
 // temporalInList reads the numbers of d IN (20240131, ...) as dates when
 // every number in the list names one; otherwise MySQL compares none of
 // them as dates (d IN (20240131, 1) is false), and neither does this.
-func temporalInList(tc TemporalComparisonEvaluator, col Expression, val interface{}, list []interface{}) []interface{} {
+func temporalInList(tc TemporalComparisonEvaluator, col Expression, val interface{}, list []interface{}, items []Expression) []interface{} {
+	// MySQL converts the items to a TIME column's digits only when all of
+	// them are constants of one kind (all strings or all numbers, no
+	// NULL): t IN ('10:00:00.5', 100000) and t IN (t1, '10:00:00.47')
+	// compare at full precision.
+	constant := len(items) == len(list)
+	kind := 0
+	for i, item := range list {
+		k := 0
+		switch item.(type) {
+		case string:
+			k = 1
+		case int64, float64, Decimal:
+			k = 2
+		}
+		if !constant || k == 0 || (kind != 0 && k != kind) || !constantOperand(items[i]) {
+			constant = false
+			break
+		}
+		kind = k
+	}
 	var out []interface{}
 	for i, item := range list {
 		switch item.(type) {
@@ -1872,7 +1909,13 @@ func temporalInList(tc TemporalComparisonEvaluator, col Expression, val interfac
 		default:
 			continue
 		}
-		_, v, ok := tc.TemporalComparand(col, val, item)
+		var v interface{}
+		var ok bool
+		if oe, isOE := tc.(TemporalOperandEvaluator); isOE {
+			_, v, ok = oe.TemporalComparandOf(col, val, item, constant)
+		} else {
+			_, v, ok = tc.TemporalComparand(col, val, item)
+		}
 		if !ok {
 			if _, isText := item.(string); isText {
 				continue // a string no TIME column reads: compared as it is
@@ -3140,7 +3183,7 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && val != nil && isColumnRef(e.Expr) {
-		list = temporalInList(tc, e.Expr, val, list)
+		list = temporalInList(tc, e.Expr, val, list, e.List)
 	}
 	if cast, ok := ev.(TemporalCastEvaluator); ok && val != nil {
 		// DATE '2024-03-05' IN ('2024-3-5'): strings read as the cast's type.
@@ -3265,13 +3308,13 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		// BETWEEN (a comparison operator, or a fractional bound, reads the
 		// column as its number instead): t BETWEEN 4294967295 AND '2024-12-31' holds, t BETWEEN
 		// '2023-01-01' AND 99999999999999 does not.
-		if v, l, ok := tc.TemporalComparand(e.Expr, val, lower); ok {
+		if v, l, ok := temporalComparand(tc, e.Expr, val, lower, e.Lower); ok {
 			lower = l
 			if _, integer := lower.(int64); integer && !sameComparand(v, val) {
 				lower = zeroDatetimeText
 			}
 		}
-		if v, u, ok := tc.TemporalComparand(e.Expr, val, upper); ok {
+		if v, u, ok := temporalComparand(tc, e.Expr, val, upper, e.Upper); ok {
 			upper = u
 			if _, integer := upper.(int64); integer && !sameComparand(v, val) {
 				upper = zeroDatetimeText

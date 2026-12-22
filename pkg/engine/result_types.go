@@ -2175,6 +2175,11 @@ func commonSetOpType(a, b string) string {
 			return fmt.Sprintf("DATETIME(%d)", fsp)
 		}
 		return "DATETIME"
+	case ka == "TIME" && kb == "TIME":
+		if fsp := maxInt(sa, sb); fsp > 0 {
+			return fmt.Sprintf("TIME(%d)", fsp)
+		}
+		return "TIME"
 	case ka == "INT" && kb == "INT":
 		// Two integer types make the larger one, an integer literal
 		// counting as BIGINT (MySQL: SMALLINT with INT is int, INT with
@@ -2199,7 +2204,8 @@ func commonSetOpType(a, b string) string {
 }
 
 // setOpTypeParts classifies a declared type for commonSetOpType: kind
-// DATE (DATE), DATETIME (DATETIME/TIMESTAMP, scale = fsp), INT (integer
+// DATE (DATE), DATETIME (DATETIME/TIMESTAMP, scale = fsp), TIME (scale =
+// fsp), INT (integer
 // types, precision = their digits) or DECIMAL (precision, scale); "" for
 // any other type.
 func setOpTypeParts(t string) (kind string, precision, scale int) {
@@ -2233,6 +2239,11 @@ func setOpTypeParts(t string) (kind string, precision, scale int) {
 			return "DATETIME", 0, n[0]
 		}
 		return "DATETIME", 0, 0
+	case "TIME":
+		if n := nums(); len(n) == 1 {
+			return "TIME", 0, n[0]
+		}
+		return "TIME", 0, 0
 	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT":
 		digits := map[string]int{"TINYINT": 3, "SMALLINT": 5, "MEDIUMINT": 8, "INT": 10, "INTEGER": 10, "BIGINT": 19}[base]
 		if strings.Contains(u, "UNSIGNED") && base == "BIGINT" {
@@ -2254,16 +2265,15 @@ func setOpTypeParts(t string) (kind string, precision, scale int) {
 
 // widenSetOpDates rewrites DATE values of a set operation column typed
 // DATETIME(fsp) to date-times ('1972-10-22' is '1972-10-22 00:00:00'), as
-// MySQL converts the DATE branch.
+// MySQL converts the DATE branch, and pads the date-times and times of a
+// DATETIME(fsp)/TIME(fsp) column to fsp digits, as MySQL converts a
+// branch of fewer digits: DATETIME UNION DATETIME(3) gave '... 00:00:00'
+// and '... 00:00:00.000' as two rows.
 func widenSetOpDates(rows [][]interface{}, declTypes []string) {
 	for i, t := range declTypes {
 		kind, _, fsp := setOpTypeParts(t)
-		if kind != "DATETIME" {
+		if kind != "DATETIME" && (kind != "TIME" || fsp == 0) {
 			continue
-		}
-		suffix := " 00:00:00"
-		if fsp > 0 {
-			suffix += "." + strings.Repeat("0", fsp)
 		}
 		for _, row := range rows {
 			if i >= len(row) {
@@ -2278,8 +2288,8 @@ func widenSetOpDates(rows [][]interface{}, declTypes []string) {
 			default:
 				continue
 			}
-			if len(text) == 10 && text[4] == '-' && text[7] == '-' {
-				row[i] = text + suffix
+			if out, ok := catalog.PadTemporalDigits(text, kind == "TIME", fsp); ok {
+				row[i] = out
 			}
 		}
 	}

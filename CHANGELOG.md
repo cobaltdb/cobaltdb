@@ -479,6 +479,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ts = 20240131101112.123456`, an exact DECIMAL) found no row, and joins
   of DATETIME columns of two precisions found no pair. Number constants
   are now the column's value rounded to its digits, as in MySQL.
+- TIME and set operation digits: a constant compared with a TIME(fsp)
+  column is rounded to its digits as in MySQL (`t1 = '10:00:00.47'` found
+  no TIME(1) '10:00:00.5'), TIME columns of two precisions join, a UNION of
+  DATETIME and DATETIME(3) (or TIME and TIME(1)) columns returned
+  '... 00:00:00' and '... 00:00:00.000' as two rows, and a set operation's
+  ORDER BY sorted negative TIME values as text.
 - Outside strict mode a zero date written to a DATETIME(fsp)/TIMESTAMP(fsp)
   column was stored with its fraction twice (`0000-00-00
   00:00:00.000.000`), refused values became a zero date without the

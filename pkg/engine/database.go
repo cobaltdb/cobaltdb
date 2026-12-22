@@ -2254,6 +2254,17 @@ func (o *unionOrder) compare(ka []interface{}, ma []bool, kb []interface{}, mb [
 	return 0
 }
 
+// unionText is v's text when v is a string value.
+func unionText(v interface{}) (string, bool) {
+	switch x := v.(type) {
+	case string:
+		return x, true
+	case catalog.StringBox:
+		return x.String(), true
+	}
+	return "", false
+}
+
 // compareUnionValues compares two values for sorting
 
 func (db *DB) compareUnionValues(a, b interface{}) int {
@@ -2265,6 +2276,16 @@ func (db *DB) compareUnionValues(a, b interface{}) int {
 	}
 	if b == nil {
 		return 1
+	}
+	// Negative TIME values and those past 99 hours sort by time
+	// ('-01:00:00.5' before '-01:00:00.0'), as the table paths'
+	// compareValues orders them.
+	if at, ok := unionText(a); ok {
+		if bt, ok := unionText(b); ok {
+			if cmp, ok := catalog.CompareTimeTexts(at, bt); ok {
+				return cmp
+			}
+		}
 	}
 
 	// Fast path: direct numeric comparison without string conversion
