@@ -246,6 +246,9 @@ func mysqlErrorCode(err error) uint16 {
 	if errors.As(err, &missing) {
 		return 1305 // ER_SP_DOES_NOT_EXIST
 	}
+	if errors.Is(err, query.VersionCommentNoSpace) {
+		return 4164 // ER_WARN_NO_SPACE_VERSION_COMMENT
+	}
 	var forward *catalog.ForwardReferenceError
 	if errors.As(err, &forward) {
 		return 1247 // ER_ILLEGAL_REFERENCE (catalog_forward_alias.go)

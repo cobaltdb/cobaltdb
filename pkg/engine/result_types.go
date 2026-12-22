@@ -301,7 +301,7 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				out = append(out, jsonExtractDecl)
 			} else if jsonResultFunctions[strings.ToUpper(e.Name)] {
 				out = append(out, "JSON")
-			} else if t, ok := spatialFunctionTypes[strings.ToUpper(e.Name)]; ok {
+			} else if t, ok := spatialFunctionType(e); ok {
 				out = append(out, t) // POINT(1, 2) is a GEOMETRY, ST_X a DOUBLE
 			} else if minMaxOfJSONExtraction(e) {
 				// MAX(j->'$.k') is JSON: its strings reach clients quoted.
@@ -1383,7 +1383,7 @@ func declaredScale(sqlType string) (int, scaleKind) {
 // jsonResultFunctions return JSON values (MySQL types their results JSON).
 // spatialFunctionTypes are the result types of the spatial functions
 // (catalog_spatial_funcs.go): geometries are sent as binary GEOMETRY
-// values, measurements as DOUBLE.
+// values, measurements as DOUBLE, text as MySQL types it.
 var spatialFunctionTypes = func() map[string]string {
 	m := map[string]string{
 		"POINT": "GEOMETRY", "LINESTRING": "GEOMETRY", "POLYGON": "GEOMETRY", "MULTIPOINT": "GEOMETRY",
@@ -1400,6 +1400,20 @@ var spatialFunctionTypes = func() map[string]string {
 		"ST_SIMPLIFY": "GEOMETRY", "ST_BUFFER": "GEOMETRY", "ST_BUFFER_STRATEGY": "BLOB",
 		"ST_LINEINTERPOLATEPOINT": "GEOMETRY", "ST_LINEINTERPOLATEPOINTS": "GEOMETRY", "ST_POINTATDISTANCE": "GEOMETRY",
 		"ST_FRECHETDISTANCE": "DOUBLE", "ST_HAUSDORFFDISTANCE": "DOUBLE", "ST_COLLECT": "GEOMETRY",
+		"ST_UNION": "GEOMETRY", "ST_INTERSECTION": "GEOMETRY", "ST_DIFFERENCE": "GEOMETRY",
+		"ST_SYMDIFFERENCE": "GEOMETRY",
+		// MySQL's text results: WKT is LONGTEXT, a geohash VARCHAR(100)
+		// and a type name VARCHAR(15).
+		"ST_ASTEXT": "LONGTEXT", "ST_ASWKT": "LONGTEXT", "ST_GEOHASH": "VARCHAR(100)",
+		"ST_GEOMETRYTYPE": "VARCHAR(15)",
+	}
+	// Integer results: MySQL's CTAS makes them int.
+	for _, name := range []string{"ST_SRID", "ST_DIMENSION", "ST_NUMPOINTS", "ST_NUMGEOMETRIES",
+		"ST_NUMINTERIORRING", "ST_NUMINTERIORRINGS", "ST_ISEMPTY", "ST_ISCLOSED", "ST_ISVALID",
+		"ST_ISSIMPLE", "ST_CONTAINS", "ST_CROSSES", "ST_DISJOINT", "ST_EQUALS", "ST_INTERSECTS",
+		"ST_OVERLAPS", "ST_TOUCHES", "ST_WITHIN", "MBRCONTAINS", "MBRCOVEREDBY", "MBRCOVERS",
+		"MBRDISJOINT", "MBREQUALS", "MBRINTERSECTS", "MBROVERLAPS", "MBRTOUCHES", "MBRWITHIN"} {
+		m[name] = intDecl
 	}
 	for _, kind := range []string{"GEOM", "GEOMETRY", "POINT", "LINE", "LINESTRING", "POLY", "POLYGON",
 		"MPOINT", "MULTIPOINT", "MLINE", "MULTILINESTRING", "MPOLY", "MULTIPOLYGON", "GEOMCOLL", "GEOMETRYCOLLECTION"} {
@@ -1409,6 +1423,24 @@ var spatialFunctionTypes = func() map[string]string {
 	m["ST_GEOMCOLLFROMTXT"] = "GEOMETRY"
 	return m
 }()
+
+// spatialFunctionType is the result type of a spatial function call. The
+// two-argument forms of ST_SRID, ST_X, ST_Y, ST_LATITUDE and ST_LONGITUDE
+// set the value and return the geometry.
+func spatialFunctionType(e *query.FunctionCall) (string, bool) {
+	name := strings.ToUpper(e.Name)
+	t, ok := spatialFunctionTypes[name]
+	if !ok {
+		return "", false
+	}
+	switch name {
+	case "ST_SRID", "ST_X", "ST_Y", "ST_LATITUDE", "ST_LONGITUDE":
+		if len(e.Args) == 2 {
+			return "GEOMETRY", true
+		}
+	}
+	return t, true
+}
 
 var jsonResultFunctions = map[string]bool{
 	"JSON_OBJECT": true, "JSON_ARRAY": true, "JSON_EXTRACT": true, "JSON_SET": true, "JSON_INSERT": true,

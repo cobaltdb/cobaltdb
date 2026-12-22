@@ -386,7 +386,7 @@ func (p *Parser) selectItemText(expr Expression, from, to int) string {
 		}
 		prev = t.End
 	}
-	text := strings.TrimSpace(p.input[p.tokens[from].Pos:p.tokens[to-1].End])
+	text := strings.TrimSpace(itemTextWithoutExecMarkers(p.input, p.tokens[from:to]))
 	if len(text) > 256 { // MySQL's limit on a column name
 		cut := 256
 		for cut > 0 && !utf8.RuneStart(text[cut]) {
@@ -395,6 +395,75 @@ func (p *Parser) selectItemText(expr Expression, from, to int) string {
 		text = text[:cut]
 	}
 	return text
+}
+
+// itemTextWithoutExecMarkers is the input text of tokens (in order, from
+// one input) as MySQL names a select item: executable comment markers
+// between them dropped (1 /*!80000+1*/ is "1 +1"), and an executable
+// comment for a newer version dropped whole, as MySQL's lexer leaves them
+// out of the text it names items from; other comments stay.
+func itemTextWithoutExecMarkers(input string, tokens []Token) string {
+	first, last := tokens[0], tokens[len(tokens)-1]
+	whole := input[first.Pos:last.End]
+	if !strings.Contains(whole, "/*!") && !strings.Contains(whole, "*/") {
+		return whole
+	}
+	var b strings.Builder
+	b.Grow(len(whole))
+	for i, t := range tokens {
+		if i > 0 {
+			b.WriteString(withoutExecMarkers(input[tokens[i-1].End:t.Pos]))
+		}
+		b.WriteString(input[t.Pos:t.End])
+	}
+	return b.String()
+}
+
+// withoutExecMarkers drops executable comment markers from gap, the text
+// between two tokens: whitespace and comments only.
+func withoutExecMarkers(gap string) string {
+	if !strings.Contains(gap, "/*!") && !strings.Contains(gap, "*/") {
+		return gap
+	}
+	var b strings.Builder
+	for i := 0; i < len(gap); {
+		switch {
+		case strings.HasPrefix(gap[i:], "/*!"):
+			i += 3
+			if version, ok := versionCommentNumber(gap[i:]); ok {
+				i += 5
+				if version > MySQLVersionID {
+					end := strings.Index(gap[i:], "*/")
+					if end < 0 {
+						return b.String()
+					}
+					i += end + 2
+				}
+			}
+		case strings.HasPrefix(gap[i:], "/*"):
+			end := strings.Index(gap[i+2:], "*/")
+			if end < 0 {
+				b.WriteString(gap[i:])
+				return b.String()
+			}
+			b.WriteString(gap[i : i+2+end+2])
+			i += 2 + end + 2
+		case strings.HasPrefix(gap[i:], "*/"):
+			i += 2 // the end of an executable comment
+		case gap[i] == '#' || IsDashComment(gap, i):
+			end := strings.IndexByte(gap[i:], '\n')
+			if end < 0 {
+				b.WriteString(gap[i:])
+				return b.String()
+			}
+			b.WriteString(gap[i : i+end+1])
+			i += end + 1
+		default:
+			b.WriteByte(gap[i])
+			i++
+		}
+	}
+	return b.String()
 }
 
 // parseSelectItem parses a single SELECT item

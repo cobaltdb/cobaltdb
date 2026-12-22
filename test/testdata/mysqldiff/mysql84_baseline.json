@@ -720,19 +720,16 @@
     {
       "id": "P01-SUBQUERY-OUTER-TYPES",
       "task": "#36",
-      "description": "Result metadata of scalar subqueries that read outer columns: the same rows, but MySQL types them as the outer column (INT) and CobaltDB as BIGINT, at one level, qualified and unqualified two levels up (the roadmap statement of P01-DEEP-CORRELATION).",
+      "description": "Result metadata of scalar subqueries that read outer columns: both servers type them as the outer column (INT), at one level, qualified and unqualified two levels up (the roadmap statement of P01-DEEP-CORRELATION; shared since #36, CobaltDB typed them BIGINT before).",
       "steps": [
         {"sql": "CREATE TABLE outer_types (id INT PRIMARY KEY)", "expect": {"affected": 0}},
         {"sql": "INSERT INTO outer_types VALUES (1), (2)", "expect": {"affected": 2}},
         {"sql": "SELECT (SELECT (SELECT id)) AS deep_id FROM outer_types ORDER BY id", "order": "ordered",
-         "mysql": {"types": ["INT"], "rows": [["1"], ["2"]]},
-         "cobaltdb": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}},
+         "expect": {"types": ["INT"], "rows": [["1"], ["2"]]}},
         {"sql": "SELECT (SELECT id) AS one_id FROM outer_types ORDER BY id", "order": "ordered",
-         "mysql": {"types": ["INT"], "rows": [["1"], ["2"]]},
-         "cobaltdb": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}},
+         "expect": {"types": ["INT"], "rows": [["1"], ["2"]]}},
         {"sql": "SELECT (SELECT (SELECT outer_types.id)) AS q_id FROM outer_types ORDER BY id", "order": "ordered",
-         "mysql": {"types": ["INT"], "rows": [["1"], ["2"]]},
-         "cobaltdb": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}}
+         "expect": {"types": ["INT"], "rows": [["1"], ["2"]]}}
       ]
     },
     {
@@ -818,21 +815,20 @@
     {
       "id": "P01-PERFORMANCE-SCHEMA",
       "task": "#22",
-      "description": "performance_schema.threads exists in MySQL.",
+      "description": "performance_schema.threads exists on both servers (shared since CobaltDB serves it; it was 1146 before).",
       "steps": [
         {"sql": "SELECT COUNT(*) > 0 FROM performance_schema.threads", "order": "ordered",
-         "mysql": {"rows": [["1"]]},
-         "cobaltdb": {"error": {"code": 1146, "sqlstate": "42S02"}, "warnings": [{"level": "Error", "code": 1146}]}}
+         "expect": {"rows": [["1"]]}}
       ]
     },
     {
       "id": "P01-ST-UNION",
       "task": "#28",
-      "description": "ST_Union of two adjacent Cartesian line strings.",
+      "description": "ST_Union of two adjacent Cartesian line strings: the same WKT on both servers (ST_Union was 1305 before CobaltDB's overlay), but MySQL sends an ST_AsText result as LONGTEXT (MYSQL_TYPE_LONG_BLOB, as every text expression past 16 MB) and CobaltDB as TEXT (MYSQL_TYPE_BLOB, as a table's TEXT column); CREATE TABLE ... AS SELECT makes it longtext on both.",
       "steps": [
         {"sql": "SELECT ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(1 0,2 0)')))", "order": "ordered",
-         "mysql": {"rows": [["MULTILINESTRING((0 0,1 0),(1 0,2 0))"]]},
-         "cobaltdb": {"error": {"code": 1305, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1305}]}}
+         "mysql": {"types": ["LONGTEXT"], "rows": [["MULTILINESTRING((0 0,1 0),(1 0,2 0))"]]},
+         "cobaltdb": {"types": ["TEXT"], "rows": [["MULTILINESTRING((0 0,1 0),(1 0,2 0))"]]}}
       ]
     },
     {
@@ -870,23 +866,23 @@
     {
       "id": "P01-V84-SYNTAX-REMOVALS",
       "task": "#32",
-      "description": "Syntax 8.4 refuses that 8.0.46 accepts with a deprecation warning (LOCK TABLES ... LOW_PRIORITY WRITE: 1287; $ starting an unquoted identifier: 1681), and a version comment without a space, which both references accept with warning 4164 and name by its expanded text. CobaltDB accepts all silently.",
+      "description": "Syntax 8.4 refuses that 8.0.46 accepts with a deprecation warning (LOCK TABLES ... LOW_PRIORITY WRITE: 1287, refused by CobaltDB too; $ starting an unquoted identifier: 1681, which CobaltDB accepts silently), and a version comment without a space, which all three accept with warning 4164 and name by its expanded text.",
       "steps": [
         {"sql": "CREATE TABLE lock_probe (id INT)", "expect": {"affected": 0}},
-        {"sql": "LOCK TABLES lock_probe LOW_PRIORITY WRITE", "mysql": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0, "warnings": [{"level": "Warning", "code": 1287}]}}},
+        {"sql": "LOCK TABLES lock_probe LOW_PRIORITY WRITE", "expect": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "mysql_versions": {"8.0": {"affected": 0, "warnings": [{"level": "Warning", "code": 1287}]}}},
         {"sql": "UNLOCK TABLES", "expect": {"affected": 0}},
         {"sql": "SELECT 1 AS $a$", "order": "ordered", "mysql": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "cobaltdb": {"rows": [["1"]]}, "mysql_versions": {"8.0": {"rows": [["1"]], "warnings": [{"level": "Warning", "code": 1681}]}}},
-        {"sql": "SELECT 1 /*!80000+1*/", "order": "ordered", "mysql": {"columns": ["1 +1"], "rows": [["2"]], "warnings": [{"level": "Warning", "code": 4164}]}, "cobaltdb": {"columns": ["1 /*!80000+1"], "rows": [["2"]]}}
+        {"sql": "SELECT 1 /*!80000+1*/", "order": "ordered", "expect": {"columns": ["1 +1"], "rows": [["2"]], "warnings": [{"level": "Warning", "code": 4164}]}}
       ]
     },
     {
       "id": "P01-V84-DDL-RESTRICTIONS",
       "task": "#32",
-      "description": "8.4.0 DDL restrictions: a foreign key to a non-unique key is 6125 (restrict_fk_on_non_standard_key=ON) and FLOAT AUTO_INCREMENT is 1063; 8.0.46 accepts both (the latter with warning 3856). CobaltDB accepts both without warnings.",
+      "description": "8.4.0 DDL restrictions: a foreign key to a non-unique key is 6125 (restrict_fk_on_non_standard_key=ON) and FLOAT AUTO_INCREMENT is 1063; 8.0.46 accepts both (the latter with warning 3856). CobaltDB accepts the foreign key and refuses FLOAT AUTO_INCREMENT with 1063.",
       "steps": [
         {"sql": "CREATE TABLE fk_parent (id INT PRIMARY KEY, k INT, KEY (k))", "expect": {"affected": 0}},
         {"sql": "CREATE TABLE fk_child (k INT, CONSTRAINT fk_c FOREIGN KEY (k) REFERENCES fk_parent (k))", "mysql": {"error": {"code": 6125, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 6125}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0}}},
-        {"sql": "CREATE TABLE ai_float (f FLOAT AUTO_INCREMENT PRIMARY KEY)", "mysql": {"error": {"code": 1063, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1063}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0, "warnings": [{"level": "Warning", "code": 3856}]}}}
+        {"sql": "CREATE TABLE ai_float (f FLOAT AUTO_INCREMENT PRIMARY KEY)", "expect": {"error": {"code": 1063, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1063}]}, "mysql_versions": {"8.0": {"affected": 0, "warnings": [{"level": "Warning", "code": 3856}]}}}
       ]
     },
     {

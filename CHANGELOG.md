@@ -471,6 +471,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `CREATE TABLE ... AS SELECT ST_Union(...)` (also ST_Intersection,
+  ST_Difference, ST_SymDifference and the two-argument ST_SRID, ST_X,
+  ST_Y, ST_Latitude, ST_Longitude) failed with "Incorrect string value":
+  their geometry was typed as text. Spatial results now have MySQL 8.4's
+  types: ST_AsText/ST_AsWKT longtext, ST_GeoHash varchar(100),
+  ST_GeometryType varchar(15), predicates and counts int.
+- Executable comments follow MySQL 8.4: exactly five version digits, a
+  comment for a later version than the server's is skipped instead of
+  run, a select item is named without the markers (`1 /*!80000+1*/` is
+  `1 +1`, not `1 /*!80000+1`), and a version not followed by whitespace
+  raises warning 4164.
 - On a database without a WAL (`:memory:`, `cobaltdb-server -memory`)
   autocommit INSERT, UPDATE and DELETE did not wait for rows other
   transactions locked (FOR UPDATE/FOR SHARE, SERIALIZABLE reads, writes,

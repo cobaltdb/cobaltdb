@@ -1620,7 +1620,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     by the lexer (`skipWhitespaceAndComments`; `--` only before
     whitespace, a control character or the end, `query.IsDashComment`,
     also in `SplitStatements` and the protocol: `5--2` is 7); a COM_QUERY of comments
-    only is answered with OK (`commentOnlyQuery`).
+    only is answered with OK (`commentOnlyQuery`). An executable comment
+    `/*!NNNNN ... */` reads exactly five version digits and is skipped
+    whole when NNNNN is past `query.MySQLVersionID` (keep it in step with
+    `catalog.MySQLServerVersion`; `StripExecutableComments` agrees); a
+    select item is named without its markers (`itemTextWithoutExecMarkers`:
+    `1 /*!80000+1*/` is `1 +1`), and each version not followed by
+    whitespace is warning 4164, added when the statement's warnings are
+    collected (`withParseWarnings`, `query.VersionCommentWarnings`), so a
+    cached parse still warns.
   - **LIKE escapes** — the default escape character is the backslash
     (`EvalLike`; ESCAPE '' turns escaping off), and the lexer keeps `\%`
     and `\_` in string literals as two characters, as MySQL does, so
@@ -2816,7 +2824,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   WKT writes a coordinate below 1 with an exponent when its fixed form
   passes 25 characters (`wktNumber`, unlike SELECT's doubles). Result
   types: `spatialFunctionTypes`
-  (`pkg/engine/result_types.go`).
+  (`pkg/engine/result_types.go`, MySQL 8.4's CTAS types: WKT longtext,
+  predicates and counts int, the overlays and the two-argument setters
+  ST_SRID/ST_X/... geometry, `spatialFunctionType`).
   Writes to a spatial column are checked by `checkGeometryColumnValue`
   (kind 1416, `ColumnDef.SRID` 3643); SPATIAL KEYs are ordinary indexes
   over the bytes flagged `IndexDef.Spatial` for display

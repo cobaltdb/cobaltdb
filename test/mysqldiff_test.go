@@ -303,13 +303,10 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 		t.Fatal(err)
 	}
 	known := map[string]string{
-		"P01-INTEGER-RANGE":        "#12",
-		"P01-DEFAULT-COLLATION":    "#13",
-		"P01-SCHEMA-NAMESPACE":     "#14",
-		"P01-REPEATABLE-READ":      "#15-18",
-		"P01-PERFORMANCE-SCHEMA":   "#22",
-		"P01-ST-UNION":             "#28",
-		"P01-SUBQUERY-OUTER-TYPES": "#36",
+		"P01-INTEGER-RANGE":     "#12",
+		"P01-DEFAULT-COLLATION": "#13",
+		"P01-SCHEMA-NAMESPACE":  "#14",
+		"P01-REPEATABLE-READ":   "#15-18",
 	}
 	byID := map[string]DiffCase{}
 	for _, c := range f.Cases {
@@ -366,6 +363,8 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 		"P02-USING-OPERAND-1052":          "#46",
 		"P02-OUTER-REF-NOT-ORDINAL":       "#48",
 		"P02-NUMERIC-LITERAL-NOT-ORDINAL": "#52",
+		"P01-PERFORMANCE-SCHEMA":          "#22",
+		"P01-SUBQUERY-OUTER-TYPES":        "#36",
 	}
 	for id, task := range closed {
 		c, ok := byID[id]

@@ -4,7 +4,8 @@ import "strings"
 
 // StripExecutableComments removes the markers of MySQL executable comments
 // (/*!NNNNN ... */) from sql and keeps their content, as MySQL does when it
-// stores a statement's text. mysqldump wraps CREATE TRIGGER and CREATE VIEW
+// stores a statement's text (a comment for a version past MySQLVersionID
+// is dropped whole). mysqldump wraps CREATE TRIGGER and CREATE VIEW
 // in them; the stored definitions carried the markers into the next dump,
 // which then nested them.
 func StripExecutableComments(sql string) string {
@@ -33,8 +34,18 @@ func StripExecutableComments(sql string) string {
 			b.WriteByte(ch)
 		case !inExec && strings.HasPrefix(sql[i:], "/*!"):
 			i += 3
-			for n := 0; n < 6 && i < len(sql) && sql[i] >= '0' && sql[i] <= '9'; n++ {
-				i++
+			if version, ok := versionCommentNumber(sql[i:]); ok {
+				i += 5
+				if version > MySQLVersionID {
+					// A newer server's text: a comment, as the lexer reads it.
+					end := strings.Index(sql[i:], "*/")
+					if end < 0 {
+						i = len(sql)
+						continue
+					}
+					i += end + 1 // the loop's i++ moves past the */
+					continue
+				}
 			}
 			i-- // the loop's i++ moves to the content
 			inExec = true

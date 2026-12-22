@@ -2,6 +2,7 @@ package query
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -30,7 +31,10 @@ type Lexer struct {
 	// inExecComment is set inside a MySQL executable comment
 	// (/*!40101 ... */), whose content is lexed as SQL.
 	inExecComment bool
-	tokStart      int // offset of the token being read
+	// versionNoSpace counts executable comments whose version is not
+	// followed by whitespace (MySQL's warning 4164).
+	versionNoSpace int
+	tokStart       int // offset of the token being read
 	// noBackslashEscapes reads a backslash in a string literal as itself
 	// (sql_mode NO_BACKSLASH_ESCAPES).
 	noBackslashEscapes bool
@@ -100,13 +104,25 @@ func (l *Lexer) skipWhitespaceAndComments() bool {
 			l.readPos+1 < len(l.input) && l.input[l.readPos+1] == '!' {
 			// MySQL executable comment: /*!NNNNN stmt */ runs stmt on a
 			// server of version NNNNN or later, which mysqldump uses for
-			// its SET and ALTER TABLE ... DISABLE KEYS lines. Lex the
-			// content as SQL (the version is always satisfied).
+			// its SET and ALTER TABLE ... DISABLE KEYS lines; /*! stmt */
+			// runs it on any. The content is lexed as SQL, unless the
+			// version is past MySQLVersionID: then it is a comment.
 			l.readChar() // skip /
 			l.readChar() // skip *
 			l.readChar() // skip !
-			for i := 0; i < 6 && l.ch >= '0' && l.ch <= '9'; i++ {
-				l.readChar()
+			if version, ok := versionCommentNumber(l.input[l.pos:]); ok {
+				if !versionCommentSpaced(l.input[l.pos:]) {
+					l.versionNoSpace++
+				}
+				for i := 0; i < 5; i++ {
+					l.readChar()
+				}
+				if version > MySQLVersionID {
+					if !l.skipBlockCommentBody() {
+						return false
+					}
+					continue
+				}
 			}
 			l.inExecComment = true
 			continue
@@ -114,20 +130,83 @@ func (l *Lexer) skipWhitespaceAndComments() bool {
 		if l.ch == '/' && l.peekChar() == '*' {
 			l.readChar() // skip /
 			l.readChar() // skip *
-			for {
-				if l.ch == 0 {
-					return false
-				}
-				if l.ch == '*' && l.peekChar() == '/' {
-					l.readChar() // skip *
-					l.readChar() // skip /
-					break
-				}
-				l.readChar()
+			if !l.skipBlockCommentBody() {
+				return false
 			}
 			continue
 		}
 		return true
+	}
+}
+
+// skipBlockCommentBody skips a block comment's text and its closing */;
+// false when the input ends first.
+func (l *Lexer) skipBlockCommentBody() bool {
+	for {
+		if l.ch == 0 {
+			return false
+		}
+		if l.ch == '*' && l.peekChar() == '/' {
+			l.readChar() // skip *
+			l.readChar() // skip /
+			return true
+		}
+		l.readChar()
+	}
+}
+
+// MySQLVersionID is the server version an executable comment's version
+// is compared with (MYSQL_VERSION_ID of catalog.MySQLServerVersion).
+const MySQLVersionID = 80406
+
+// versionCommentNumber reads the version of an executable comment from
+// the text after its /*!: exactly five digits, as MySQL reads them
+// (/*!800001 is version 80000 followed by 1).
+func versionCommentNumber(s string) (int, bool) {
+	if len(s) < 5 {
+		return 0, false
+	}
+	v := 0
+	for i := 0; i < 5; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		v = v*10 + int(s[i]-'0')
+	}
+	return v, true
+}
+
+// versionCommentSpaced reports whether whitespace follows the five
+// version digits at the start of s; MySQL warns (4164) when it does not.
+func versionCommentSpaced(s string) bool {
+	if len(s) <= 5 {
+		return false
+	}
+	switch s[5] {
+	case ' ', '\t', '\n', '\r', '\v', '\f':
+		return true
+	}
+	return false
+}
+
+// VersionCommentNoSpace is MySQL's warning 4164, raised once for each
+// executable comment whose version number is followed by something other
+// than whitespace (VersionCommentWarnings).
+var VersionCommentNoSpace = errors.New("Immediately starting the version comment after the version number is deprecated and may change behavior in a future release. Please insert a white-space character after the version number.") //nolint:staticcheck // MySQL's message (4164)
+
+// VersionCommentWarnings counts the executable comments of sql whose
+// version is not followed by whitespace: the 4164 warnings MySQL raises
+// while reading the statement.
+func VersionCommentWarnings(sql string) int {
+	if !strings.Contains(sql, "/*!") || len(sql) > maxSQLInputBytes {
+		return 0
+	}
+	l := NewLexer(sql)
+	for {
+		tok := l.NextToken()
+		if tok.Type == TokenEOF || tok.Type == TokenIllegal {
+			return l.versionNoSpace
+		}
 	}
 }
 

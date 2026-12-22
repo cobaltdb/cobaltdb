@@ -19,6 +19,26 @@ import (
 // noWarnings is the collector of a statement without a session.
 func noWarnings() ([]catalog.Condition, int) { return nil, 0 }
 
+// withParseWarnings puts the warnings MySQL raises while reading sql
+// before the statement's own: 4164 for each executable comment whose
+// version is not followed by whitespace (query.VersionCommentWarnings).
+// They are added when collected, so a statement that restarts
+// (catalog.ResetWarnings) keeps them, and a cached parse gets them too.
+func withParseWarnings(sql string, collect func() ([]catalog.Condition, int)) func() ([]catalog.Condition, int) {
+	n := query.VersionCommentWarnings(sql)
+	if n == 0 {
+		return collect
+	}
+	return func() ([]catalog.Condition, int) {
+		conds, total := collect()
+		out := make([]catalog.Condition, 0, n+len(conds))
+		for i := 0; i < n; i++ {
+			out = append(out, catalog.Condition{Level: "Warning", Err: query.VersionCommentNoSpace})
+		}
+		return append(out, conds...), total + n
+	}
+}
+
 // Diagnostic is one condition as SHOW WARNINGS lists it.
 type Diagnostic struct {
 	Level   string // "Note", "Warning" or "Error"
