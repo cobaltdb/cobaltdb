@@ -479,6 +479,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ts = 20240131101112.123456`, an exact DECIMAL) found no row, and joins
   of DATETIME columns of two precisions found no pair. Number constants
   are now the column's value rounded to its digits, as in MySQL.
+- A duplicate of a case-insensitive UNIQUE value the transaction itself
+  had written reported the earlier row's spelling in its 1062 message
+  (`Duplicate entry 'p'` for a written 'P'); it names the written value,
+  as MySQL and the committed-holder path do.
 - TIME and set operation digits: a constant compared with a TIME(fsp)
   column is rounded to its digits as in MySQL (`t1 = '10:00:00.47'` found
   no TIME(1) '10:00:00.5'), TIME columns of two precisions join, a UNION of

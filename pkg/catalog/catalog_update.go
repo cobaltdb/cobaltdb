@@ -2534,7 +2534,9 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 					// DESC).
 					switch state := c.indexKeyPendingState(idxName, newIndexKey); {
 					case state > 0:
-						return nil, nil, duplicateIndexError(table.Name, idxDef, idxName, newIndexKey)
+						// The written value, as for a committed holder: a
+						// case-insensitive key reported the holder's spelling.
+						return nil, nil, duplicateIndexRowError(table, idxDef, idxName, newIndexKey, entry.newRow)
 					case state == 0:
 						if _, err := idxTree.Get([]byte(newIndexKey)); err == nil {
 							return nil, nil, duplicateIndexRowError(table, idxDef, idxName, newIndexKey, entry.newRow)

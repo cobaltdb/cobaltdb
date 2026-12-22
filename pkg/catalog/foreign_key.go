@@ -1186,7 +1186,7 @@ func (fke *ForeignKeyEnforcer) validateActionUniqueConstraints(tableName, selfKe
 			return err
 		}
 		if conflict {
-			return duplicateIndexError(tableName, idxDef, idxName, newIdxKey)
+			return duplicateIndexRowError(table, idxDef, idxName, newIdxKey, row)
 		}
 	}
 
