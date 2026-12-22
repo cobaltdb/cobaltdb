@@ -9,7 +9,7 @@ import (
 )
 
 // REPEATABLE READ read views (catalog_read_view.go): a transaction of a
-// REPEATABLE READ (or SERIALIZABLE) session reads one snapshot, taken at
+// REPEATABLE READ session reads one snapshot, taken at
 // its first consistent read as InnoDB assigns its read view, not at
 // START TRANSACTION; WITH CONSISTENT SNAPSHOT takes it at once. With
 // autocommit off, a SELECT reading a table begins the transaction (and
@@ -31,7 +31,7 @@ func withCurrentRead(ctx context.Context) context.Context {
 
 // beginReadView gives the transaction just begun its read view: now for
 // WITH CONSISTENT SNAPSHOT, at its first consistent read for a REPEATABLE
-// READ or SERIALIZABLE session. A session that chose another level ignores
+// READ session. A session that chose another level ignores
 // WITH CONSISTENT SNAPSHOT with warning 138; one that chose none (the
 // server's READ COMMITTED default) still takes it, as clients written for
 // MySQL's REPEATABLE READ default rely on it.
@@ -43,9 +43,6 @@ func (db *DB) beginReadView(sess *Session, consistent bool) {
 	if consistent {
 		if iso != "" && iso != "REPEATABLE-READ" {
 			catalog.NoteWarning(errConsistentSnapshotIgnored)
-			if iso == "SERIALIZABLE" {
-				db.catalog.DeferTransactionSnapshot()
-			}
 			return
 		}
 		// The transaction's SELECTs read the database as of now
@@ -58,7 +55,9 @@ func (db *DB) beginReadView(sess *Session, consistent bool) {
 		}
 		return
 	}
-	if iso == "REPEATABLE-READ" || iso == "SERIALIZABLE" {
+	if iso == "REPEATABLE-READ" {
+		// A SERIALIZABLE transaction takes none: its reads are locking
+		// reads of current rows (serializable_reads.go).
 		db.catalog.DeferTransactionSnapshot()
 	}
 }
@@ -75,9 +74,9 @@ func (db *DB) transactionReadSnapshot(ctx context.Context, stmt query.Statement)
 }
 
 // startsReadView reports whether stmt, run with autocommit off and no
-// transaction open, begins one for its read view: a consistent read of a
-// table in a REPEATABLE READ or SERIALIZABLE session (SELECT 1 begins
-// none, as in MySQL).
+// transaction open, begins one: a read of a table in a REPEATABLE READ
+// session (for its read view) or a SERIALIZABLE one (for its shared
+// locks, serializable_reads.go); SELECT 1 begins none, as in MySQL.
 func (db *DB) startsReadView(sess *Session, stmt query.Statement) bool {
 	switch s := stmt.(type) {
 	case *query.SelectStmt:
@@ -88,16 +87,5 @@ func (db *DB) startsReadView(sess *Session, stmt query.Statement) bool {
 	default:
 		return false
 	}
-	if !sess.repeatableReadNow() {
-		return false
-	}
-	for _, name := range db.catalog.ReadTables(stmt) {
-		if name == "" {
-			continue // ReadTables' entry for the statement-wide guard
-		}
-		if _, err := db.catalog.GetTable(name); err == nil {
-			return true
-		}
-	}
-	return false
+	return sess.repeatableReadNow() && db.readsBaseTable(stmt)
 }

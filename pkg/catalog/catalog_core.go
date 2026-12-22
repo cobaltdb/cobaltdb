@@ -1114,6 +1114,12 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 		OrderBy:  stmt.OrderBy,
 		Limit:    stmt.Limit,
 		Offset:   stmt.Offset,
+		// The merged query locks the view's rows (FOR UPDATE/SHARE of
+		// the outer query, or of a SERIALIZABLE read's every block).
+		Locking: stmt.Locking,
+	}
+	if mergedStmt.Locking == nil {
+		mergedStmt.Locking = view.Locking
 	}
 	// The view's own table takes the outer name as its alias: references
 	// the view makes by its table's name (MySQL's canonical view text
@@ -1609,8 +1615,10 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 
 	rlsNeedsBaseRows := cat.selectNeedsFullRowsForRLS(stmt.From.Name)
 
-	// Fast path: SELECT COUNT(*) FROM table [WHERE ...] — skip row decoding
-	if !rlsNeedsBaseRows {
+	// Fast path: SELECT COUNT(*) FROM table [WHERE ...] — skip row decoding.
+	// Neither fast path locks rows: a locking read (FOR UPDATE/SHARE, a
+	// SERIALIZABLE read) takes the locking block below.
+	if !rlsNeedsBaseRows && !isLockingRead(stmt) {
 		if cols, rows, ok, err := cat.tryCountStarFastPath(stmt, args, queryTime); err != nil {
 			return nil, nil, err
 		} else if ok {
@@ -1619,7 +1627,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 
 	// Fast path: SELECT SUM/AVG/MIN/MAX/COUNT(col) FROM table — streaming aggregates
-	if !rlsNeedsBaseRows {
+	if !rlsNeedsBaseRows && !isLockingRead(stmt) {
 		if cols, rows, ok, err := cat.trySimpleAggregateFastPath(stmt, args); err != nil {
 			return nil, nil, err
 		} else if ok {
@@ -1724,9 +1732,12 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// aggregates/subqueries fall back to plain Read Committed.
 	if isLockingRead(stmt) {
 		// FOR SHARE takes shared row locks (catalog_row_locks.go).
+		// A nested query's own clause (SERIALIZABLE reads lock every
+		// query block) puts the enclosing one's mode back when it ends.
 		if ts := cat.getCurrentTxn(); ts != nil {
+			prev := ts.shareLocking
 			ts.shareLocking = stmt.Locking.Mode == "SHARE"
-			defer func() { ts.shareLocking = false }()
+			defer func() { ts.shareLocking = prev }()
 		}
 	}
 	if isLockingRead(stmt) && table != nil &&

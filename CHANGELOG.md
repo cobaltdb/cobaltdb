@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- SERIALIZABLE transactions read as in InnoDB: each plain SELECT of an
+  explicit transaction (or any with autocommit off) is a locking read FOR
+  SHARE of current rows, subqueries, derived tables, CTEs and set
+  operation branches included, so another transaction's write to a row
+  it read waits for its end (1205 after innodb_lock_wait_timeout), and
+  its read of a row another transaction wrote waits; autocommitted
+  SELECTs stay consistent reads. SERIALIZABLE transactions previously
+  read a REPEATABLE READ snapshot and locked nothing. Range inserts are
+  not held back yet (no gap locks).
 - Transaction isolation and access mode follow MySQL's scopes: `SET
   GLOBAL transaction_isolation` / `transaction_read_only` (and `SET
   GLOBAL TRANSACTION ...`) set the server's values, which new sessions
@@ -451,6 +460,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   2.2 times faster on 20,000 sorted keys.
 
 ### Fixed
+
+- `SELECT COUNT(*)` and single SUM/AVG/MIN/MAX queries with FOR UPDATE or
+  FOR SHARE locked no rows: their fast paths ran before the locking step.
+- A view or CTE merged into a query with FOR UPDATE/FOR SHARE dropped the
+  locking clause, so its rows were not locked.
+- The MySQL server's circuit breaker counted lock wait timeouts (1205),
+  deadlocks (1213) and NOWAIT refusals (3572) as backend failures ("lock
+  wait timeout" matched "timeout"): a few contended rows opened it and
+  every statement of the class was refused with 1040 until it closed.
 
 - REPEATABLE READ sessions take their read view at the transaction's first
   consistent read, as InnoDB does, instead of at START TRANSACTION, so a

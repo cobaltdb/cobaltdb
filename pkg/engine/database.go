@@ -1338,6 +1338,12 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 			return nil, err
 		}
 	}
+	// A SERIALIZABLE transaction's plain reads lock what they read
+	// (serializable_reads.go).
+	shareLocked := false
+	if locked := db.serializableReads(ctx, stmt); locked != nil {
+		stmt, shareLocked = locked, true
+	}
 
 	switch s := stmt.(type) {
 	case *query.SelectStmt:
@@ -1392,7 +1398,12 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 	case *query.UnionStmt:
 		var rows *Rows
 		var err error
-		if streamer := db.claimUnionStreamer(ctx, s, args); streamer != nil {
+		if shareLocked {
+			err = db.withRowLocks(ctx, func() (err error) {
+				rows, err = db.executeUnion(ctx, s, args)
+				return err
+			})
+		} else if streamer := db.claimUnionStreamer(ctx, s, args); streamer != nil {
 			rows, err = db.executeUnionStreamed(ctx, s, args, streamer) // union_stream.go
 		} else {
 			rows, err = db.executeUnion(ctx, s, args)
@@ -1406,7 +1417,16 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 		}
 		return rows, err
 	case *query.SelectStmtWithCTE:
-		rows, err := db.executeSelectWithCTE(ctx, s, args)
+		var rows *Rows
+		var err error
+		if shareLocked {
+			err = db.withRowLocks(ctx, func() (err error) {
+				rows, err = db.executeSelectWithCTE(ctx, s, args)
+				return err
+			})
+		} else {
+			rows, err = db.executeSelectWithCTE(ctx, s, args)
+		}
 		if db.auditLogger != nil {
 			var rowCount int64
 			if rows != nil {

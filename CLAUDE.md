@@ -398,7 +398,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   rows, skipping rows another transaction holds (SKIP LOCKED) or failing
   with `ErrLockNowait` (3572, NOWAIT), and the SELECT reads only the rows
   it locked (a key predicate added to its WHERE). Other FOR UPDATE shapes (joins, aggregates, GROUP BY,
-  subqueries) lock every base table's rows behind the result
+  subqueries; locking reads skip the COUNT and SUM/AVG/MIN/MAX fast
+  paths, which lock nothing) lock every base table's rows behind the result
   (`recordForUpdateJoinReads`, `catalog_for_update_join.go`: the FROM,
   JOINs and WHERE run again as a nested `selectLocked` returning each
   table's primary key; FOR UPDATE OF filters tables, ORDER BY/LIMIT kept
@@ -516,9 +517,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   snapshot/repeatable-read/serializable semantics or phantom protection,
   except for transactions started `WITH CONSISTENT SNAPSHOT` and those of
   REPEATABLE READ sessions (or `BeginWith` `txn.RepeatableRead`), whose
-  plain SELECTs read one snapshot (see MySQL sessions below; the
+  plain SELECTs read one snapshot, and those of SERIALIZABLE sessions,
+  whose plain SELECTs lock what they read (see MySQL sessions below; the
   tree-level version history is `pkg/btree/snapshot.go`). Other
-  transactions are read committed. `BeginWith` refuses `txn.Serializable` with
+  transactions are read committed (READ UNCOMMITTED too: no dirty reads). `BeginWith` refuses `txn.Serializable` with
   `ErrIsolationNotSupported` rather than silently running it as read
   committed.
   - **Lost-update nuance (important).** Two *different* mechanisms deliver the
@@ -908,7 +910,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   SELECTs read the database as of its start, while DML, locking reads and
   COMMIT validation read current rows (InnoDB's behavior), so `mysqldump
   --single-transaction` is consistent across tables. A REPEATABLE READ
-  or SERIALIZABLE session's transaction (SET [SESSION] TRANSACTION
+  session's transaction (SET [SESSION] TRANSACTION
   ISOLATION LEVEL, transaction_isolation) takes that snapshot at its
   first consistent read instead, as InnoDB assigns its read view
   (`pkg/engine/read_view.go`, `Catalog.DeferTransactionSnapshot`,
@@ -926,7 +928,23 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   another level is ignored with warning 138 (one that chose none, the
   server's READ-COMMITTED default, still takes it).
   `integration/testdata/repeatable_read_view.txt` holds MySQL 8.4's
-  answers (`TestRepeatableReadViewMatchesMySQL`). transaction_isolation
+  answers (`TestRepeatableReadViewMatchesMySQL`). A SERIALIZABLE
+  transaction takes no view: as InnoDB, every plain SELECT it runs (also
+  with autocommit off, which begins it) is a locking read FOR SHARE of
+  current rows, each query block converted (`serializableReads`,
+  `pkg/engine/serializable_reads.go`: subqueries, derived tables, CTEs,
+  set operation branches; not SELECT ... INTO, which stays a consistent
+  read; a view or CTE merged into the outer query keeps
+  the locking clause, `tryViewSelect`; a nested block's clause puts the
+  enclosing one's lock mode back when it ends), so another transaction's
+  write to a row it read waits, and its read of a row another
+  transaction wrote waits; an autocommitted SELECT stays a consistent
+  read. Rows are locked where FOR SHARE locks them (no gap locks: an
+  insert into a range it read is not held back, MySQL's 1205), and on a
+  database without a WAL autocommit writes take the direct path, which
+  takes no row locks, so they do not wait for any transaction's locks.
+  `integration/testdata/serializable_reads.txt` holds MySQL 8.4's answers
+  (`TestSerializableReadsMatchMySQL`). transaction_isolation
   and transaction_read_only have MySQL's three scopes
   (`setTransactionVariable`, `session_txn_mode.go`): GLOBAL/PERSIST set
   the server's value (`catalog.SetServerTransactionIsolation`/

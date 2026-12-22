@@ -567,6 +567,14 @@ func isCircuitBreakerFailure(err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
+	// Lock contention between clients (MySQL's 1205, 1213, 3572) is the
+	// application's: its "lock wait timeout" matched "timeout" below, so
+	// a few contended rows opened the breaker and every statement of the
+	// class was refused with 1040.
+	if errors.Is(err, catalog.ErrLockWaitTimeout) || errors.Is(err, engine.ErrTableLockWaitTimeout) ||
+		errors.Is(err, catalog.ErrDeadlock) || errors.Is(err, catalog.ErrLockNowait) {
+		return false
+	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, engine.ErrDatabaseClosed) {
 		return true
 	}
