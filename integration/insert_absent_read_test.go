@@ -2,19 +2,17 @@ package integration
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"testing"
 
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
-	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
 // A buffered INSERT notes that its key was absent (on its pending write,
-// PendingWrite.readAbsent, instead of a read record); COMMIT must still
-// fail when a writer that takes no row lock (a WAL-less database's
-// autocommit statement) inserted the key meanwhile, and a key the
-// transaction inserts, deletes and inserts again commits normally.
+// PendingWrite.readAbsent, instead of a read record) and locks it: another
+// connection's insert of the key waits and fails as a duplicate, on a
+// WAL-less database too, and a key the transaction inserts, deletes and
+// inserts again commits normally.
 func TestBufferedInsertValidatesAbsentKeyAtCommit(t *testing.T) {
 	for _, path := range []string{":memory:", "disk"} {
 		t.Run(path, func(t *testing.T) {
@@ -44,29 +42,16 @@ func TestBufferedInsertValidatesAbsentKeyAtCommit(t *testing.T) {
 			if _, err := tx.Exec(ctx, "INSERT INTO ab VALUES (6, 61, 6)"); err != nil {
 				t.Fatal(err)
 			}
-			// Another connection (goroutine) inserts key 5.
+			// Another connection (goroutine) inserts key 5: it waits for
+			// the row lock (without a WAL too: the autocommit insert runs as
+			// an implicit transaction while locks are held) and then fails
+			// as a duplicate. The commit-time check of the absent key against
+			// writers taking no row lock is TestBufferedInsertAbsentKeyBackstop.
 			errc := make(chan error, 1)
 			go func() {
 				_, err := db.Exec(ctx, "INSERT INTO ab VALUES (5, 99, 55)")
 				errc <- err
 			}()
-			if p == ":memory:" {
-				// No WAL: the autocommit insert writes the tree directly,
-				// without row locks, and the transaction's COMMIT must
-				// report the conflict rather than overwrite the row.
-				if err := <-errc; err != nil {
-					t.Fatalf("autocommit insert: %v", err)
-				}
-				if err := tx.Commit(); !errors.Is(err, txn.ErrConflict) {
-					t.Fatalf("COMMIT over a key inserted meanwhile: %v, want a conflict", err)
-				}
-				if v := queryInt(t, db, ctx, "SELECT v FROM ab WHERE id = 5"); v != 99 {
-					t.Fatalf("row 5 v = %d, want 99 (the committed insert)", v)
-				}
-				return
-			}
-			// With a WAL the autocommit insert waits for the row lock and
-			// then fails as a duplicate.
 			if err := tx.Commit(); err != nil {
 				t.Fatal(err)
 			}

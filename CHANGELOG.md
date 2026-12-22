@@ -471,6 +471,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On a database without a WAL (`:memory:`, `cobaltdb-server -memory`)
+  autocommit INSERT, UPDATE and DELETE did not wait for rows other
+  transactions locked (FOR UPDATE/FOR SHARE, SERIALIZABLE reads, writes,
+  gap locks): they wrote at once and the lock holder's COMMIT failed with
+  a conflict. While a transaction holds locks they now run as implicit
+  transactions that wait for them, as on disk databases and in MySQL.
 - `SELECT COUNT(*)` and single SUM/AVG/MIN/MAX queries with FOR UPDATE or
   FOR SHARE locked no rows: their fast paths ran before the locking step.
 - A view or CTE merged into a query with FOR UPDATE/FOR SHARE dropped the

@@ -383,6 +383,7 @@ func (c *Catalog) getTxnState() *catalogTxnState {
 // putTxnState resets and returns a catalogTxnState to the pool for reuse.
 func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	c.releaseRowLocks(ts)
+	c.leaveLockHolders(ts)
 	ts.stmt = statementMark{}
 	ts.shareLocking = false
 	ts.gapTxn = false

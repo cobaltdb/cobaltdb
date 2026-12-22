@@ -64,6 +64,13 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 	if c.getCurrentTxn() == nil {
 		c.autocommitWriteMu.Lock()
 		defer c.autocommitWriteMu.Unlock()
+		// Not past rows other transactions lock
+		// (catalog_direct_write_locks.go).
+		leave, err := c.enterDirectWrite()
+		if err != nil {
+			return 0, 0, err
+		}
+		defer leave()
 	}
 	// The statement writes straight to the trees (autocommit) or buffers
 	// writes built from table definitions that column DDL must not change

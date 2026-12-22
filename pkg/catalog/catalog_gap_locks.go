@@ -161,14 +161,6 @@ func gapLocking(ts *catalogTxnState) bool {
 	return ts != nil && ts.txnActive && ts.stmt.active && ts.stmt.gaps
 }
 
-// lockOwnerOf is ts's lock owner ID, assigned at its first lock.
-func (c *Catalog) lockOwnerOf(ts *catalogTxnState) uint64 {
-	if ts.lockOwner == 0 {
-		ts.lockOwner = c.rowLocks.ownerSeq.Add(1)
-	}
-	return ts.lockOwner
-}
-
 // lockReadGaps takes the locks a gap-locking statement holds on what it
 // reads of table through where (see the file comment). names are the
 // qualifiers naming the table in where (its alias, else its name); bare
@@ -584,7 +576,10 @@ func (c *Catalog) registerGaps(ts *catalogTxnState, table *TableDef, treeStore b
 		return nil
 	}
 	tree := table.Name
-	me := c.lockOwnerOf(ts)
+	me, w := c.lockOwnerOf(ts)
+	if w != nil {
+		return w
+	}
 	if w := c.spaceWait(tree, me, true); w != nil {
 		return w
 	}
@@ -752,7 +747,10 @@ func (c *Catalog) lockGapWrite(ts *catalogTxnState, pw *PendingWrite) (bool, err
 	if ts == nil || !ts.stmt.active || !ts.txnActive {
 		return c.lockRow(ts, pw.TreeName, pw.Key)
 	}
-	me := c.lockOwnerOf(ts)
+	me, w := c.lockOwnerOf(ts)
+	if w != nil {
+		return false, w
+	}
 	if c.rowLocks.gaps.total.Load() > 0 {
 		if w := c.gapWriteWait(ts, me, pw); w != nil {
 			return false, w
@@ -1049,7 +1047,10 @@ func (c *Catalog) textConjunctRanges(cj query.Expression, isCol func(query.Expre
 // taking its lock and recording its row, so one of the two waits.
 func (c *Catalog) registerPredicate(ts *catalogTxnState, table *TableDef, p valuePred) error {
 	tree := table.Name
-	me := c.lockOwnerOf(ts)
+	me, w := c.lockOwnerOf(ts)
+	if w != nil {
+		return w
+	}
 	if w := c.spaceWait(tree, me, true); w != nil {
 		return w
 	}
@@ -1096,7 +1097,10 @@ func (c *Catalog) registerPredicate(ts *catalogTxnState, table *TableDef, p valu
 // locks after the space is registered; a row lock taken meanwhile looks
 // for the space again once taken (recheckSpace), so one of the two waits.
 func (c *Catalog) lockSpace(ts *catalogTxnState, space string, shared bool) error {
-	me := c.lockOwnerOf(ts)
+	me, w := c.lockOwnerOf(ts)
+	if w != nil {
+		return w
+	}
 	prevExcl, prevHeld := ts.spaceLocks[space]
 	if prevHeld && (prevExcl || shared) {
 		return nil

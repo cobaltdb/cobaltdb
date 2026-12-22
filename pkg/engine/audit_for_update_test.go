@@ -5,15 +5,16 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestAuditSelectForUpdatePreventsLostUpdate verifies that SELECT ... FOR UPDATE
-// provides optimistic lost-update prevention for the read-modify-write pattern:
-// a row read under FOR UPDATE is added to the transaction's read set, so a
-// concurrent modification makes this transaction's COMMIT fail with a conflict
-// (which the application retries), instead of silently overwriting the concurrent
-// change. Without it, `SELECT v; UPDATE SET v=<computed>` loses updates under the
-// engine's Read Committed isolation.
+// prevents lost updates in the read-modify-write pattern: the row read under
+// FOR UPDATE is locked, so a concurrent autocommit write of it (on this
+// WAL-less database too) waits for the transaction to end and then applies
+// to its committed row, as in InnoDB, instead of being overwritten by the
+// transaction's stale value. Without it, `SELECT v; UPDATE SET v=<computed>`
+// loses updates under the engine's Read Committed isolation.
 func TestAuditSelectForUpdatePreventsLostUpdate(t *testing.T) {
 	ctx := context.Background()
 	db := mustOpenMem(t)
@@ -21,8 +22,8 @@ func TestAuditSelectForUpdatePreventsLostUpdate(t *testing.T) {
 	mustExec(t, db, "CREATE TABLE a (id INTEGER PRIMARY KEY, v INTEGER)")
 	mustExec(t, db, "INSERT INTO a VALUES (1, 100)")
 
-	// Deterministic conflict: T1 reads under FOR UPDATE, a concurrent writer
-	// commits a change, then T1's stale write must be rejected at COMMIT.
+	// T1 reads under FOR UPDATE, a concurrent writer tries to change the
+	// row, then T1 writes its computed value and commits.
 	done := make(chan error, 1)
 	barrier := make(chan struct{})
 	proceed := make(chan struct{})
@@ -35,8 +36,8 @@ func TestAuditSelectForUpdatePreventsLostUpdate(t *testing.T) {
 		}
 		rows.Close()
 		close(barrier) // FOR UPDATE read done
-		<-proceed      // wait for the concurrent writer to commit
-		_, _ = db.Exec(ctx, "UPDATE a SET v = 101 WHERE id = 1")
+		<-proceed      // the concurrent writer is waiting
+		_, _ = db.Exec(ctx, fmt.Sprintf("UPDATE a SET v = %d WHERE id = 1", v+1))
 		_, cerr := db.Exec(ctx, "COMMIT")
 		if cerr != nil {
 			_, _ = db.Exec(ctx, "ROLLBACK")
@@ -46,16 +47,25 @@ func TestAuditSelectForUpdatePreventsLostUpdate(t *testing.T) {
 
 	<-barrier
 	// Concurrent modification (autocommit on another goroutine).
+	written := make(chan error, 1)
 	go func() {
-		_, _ = db.Exec(ctx, "UPDATE a SET v = 200 WHERE id = 1")
-		close(proceed)
+		_, err := db.Exec(ctx, "UPDATE a SET v = v + 100 WHERE id = 1")
+		written <- err
 	}()
-
-	commitErr := <-done
-	if commitErr == nil {
-		t.Fatal("expected COMMIT to conflict after a concurrent modification of a FOR UPDATE'd row (lost update not prevented)")
+	select {
+	case err := <-written:
+		t.Fatalf("the concurrent write did not wait for the FOR UPDATE lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
 	}
-	// The concurrent writer's value must survive; the stale update must not.
+	close(proceed)
+
+	if err := <-done; err != nil {
+		t.Fatalf("COMMIT of the FOR UPDATE transaction: %v", err)
+	}
+	if err := <-written; err != nil {
+		t.Fatalf("concurrent write: %v", err)
+	}
+	// Both changes survive: 100 + 1 by T1, then + 100 by the writer.
 	rows, err := db.Query(ctx, "SELECT v FROM a WHERE id = 1")
 	if err != nil {
 		t.Fatalf("query: %v", err)
@@ -65,8 +75,8 @@ func TestAuditSelectForUpdatePreventsLostUpdate(t *testing.T) {
 	if rows.Next() {
 		_ = rows.Scan(&final)
 	}
-	if final != 200 {
-		t.Fatalf("final v = %d, want 200 (concurrent write should win, stale FOR UPDATE txn should have aborted)", final)
+	if final != 201 {
+		t.Fatalf("final v = %d, want 201 (an update was lost)", final)
 	}
 }
 

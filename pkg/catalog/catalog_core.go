@@ -603,6 +603,9 @@ type catalogTxnState struct {
 	spaceLocks      map[string]bool
 	gapSpaces       map[string]struct{}
 	lockOwner       uint64 // row lock owner ID, assigned at the first lock
+	// lockHolder: counted in directGate.holders (a database without a
+	// WAL, catalog_direct_write_locks.go) until putTxnState.
+	lockHolder bool
 	// sharedLockSet holds the keys of the shared row locks (SELECT ... FOR
 	// SHARE) the transaction holds; shareLocking is set while a FOR SHARE
 	// statement locks its rows.
@@ -794,6 +797,10 @@ type Catalog struct {
 	// updateLocked/deleteLocked helpers, which never take this lock, so nested
 	// trigger DML cannot self-deadlock.
 	autocommitWriteMu sync.Mutex
+
+	// directGate keeps direct autocommit writes (no WAL) from passing row
+	// locks other transactions hold (catalog_direct_write_locks.go).
+	directGate directWriteGate
 
 	// forUpdateMu keeps writes out of a SELECT ... FOR UPDATE statement.
 	// FOR UPDATE records its read set in a pass separate from the scan that

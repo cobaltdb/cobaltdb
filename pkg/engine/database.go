@@ -470,7 +470,29 @@ var commitWindowPanicHook func()
 // a database opened with CoreStorage.ReadOnly enabled.
 var ErrReadOnlyDatabase = errors.New("database is opened in read-only mode")
 
-func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (result Result, err error) {
+func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (Result, error) {
+	if db.wal != nil || !rowLockingStatement(stmt) || takesRowLocks(ctx) || db.catalog.IsTransactionActive() {
+		return db.executeStatement(ctx, sqlText, stmt, args)
+	}
+	// An autocommit write without a WAL writes the trees directly and
+	// takes no row locks: while a transaction holds row locks it runs as
+	// an implicit transaction that does, so it waits for them as InnoDB's
+	// does (catalog_direct_write_locks.go). A direct write that started
+	// as a transaction took its first lock refuses and runs so too.
+	if db.catalog.DirectWritesBlocked() {
+		return db.executeAutocommitWithRetry(ctx, sqlText, stmt, args)
+	}
+	result, err := db.executeStatement(ctx, sqlText, stmt, args)
+	if errors.Is(err, catalog.ErrDirectWriteLocked) {
+		catalog.ResetWarnings()
+		return db.executeAutocommitWithRetry(ctx, sqlText, stmt, args)
+	}
+	return result, err
+}
+
+// executeStatement is execute once the path of an autocommit write
+// without a WAL is chosen.
+func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (result Result, err error) {
 	defer db.failOnStorageFault(db.pool.FaultCount(), &err)
 	args = numericStringParams(stmt, args) // '5' in ? + 1 is a BIGINT (numeric_string_params.go)
 	if db.options.CoreStorage.ReadOnly && !readOnlyTxnAllows(stmt) && !db.writesTemporaryOnly(stmt) {
@@ -595,7 +617,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		*query.SavepointStmt, *query.ReleaseSavepointStmt, *query.XAStmt:
 		isTransactionControl = true
 	}
-	autocommit := db.wal != nil && !db.catalog.IsTransactionActive() && !isTransactionControl
+	// Without a WAL autocommit writes apply directly, unless they take row
+	// locks (execute).
+	autocommit := (db.wal != nil || takesRowLocks(ctx)) && !db.catalog.IsTransactionActive() && !isTransactionControl
 	if _, alter := stmt.(*query.AlterTableStmt); alter && db.wal == nil && !db.catalog.IsTransactionActive() {
 		// ALTER TABLE runs several steps (each action; CHANGE is a rename
 		// and a modify): a failing one must undo the others, as MySQL's

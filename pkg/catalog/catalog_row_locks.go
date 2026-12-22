@@ -119,6 +119,9 @@ type RowLockWait struct {
 	waiter uint64
 	done   <-chan struct{}
 	table  string
+	// direct: wait for the direct autocommit writes in flight
+	// (catalog_direct_write_locks.go), not for a lock.
+	direct bool
 }
 
 func (w *RowLockWait) Error() string {
@@ -213,10 +216,10 @@ func (c *Catalog) lockRowMode(ts *catalogTxnState, tree, key string, shared bool
 	if ts == nil || !ts.stmt.active || !ts.txnActive {
 		return false, nil
 	}
-	if ts.lockOwner == 0 {
-		ts.lockOwner = c.rowLocks.ownerSeq.Add(1)
+	me, w := c.lockOwnerOf(ts)
+	if w != nil {
+		return false, w
 	}
-	me := ts.lockOwner
 	// A lock space another transaction holds whole is waited for.
 	if w := c.spaceWait(tree, me, shared); w != nil {
 		return false, w
@@ -533,6 +536,10 @@ func (c *Catalog) WaitRowLock(ctx context.Context, w *RowLockWait) error {
 	}
 	if d, ok := ctx.Value(lockWaitTimeoutKey{}).(time.Duration); ok {
 		timeout = d // the session's innodb_lock_wait_timeout
+	}
+	if w.direct {
+		t.graphMu.Unlock()
+		return c.waitDirectWrites(ctx, timeout)
 	}
 	if w.owner != 0 && w.waiter != 0 {
 		// Each waiting transaction waits for one owner, so the graph from

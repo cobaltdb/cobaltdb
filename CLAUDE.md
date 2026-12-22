@@ -416,6 +416,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   An autocommitted SELECT ... FOR UPDATE/SHARE runs in an implicit
   transaction that takes its locks and rolls back
   (`autocommitLockingRead`), so it waits for locked rows as InnoDB's does.
+  On a database without a WAL an autocommit INSERT/UPDATE/DELETE writes
+  the trees directly and takes no row locks, so while any transaction
+  holds a lock it runs as an implicit transaction that takes them
+  (`DB.execute` with `Catalog.DirectWritesBlocked`, then
+  `executeAutocommitWithRetry`) and waits as on a disk database
+  (`catalog_direct_write_locks.go`): a transaction is counted as a lock
+  holder at its first lock (`lockOwnerOf`, every lock path) and then
+  checks that no direct write is in flight (`directWriteGate`; one in
+  flight makes its statement wait for it and run again, a `RowLockWait`
+  with `direct`), while a direct write enters the gate and then refuses
+  with `ErrDirectWriteLocked` if a holder exists, which the engine runs
+  again the transactional way; so one of the two always sees the other
+  (`TestDirectWriteGate`, `TestMemoryAutocommitWritesWaitForRowLocks`).
 - **Gap locks** (`catalog_gap_locks.go`): in REPEATABLE READ and
   SERIALIZABLE sessions (`DB.markGapLocks` after each `MarkStatement`;
   `BeginWith` `txn.RepeatableRead` sets `SetTransactionGapLocks`) a
@@ -578,7 +591,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
          `integration/write_integrity_test.go`.
 
       This serialization only covers the *direct* autocommit path, i.e.
-      databases without a WAL (`:memory:`). On a disk database the engine runs
+      databases without a WAL (`:memory:`) while no transaction holds row
+      locks (otherwise the statement runs as an implicit transaction, see
+      Deadlock Detection). On a disk database the engine runs
       every autocommit statement as an implicit transaction (a statement
       that loses a commit-time conflict is re-run by
       `executeAutocommitWithRetry`, `autocommit_retry.go`, so clients see no
@@ -619,11 +634,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     NOT protected by default (plain SELECT reads are not tracked) and CAN lose
     updates under concurrency — this is standard Read Committed behavior (same as
     PostgreSQL/Oracle RC). To make that pattern safe, read the rows with
-    **`SELECT … FOR UPDATE`**: those rows are added to the read set (optimistic
-    row locking via first-read-wins read tracking), so a concurrent modification
-    makes the COMMIT fail with a conflict and the application retries — no lost
-    update (verified by `TestAuditSelectForUpdatePreventsLostUpdate` and
-    `TestAuditForUpdateBankTransferConserves`). `FOR UPDATE` locks the rows of
+    **`SELECT … FOR UPDATE`**: those rows are locked, so a concurrent writer
+    (autocommit too, with or without a WAL) waits for the transaction and then
+    applies to its committed row — no lost update (verified by
+    `TestAuditSelectForUpdatePreventsLostUpdate` and
+    `TestAuditForUpdateBankTransferConserves`); they are also added to the read
+    set (first-read-wins read tracking), so where locks do not reach (keyless
+    tables, views) a concurrent modification makes the COMMIT fail with a
+    conflict and the application retries. `FOR UPDATE` locks the rows of
     single-table queries and of joins/aggregates/subqueries over base tables
     with a primary key (see Deadlock Detection).
     The read set is recorded in a pass separate from the result scan, so a FOR
@@ -972,9 +990,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   write to a row it read waits, and its read of a row another
   transaction wrote waits; an autocommitted SELECT stays a consistent
   read. Rows are locked where FOR SHARE locks them, with gap locks (an
-  insert into a range it read waits, MySQL's 1205), and on a
-  database without a WAL autocommit writes take the direct path, which
-  takes no row locks, so they do not wait for any transaction's locks.
+  insert into a range it read waits, MySQL's 1205), which autocommit
+  writes wait for on a database without a WAL too (see Deadlock
+  Detection).
   `integration/testdata/serializable_reads.txt` holds MySQL 8.4's answers
   (`TestSerializableReadsMatchMySQL`). transaction_isolation
   and transaction_read_only have MySQL's three scopes
