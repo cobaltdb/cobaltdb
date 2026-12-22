@@ -123,7 +123,7 @@ These MySQL SQL forms are covered by parser and engine regression tests:
 
 | Area | Behavior |
 |---|---|
-| Isolation | Read committed with lost-update prevention by default; `SET TRANSACTION ISOLATION LEVEL` and `transaction_isolation` are kept, and `REPEATABLE READ`, `SERIALIZABLE` and `WITH CONSISTENT SNAPSHOT` transactions read one snapshot (no gap/next-key locking) |
+| Isolation | Read committed with lost-update prevention by default; `global`, `session` and next-transaction isolation scopes are bound; `REPEATABLE READ` and `SERIALIZABLE` read consistent snapshots with gap locks (and `SERIALIZABLE` locks reads like InnoDB) |
 | `INTEGER` | 64-bit (SQLite's meaning); `INT` and the other declared integer types keep MySQL's ranges |
 | Full-text | Matching and relevance follow InnoDB; live inverted postings are kept in memory (bounded, not persisted across restarts) and `MATCH` falls back to scanning rows past the limit |
 | `ONLY_FULL_GROUP_BY` | Reported in `sql_mode`, not enforced |
