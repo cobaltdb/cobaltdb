@@ -454,7 +454,7 @@ func temporalFromNumber(col *ColumnDef, v interface{}) (string, bool) {
 		if base == "DATE" {
 			return "0000-00-00", true
 		}
-		return "0000-00-00 00:00:00", true
+		return withColumnFraction(col, "0000-00-00 00:00:00"), true
 	}
 	t, ok := mysqlDateNumber(strconv.FormatInt(n, 10))
 	if !ok {
@@ -463,7 +463,58 @@ func temporalFromNumber(col *ColumnDef, v interface{}) (string, bool) {
 	if base == "DATE" {
 		return t.Format("2006-01-02"), true
 	}
-	return t.Format("2006-01-02 15:04:05"), true
+	return withColumnFraction(col, t.Format("2006-01-02 15:04:05")), true
+}
+
+// fractionalTemporalNumber reads a date-time number with a fraction
+// (20240131101112.5, an exact DECIMAL past a double's digits too; a date
+// number's fraction is dropped) compared with or looked up in a DATETIME
+// or TIMESTAMP column as the column's value it names: rounded to the
+// column's fractional digits, as MySQL converts a number constant to the
+// column's type (d = 20240131101112.4999 holds for a DATETIME(3) '...
+// 12.500'; such numbers matched no row). ok is false for other values
+// and columns.
+func fractionalTemporalNumber(col *ColumnDef, v interface{}) (string, bool) {
+	var text string
+	switch x := v.(type) {
+	case query.Decimal:
+		text = string(x)
+		if !strings.Contains(text, ".") {
+			return "", false
+		}
+	case float64:
+		if x == math.Trunc(x) || x < 0 || math.IsInf(x, 0) || math.IsNaN(x) {
+			return "", false
+		}
+		text = strconv.FormatFloat(x, 'f', -1, 64)
+	default:
+		return "", false
+	}
+	if base := temporalColumnBase(col); base != "DATETIME" && base != "TIMESTAMP" {
+		return "", false
+	}
+	t, ok := fractionalDateNumber(text)
+	if !ok {
+		return "", false
+	}
+	fsp := declaredLimitsFor(col.SQLType).datetimeFSP
+	t = t.Round(time.Duration(math.Pow10(9 - fsp)))
+	if fsp == 0 {
+		return t.Format("2006-01-02 15:04:05"), true
+	}
+	return t.Format("2006-01-02 15:04:05." + strings.Repeat("0", fsp)), true
+}
+
+// withColumnFraction is the date-time text s with the fractional digits
+// col stores: a DATETIME(2) holds the zero date as '0000-00-00
+// 00:00:00.00', which d = 0 compared with '0000-00-00 00:00:00' as text.
+func withColumnFraction(col *ColumnDef, s string) string {
+	if l := declaredLimitsFor(col.SQLType); l.temporal == temporalDatetime || l.temporal == temporalTimestamp {
+		if a, ok := alignFraction(s, l.datetimeFSP); ok {
+			return a
+		}
+	}
+	return s
 }
 
 // TemporalComparand implements query.TemporalComparisonEvaluator: other, a
@@ -478,7 +529,10 @@ func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other in
 	}
 	timeOperand, isoOperand := false, false
 	switch x := other.(type) {
-	case int64, float64:
+	case int64, float64, query.Decimal:
+		// An exact DECIMAL too: 20240131101112.123456 has more digits
+		// than a double, and compared with the column's text as a
+		// number it matched nothing.
 		timeOperand = ctx.Catalog != nil && ctx.Catalog.timeColumns.Load()
 	case string:
 		// A string compared with a TIME column (only once some table has
@@ -531,6 +585,9 @@ func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other in
 		return colVal, other, false
 	}
 	if t, ok := temporalFromNumber(def, other); ok {
+		return colVal, t, true
+	}
+	if t, ok := fractionalTemporalNumber(def, other); ok {
 		return colVal, t, true
 	}
 	if v, ok := ctx.TemporalNumber(col, colVal); ok {

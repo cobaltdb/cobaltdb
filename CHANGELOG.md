@@ -471,6 +471,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Date-time comparisons that returned wrong rows: a DATETIME column
+  compared with `CAST('2024-01-31' AS DATE)` matched every time of that
+  day (MySQL compares as DATETIME; `CAST(... AS DATE) = '2024-01-31
+  10:11:12'` was true), a DATETIME(3) or TIMESTAMP(6) column compared with
+  a date number (`d = 20240131`, IN, BETWEEN) or a number with a fraction
+  (`ts = 20240131101112.123456`, an exact DECIMAL) found no row, and joins
+  of DATETIME columns of two precisions found no pair. Number constants
+  are now the column's value rounded to its digits, as in MySQL.
+- Outside strict mode a zero date written to a DATETIME(fsp)/TIMESTAMP(fsp)
+  column was stored with its fraction twice (`0000-00-00
+  00:00:00.000.000`), refused values became a zero date without the
+  column's digits, dates with a zero month or day kept unrounded
+  fractions, a TIMESTAMP kept a zero date with a time, and `d = 0` missed
+  such zero dates; they are stored and compared as MySQL 8.4 does.
 - `CREATE TABLE ... AS SELECT ST_Union(...)` (also ST_Intersection,
   ST_Difference, ST_SymDifference and the two-argument ST_SRID, ST_X,
   ST_Y, ST_Latitude, ST_Longitude) failed with "Incorrect string value":

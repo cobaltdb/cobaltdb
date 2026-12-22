@@ -192,6 +192,11 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 	if !ok || (!p.valid() && !(p.zeroInDate() && k != temporalTimestamp && zeroInDateKept())) {
 		return nil, incorrectTemporal(k, text)
 	}
+	if k == temporalTimestamp && p.zero() && (p.hour != 0 || p.min != 0 || p.sec != 0 || strings.Trim(p.frac, "0") != "") {
+		// A TIMESTAMP holds the zero date only with a zero time (MySQL's
+		// 1264; stored as zero outside strict mode).
+		return nil, incorrectTemporal(k, text)
+	}
 	if k == temporalDate {
 		if p.frac != "" && !p.zero() && !p.zeroInDate() {
 			// A date-time's fraction rounds it to the second first, as
@@ -203,21 +208,49 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 		}
 		return fmt.Sprintf("%04d-%02d-%02d", p.year, p.month, p.day), nil
 	}
+	if p.zero() || p.zeroInDate() {
+		return zeroPartsDatetimeText(p, fsp), nil
+	}
 	out := fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d", p.year, p.month, p.day, p.hour, p.min, p.sec)
 	if p.frac != "" {
 		out += "." + p.frac
 	}
-	if !p.zero() {
-		out = normalizeDatetimeText(out, fsp) // rounds to the precision
-	} else if fsp > 0 {
-		out += "." + strings.Repeat("0", fsp)
-	}
+	out = normalizeDatetimeText(out, fsp) // rounds to the precision
 	if k == temporalTimestamp && !p.zero() {
 		if out < "1970-01-01 00:00:01" || out >= "2038-01-19 03:14:08" {
 			return nil, incorrectTemporal(k, text)
 		}
 	}
 	return out, nil
+}
+
+// zeroPartsDatetimeText is the stored text of a date-time whose date is
+// the zero date or has a zero month or day, its fraction rounded to fsp
+// digits (truncated under TIME_TRUNCATE_FRACTIONAL). A fraction that
+// rounds up to a whole second makes it the zero date-time, as in MySQL,
+// whose rounding adds the second through date arithmetic, which refuses
+// such dates. The fraction was kept as written, and a zero date's
+// written again on every normalization ('... 00:00:00.000.000').
+func zeroPartsDatetimeText(p temporalParts, fsp int) string {
+	digits := (p.frac + strings.Repeat("0", fsp))[:fsp]
+	if len(p.frac) > fsp && p.frac[fsp] >= '5' && !boundSQLModeFlags().TimeTruncateFractional {
+		b := []byte(digits)
+		i := len(b) - 1
+		for ; i >= 0 && b[i] == '9'; i-- {
+			b[i] = '0'
+		}
+		if i < 0 {
+			p = temporalParts{}
+		} else {
+			b[i]++
+		}
+		digits = string(b)
+	}
+	out := fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d", p.year, p.month, p.day, p.hour, p.min, p.sec)
+	if fsp > 0 {
+		out += "." + digits
+	}
+	return out
 }
 
 // canonicalTemporalWrite reports whether s is already the stored form of a

@@ -1724,12 +1724,56 @@ func temporalComparands(tc TemporalComparisonEvaluator, le, re Expression, left,
 	// '2024-03-05' is true (the texts differ).
 	if ce, ok := tc.(TemporalCastEvaluator); ok {
 		if kind, fsp, isTemporal := temporalCastKind(le); isTemporal {
-			right = castTemporalText(ce, right, kind, fsp)
+			right = castTemporalText(ce, right, kind, fsp, castDateAsDatetime(tc, le, re, right))
 		} else if kind, fsp, isTemporal := temporalCastKind(re); isTemporal {
-			left = castTemporalText(ce, left, kind, fsp)
+			left = castTemporalText(ce, left, kind, fsp, castDateAsDatetime(tc, re, le, left))
 		}
 	}
 	return left, right
+}
+
+// castDateAsDatetime reports whether a value compared with a CAST AS
+// DATE is read as a DATETIME, as MySQL compares a DATE with a string
+// once either side is a constant (CAST('2024-01-31' AS DATE) =
+// '2024-01-31 10:11:12' is false), and with a DATETIME value always (a
+// DATETIME column compared with such a cast matched every time of the
+// day); a DATE compared with a string that is no constant (CAST(d AS
+// DATE) = s) reads the string's date only.
+func castDateAsDatetime(ev interface{}, cast, other Expression, v interface{}) bool {
+	if constantOperand(cast) || constantOperand(other) {
+		return true
+	}
+	if tt, ok := ev.(TemporalTypeEvaluator); ok && isColumnRef(other) {
+		switch tt.TemporalType(other, v) {
+		case "DATETIME", "TIMESTAMP":
+			return true
+		}
+	}
+	return false
+}
+
+// constantOperand reports an operand that is the same on every row: a
+// literal or placeholder, or a CAST, operator or function call over
+// them only.
+func constantOperand(e Expression) bool {
+	switch x := e.(type) {
+	case *NumberLiteral, *StringLiteral, *PlaceholderExpr, *NullLiteral, *BooleanLiteral:
+		return true
+	case *UnaryExpr:
+		return constantOperand(x.Expr)
+	case *BinaryExpr:
+		return constantOperand(x.Left) && constantOperand(x.Right)
+	case *CastExpr:
+		return constantOperand(x.Expr)
+	case *FunctionCall:
+		for _, a := range x.Args {
+			if !constantOperand(a) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func truthAsInteger(v interface{}) interface{} {
@@ -1759,17 +1803,62 @@ func temporalCastKind(e Expression) (string, int, bool) {
 }
 
 // castTemporalText converts a string compared with a temporal cast to that
-// type; other values, and strings that are no such value, are kept.
-func castTemporalText(ce TemporalCastEvaluator, v interface{}, kind string, fsp int) interface{} {
-	text, ok := v.(string)
-	if !ok {
+// type; other values, and strings that are no such value, are kept. A
+// string compared with a DATETIME(fsp) cast, or with a DATE cast where
+// dateAsDatetime (castDateAsDatetime) says so, is read as a DATETIME at
+// full precision, as MySQL compares them: CAST('2024-01-31' AS DATE) =
+// '2024-01-31 10:11:12' is false (the string was cut to its date), and so
+// is CAST('... 12.5' AS DATETIME) = '... 12.5' (the cast rounds to
+// '... 13').
+func castTemporalText(ce TemporalCastEvaluator, v interface{}, kind string, fsp int, dateAsDatetime bool) interface{} {
+	var text string
+	switch x := v.(type) {
+	case string:
+		text = x
+	case fmt.Stringer: // scanned text (catalog.StringBox)
+		text = x.String()
+	default:
 		return v
+	}
+	if (kind == "DATE" && dateAsDatetime) || kind == "DATETIME" {
+		out, err := ce.EvalTemporalCast(text, "DATETIME", 6)
+		if err != nil || out == nil {
+			return v
+		}
+		if s, isText := out.(string); isText {
+			// The digits the cast's value has, so equal times compare
+			// as equal texts; other digits are kept (a date compares
+			// with its midnight through padDateAgainstDatetime).
+			return trimDatetimeFraction(s, fsp)
+		}
+		return out
 	}
 	out, err := ce.EvalTemporalCast(text, kind, fsp)
 	if err != nil || out == nil {
 		return v
 	}
 	return out
+}
+
+// trimDatetimeFraction drops the zeros of a 'YYYY-MM-DD hh:mm:ss.ffffff'
+// text's fraction past fsp digits (the whole fraction when it is all
+// zeros and fsp is 0).
+func trimDatetimeFraction(s string, fsp int) string {
+	if len(s) <= 20 || s[19] != '.' {
+		return s
+	}
+	frac := s[20:]
+	keep := len(frac)
+	if fsp < 0 {
+		fsp = 0 // no precision given
+	}
+	for keep > fsp && frac[keep-1] == '0' {
+		keep--
+	}
+	if keep == 0 {
+		return s[:19]
+	}
+	return s[:20+keep]
 }
 
 // temporalInList reads the numbers of d IN (20240131, ...) as dates when
@@ -1779,7 +1868,7 @@ func temporalInList(tc TemporalComparisonEvaluator, col Expression, val interfac
 	var out []interface{}
 	for i, item := range list {
 		switch item.(type) {
-		case int64, float64, string: // strings: t IN ('9:00', ...) for TIME columns
+		case int64, float64, Decimal, string: // strings: t IN ('9:00', ...) for TIME columns
 		default:
 			continue
 		}
@@ -3057,7 +3146,8 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		// DATE '2024-03-05' IN ('2024-3-5'): strings read as the cast's type.
 		if kind, fsp, isTemporal := temporalCastKind(e.Expr); isTemporal {
 			for i := range list {
-				list[i] = castTemporalText(cast, list[i], kind, fsp)
+				asDatetime := i < len(e.List) && castDateAsDatetime(ev, e.Expr, e.List[i], list[i])
+				list[i] = castTemporalText(cast, list[i], kind, fsp, asDatetime)
 			}
 		}
 	}
@@ -3201,13 +3291,13 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		// '2024-3-5' BETWEEN DATE '2024-01-01' AND ...: the string is read
 		// as a value of the bounds' type (and bounds as the value's).
 		if kind, fsp, isTemporal := temporalCastKind(e.Lower); isTemporal {
-			val = castTemporalText(cast, val, kind, fsp)
+			val = castTemporalText(cast, val, kind, fsp, castDateAsDatetime(ev, e.Lower, e.Expr, val))
 		} else if kind, fsp, isTemporal := temporalCastKind(e.Upper); isTemporal {
-			val = castTemporalText(cast, val, kind, fsp)
+			val = castTemporalText(cast, val, kind, fsp, castDateAsDatetime(ev, e.Upper, e.Expr, val))
 		}
 		if kind, fsp, isTemporal := temporalCastKind(e.Expr); isTemporal {
-			lower = castTemporalText(cast, lower, kind, fsp)
-			upper = castTemporalText(cast, upper, kind, fsp)
+			lower = castTemporalText(cast, lower, kind, fsp, castDateAsDatetime(ev, e.Expr, e.Lower, lower))
+			upper = castTemporalText(cast, upper, kind, fsp, castDateAsDatetime(ev, e.Expr, e.Upper, upper))
 		}
 	}
 	f := comparisonFold(ev, e.Expr, e.Lower)

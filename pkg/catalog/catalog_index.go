@@ -1018,6 +1018,8 @@ func (c *Catalog) coerceIndexSearchValue(tableName, colName string, searchVal in
 func datetimeSearchValue(col *ColumnDef, v interface{}) interface{} {
 	if t, ok := temporalFromNumber(col, v); ok {
 		v = t // d = 20240131 looks up '2024-01-31'
+	} else if t, ok := fractionalTemporalNumber(col, v); ok {
+		v = t // ts = 20240131101112.123456 looks up '... 10:11:12.123456'
 	}
 	if col.SQLType != "" && v != nil {
 		if l := declaredLimitsFor(col.SQLType); l.isYear {

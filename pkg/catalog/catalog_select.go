@@ -2481,8 +2481,20 @@ func canonicalJoinString(s string) string {
 	}
 	// A midnight date-time keys like its date, which compareValues finds
 	// equal (padDateAgainstDatetime): DATETIME = DATE joins.
-	if len(s) >= 19 && isDatetimeText(s) && strings.TrimRight(s[10:], "0:. ") == "" {
-		return s[:10]
+	if len(s) >= 19 && isDatetimeText(s) {
+		if strings.TrimRight(s[10:], "0:. ") == "" {
+			return s[:10]
+		}
+		// Fractions key without their trailing zeros: a DATETIME(3)
+		// '... 12.500' meets a DATETIME(6) '... 12.500000' and a
+		// DATETIME '... 12' a DATETIME(3) '... 12.000', as = finds them
+		// (such joins returned no row).
+		if len(s) > 20 && s[19] == '.' {
+			if t := strings.TrimRight(s, "0"); len(t) > 20 {
+				return t
+			}
+			return s[:19]
+		}
 	}
 	return s
 }
@@ -2528,6 +2540,8 @@ func hashJoinKey(v interface{}) string {
 		return strconv.FormatUint(val, 10)
 	case uint32:
 		return strconv.FormatUint(uint64(val), 10)
+	case StringBox:
+		return canonicalJoinString(val.String()) // scanned text, as a string
 	default:
 		return fmt.Sprintf("%v", v)
 	}

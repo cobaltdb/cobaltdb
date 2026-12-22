@@ -2507,6 +2507,24 @@ func padDateAgainstDatetime(a, b string) (string, string, bool) {
 	return "", "", false
 }
 
+// padDatetimeFractions pads two date-times of different fractional
+// digits to the same digits, so a DATETIME '... 12' equals a DATETIME(3)
+// '... 12.000' and sorts before '... 12.500' (joins of columns of two
+// precisions confirmed no pair).
+func padDatetimeFractions(a, b string) (string, string, bool) {
+	const zeros = ".000000"
+	if len(a) < 19 || len(b) < 19 || len(a) > 26 || len(b) > 26 || !isDatetimeText(a) || !isDatetimeText(b) {
+		return "", "", false
+	}
+	if (len(a) > 19 && a[19] != '.') || (len(b) > 19 && b[19] != '.') {
+		return "", "", false
+	}
+	if len(a) < len(b) {
+		return a + zeros[len(a)-19:len(b)-19], b, true
+	}
+	return a, b + zeros[len(b)-19:len(a)-19], true
+}
+
 func isDateText(s string) bool {
 	if len(s) < 10 || s[4] != '-' || s[7] != '-' {
 		return false
@@ -2544,6 +2562,9 @@ func compareValues(a, b interface{}) int {
 	if aIsStr && bIsStr {
 		if len(aStr) != len(bStr) {
 			if pa, pb, ok := padDateAgainstDatetime(aStr, bStr); ok {
+				return strings.Compare(pa, pb)
+			}
+			if pa, pb, ok := padDatetimeFractions(aStr, bStr); ok {
 				return strings.Compare(pa, pb)
 			}
 		}

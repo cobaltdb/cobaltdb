@@ -196,7 +196,7 @@ func (l *declaredLimits) lenient(v interface{}) interface{} {
 	case l.temporal == temporalDate:
 		return "0000-00-00"
 	case l.temporal != temporalNone:
-		return "0000-00-00 00:00:00"
+		return zeroPartsDatetimeText(temporalParts{}, l.datetimeFSP)
 	case l.isTime:
 		return lenientTimeValue(v, l.timeFSP)
 	case l.binaryLen > 0:

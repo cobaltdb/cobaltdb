@@ -307,6 +307,7 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 		"P01-DEFAULT-COLLATION": "#13",
 		"P01-SCHEMA-NAMESPACE":  "#14",
 		"P01-REPEATABLE-READ":   "#15-18",
+		"P01-ST-UNION":          "#28",
 	}
 	byID := map[string]DiffCase{}
 	for _, c := range f.Cases {

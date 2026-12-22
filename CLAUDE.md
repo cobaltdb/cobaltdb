@@ -2132,7 +2132,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_temporal_write.go`, through `declaredLimits.temporal`; zero
   dates are accepted and date functions read their parts,
   `catalog_zero_date.go`; `normalizeDatetimeText` rounds fractions to the
-  precision; YEAR maps two-digit years, `yearColumnValue`, and a constant
+  precision, and `zeroPartsDatetimeText` those of zero dates and dates
+  with a zero month or day, which become the zero date-time when the
+  rounding carries into the second, as do the non-strict zero values
+  `declaredLimits.lenient` writes; a TIMESTAMP takes the zero date only
+  with a zero time; YEAR maps two-digit years, `yearColumnValue`, and a constant
   compared with a YEAR column too, `yearComparand`/`yearOfConstant`, also
   in index lookups; the zero year is '0000' in string contexts,
   `query.YearColumnEvaluator`);
@@ -2151,13 +2155,21 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column's fsp (`alignFraction`; other digits kept, MySQL compares at
   full precision); a string
   date compares equal to the midnight date-time (`padDateAgainstDatetime`
-  in `compareValues`), and index lookups and range bounds on such columns
+  in `compareValues`), date-times of different fractional digits compare
+  padded (`padDatetimeFractions`), and index lookups and range bounds on such columns
   normalize their value (`datetimeSearchValue`; a number is read as
-  the date it names, 0 as the zero date, `temporalFromNumber`, as comparisons do through
+  the date it names, 0 as the zero date, in the column's digits,
+  `temporalFromNumber`/`withColumnFraction`; a number with a fraction,
+  an exact DECIMAL too, is the column's value rounded to its digits,
+  `fractionalTemporalNumber`, as MySQL converts number constants to the
+  column's type, as comparisons do through
   `query.TemporalComparisonEvaluator`, while a temporal expression -
   CAST AS DATE, CURDATE() - compares with a number as its number,
-  `temporalExprComparand`), hash-join keys too
-  (`canonicalJoinString`; a text column joined with a number column is
+  `temporalExprComparand`; a string compared with a CAST AS DATE is read
+  as a DATETIME once either side is a constant or the string is a
+  DATETIME column's, else as a DATE, `query.castDateAsDatetime`), hash-join keys too
+  (`canonicalJoinString`, fractions without trailing zeros, scanned
+  `StringBox` text included; a text column joined with a number column is
   keyed and confirmed by its leading number, `numberAgainstText`, as `=`
   compares them). INT and INTEGER are 64-bit
   (INTEGER is the engine's int64 type, as in SQLite; do not give it a
