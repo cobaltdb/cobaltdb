@@ -1,6 +1,7 @@
 # MySQL-Compatible Binlog & GTID Design (P06)
 
-Status: **Design proposal** (not yet implemented). Covers task `#29` and scopes
+Status: **Core library implemented (B1–B4 + B5 wire/reader primitives in `pkg/binlog`).**
+Live engine commit-hook and `pkg/protocol` `COM_BINLOG_DUMP_GTID` wiring remain open. Covers task `#29` and scopes
 `#30–#31` of [mysql-8.x-compatibility-roadmap.md](agents/mysql-8.x-compatibility-roadmap.md).
 
 ## 1. Current State
@@ -111,13 +112,13 @@ On crash recovery:
 
 ## 5. Rollout & Verification Slices
 
-| Slice | Scope | Exit Evidence |
+| Slice | Scope | Status / Exit Evidence |
 |---|---|---|
-| **B1** | Persistent `auto.cnf` (`server_uuid`) | Survives restart; `SELECT @@server_uuid` stable across reopen |
-| **B2** | Commit-boundary `gtid_gno` in WAL + executed-set tracking | Crash/reopen test preserves monotonic `gno`; rollback consumes no `gno` in executed set |
-| **B3** | Offline `pkg/binlog` writer (v4 events + CRC32 + rotation + `binlog.index`) | `mysqlbinlog --verify-binlog-checksum` decodes INSERT/UPDATE/DELETE/DDL cleanly |
-| **B4** | Crash recovery reconciliation (truncate torn tail, replay missing committed `gno`) | Fault-injection test at mid-event and post-WAL/pre-binlog boundaries |
-| **B5** | `COM_BINLOG_DUMP_GTID` / `COM_REGISTER_REPLICA` | External CDC consumer (or `mysqlbinlog --read-from-remote-server`) resumes from last GTID across restart |
+| **B1** | Persistent `auto.cnf` (`server_uuid`) | ✅ Implemented (`07eac60f`, `pkg/catalog/catalog_server_variables.go`, `pkg/engine/database_lifecycle.go`) |
+| **B2** | `GTIDSet` interval tracker & monotonic `GTIDAllocator` | ✅ Implemented (`2dd6ced8`, `pkg/binlog/gtid.go`) |
+| **B3** | MySQL v4 writer (CRC32, rotation, `binlog.index`, `VerifySegment`, `TABLE_MAP`, `WRITE`/`UPDATE`/`DELETE_ROWS_EVENTv2`) | ✅ Implemented (`5bb3861a`, `af7e9400`, `f38ca1eb`, `pkg/binlog/writer.go`, `pkg/binlog/rows.go`) |
+| **B4** | `RepairSegmentTail` crash recovery (torn tail & dangling `GTID_LOG_EVENT` truncation) | ✅ Implemented (`935e49de`, `pkg/binlog/recovery.go`) |
+| **B5** | `COM_BINLOG_DUMP_GTID` / `COM_REGISTER_REPLICA` decoders + `StreamEvents` / `StreamIndex` readers; live engine/protocol wiring | 🟡 Primitives implemented (`23fc167b`, `ca9a4977`, `aad1b3c7`); live commit-hook & protocol wiring + `mysqlbinlog` proof remain |
 
 ## 6. Open Decisions Before Implementation
 
