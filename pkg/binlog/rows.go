@@ -10,8 +10,10 @@ import (
 
 // MySQL v4 row-based binlog event types and column type codes.
 const (
-	EventTableMap    uint8 = 19
-	EventWriteRowsV2 uint8 = 30
+	EventTableMap     uint8 = 19
+	EventWriteRowsV2  uint8 = 30
+	EventUpdateRowsV2 uint8 = 31
+	EventDeleteRowsV2 uint8 = 32
 
 	ColumnTypeLong     uint8 = 3
 	ColumnTypeDouble   uint8 = 5
@@ -37,7 +39,39 @@ func (w *Writer) WriteInsertRow(tableID uint64, schema, table string, cols []Col
 	if err != nil {
 		return 0, err
 	}
+	return w.writeRowTxn(EventWriteRowsV2, tableMapBody, writeRowsBody, xid, ts)
+}
 
+// WriteDeleteRow writes a GTID-tagged TABLE_MAP_EVENT + DELETE_ROWS_EVENTv2 +
+// XID_EVENT transaction for a single deleted row and returns the assigned GNO.
+func (w *Writer) WriteDeleteRow(tableID uint64, schema, table string, cols []ColumnSpec, row []interface{}, xid uint64, ts time.Time) (uint64, error) {
+	if len(cols) == 0 || len(cols) != len(row) {
+		return 0, fmt.Errorf("column spec count (%d) must match non-empty row length (%d)", len(cols), len(row))
+	}
+	tableMapBody := encodeTableMapBody(tableID, schema, table, cols)
+	deleteRowsBody, err := encodeWriteRowsV2Body(tableID, cols, row)
+	if err != nil {
+		return 0, err
+	}
+	return w.writeRowTxn(EventDeleteRowsV2, tableMapBody, deleteRowsBody, xid, ts)
+}
+
+// WriteUpdateRow writes a GTID-tagged TABLE_MAP_EVENT + UPDATE_ROWS_EVENTv2 +
+// XID_EVENT transaction for a single updated row (before and after images) and
+// returns the assigned GNO.
+func (w *Writer) WriteUpdateRow(tableID uint64, schema, table string, cols []ColumnSpec, before, after []interface{}, xid uint64, ts time.Time) (uint64, error) {
+	if len(cols) == 0 || len(cols) != len(before) || len(cols) != len(after) {
+		return 0, fmt.Errorf("column spec count (%d) must match non-empty before (%d) and after (%d) row lengths", len(cols), len(before), len(after))
+	}
+	tableMapBody := encodeTableMapBody(tableID, schema, table, cols)
+	updateRowsBody, err := encodeUpdateRowsV2Body(tableID, cols, before, after)
+	if err != nil {
+		return 0, err
+	}
+	return w.writeRowTxn(EventUpdateRowsV2, tableMapBody, updateRowsBody, xid, ts)
+}
+
+func (w *Writer) writeRowTxn(rowEventType uint8, tableMapBody, rowEventBody []byte, xid uint64, ts time.Time) (uint64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
@@ -55,7 +89,7 @@ func (w *Writer) WriteInsertRow(tableID uint64, schema, table string, cols []Col
 	if err := w.appendEventLocked(EventTableMap, ts, tableMapBody); err != nil {
 		return 0, err
 	}
-	if err := w.appendEventLocked(EventWriteRowsV2, ts, writeRowsBody); err != nil {
+	if err := w.appendEventLocked(rowEventType, ts, rowEventBody); err != nil {
 		return 0, err
 	}
 	var xidBody [8]byte
@@ -70,6 +104,50 @@ func (w *Writer) WriteInsertRow(tableID uint64, schema, table string, cols []Col
 		w.gtidSet.Add(w.cfg.ServerUUID, gno)
 	}
 	return gno, nil
+}
+
+func encodeUpdateRowsV2Body(tableID uint64, cols []ColumnSpec, before, after []interface{}) ([]byte, error) {
+	var b bytes.Buffer
+	writeUint48(&b, tableID)
+	_ = binary.Write(&b, binary.LittleEndian, uint16(0)) // flags
+	_ = binary.Write(&b, binary.LittleEndian, uint16(2)) // extra_data_len (header only)
+	writeLenEncInt(&b, uint64(len(cols)))
+
+	bitmapLen := (len(cols) + 7) / 8
+	present := make([]byte, bitmapLen)
+	for i := range cols {
+		present[i/8] |= 1 << uint(i%8)
+	}
+	b.Write(present) // before-image columns present
+	b.Write(present) // after-image columns present
+
+	if err := writeRowImage(&b, cols, before); err != nil {
+		return nil, fmt.Errorf("before image: %w", err)
+	}
+	if err := writeRowImage(&b, cols, after); err != nil {
+		return nil, fmt.Errorf("after image: %w", err)
+	}
+	return b.Bytes(), nil
+}
+
+func writeRowImage(b *bytes.Buffer, cols []ColumnSpec, row []interface{}) error {
+	bitmapLen := (len(cols) + 7) / 8
+	nulls := make([]byte, bitmapLen)
+	for i, v := range row {
+		if v == nil {
+			nulls[i/8] |= 1 << uint(i%8)
+		}
+	}
+	b.Write(nulls)
+	for i, c := range cols {
+		if row[i] == nil {
+			continue
+		}
+		if err := encodeRowValue(b, c.Type, row[i]); err != nil {
+			return fmt.Errorf("column %d: %w", i, err)
+		}
+	}
+	return nil
 }
 
 func encodeTableMapBody(tableID uint64, schema, table string, cols []ColumnSpec) []byte {

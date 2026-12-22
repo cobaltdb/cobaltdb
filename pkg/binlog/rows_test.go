@@ -33,6 +33,15 @@ func TestBinlogWriteInsertRowAndRecover(t *testing.T) {
 	if err != nil || gno != 1 {
 		t.Fatalf("WriteInsertRow = (%d, %v), want (1, nil)", gno, err)
 	}
+	after := []interface{}{int64(42), "bob", 4.25, []byte{0x03}, int32(9)}
+	gno2, err := w.WriteUpdateRow(101, "app", "users", cols, row, after, 8, ts)
+	if err != nil || gno2 != 2 {
+		t.Fatalf("WriteUpdateRow = (%d, %v), want (2, nil)", gno2, err)
+	}
+	gno3, err := w.WriteDeleteRow(101, "app", "users", cols, after, 9, ts)
+	if err != nil || gno3 != 3 {
+		t.Fatalf("WriteDeleteRow = (%d, %v), want (3, nil)", gno3, err)
+	}
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +51,12 @@ func TestBinlogWriteInsertRowAndRecover(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifySegment: %v", err)
 	}
-	want := []uint8{EventFormatDescription, EventGTIDLog, EventTableMap, EventWriteRowsV2, EventXID}
+	want := []uint8{
+		EventFormatDescription,
+		EventGTIDLog, EventTableMap, EventWriteRowsV2, EventXID,
+		EventGTIDLog, EventTableMap, EventUpdateRowsV2, EventXID,
+		EventGTIDLog, EventTableMap, EventDeleteRowsV2, EventXID,
+	}
 	if !reflect.DeepEqual(types, want) {
 		t.Fatalf("events = %v, want %v", types, want)
 	}
@@ -51,7 +65,7 @@ func TestBinlogWriteInsertRowAndRecover(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RepairSegmentTail: %v", err)
 	}
-	if res.TruncatedBytes != 0 || res.LastGNO != 1 || res.ExecutedGTIDs.String() != uuid+":1" {
+	if res.TruncatedBytes != 0 || res.LastGNO != 3 || res.ExecutedGTIDs.String() != uuid+":1-3" {
 		t.Fatalf("unexpected recovery result: %+v (%q)", res, res.ExecutedGTIDs.String())
 	}
 }
