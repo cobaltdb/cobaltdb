@@ -1549,6 +1549,13 @@ func parseTimeArgText(v interface{}) (time.Duration, string, bool) {
 	v = signedTimeNumber(v)
 	text := strings.TrimSpace(ValueToStringKey(v))
 	if arithmeticText(v) {
+		if len(text) > 14 && strings.Trim(text, "0123456789") == "" {
+			// More digits than a date-time has: str_to_time reads the
+			// date-time of the first fourteen and drops the rest, as
+			// junk (TIME('1111111111111111111') is 11:11:11).
+			d, ok := parseTimeValue(text[:14])
+			return d, text[:14], ok
+		}
 		if m := dateOnlyTimeRe.FindStringSubmatch(text); m != nil {
 			// A date is read up to its first '-' as MySQL's str_to_time
 			// reads it: TIME('2024-01-01') is 00:20:24 (it was 00:00:00).

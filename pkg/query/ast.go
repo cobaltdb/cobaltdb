@@ -2457,6 +2457,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if strings.EqualFold(e.Name, "TIMEDIFF") && len(e.Args) == len(args) {
 		dateArgumentsAsDatetimes(e.Args, args, ev)
 	}
+	if dateAsTimeFunctions[strings.ToUpper(e.Name)] && len(e.Args) > 0 && len(args) > 0 {
+		args[0] = dateAsMidnight(e.Args[0], args[0], ev)
+	}
 	switch strings.ToUpper(e.Name) {
 	case "DATE_ADD", "DATE_SUB", "ADDDATE", "SUBDATE":
 		if len(e.Args) == 2 && len(args) == 2 {
@@ -4678,6 +4681,41 @@ func fieldHexNumbers(exprs []Expression, args []interface{}) {
 			args[i] = h.HexNumber()
 		}
 	}
+}
+
+// dateAsTimeFunctions read their first argument as a TIME: a DATE value
+// is midnight to them (TIME(d) of a DATE column is 00:00:00, as MySQL's
+// get_time reads it), while date text is read by its leading number
+// (TIME('2024-02-29') is 00:20:24).
+var dateAsTimeFunctions = map[string]bool{
+	"TIME": true, "HOUR": true, "MINUTE": true, "SECOND": true, "MICROSECOND": true,
+	"TIME_TO_SEC": true, "TIME_FORMAT": true,
+}
+
+// dateAsMidnight is v, the value of e, as the midnight date-time when e
+// is DATE-typed (a DATE column, CURDATE(), CAST(x AS DATE), DATE_ADD of
+// a date); else v.
+func dateAsMidnight(e Expression, v interface{}, ev Evaluator) interface{} {
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case fmt.Stringer:
+		if _, isDecimal := v.(Decimal); isDecimal {
+			return v
+		}
+		s = x.String()
+	default:
+		return v
+	}
+	tt, ok := ev.(TemporalTypeEvaluator)
+	if !ok || tt.TemporalType(e, v) != "DATE" {
+		return v
+	}
+	if t := strings.TrimSpace(s); len(t) == 10 && t[4] == '-' && t[7] == '-' {
+		return t + " 00:00:00"
+	}
+	return v
 }
 
 // timeAsDateArguments are the date parameters of the functions that read

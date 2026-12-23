@@ -507,7 +507,16 @@ func timeFieldFunc(unit time.Duration, modulo int64, fromDate func(t time.Time) 
 		if len(args) < 1 || args[0] == nil {
 			return nil, nil
 		}
-		d, ok := parseTimeValue(args[0])
+		var d time.Duration
+		ok := false
+		if arithmeticText(args[0]) && dateOnlyTimeRe.MatchString(strings.TrimSpace(ValueToStringKey(args[0]))) {
+			// Date text is a time to MySQL's get_time, read by its
+			// leading number: MINUTE('2024-02-29') is 20 (00:20:24); a
+			// DATE value arrives as midnight (query.dateAsMidnight).
+			d, ok = parseTimeArg(args[0])
+		} else {
+			d, ok = parseTimeValue(args[0])
+		}
 		if !ok && arithmeticText(args[0]) {
 			d, ok = pastRangeTimeDigits(strings.TrimSpace(ValueToStringKey(args[0]))) // HOUR('20240101') is 838
 		}

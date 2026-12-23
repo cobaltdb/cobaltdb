@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- TIME functions read text of more than fourteen digits by the date-time
+  of its first fourteen, as MySQL 8.4 does: TIME('1111111111111111111')
+  is 11:11:11 and TIME_TO_SEC(BIN(-1)) 40271 (they were NULL).
+- INSERT(str, pos, len, new) checks pos against the string's byte length
+  before counting characters, as MySQL 8.4 does: INSERT('💡', 2, 0, 'x')
+  appends ('💡x'; it returned '💡').
+- TIME, HOUR, MINUTE, SECOND, MICROSECOND, TIME_TO_SEC and TIME_FORMAT
+  read a DATE value (a DATE column, CURDATE(), CAST AS DATE) as midnight
+  and date text by its leading number, as MySQL 8.4 does: TIME(d) gave
+  00:20:24 and MINUTE('2024-02-29') 0 (MySQL: 00:00:00 and 20).
 - UNIX_TIMESTAMP of a date number with a fraction (20240101.5) reads it
   as midnight and a DOUBLE argument gives six decimals, as MySQL 8.4
   does; NULLIF of a DATE expression and a string that is no date is

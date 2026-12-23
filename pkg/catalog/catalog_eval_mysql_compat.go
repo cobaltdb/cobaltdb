@@ -125,8 +125,12 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if !ok1 || !ok2 {
 			return nil, nil
 		}
+		// MySQL checks pos against the string's byte length and then
+		// counts characters (Item_func_insert): INSERT('💡', 2, 0, 'x') is
+		// '💡x' (pos is past the one character but not past its four
+		// bytes), while INSERT('a', 2, 0, 'x') is 'a'.
 		start := int64(pos)
-		if start < 1 || start > int64(len(str)) {
+		if start < 1 || start > int64(len(ValueToStringKey(args[0]))) || start > int64(len(str))+1 {
 			return string(str), nil
 		}
 		end := int64(len(str))

@@ -1383,7 +1383,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   date (`parseFlexibleTimeAny` has no "15:04:05" layout: DATE('10:30:00')
   is NULL; CAST of a TIME-typed value to DATETIME/DATE is today's date plus
   it, `TimeAsDatetime`; date functions' TIME-typed arguments too,
-  `timeAsDateArguments`); TIME functions read it with `parseTimeValue`, and with
+  `timeAsDateArguments`; a DATE-typed argument of a TIME function is midnight,
+  `dateAsTimeFunctions`, while date text is its leading number, MINUTE('2024-02-29')
+  is 20); TIME functions read it with `parseTimeValue`, and with
   `parseTimeArg` a text's time before junk (TIME('10:30x'), not an
   exponent: '-3.5e1' is no time); writes keep `parseTimeValue`.
   ADDDATE/SUBDATE(d, n) become INTERVAL n DAY before evaluation
