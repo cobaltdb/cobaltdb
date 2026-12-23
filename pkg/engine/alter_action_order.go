@@ -82,11 +82,14 @@ func orderAlterActions(actions []*query.AlterTableStmt) []*query.AlterTableStmt 
 }
 
 // orderColumnActions orders column actions as MySQL builds the new
-// column list: dropped columns go, the others are changed (MODIFY, CHANGE,
-// RENAME COLUMN) and added columns follow, so `DROP COLUMN a, ADD COLUMN
-// a INT` and `ADD COLUMN a INT, RENAME COLUMN a TO x` work. Statements
-// that change the primary key keep their written order (DROP PRIMARY KEY
-// before DROP COLUMN of a key column).
+// column list: dropped columns go, the others are changed in place
+// (MODIFY, CHANGE, RENAME COLUMN), and then added columns and the FIRST /
+// AFTER moves of changed ones are placed in statement order
+// (mysql_prepare_alter_table's second pass), so `DROP COLUMN a, ADD
+// COLUMN a INT` and `ADD COLUMN a INT, RENAME COLUMN a TO x` work and
+// `ADD COLUMN e INT FIRST, MODIFY d INT FIRST` leaves d before e (e was
+// first). Statements that change the primary key keep their written
+// order (DROP PRIMARY KEY before DROP COLUMN of a key column).
 func orderColumnActions(actions []*query.AlterTableStmt) []*query.AlterTableStmt {
 	var drops, changes, adds, rest []*query.AlterTableStmt
 	for _, a := range actions {
@@ -95,7 +98,22 @@ func orderColumnActions(actions []*query.AlterTableStmt) []*query.AlterTableStmt
 			return actions
 		case "DROP":
 			drops = append(drops, a)
-		case "MODIFY", "CHANGE", "RENAME_COLUMN":
+		case "MODIFY", "CHANGE":
+			if !a.First && a.After == "" {
+				changes = append(changes, a)
+				break
+			}
+			change := *a
+			change.First, change.After = false, ""
+			changes = append(changes, &change)
+			adds = append(adds, &query.AlterTableStmt{
+				Table:  a.Table,
+				Action: "MOVE_COLUMN",
+				Column: query.ColumnDef{Name: a.Column.Name},
+				First:  a.First,
+				After:  a.After,
+			})
+		case "RENAME_COLUMN":
 			changes = append(changes, a)
 		case "ADD":
 			adds = append(adds, a)

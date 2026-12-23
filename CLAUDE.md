@@ -1090,7 +1090,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   rest in `AlterTableStmt.More`, executed in MySQL's order
   (`orderAlterActions`, `alter_action_order.go`: DROP INDEX and DROP
   CONSTRAINT, RENAME INDEX through temporary names, column
-  drops/changes/adds, then added keys and foreign keys in statement order
+  drops/changes/adds (FIRST/AFTER of MODIFY/CHANGE placed with the added
+  columns in statement order, `orderColumnActions`' MOVE_COLUMN), then added keys and foreign keys in statement order
   over the new columns; a column's UNIQUE becomes an added key; unnamed
   foreign keys numbered past the statement's start,
   `WithForeignKeyNameFloor`; `checkAlterColumnActions` gives 1091/1054

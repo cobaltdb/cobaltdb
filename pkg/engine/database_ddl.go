@@ -761,6 +761,9 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			}
 		}
 		return db.moveAlteredColumn(stmt)
+	case "MOVE_COLUMN":
+		// FIRST / AFTER of a MODIFY or CHANGE, placed by orderColumnActions.
+		return db.moveAlteredColumn(stmt)
 	case "SET_DEFAULT", "DROP_DEFAULT", "SET_VISIBILITY":
 		if err := db.catalog.AlterTableModifyColumn(stmt); err != nil {
 			return Result{}, err

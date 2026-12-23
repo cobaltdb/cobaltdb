@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An ALTER TABLE with several column positions (`ADD COLUMN e INT FIRST,
+  MODIFY d INT FIRST`) placed the columns in another order than MySQL: the
+  FIRST/AFTER moves of MODIFY and CHANGE now come with the added columns,
+  in statement order, after every in-place change.
 - Column DEFAULTs MySQL 8.4 refuses were accepted: over the MySQL protocol
   a literal DEFAULT of a TEXT, BLOB or JSON column (1101; outside strict
   mode an empty string is dropped with a warning) and any ALTER COLUMN SET
