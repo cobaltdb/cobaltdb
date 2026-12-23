@@ -9,7 +9,7 @@ import (
 // DEFAULTs MySQL 8.4 refuses: a literal DEFAULT of a TEXT, BLOB or JSON
 // column (1101; outside strict mode an empty string is dropped with a
 // warning), any ALTER COLUMN SET DEFAULT of one, a negative DEFAULT of an
-// UNSIGNED column, TIME DEFAULT '', a zero date given as a number or a
+// UNSIGNED column, an empty TIME DEFAULT, a zero date given as a number or a
 // short string where NO_ZERO_DATE holds, and DECIMAL DEFAULT '12abc'
 // (1366 when strict, else the number with a note).
 func TestColumnDefaultsMySQLRefuses(t *testing.T) {
