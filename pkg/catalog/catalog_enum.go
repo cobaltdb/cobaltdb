@@ -127,6 +127,9 @@ func markEnumSelectCols(cols []selectColInfo, table *TableDef) {
 // EnumOrdinal implements query.EnumEvaluator: v as its position when e
 // is a reference to an ENUM column (ok false otherwise).
 func (ctx *EvalContext) EnumOrdinal(e query.Expression, v interface{}) (interface{}, bool) {
+	if n, ok := daynameNumber(e, v); ok {
+		return n, true
+	}
 	if ctx.Catalog == nil || !ctx.Catalog.enumColumns.Load() {
 		return v, false
 	}
@@ -355,4 +358,28 @@ func enumMember(values []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// daynameNumber is DAYNAME()'s value in a number context: MySQL's
+// Item_func_dayname is a weekday function whose number is WEEKDAY()'s
+// (Monday 0), so DAYNAME('2024-02-29') + 0 is 3 and IF(DAYNAME(d), ...)
+// is false on Mondays. CAST and string contexts keep the name.
+func daynameNumber(e query.Expression, v interface{}) (interface{}, bool) {
+	fc, ok := e.(*query.FunctionCall)
+	if !ok || !strings.EqualFold(fc.Name, "DAYNAME") {
+		return nil, false
+	}
+	if v == nil {
+		return nil, true
+	}
+	name, ok := v.(string)
+	if !ok {
+		return nil, false
+	}
+	for i, d := range []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"} {
+		if name == d {
+			return int64(i), true
+		}
+	}
+	return nil, false
 }

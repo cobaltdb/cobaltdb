@@ -991,6 +991,10 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		if raw != "" {
 			return 0, scaleInteger
 		}
+	case *query.StringLiteral:
+		if e.Hex {
+			return 0, scaleInteger // 0x41 in arithmetic: 1 / 0x41 is 0.0154
+		}
 	case *query.Identifier:
 		return declaredScale(lookup("", e.Name))
 	case *query.QualifiedIdentifier:

@@ -749,7 +749,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the definition, `query.SetMemberEvaluator`), while
   text is normalized to declared members in order (`normalizeSetText`,
   1265 for an unknown part); the checks
-  run only once a table has an ENUM or SET column (`Catalog.enumColumns`). NULLs sort
+  run only once a table has an ENUM or SET column (`Catalog.enumColumns`).
+  A condition reads them by number too (`temporalTruth` asks
+  `EnumOrdinal`, as does `evaluateWhere`), and `EnumOrdinal` also gives
+  DAYNAME()'s number in number contexts (`daynameNumber`: WEEKDAY's,
+  Monday 0), as MySQL's Item_func_dayname does. NULLs sort
   first ASC / last DESC, as in MySQL and SQLite (`compareValues` treats NULL
   as the smallest value; NULLS FIRST/LAST override it). An ORDER BY
   <indexed text column> ASC walk therefore needs a column without NULLs

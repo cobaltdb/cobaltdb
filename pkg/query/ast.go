@@ -3440,6 +3440,9 @@ func numericTyped(e Expression, ev Evaluator) bool {
 	if n, ok := e.(*NumberLiteral); ok {
 		return n.Raw == "" || !strings.HasPrefix(strings.ToLower(n.Raw), "0x")
 	}
+	if _, hex := IsHexLiteral(e); hex {
+		return false // a binary string next to text: 0x41 BETWEEN 'A' AND 'B'
+	}
 	if integerOperand(e, ev) {
 		return true
 	}

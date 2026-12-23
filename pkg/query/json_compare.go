@@ -436,18 +436,27 @@ func jsonLogicalOperand(ev Evaluator, e Expression, v interface{}) (int64, bool)
 
 // temporalTruth reads a DATE/DATETIME/TIME-typed operand of a condition
 // as its number, as MySQL does: TIME(3.14159) is 3, true (as text,
-// '00:00:03.14159' had no leading number and was false).
+// '00:00:03.14159' had no leading number and was false); an ENUM or SET
+// column and DAYNAME() too (EnumEvaluator).
 func temporalTruth(ev Evaluator, e Expression, v interface{}) (int64, bool) {
 	if !isTextValue(v) {
 		return 0, false
 	}
-	te, ok := ev.(TemporalNumberEvaluator)
-	if !ok {
-		return 0, false
+	ok := false
+	var n interface{}
+	if te, isTE := ev.(TemporalNumberEvaluator); isTE {
+		n, ok = te.TemporalNumber(e, v)
 	}
-	n, ok := te.TemporalNumber(e, v)
 	if !ok {
-		return 0, false
+		// An ENUM or SET column, or DAYNAME(), is its number: IF(e, ...)
+		// of ENUM('0', 'b') is true for '0' (position 1).
+		ee, isEE := ev.(EnumEvaluator)
+		if !isEE {
+			return 0, false
+		}
+		if n, ok = ee.EnumOrdinal(e, v); !ok || n == nil {
+			return 0, false
+		}
 	}
 	switch x := n.(type) {
 	case int64:

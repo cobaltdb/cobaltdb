@@ -350,6 +350,8 @@ func integerOperand(e Expression, ev Evaluator) bool {
 	switch x := e.(type) {
 	case *NumberLiteral:
 		return isIntegerLiteral(x)
+	case *StringLiteral:
+		return x.Hex // 0x41 in arithmetic is BIGINT UNSIGNED: 1 / 0x41 is 0.0154
 	case *BooleanLiteral, *LikeExpr, *InExpr, *BetweenExpr, *IsNullExpr, *ExistsExpr:
 		return true // truth values: (x LIKE y) % 1.0000 is 0.0000
 	case *BinaryExpr:

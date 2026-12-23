@@ -3993,6 +3993,9 @@ func evaluateWhere(c *Catalog, row []interface{}, columns []ColumnDef, where que
 		if n, ok := ctx.TemporalNumber(where, v); ok {
 			return toBool(n), nil // WHERE time_col: the time's number ('00:00:05' is 5)
 		}
+		if n, ok := ctx.EnumOrdinal(where, v); ok {
+			return toBool(n), nil // WHERE enum_col: its position
+		}
 		return toBool(v), nil // by the leading number, as MySQL (stringTruthy)
 	}
 

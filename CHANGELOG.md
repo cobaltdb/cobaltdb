@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An ENUM or SET column used as a condition (`WHERE e`, `IF(e, ...)`,
+  CASE WHEN, NOT, AND/OR) is its position or bit mask, as in MySQL: every
+  member counts as true (text like 'b' read as false).
+- DAYNAME() in a number context (arithmetic, comparisons with numbers,
+  conditions) is WEEKDAY()'s number, as MySQL's weekday function gives
+  it: DAYNAME('2024-02-29') + 0 is 3.
+- A hex or bit literal in arithmetic is an integer, so a division by it
+  is a DECIMAL (1 / 0x41 is 0.0154, not a float) and 0x41 % 3.5 is 2.0.
 - Arithmetic with a CHAR, VARCHAR, TEXT, BLOB, ENUM or SET column is a
   DOUBLE, as in MySQL: `y = s + 1` of '3.5' writes 4 to an INT column
   (half to even; it wrote 5), and ROUND, SUM/AVG and JSON embedding treat
