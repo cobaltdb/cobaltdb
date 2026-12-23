@@ -134,6 +134,7 @@ const (
 	MySQLComDebug            byte = 0x0d
 	MySQLComPing             byte = 0x0e
 	MySQLComChangeUser       byte = 0x11
+	MySQLComRegisterSlave    byte = 0x15
 	MySQLComStmtPrepare      byte = 0x16
 	MySQLComStmtExecute      byte = 0x17
 	MySQLComStmtSendLongData byte = 0x18
@@ -141,6 +142,7 @@ const (
 	MySQLComStmtReset        byte = 0x1a
 	MySQLComSetOption        byte = 0x1b
 	MySQLComStmtFetch        byte = 0x1c
+	MySQLComBinlogDumpGTID   byte = 0x1e
 	MySQLComResetConnection  byte = 0x1f
 
 	// Server status flags
@@ -254,6 +256,7 @@ type MySQLServer struct {
 	sessions           map[uint32]*MySQLClient // for KILL and SHOW PROCESSLIST
 	maxAllowedPacket   atomic.Int64            // 0: defaultMaxAllowedPacket
 	waitTimeout        atomic.Int64            // nanoseconds; 0: defaultMySQLWaitTimeout
+	binlogDir          atomic.Pointer[string]  // optional MySQL v4 binlog directory (SetBinlogDir)
 	nextID             uint32
 	auth               *auth.Authenticator
 	maxConnections     int
@@ -1303,6 +1306,12 @@ func (c *MySQLClient) handleCommandPacket() error {
 
 	case MySQLComChangeUser:
 		return c.handleChangeUser(data)
+
+	case MySQLComRegisterSlave:
+		return c.handleRegisterReplica(data)
+
+	case MySQLComBinlogDumpGTID:
+		return c.handleBinlogDumpGTID(data)
 
 	case MySQLComRefresh:
 		return c.sendOKPacket(0, 0)
