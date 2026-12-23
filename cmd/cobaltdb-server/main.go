@@ -50,6 +50,15 @@ func generateRandomPassword(length int) (string, error) {
 
 var version = "dev"
 
+// resolveBinlogDir returns the explicit CLI flag value when set, otherwise
+// falling back to COBALTDB_BINLOG_DIR.
+func resolveBinlogDir(flagVal, envVal string) string {
+	if v := strings.TrimSpace(flagVal); v != "" {
+		return v
+	}
+	return strings.TrimSpace(envVal)
+}
+
 func main() {
 	// Install the environment-selected logger before parsing optional config so
 	// even early startup and configuration failures follow the requested format.
@@ -100,6 +109,7 @@ func main() {
 		backupEncrypt        = flag.Bool("backup-encrypt", false, "encrypt backup artifacts and copied WAL files with AES-256-GCM (requires -backup-key-file)")
 		backupKeyFile        = flag.String("backup-key-file", "", "path to 256-bit backup encryption key file (raw 32 bytes, 64 hex chars, or base64)")
 		walArchiveDir        = flag.String("wal-archive-dir", "", "directory where checkpoints atomically archive retired WAL segments for multi-checkpoint PITR (env: COBALTDB_WAL_ARCHIVE_DIR)")
+		binlogDir            = flag.String("binlog-dir", "", "directory containing MySQL v4 binlog segments served by COM_BINLOG_DUMP_GTID (env: COBALTDB_BINLOG_DIR)")
 		fdwAllowedDirs       stringListFlag
 	)
 	checkpointInterval := flag.Duration("checkpoint-interval", 5*time.Minute, "time between checkpoints, which write committed changes to the data file and shorten the WAL (a checkpoint also runs whenever the WAL passes 256 MiB)")
@@ -405,6 +415,9 @@ func main() {
 		mysqlSrv.SetAdmissionController(prodServer)
 		// -max-connections applied only to the wire protocol before.
 		mysqlSrv.SetMaxConnections(*maxConnections)
+		if dir := resolveBinlogDir(*binlogDir, os.Getenv("COBALTDB_BINLOG_DIR")); dir != "" {
+			mysqlSrv.SetBinlogDir(dir)
+		}
 		if err := mysqlSrv.SetAuthPlugin(*mysqlAuthPlugin); err != nil {
 			log.Fatalf("Invalid -mysql-auth-plugin: %v", err)
 		}
