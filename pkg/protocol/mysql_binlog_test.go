@@ -152,4 +152,33 @@ func TestMySQLBinlogCommands(t *testing.T) {
 	if got := bw.ExecutedGTIDs(); got != uuid+":1-3" {
 		t.Fatalf("after live DDL hook ExecutedGTIDs() = %q, want %s:1-3", got, uuid)
 	}
+
+	// 5. SHOW BINARY LOG STATUS / SHOW BINARY LOGS serve live metadata.
+	bw2, err := binlog.OpenWriter(binlog.Config{Dir: dir, ServerID: 1, ServerUUID: uuid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bw2.Close() }()
+	srv.SetBinlogWriter(bw2)
+	srv.SetBinlogDir(dir)
+
+	sc, cc = net.Pipe()
+	showClient := &MySQLClient{conn: sc, server: srv}
+	go func() {
+		handled, qerr := showClient.handleBinlogShow("SHOW BINARY LOG STATUS")
+		if !handled {
+			errCh <- io.ErrUnexpectedEOF
+			return
+		}
+		errCh <- qerr
+	}()
+	// Drain column count, 5 column defs, EOF, 1 row, EOF.
+	for i := 0; i < 9; i++ {
+		_, _ = readOne(cc)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("SHOW BINARY LOG STATUS: %v", err)
+	}
+	_ = sc.Close()
+	_ = cc.Close()
 }

@@ -1,10 +1,13 @@
 package protocol
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/binlog"
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
 // SetBinlogDir configures the directory containing MySQL v4 binlog segments
@@ -67,6 +70,46 @@ func (c *MySQLClient) recordBinlogDDL(sql string) {
 		return
 	}
 	_, _ = bw.WriteQuery(c.database, sql, time.Now().UTC())
+}
+
+// handleBinlogShow serves SHOW BINARY LOG STATUS / SHOW MASTER STATUS and
+// SHOW BINARY LOGS when a live binlog writer or directory is configured.
+func (c *MySQLClient) handleBinlogShow(sql string) (bool, error) {
+	if c == nil || c.server == nil {
+		return false, nil
+	}
+	norm := strings.Join(strings.Fields(strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(sql), ";"))), " ")
+	switch norm {
+	case "SHOW BINARY LOG STATUS", "SHOW MASTER STATUS":
+		bw := c.server.BinlogWriter()
+		if bw == nil {
+			return false, nil
+		}
+		cols := []string{"File", "Position", "Binlog_Do_DB", "Binlog_Ignore_DB", "Executed_Gtid_Set"}
+		rows := [][]interface{}{{bw.CurrentFile(), int64(bw.CurrentPosition()), "", "", bw.ExecutedGTIDs()}}
+		return true, c.sendResultSetFromRows(engine.NewRows(cols, rows))
+	case "SHOW BINARY LOGS", "SHOW MASTER LOGS":
+		dir := c.server.BinlogDir()
+		if dir == "" {
+			return false, nil
+		}
+		segs, err := binlog.ListSegments(dir, "")
+		if err != nil {
+			return true, c.sendErrorPacket(1236, err.Error())
+		}
+		cols := []string{"Log_name", "File_size", "Encrypted"}
+		rows := make([][]interface{}, 0, len(segs))
+		for _, s := range segs {
+			size := int64(0)
+			if info, statErr := os.Stat(filepath.Join(dir, s)); statErr == nil {
+				size = info.Size()
+			}
+			rows = append(rows, []interface{}{s, size, "No"})
+		}
+		return true, c.sendResultSetFromRows(engine.NewRows(cols, rows))
+	default:
+		return false, nil
+	}
 }
 
 func (c *MySQLClient) handleRegisterReplica(data []byte) error {

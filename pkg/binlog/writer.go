@@ -138,6 +138,14 @@ func (w *Writer) CurrentFile() string {
 	return w.index[len(w.index)-1]
 }
 
+// CurrentPosition returns the byte offset of the next event in the active
+// binlog segment.
+func (w *Writer) CurrentPosition() uint32 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.pos
+}
+
 // ExecutedGTIDs returns the canonical @@gtid_executed string recorded so far.
 func (w *Writer) ExecutedGTIDs() string {
 	return w.gtidSet.String()
