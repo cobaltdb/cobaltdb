@@ -3040,8 +3040,8 @@ func (c *Catalog) insertSelectTemporalTargets(stmt *query.InsertStmt, n int, arg
 		} else if j < len(table.Columns) {
 			col = &table.Columns[j]
 		}
-		if numericTargetColumn(col) || temporalTargetColumn(col) {
-			out[j] = col
+		if numericTargetColumn(col) || temporalTargetColumn(col) || (col != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit) {
+			out[j] = col // a BIT column takes an ENUM's position (statementValueForColumn)
 			found = true
 		} else if col != nil && col.Type == "TEXT" && columnStoresText(col) {
 			text[j] = col // a DECIMAL item keeps its scale (decimalTextColumn)

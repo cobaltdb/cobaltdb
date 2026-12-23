@@ -151,6 +151,11 @@ func clipInt64(f float64) int64 {
 func lenientColumnValue(col *ColumnDef, v interface{}) (interface{}, bool) {
 	switch col.Type {
 	case "INTEGER", "BOOLEAN":
+		if col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit && updateSetSequential() && isTextValue(v) {
+			// Text too long for a BIT column sets every bit, as MySQL
+			// clips it ('abc' into BIT(8) is b'11111111').
+			return declaredLimitsFor(col.SQLType).maxInt, true
+		}
 		v = clipInt64(lenientNumber(v))
 	case "REAL":
 		f := lenientNumber(v)

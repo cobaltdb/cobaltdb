@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A SELECT alias named in the WHERE clause or the select list of a query
+  over a derived table or view was accepted (MySQL's 1054; in a window's
+  PARTITION BY or ORDER BY worded 'window partition by' / 'window order
+  by'), a USING column missing from one side of its join was not reported
+  (1054 'from clause'), and an unknown column inside a derived table went
+  to MySQL clients as 1105 instead of 1054.
+- Over the MySQL protocol, text written to a BIT column is its bytes even
+  when it reads as a number ('7' stored 7, MySQL stores 0x37), and an ENUM
+  or SET column copied into a BIT column is its position or bit mask (it
+  was the member's text). Digit text written to a DATE/DATETIME/TIMESTAMP
+  column is read as MySQL reads text ('12121' is 2012-12-01, '121' and
+  '1212' no date), not as a number.
 - An ALTER TABLE with several column positions (`ADD COLUMN e INT FIRST,
   MODIFY d INT FIRST`) placed the columns in another order than MySQL: the
   FIRST/AFTER moves of MODIFY and CHANGE now come with the added columns,

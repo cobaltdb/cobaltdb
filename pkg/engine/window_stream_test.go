@@ -156,7 +156,6 @@ func TestRankingWindowsStream(t *testing.T) {
 		"SELECT id, SUM(v) OVER (ORDER BY id ROWS 5000 PRECEDING) FROM w",
 		"SELECT id, SUM(v) OVER (ORDER BY id RANGE BETWEEN 2 PRECEDING AND CURRENT ROW) FROM w",
 		"SELECT id, SUM(v) OVER (PARTITION BY RAND() > 2) FROM w",
-		"SELECT v AS q, id, RANK() OVER (ORDER BY q) FROM w",
 	}
 	want := map[string]string{}
 	large := map[string]bool{}

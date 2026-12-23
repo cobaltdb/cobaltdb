@@ -49,7 +49,9 @@ func checkSourceColumnRefs(stmt *query.SelectStmt, ref *query.TableRef, columns 
 	for name := range columns {
 		known[name] = true
 	}
-	// SELECT aliases are accepted (HAVING-like uses are resolved later).
+	// SELECT aliases name result columns in GROUP BY and HAVING (resolved
+	// later), not in WHERE or the select list, where MySQL reports them
+	// (1054: `SELECT x AS q FROM t WHERE q > 1`).
 	for _, col := range stmt.Columns {
 		if a, ok := col.(*query.AliasExpr); ok && a.Alias != "" {
 			known[strings.ToLower(a.Alias)] = true
@@ -77,8 +79,17 @@ func checkSourceColumnRefs(stmt *query.SelectStmt, ref *query.TableRef, columns 
 			return nil
 		}
 		if bare {
+			names := known
+			if where == "where clause" || where == "field list" {
+				names = columns
+			}
 			for _, name := range unqualifiedColumnNames(e) {
-				if !strings.HasPrefix(name, "@") && !known[strings.ToLower(name)] {
+				if !strings.HasPrefix(name, "@") && !names[strings.ToLower(name)] {
+					if where == "field list" {
+						if clause := windowClauseNaming(e, name); clause != "" {
+							return unknown(name, clause) // SELECT v AS q, RANK() OVER (ORDER BY q)
+						}
+					}
 					return unknown(name, where)
 				}
 			}
@@ -143,7 +154,8 @@ func (c *Catalog) checkJoinColumnRefs(stmt *query.SelectStmt) error {
 		refs = append(refs, j.Table)
 	}
 	tables := map[string]map[string]bool{}
-	for _, ref := range refs {
+	ordered := make([]map[string]bool, len(refs)) // nil: columns not known
+	for i, ref := range refs {
 		if ref.JoinGroup != nil || ref.JSONTable != nil || ref.Lateral {
 			return nil // rewritten later (expandJoinGroups, expandJSONTables)
 		}
@@ -151,6 +163,7 @@ func (c *Catalog) checkJoinColumnRefs(stmt *query.SelectStmt) error {
 		if cols == nil {
 			continue
 		}
+		ordered[i] = cols
 		name := ref.Alias
 		if name == "" {
 			if ref.Subquery != nil || ref.SubqueryStmt != nil {
@@ -176,6 +189,15 @@ func (c *Catalog) checkJoinColumnRefs(stmt *query.SelectStmt) error {
 			}
 		}
 		return nil
+	}
+	// A USING column must be a column of the joined table and of the
+	// tables before it: MySQL binds it with the FROM clause.
+	for i, j := range stmt.Joins {
+		for _, u := range j.Using {
+			if usingColumnMissing(ordered[:i+1], ordered[i+1], u) {
+				return fmt.Errorf("Unknown column '%s' in 'from clause'", u) //nolint:staticcheck // MySQL's message (1054)
+			}
+		}
 	}
 	for _, j := range stmt.Joins {
 		if err := check(j.Condition, "on clause"); err != nil {
@@ -362,4 +384,65 @@ func firstSetOpSelect(stmt query.Statement) *query.SelectStmt {
 		}
 	}
 	return nil
+}
+
+// usingColumnMissing reports whether the USING column u is certainly not
+// a column of the joined table (right) or of any table before it (left);
+// a source whose columns are not known (nil) decides nothing.
+func usingColumnMissing(left []map[string]bool, right map[string]bool, u string) bool {
+	lower := strings.ToLower(u)
+	if right != nil && !right[lower] {
+		return true
+	}
+	for _, cols := range left {
+		if cols == nil || cols[lower] {
+			return false
+		}
+	}
+	return true
+}
+
+// windowClauseNaming is the clause MySQL names for an unknown column of a
+// select item that only a window's PARTITION BY ('window partition by')
+// or ORDER BY ('window order by') reads; "" when it is read elsewhere.
+func windowClauseNaming(e query.Expression, name string) string {
+	lower := strings.ToLower(name)
+	reads := func(x query.Expression) bool {
+		for _, n := range unqualifiedColumnNames(x) {
+			if strings.ToLower(n) == lower {
+				return true
+			}
+		}
+		return false
+	}
+	switch x := e.(type) {
+	case *query.WindowExpr:
+		for _, a := range x.Args {
+			if reads(a) {
+				return ""
+			}
+		}
+		for _, p := range x.PartitionBy {
+			if reads(p) {
+				return "window partition by"
+			}
+		}
+		for _, ob := range x.OrderBy {
+			if ob != nil && reads(ob.Expr) {
+				return "window order by"
+			}
+		}
+	case *query.BinaryExpr:
+		if c := windowClauseNaming(x.Left, name); c != "" && !reads(x.Right) {
+			return c
+		}
+		if c := windowClauseNaming(x.Right, name); c != "" && !reads(x.Left) {
+			return c
+		}
+	case *query.UnaryExpr:
+		return windowClauseNaming(x.Expr, name)
+	case *query.CastExpr:
+		return windowClauseNaming(x.Expr, name)
+	}
+	return ""
 }

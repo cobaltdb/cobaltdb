@@ -146,6 +146,49 @@ func temporalFromDigits(digits, frac string) (temporalParts, bool) {
 	return p, true
 }
 
+// temporalFromDigitText reads text made of digits as MySQL's
+// str_to_datetime does, which differs from a number's reading: the year
+// has four digits when there are 4, 8 or at least 14 digits, else two,
+// and the other parts two digits each from the left, the last one
+// possibly shorter; fewer than three parts are no date ('121' and '1212'
+// are invalid, '12121' is 2012-12-01, '1212121' 2012-12-12 01:00:00,
+// where the numbers 121 and 1212 are 2000-01-21 and 2000-12-12).
+func temporalFromDigitText(digits, frac string) (temporalParts, bool) {
+	yearLen := 2
+	if n := len(digits); n == 4 || n == 8 || n >= 14 {
+		yearLen = 4
+	}
+	var vals []int
+	rest := digits
+	for len(vals) < 6 && rest != "" {
+		width := 2
+		if len(vals) == 0 {
+			width = yearLen
+		}
+		if width > len(rest) {
+			width = len(rest)
+		}
+		n, _ := strconv.Atoi(rest[:width])
+		vals = append(vals, n)
+		rest = rest[width:]
+	}
+	if rest != "" {
+		return temporalParts{}, false // '202402291230451'
+	}
+	if len(vals) < 3 {
+		return temporalParts{}, false
+	}
+	for len(vals) < 6 {
+		vals = append(vals, 0)
+	}
+	p := temporalParts{year: vals[0], month: vals[1], day: vals[2], hour: vals[3], min: vals[4], sec: vals[5], frac: frac}
+	p.hasTime = len(digits) > yearLen+4
+	if yearLen == 2 && (p.year != 0 || p.month != 0 || p.day != 0 || p.hour != 0 || p.min != 0 || p.sec != 0) {
+		p.year = twoDigitYear(p.year)
+	}
+	return p, true
+}
+
 // normalizeTemporalValue returns the text to store for v in a column of
 // kind k with fsp fractional digits, or an error naming the value.
 func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}, error) {
@@ -183,7 +226,15 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 	default:
 		return v, nil
 	}
-	p, ok := parseMySQLTemporal(text)
+	var (
+		p  temporalParts
+		ok bool
+	)
+	if digits, frac, hasFrac := strings.Cut(strings.TrimSpace(text), "."); isTextValue(v) && allDigitsString(digits) && (!hasFrac || allDigitsString(frac) || frac == "") {
+		p, ok = temporalFromDigitText(digits, frac)
+	} else {
+		p, ok = parseMySQLTemporal(text)
+	}
 	if !ok {
 		// A time zone offset ('... 23:00:00+01:00') is converted, for a
 		// DATE column too, as MySQL does: it was 1292 there.

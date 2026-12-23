@@ -644,7 +644,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1074
 	case has("ambiguous column name: "), has("in field list is ambiguous"), has("in from clause is ambiguous"):
 		return 1052
-	case strings.HasPrefix(msg, "unknown column '"):
+	case strings.HasPrefix(msg, "unknown column '"), strings.HasPrefix(msg, "error in derived table '") && has("': unknown column '"):
 		return 1054
 	case has("columns but", "column count doesn't match", "insert...select column count mismatch"):
 		return 1136
@@ -929,6 +929,9 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1242:
 		return "Subquery returns more than 1 row"
 	case 1054:
+		if i := strings.Index(msg, "Unknown column '"); i > 0 {
+			return msg[i:] // without the engine's "error in derived table 'd': "
+		}
 		if m := columnNotFound.FindStringSubmatch(msg); m != nil {
 			return "Unknown column '" + m[1] + "' in '" + m[2] + "'"
 		}

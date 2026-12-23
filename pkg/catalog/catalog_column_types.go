@@ -56,6 +56,18 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 		}
 		switch col.Type {
 		case "INTEGER":
+			if col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit && updateSetSequential() && isTextValue(row[i]) {
+				// A MySQL session: text written to a BIT column is its
+				// bytes, also when it reads as a number ('7' stores
+				// b'00110111', as MySQL's Field_bit::store of a string);
+				// past 8 bytes it is too long.
+				if n, ok := bitBytesValue(row[i]); ok {
+					v = n
+				} else {
+					err = fmt.Errorf("data too long for %s", col.SQLType)
+				}
+				break
+			}
 			v, err = coerceIntegerColumnValue(row[i])
 			if err != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
 				// A binary string written to a BIT column is its bytes,
@@ -1132,11 +1144,12 @@ func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, 
 }
 
 func (c *Catalog) statementValueForColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) interface{} {
-	if val != nil && ctx != nil && (numericTargetColumn(col) || (col != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isYear)) {
-		// An ENUM column copied into a numeric column is its position,
-		// a SET column its bit mask, as MySQL converts them (INSERT ...
-		// SELECT e into an INT failed with 1366 on the member's text); a
-		// YEAR column takes that number as a year (1 is 2001).
+	if val != nil && ctx != nil && (numericTargetColumn(col) || (col != nil && col.SQLType != "" && (declaredLimitsFor(col.SQLType).isYear || declaredLimitsFor(col.SQLType).isBit))) {
+		// An ENUM column copied into a numeric or BIT column is its
+		// position, a SET column its bit mask, as MySQL converts them
+		// (INSERT ... SELECT e into an INT failed with 1366 on the
+		// member's text, and a BIT column took its bytes); a YEAR column
+		// takes that number as a year (1 is 2001).
 		if _, isText := val.(string); isText || isStringBox(val) {
 			if n, ok := ctx.EnumOrdinal(expr, val); ok {
 				return n
@@ -1316,6 +1329,15 @@ func bitBytesValue(v interface{}) (int64, bool) {
 		return 0, false
 	}
 	return int64(n), true // #nosec G115 -- checked above
+}
+
+// isTextValue reports a text or binary string value.
+func isTextValue(v interface{}) bool {
+	switch v.(type) {
+	case string, []byte, StringBox:
+		return true
+	}
+	return false
 }
 
 // isStringBox reports a scanned text value (StringBox).

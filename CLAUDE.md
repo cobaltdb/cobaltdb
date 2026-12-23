@@ -1310,7 +1310,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   star-free select list are 1054 (`checkOrdinalRefs`, before
   `resolvePositionalRefs`; over a view or derived result,
   `applyOuterQuery` checks names and positions against its columns,
-  `checkSourceColumnRefs`, `checkOrdinalRefsOver`); elsewhere names
+  `checkSourceColumnRefs`, `checkOrdinalRefsOver`; a SELECT alias there
+  is no name for its WHERE or select list, 1054 as in MySQL, worded
+  'window partition by' / 'window order by' inside a window,
+  `windowClauseNaming`); a USING
+  column missing on either side of its join is 1054 'from clause'
+  (`usingColumnMissing`); elsewhere names
   resolve per row (so an unknown name with no row read is not reported).
 - **AND/OR short-circuit** — `BinaryExpr.shortCircuit` returns FALSE AND x /
   TRUE OR x without evaluating x (0 AND EXP(2024) is 0), as MySQL does;
@@ -2138,10 +2143,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `textTypeBytes`; non-strict writes cut text at a character boundary),
   TINYINT/SMALLINT/MEDIUMINT ranges, BIT(n)'s n bits (1406,
   `declaredLimits.isBit`; a binary string is its big-endian bytes,
-  `bitBytesValue`), BINARY(n) padding with 0x00 bytes
+  `bitBytesValue`, and in MySQL sessions so is any text, '7' too, too
+  long text all ones outside strict mode; an ENUM/SET column copied in
+  is its position/bit mask, `statementValueForColumn`), BINARY(n) padding with 0x00 bytes
   (`declaredLimits.binaryLen`, `padBinary`), and
   DECIMAL(p,s) rounding and integer digits. DATE/DATETIME/TIMESTAMP values are
-  read in MySQL's input forms and stored canonically, impossible ones
+  read in MySQL's input forms (text of digits by str_to_datetime's
+  part widths, `temporalFromDigitText`: '12121' is 2012-12-01 and '121'
+  no date, where the number 121 is 2000-01-21) and stored canonically, impossible ones
   refused with 1292 (`normalizeTemporalValue`,
   `catalog_temporal_write.go`, through `declaredLimits.temporal`; zero
   dates are accepted and date functions read their parts,

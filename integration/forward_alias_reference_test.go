@@ -73,7 +73,7 @@ var forwardAliasAccepted = []struct{ sql, want string }{
 var forwardAliasOther = []struct{ sql, want string }{
 	{`SELECT (SELECT nosuch) AS v, 1 AS w FROM fa`, "column not found: nosuch"},
 	{`SELECT (SELECT id) AS v, 1 AS id FROM fa p, fa q`, "ambiguous column name: id"},
-	{`SELECT w, 1 AS w FROM fa`, "column not found: w"},
+	{`SELECT w, 1 AS w FROM fa`, "Unknown column 'w' in 'field list'"},
 }
 
 // forwardAliasMixed hold both a 1052 and a 1247 reference: MySQL reports
