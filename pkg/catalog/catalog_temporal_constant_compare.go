@@ -213,6 +213,20 @@ func (c *Catalog) temporalConstantCheck(refs []*query.TableRef, exprs []query.Ex
 		case *query.UnaryExpr:
 			return walk(x.Expr)
 		case *query.FunctionCall:
+			if mode == temporalCheckQuery && strings.EqualFold(x.Name, "NULLIF") && len(x.Args) == 2 {
+				// NULLIF(a, b) compares a = b: NULLIF('abc', LAST_DAY(d))
+				// is 1525 too.
+				if stringConstantSyntax(x.Args[1]) {
+					if err := check(column(x.Args[0]), x.Args[1]); err != nil {
+						return err
+					}
+				}
+				if stringConstantSyntax(x.Args[0]) {
+					if err := check(column(x.Args[1]), x.Args[0]); err != nil {
+						return err
+					}
+				}
+			}
 			if mode == temporalCheckQuery {
 				for _, a := range x.Args {
 					if err := walk(a); err != nil {

@@ -1130,6 +1130,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 							return s, scaleDecimal
 						}
 					}
+					if strings.ContainsAny(a.Raw, "eE") && !strings.HasPrefix(strings.ToLower(a.Raw), "0x") {
+						return 6, scaleDecimal // a DOUBLE: UNIX_TIMESTAMP(1e3) is 0.000000
+					}
 					return 0, scaleInteger
 				case *query.CastExpr:
 					switch strings.ToUpper(a.TypeName) {

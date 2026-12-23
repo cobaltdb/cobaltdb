@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- UNIX_TIMESTAMP of a date number with a fraction (20240101.5) reads it
+  as midnight and a DOUBLE argument gives six decimals, as MySQL 8.4
+  does; NULLIF of a DATE expression and a string that is no date is
+  1525 like `=`.
+- String functions count a binary string's bytes (UNHEX results, CAST AS
+  BINARY, _binary literals, BINARY/VARBINARY/BLOB columns): LEFT,
+  SUBSTRING, REVERSE, LPAD, CHAR_LENGTH, LOCATE and friends worked on
+  characters and split UTF-8 sequences into U+FFFD, and UPPER/LOWER
+  changed the case of binary results.
 - MySQL sessions refuse a DATE or DATETIME expression (CAST AS DATE,
   CURDATE(), NOW(), DATE(), FROM_DAYS(), a column plus an INTERVAL)
   compared with a string constant that is no date with 1525, also in a

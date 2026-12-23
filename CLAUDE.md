@@ -1251,6 +1251,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   Always-binary functions (UNHEX, FROM_BASE64, ...) are VARBINARY
   (`binaryFunctionType`) and STR_TO_DATE takes its constant format's type
   (`strToDateType`, `catalog.StrToDateType`).
+  Character-counting string functions (LEFT, SUBSTRING, REVERSE, LPAD,
+  CHAR_LENGTH, LOCATE, ... `byteWiseFunctions`) count a binary string's
+  bytes (`binaryByteArguments`, `pkg/query/binary_bytes.go`: each byte
+  becomes a rune below 256 for the handler and the result goes back,
+  `bytesOfRunes`; binary by syntax, `query.BinaryStringEvaluator`,
+  BLOB columns included), unless a text column is the stronger argument
+  or, for LOCATE/INSTR/POSITION, a text value goes beyond ASCII, as
+  MySQL aggregates their collations; UPPER/LOWER leave binary strings
+  alone (`binaryCaseConversion`).
   The MySQL version string is `catalog.MySQLServerVersion` (8.4.x: the
   engine follows MySQL 8.4). SHOW VARIABLES writes switches as ON/OFF
   (`catalog.ShowVariableValue`, `mysqlBooleanVariables`).
@@ -2236,7 +2245,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_temporal_constant_compare.go`, `WrongTemporalValueError`;
   DATE/DATETIME expressions too, CAST AS DATE, CURDATE(), NOW(), DATE(),
   a column plus an INTERVAL (`temporalExprColumn`), without FROM and
-  inside IF/COALESCE, a one-value IN counting as =; such an expression
+  inside IF/COALESCE, a one-value IN and NULLIF counting as =; such an expression
   BETWEEN a text bound of no date reads the bound as the zero date,
   `query.StaticTemporalEvaluator`; queries bind `BindSequentialUpdateSet` too; UPDATE/DELETE/INSERT ...
   SELECT check through `CheckDataChangeTemporalConstants` from

@@ -1,0 +1,126 @@
+package query
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+// BinaryStringEvaluator is implemented by evaluators that know whether an
+// expression is a binary string to MySQL (hex and _binary literals, CAST
+// AS BINARY, BINARY/VARBINARY/BLOB columns, UNHEX and the other binary
+// functions, string functions of one): the catalog's EvalContext.
+type BinaryStringEvaluator interface {
+	IsBinaryString(e Expression) bool
+}
+
+// byteWiseFunctions count characters, which in a binary string are its
+// bytes: LEFT(UNHEX('C3A9C3A9'), 1) is 0xC3, CHAR_LENGTH(UNHEX('C3A9')) 2.
+var byteWiseFunctions = map[string]bool{
+	"CHAR_LENGTH": true, "CHARACTER_LENGTH": true, "LEFT": true, "RIGHT": true,
+	"SUBSTRING": true, "SUBSTR": true, "MID": true, "REVERSE": true, "LPAD": true,
+	"RPAD": true, "INSERT": true, "LOCATE": true, "INSTR": true, "POSITION": true,
+	"SUBSTRING_INDEX": true,
+}
+
+// binaryByteArguments rewrites the text arguments of a character-counting
+// function, one of whose arguments is a binary string, so that each byte
+// is one character (U+0000-U+00FF), as MySQL works on a binary string's
+// bytes (the other arguments are converted to binary). It reports whether
+// it did; the result then goes back through bytesOfRunes.
+func binaryByteArguments(name string, exprs []Expression, args []interface{}, ev Evaluator) bool {
+	if !byteWiseFunctions[strings.ToUpper(name)] {
+		return false
+	}
+	be, ok := ev.(BinaryStringEvaluator)
+	if !ok {
+		return false
+	}
+	// A binary argument makes the call binary (LOCATE('a', b) of a
+	// VARBINARY b counts bytes), unless only literals and expressions are
+	// binary next to a stronger text argument: a text column (LOCATE(0x61,
+	// s) counts s's characters) or text beyond ASCII, to which MySQL
+	// converts the binary string (LOCATE(UNHEX('61'), CONCAT('é',
+	// 'a')) is 2).
+	// Only comparisons (LOCATE, INSTR, POSITION) convert so; a string
+	// result stays binary (LPAD(UNHEX('C3A9'), 3, 'é') pads a byte).
+	upper := strings.ToUpper(name)
+	comparison := upper == "LOCATE" || upper == "INSTR" || upper == "POSITION"
+	binary, binaryColumn, textWins := false, false, false
+	for i, x := range exprs {
+		_, isColumn := x.(*Identifier)
+		if _, qualified := x.(*QualifiedIdentifier); qualified {
+			isColumn = true
+		}
+		if be.IsBinaryString(x) {
+			binary = true
+			binaryColumn = binaryColumn || isColumn
+			continue
+		}
+		if isColumn {
+			textWins = true
+		} else if comparison && i < len(args) {
+			if t, ok := args[i].(string); ok && !isASCIIText(t) {
+				textWins = true
+			}
+		}
+	}
+	if textWins && !binaryColumn {
+		binary = false
+	}
+	if !binary {
+		return false
+	}
+	for i, a := range args {
+		var s string
+		switch x := a.(type) {
+		case string:
+			s = x
+		case []byte:
+			s = string(x)
+		case fmt.Stringer:
+			if _, isDecimal := a.(Decimal); isDecimal {
+				continue
+			}
+			s = x.String()
+		default:
+			continue
+		}
+		if isASCIIText(s) {
+			args[i] = s
+			continue
+		}
+		r := make([]rune, len(s))
+		for j := 0; j < len(s); j++ {
+			r[j] = rune(s[j])
+		}
+		args[i] = string(r)
+	}
+	return true
+}
+
+// bytesOfRunes turns a string result of binaryByteArguments' arguments
+// back into bytes.
+func bytesOfRunes(v interface{}) interface{} {
+	s, ok := v.(string)
+	if !ok || isASCIIText(s) {
+		return v
+	}
+	out := make([]byte, 0, utf8.RuneCountInString(s))
+	for _, r := range s {
+		if r > 0xFF {
+			return v
+		}
+		out = append(out, byte(r))
+	}
+	return string(out)
+}
+
+func isASCIIText(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}

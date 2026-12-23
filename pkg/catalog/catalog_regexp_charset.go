@@ -17,7 +17,9 @@ var binaryResultFunctions = map[string]bool{
 // BINARY, BINARY/VARBINARY columns (a BLOB is matched as text there),
 // the functions that return one, and string functions and
 // IF/CASE/COALESCE with such an argument.
-func binaryStringExpr(e query.Expression, ctx *EvalContext, depth int) bool {
+// With blob, BLOB columns count too (string functions work on their
+// bytes; regular expressions read them as text).
+func binaryStringExpr(e query.Expression, ctx *EvalContext, depth int, blob bool) bool {
 	if depth > 16 {
 		return false
 	}
@@ -26,6 +28,9 @@ func binaryStringExpr(e query.Expression, ctx *EvalContext, depth int) bool {
 			return false
 		}
 		d, ok := mysqlDeclaredColumnType(col.SQLType)
+		if blob {
+			return ok && binaryDataType(d.dataType)
+		}
 		return ok && (d.dataType == "binary" || d.dataType == "varbinary")
 	}
 	switch x := unaliased(e).(type) {
@@ -46,18 +51,18 @@ func binaryStringExpr(e query.Expression, ctx *EvalContext, depth int) bool {
 		}
 		if collationKeepingFunctions[name] {
 			for _, a := range collationArgs(x) {
-				if binaryStringExpr(a, ctx, depth+1) {
+				if binaryStringExpr(a, ctx, depth+1, blob) {
 					return true
 				}
 			}
 		}
 	case *query.CaseExpr:
 		for _, w := range x.Whens {
-			if w != nil && binaryStringExpr(w.Result, ctx, depth+1) {
+			if w != nil && binaryStringExpr(w.Result, ctx, depth+1, blob) {
 				return true
 			}
 		}
-		if x.Else != nil && binaryStringExpr(x.Else, ctx, depth+1) {
+		if x.Else != nil && binaryStringExpr(x.Else, ctx, depth+1, blob) {
 			return true
 		}
 	}
@@ -66,7 +71,7 @@ func binaryStringExpr(e query.Expression, ctx *EvalContext, depth int) bool {
 
 // RegexpOperandCharset implements query.RegexpCharsetEvaluator.
 func (ctx *EvalContext) RegexpOperandCharset(e query.Expression) (string, bool, bool) {
-	if binaryStringExpr(e, ctx, 0) {
+	if binaryStringExpr(e, ctx, 0, false) {
 		return "binary", true, true
 	}
 	if ctx == nil || ctx.Catalog == nil {
@@ -76,4 +81,12 @@ func (ctx *EvalContext) RegexpOperandCharset(e query.Expression) (string, bool, 
 		return name, false, true
 	}
 	return "", false, false
+}
+
+// IsBinaryString implements query.BinaryStringEvaluator.
+func (ctx *EvalContext) IsBinaryString(e query.Expression) bool {
+	if ctx == nil {
+		return false
+	}
+	return binaryStringExpr(e, ctx, 0, true)
 }

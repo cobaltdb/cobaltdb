@@ -89,6 +89,9 @@ func unixTimestamp(v interface{}) interface{} {
 	} else if i := strings.IndexByte(text, '.'); i > 0 && !strings.ContainsAny(text, "eE") {
 		digits = text[i+1:]
 		t, ok = mysqlDateNumber(text[:i])
+		if n, err := strconv.ParseInt(strings.TrimPrefix(text[:i], "-"), 10, 64); err == nil && n <= 99991231 {
+			digits = "" // a date number has no time: 20240101.5 is midnight
+		}
 	} else {
 		t, ok = parseFlexibleTime(text)
 	}

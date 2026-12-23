@@ -2533,7 +2533,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[1] = markTypedInterval(args[1], e.Args[0], args[0], ev)
 		}
 	}
+	byteWise := binaryByteArguments(e.Name, e.Args, args, ev)
 	v, err := ev.EvalFunctionCall(e.Name, args, e.Distinct)
+	if err == nil && byteWise {
+		v = bytesOfRunes(v)
+	}
 	if err == nil {
 		v = untypedAddTimeResult(e, args, v, ev)
 	}
@@ -2987,6 +2991,9 @@ func binaryCaseConversion(name string, exprs []Expression, args []interface{}, e
 		if be, ok := ev.(BinaryColumnEvaluator); ok {
 			binary = be.IsBinaryStringColumn(x)
 		}
+	}
+	if be, ok := ev.(BinaryStringEvaluator); ok && !binary {
+		binary = be.IsBinaryString(exprs[0]) // UPPER(UNHEX('C3A9')) keeps its bytes
 	}
 	if !binary {
 		return nil, false
