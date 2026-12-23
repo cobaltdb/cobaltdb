@@ -1610,6 +1610,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if err := cat.checkJoinColumnRefs(checked); err != nil {
 		return nil, nil, err
 	}
+	if err := cat.checkTemporalConstantComparisons(checked); err != nil {
+		return nil, nil, err
+	}
 
 	// Handle AS OF temporal queries
 	queryTime := time.Now()

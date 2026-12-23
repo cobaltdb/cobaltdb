@@ -58,7 +58,7 @@ var datetimeFractionRe = regexp.MustCompile(`^\s*(?:\d{2}|\d{4})[^\d\s]\d{1,2}[^
 // date-time it starts with (at most 6), or 6 when it is no date-time
 // (UNIX_TIMESTAMP('x') is 0.000000).
 func UnixTimestampScale(s string) int {
-	if _, ok := parseFlexibleTime(s); !ok {
+	if _, ok := parseFlexibleTimeValue(s); !ok {
 		if _, zero := parseZeroDate(s); zero {
 			return 0
 		}
@@ -82,7 +82,7 @@ func unixTimestamp(v interface{}) interface{} {
 	var t time.Time
 	ok := false
 	if _, isText := toString(v); isText {
-		t, ok = parseFlexibleTime(text)
+		t, ok = parseFlexibleTimeValue(v)
 		if m := datetimeFractionRe.FindStringSubmatch(text); ok && m != nil {
 			digits = m[1]
 		}

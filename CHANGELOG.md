@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Date functions and CAST read text made of digits as MySQL's
+  str_to_datetime does, by part widths: DATE('12121') is 2012-12-01 (it
+  was NULL), DATE('121') NULL (it was 2000-01-21, the number's reading),
+  CAST('1212121' AS DATETIME) 2012-12-12 01:00:00, DATE_ADD, TIMESTAMP,
+  UNIX_TIMESTAMP and the other date functions too; numbers keep the
+  number reading (DATE(121) is 2000-01-21). A DATE/DATETIME column
+  compared with such text, or with text after leading spaces or a
+  delimited date followed by junk ('2012-12-01 junk'), converts it as
+  MySQL does (they matched nothing).
+- Over the MySQL protocol a SELECT comparing a DATE, DATETIME or
+  TIMESTAMP column with a string literal that is no value of its type
+  ('abc', '', '2012-02-30', '121', a zero date NO_ZERO_DATE refuses)
+  fails with 1525 "Incorrect DATE value: 'abc'", as MySQL 8.4 does (it
+  returned no rows). BETWEEN, IN lists and TIME/YEAR columns are not
+  checked, as in MySQL.
 - Over the MySQL protocol a JSON column refuses what MySQL refuses:
   NOW(), CURDATE(), CAST AS DATE and (SELECT d FROM t) are 3140 "not a
   JSON text, may need CAST" (they were stored as JSON strings or refused

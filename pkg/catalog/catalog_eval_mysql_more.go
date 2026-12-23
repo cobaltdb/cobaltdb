@@ -73,7 +73,7 @@ func argTime(args []interface{}, i int) (time.Time, bool) {
 	if i >= len(args) || args[i] == nil {
 		return time.Time{}, false
 	}
-	return parseFlexibleTime(ValueToStringKey(args[i]))
+	return parseFlexibleTimeValue(args[i])
 }
 
 func argInt(args []interface{}, i int) (int64, bool) {
@@ -1238,7 +1238,7 @@ func timestampFunc(args []interface{}) (interface{}, error) {
 		return nil, nil
 	}
 	s := ValueToStringKey(args[0])
-	t, ok := parseFlexibleTime(s)
+	t, ok := parseFlexibleTimeValue(args[0])
 	if !ok {
 		return nil, nil
 	}
@@ -1448,7 +1448,7 @@ func extractTimeHandler(args []interface{}) (interface{}, error) {
 	v := args[1]
 	var day int64
 	var dur time.Duration
-	if t, ok := parseFlexibleTime(ValueToStringKey(v)); ok && !isTimeOnlyValue(v) {
+	if t, ok := parseFlexibleTimeValue(v); ok && !isTimeOnlyValue(v) {
 		day = int64(t.Day())
 		dur = time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute +
 			time.Duration(t.Second())*time.Second + time.Duration(t.Nanosecond())

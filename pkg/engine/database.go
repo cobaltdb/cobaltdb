@@ -1342,6 +1342,11 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 	}
 	if sess := sessionFrom(ctx); sess != nil {
 		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility(), sess.processRows(), sess.connectAttrRows(), sess.accountConnectAttrRows())()
+		if sess.updateSetIsSequential() {
+			// A MySQL session: queries follow MySQL's checks too
+			// (catalog_temporal_constant_compare.go).
+			defer catalog.BindSequentialUpdateSet()()
+		}
 	}
 	defer db.bindViewColumnTypes(sqlText, stmt)() // DESCRIBE of a view (view_column_types.go)
 	start := time.Now()

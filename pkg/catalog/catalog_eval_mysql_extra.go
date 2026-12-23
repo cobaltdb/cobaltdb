@@ -168,7 +168,7 @@ var mysqlExtraHandlers = map[string]func([]interface{}) (interface{}, error){
 		if !ok {
 			return nil, nil
 		}
-		t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
+		t, ok := parseFlexibleTimeValue(args[0])
 		if !ok {
 			return nil, nil
 		}

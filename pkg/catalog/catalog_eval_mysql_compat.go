@@ -45,7 +45,7 @@ func mysqlCompatDateArg(args []interface{}) (time.Time, bool) {
 		}
 		return clockNow(), true
 	}
-	t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
+	t, ok := parseFlexibleTimeValue(args[0])
 	if !ok {
 		return time.Time{}, false
 	}
@@ -401,8 +401,8 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if args[0] == nil || args[1] == nil || args[2] == nil {
 			return nil, nil
 		}
-		a, okA := parseFlexibleTime(ValueToStringKey(args[1]))
-		b, okB := parseFlexibleTime(ValueToStringKey(args[2]))
+		a, okA := parseFlexibleTimeValue(args[1])
+		b, okB := parseFlexibleTimeValue(args[2])
 		if !okA || !okB {
 			return nil, nil
 		}
@@ -501,7 +501,7 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if len(args) < 2 || args[0] == nil || args[1] == nil {
 			return nil, nil
 		}
-		t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
+		t, ok := parseFlexibleTimeValue(args[0])
 		if !ok {
 			if z, isZero := parseZeroDate(args[0]); isZero {
 				return formatZeroDate(ValueToStringKey(args[1]), z), nil
@@ -853,7 +853,7 @@ func mysqlDateAndMode(args []interface{}) (time.Time, int, bool) {
 	if len(args) < 1 || args[0] == nil {
 		return time.Time{}, 0, false
 	}
-	t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
+	t, ok := parseFlexibleTimeValue(args[0])
 	if !ok {
 		return time.Time{}, 0, false
 	}

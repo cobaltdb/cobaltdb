@@ -645,22 +645,28 @@ var (
 // '2024-05-06T07:08:09'): canonical text compares as it is, and other
 // strings are not looked at further.
 func looseTemporalText(s string) bool {
+	if len(s) > 1 && s[0] == ' ' {
+		t := strings.TrimLeft(s, " ")
+		return t != "" && t[0] >= '0' && t[0] <= '9' // str_to_datetime skips leading spaces
+	}
 	if s == "" || s[0] < '0' || s[0] > '9' || canonicalDateText(s) {
 		return false
 	}
-	if strings.ContainsAny(s, "-/:.T") {
+	if strings.ContainsAny(s, "-/:.T") || truncatedDatetimeRe.MatchString(s) {
 		return true
 	}
-	switch len(s) { // compact YYMMDD, YYYYMMDD, YYMMDDhhmmss, YYYYMMDDhhmmss
-	case 6, 8, 12, 14:
-		for i := 0; i < len(s); i++ {
-			if s[i] < '0' || s[i] > '9' {
-				return false
-			}
+	// Compact digits, read by str_to_datetime's part widths
+	// (temporalFromDigitText): '12121' is 2012-12-01; under five digits
+	// they make fewer than three parts.
+	if len(s) < 5 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
 		}
-		return true
 	}
-	return false
+	return true
 }
 
 // canonicalDateText reports whether s is 'YYYY-MM-DD' or 'YYYY-MM-DD
@@ -693,6 +699,17 @@ func canonicalDateText(s string) bool {
 // the time is midnight (a DATE equals only a midnight date-time). ok is
 // false when s is canonical already or names no date.
 func canonicalTemporalText(s string, l *declaredLimits) (string, bool) {
+	if len(s) > 1 && s[0] == ' ' {
+		// str_to_datetime skips leading spaces (' 2012-12-01').
+		if t := strings.TrimLeft(s, " "); t != "" && t[0] >= '0' && t[0] <= '9' {
+			if out, ok := canonicalTemporalText(t, l); ok {
+				return out, true
+			}
+			if canonicalDateText(t) {
+				return t, true
+			}
+		}
+	}
 	if l != nil && (l.temporal == temporalDatetime || l.temporal == temporalTimestamp) && len(s) >= 19 && canonicalDateText(s) {
 		return alignFraction(s, l.datetimeFSP)
 	}
@@ -705,7 +722,18 @@ func canonicalTemporalText(s string, l *declaredLimits) (string, bool) {
 	}
 	v, err := normalizeTemporalValue(s, temporalDatetime, fsp)
 	if err != nil {
-		return "", false
+		t, ok := parseTruncatedDatetime(s)
+		if !ok {
+			return "", false
+		}
+		// A delimited date with junk after it is read up to the junk
+		// ('2024-01-01 junk', '2024@01@01'), as MySQL converts it.
+		v = t.Format("2006-01-02 15:04:05.999999")
+		if l.temporal != temporalDate {
+			if aligned, changed := alignFraction(v.(string), l.datetimeFSP); changed {
+				v = aligned
+			}
+		}
 	}
 	text, ok := v.(string)
 	if !ok {

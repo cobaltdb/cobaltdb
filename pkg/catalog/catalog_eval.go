@@ -124,7 +124,7 @@ var scalarFunctionHandlers = map[string]functionHandler{
 		if len(args) < 2 || args[0] == nil || args[1] == nil {
 			return nil, nil
 		}
-		t, ok := parseFlexibleTime(ValueToStringKey(args[1]))
+		t, ok := parseFlexibleTimeValue(args[1])
 		if !ok {
 			return nil, nil
 		}
@@ -195,8 +195,8 @@ var scalarFunctionHandlers = map[string]functionHandler{
 		if len(args) < 2 || args[0] == nil || args[1] == nil {
 			return nil, nil
 		}
-		a, aok := parseFlexibleTime(ValueToStringKey(args[0]))
-		b, bok := parseFlexibleTime(ValueToStringKey(args[1]))
+		a, aok := parseFlexibleTimeValue(args[0])
+		b, bok := parseFlexibleTimeValue(args[1])
 		if !aok || !bok {
 			return nil, nil
 		}
@@ -224,7 +224,7 @@ func dateAddDays(sign int) functionHandler {
 				return v, nil // DATE_ADD of a TIME
 			}
 		}
-		t, ok := parseFlexibleTime(s)
+		t, ok := parseFlexibleTimeValue(args[0])
 		if !ok {
 			return nil, nil
 		}
@@ -517,7 +517,7 @@ func timeFieldFunc(unit time.Duration, modulo int64, fromDate func(t time.Time) 
 			}
 			return n, nil
 		}
-		if _, isDate := parseFlexibleTime(ValueToStringKey(args[0])); !isDate {
+		if _, isDate := parseFlexibleTimeValue(args[0]); !isDate {
 			if _, zero := parseZeroDate(args[0]); !zero {
 				// A time before junk: HOUR('1:2:3abc') is 1 (parseTimeArg).
 				if d, ok := parseTimeArg(args[0]); ok {
@@ -544,7 +544,7 @@ func dateFieldFunc(extract func(t time.Time) int64, zeroName ...string) function
 		if len(args) < 1 || args[0] == nil {
 			return nil, nil
 		}
-		t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
+		t, ok := parseFlexibleTimeValue(args[0])
 		if !ok {
 			if len(zeroName) > 0 {
 				if v, isZero := zeroDateField(zeroName[0], args[0]); isZero {
@@ -713,7 +713,7 @@ func parseModifiedTimeValue(v interface{}, mods []interface{}) (time.Time, bool)
 			return time.Unix(int64(sec), int64((f-sec)*1e9)).UTC(), true
 		}
 	}
-	return parseFlexibleTime(ValueToStringKey(v))
+	return parseFlexibleTimeValue(v)
 }
 
 // mysqlDateNumber parses an integer as MySQL's number_to_datetime does:
@@ -1941,7 +1941,7 @@ func (ctx *EvalContext) EvalCast(val interface{}, dataType query.TokenType) (int
 		if val == nil {
 			return nil, nil
 		}
-		t, ok := parseFlexibleTime(ValueToStringKey(val))
+		t, ok := parseFlexibleTimeValue(val)
 		if !ok {
 			return nil, nil
 		}
@@ -2023,7 +2023,10 @@ func (ctx *EvalContext) EvalTemporalCast(val interface{}, typeName string, fsp i
 		}
 		text = t.Format("2006-01-02 15:04:05")
 	}
-	t, ok := parseFlexibleTime(padLooseDatetime(text))
+	t, ok, digits := digitTextTime(text) // CAST('12121' AS DATE) is 2012-12-01
+	if !digits || !isTextValue(val) {
+		t, ok = parseFlexibleTime(padLooseDatetime(text))
+	}
 	if !ok {
 		return nil, nil
 	}

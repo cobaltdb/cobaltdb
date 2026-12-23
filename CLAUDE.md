@@ -1673,7 +1673,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   value past BIGINT is its signed value to TIME functions and CAST AS
   TIME, `signedTimeNumber`) and never as Unix seconds, except
     with SQLite's 'unixepoch' modifier (`parseModifiedTimeValue`); year-only
-    strings ('2024') are no date. CAST to DATE, DATETIME(fsp), TIMESTAMP and TIME(fsp) goes through
+    strings ('2024') are no date; text made of digits is read by
+    str_to_datetime's part widths instead (`parseFlexibleTimeValue`,
+    `digitTextTime`, `catalog_digit_text_dates.go`: DATE('12121') is
+    2012-12-01, '121' no date; date function sites pass the argument, not
+    its text). CAST to DATE, DATETIME(fsp), TIMESTAMP and TIME(fsp) goes through
     `EvalTemporalCast` (`query.TemporalCastEvaluator`): MySQL's
     normalization, rounding to the precision, numbers as [YY]YYMMDD[hhmmss].
     CAST AS YEAR is `castYear` (dates give their year, 1292/1525 warnings).
@@ -2188,7 +2192,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`padTimeFractions`, `canonicalJoinString`); a non-canonical date string ('2001-2-5',
   '20010205') compared with a DATE/DATETIME/TIMESTAMP column is converted
   to its canonical text (`canonicalTemporalText`, `looseTemporalText`, in
-  `TemporalComparand` and `datetimeSearchValue`); a canonical one with another
+  `TemporalComparand` and `datetimeSearchValue`; digit text by part
+  widths, leading spaces skipped, a delimited date with junk read up to
+  it; in MySQL sessions a SELECT comparing such a column with a string
+  literal of no date is 1525, `checkTemporalConstantComparisons`,
+  `catalog_temporal_constant_compare.go`, `WrongTemporalValueError`;
+  queries bind `BindSequentialUpdateSet` too); a canonical one with another
   number of fractional digits is padded or trimmed of zeros to the
   column's fsp (`alignFraction`; other digits kept, MySQL compares at
   full precision); a string

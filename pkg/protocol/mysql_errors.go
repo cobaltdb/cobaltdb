@@ -256,6 +256,10 @@ func mysqlErrorCode(err error) uint16 {
 	if errors.As(err, &forward) {
 		return 1247 // ER_ILLEGAL_REFERENCE (catalog_forward_alias.go)
 	}
+	var wrongTemporal *catalog.WrongTemporalValueError
+	if errors.As(err, &wrongTemporal) {
+		return 1525 // ER_WRONG_VALUE: d = 'abc'
+	}
 	// INSERT ... SELECT wraps its SELECT's errors; the message sent drops
 	// the prefix (sanitizeMySQLError), so the code is the error's own.
 	msg := strings.TrimPrefix(strings.ToLower(err.Error()), "insert...select failed: ")

@@ -1381,7 +1381,7 @@ func newWindowFrameResolver(we *query.WindowExpr, entries []windowPartEntry) *wi
 		if temporal {
 			// INTERVAL bounds: keys are times, as Unix seconds.
 			var t time.Time
-			if t, ok = parseFlexibleTime(ValueToStringKey(v)); ok {
+			if t, ok = parseFlexibleTimeValue(v); ok {
 				f = float64(t.UnixNano()) / 1e9
 			}
 		}
