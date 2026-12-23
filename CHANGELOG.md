@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A DOUBLE written to a CHAR/VARCHAR(n) column is MySQL's my_gcvt text in
+  n characters: 3221225470.5 into VARCHAR(8) stores '3.2212e9' (it was
+  1406 in strict mode), 1.0000001 stores '1' (it was cut to '1.000000'),
+  and 1e-5 into a wide column '0.00001'.
 - Over the MySQL protocol a number written to a JSON column (a literal, a
   numeric column, arithmetic, SUM, JSON_LENGTH, TRUE) is refused with
   MySQL's 3140 "not a JSON text, may need CAST"; CAST(n AS JSON), JSON

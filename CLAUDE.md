@@ -1999,7 +1999,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   columns store TRUE as '1': a number written to a CHAR/VARCHAR/TEXT
   column is stored as its text, `columnStoresText`/`numberAsColumnText`,
   with single text primary keys keyed the same way, `textPrimaryKey`;
-  rows written before keep their numbers; a DECIMAL-typed value keeps
+  rows written before keep their numbers; a DOUBLE-typed value
+  (`query.ApproximateExpr`) into CHAR/VARCHAR(n) is MySQL's my_gcvt text
+  in n characters, `doubleCharColumnText`, `catalog_double_text.go`
+  (TEXT columns keep the shortest text); a DECIMAL-typed value keeps
   its scale there, a quotient or AVG nine-digit words,
   `decimalTextColumn`/`query.StoredDecimalText`, and a temporal value
   written to a numeric column is its number, `temporalToNumberColumn`

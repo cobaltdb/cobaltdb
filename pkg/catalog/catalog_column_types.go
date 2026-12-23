@@ -1219,6 +1219,9 @@ func roundTemporalToSecond(val interface{}, typ string) interface{} {
 // the literal 1.50 '1.50' (they stored '1.5'); an AVG keeps its internal
 // nine-digit fraction ('-0.375000000'), as in MySQL.
 func (c *Catalog) decimalTextColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) interface{} {
+	if text, ok := doubleCharColumnText(expr, col, val, ctx); ok {
+		return text
+	}
 	switch val.(type) {
 	case float64, int64, query.Decimal:
 	default:
