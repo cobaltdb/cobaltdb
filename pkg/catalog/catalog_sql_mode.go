@@ -473,6 +473,9 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 					if limits.hasRange && (math.Round(f) < float64(limits.minInt) || math.Round(f) > float64(limits.maxInt)) {
 						return outOfRange
 					}
+					if r := math.Round(f); limits.isYear && !(r >= 0 && r <= 99) && !(r >= 1901 && r <= 2155) {
+						return outOfRange // '838:59:59' into YEAR: 838 is no year (1264)
+					}
 					if math.Round(f) < 0 && strings.Contains(strings.ToUpper(col.SQLType), "UNSIGNED") {
 						return outOfRange
 					}

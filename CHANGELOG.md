@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Over the MySQL protocol an empty string written to a BIT column stores 0
+  (it was 1406), a BIGINT UNSIGNED value past BIGINT into a BIT(n) column
+  is 1406 "Data too long" (1264 was given), and text written to a YEAR
+  column whose leading number is no year ('838:59:59', '3000x') is 1264,
+  as MySQL 8.4 does.
 - An UPDATE of other columns keeps a row whose ENUM holds the error value
   '' a non-strict write or UPDATE IGNORE left (it failed with 1265): the
   check an ENUM or UNSIGNED type implies applies to written values only.

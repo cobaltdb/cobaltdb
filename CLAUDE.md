@@ -2171,7 +2171,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `textTypeBytes`; non-strict writes cut text at a character boundary),
   TINYINT/SMALLINT/MEDIUMINT ranges, BIT(n)'s n bits (1406,
   `declaredLimits.isBit`; a binary string is its big-endian bytes,
-  `bitBytesValue`, and in MySQL sessions so is any text, '7' too, too
+  `bitBytesValue`, and in MySQL sessions so is any text, '7' too ('' is 0), too
   long text all ones outside strict mode; an ENUM/SET column copied in
   is its position/bit mask, `statementValueForColumn`; a DECIMAL-typed
   value rounds half away from zero and a negative one is 1264, 0 when

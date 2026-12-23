@@ -85,6 +85,9 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			if u, isU := row[i].(uint64); isU && err != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).bitWidth == 64 {
 				v, err = u, nil // BIT(64) holds 2^63 .. 2^64-1 too
 			}
+			if _, isU := row[i].(uint64); isU && err != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
+				err = fmt.Errorf("data too long for %s", col.SQLType) // too many bits: 1406, as MySQL says
+			}
 			if err != nil && unsignedBigintType(col.SQLType) {
 				// BIGINT UNSIGNED holds 2^63 .. 2^64-1 too
 				// (catalog_decimal_exact.go).
@@ -1360,10 +1363,10 @@ func bitBytesValue(v interface{}) (int64, bool) {
 	default:
 		return 0, false
 	}
-	if len(b) == 0 || len(b) > 8 {
+	if len(b) > 8 {
 		return 0, false
 	}
-	var n uint64
+	var n uint64 // '' has no bits set: 0, as MySQL stores it
 	for _, c := range b {
 		n = n<<8 | uint64(c)
 	}
