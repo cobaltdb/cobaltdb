@@ -2041,7 +2041,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   contexts) and arithmetic on (M,D) columns keeps D decimals
   (`fixedFloatArithmeticDecimals`) (a DOUBLE half written to an integer column
   rounds half to even, `doubleToIntegerColumn`, as CAST AS SIGNED does;
-  a BIT column truncates a DOUBLE, and a lenient out-of-range BIT value
+  a BIT or YEAR column truncates a DOUBLE, and a lenient out-of-range BIT value
   is all ones);
   non-numeric strings, NaN/Inf and values outside the
   int64 range are errors, like MySQL strict mode. Integer arithmetic on integer
@@ -2194,7 +2194,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `query.YearColumnEvaluator`);
   TIME(fsp) columns store `[-]HH:MM:SS[.frac]` (`normalizeTimeColumnValue`,
   `declaredLimits.isTime`; non-strict writes clip numbers past the range
-  to 838:59:59 with 1264, `timeNumberPastRange`; `compareValues` orders TIME texts past 99 hours
+  to 838:59:59 with 1264, `timeNumberPastRange`; a date-time number
+  stores its time part, `datetimeNumberTime`; `compareValues` orders TIME texts past 99 hours
   or negative as durations, `compareLongTimes`, and TIME columns get no
   text index ranges or ordered index walks, `timeColumn`), and a string or number compared with one is
   converted to that form (`timeComparand` in `TemporalComparand`, IN lists

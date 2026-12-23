@@ -447,6 +447,12 @@ func normalizeTimeColumnValue(v interface{}, fsp int) (interface{}, error) {
 	default:
 		return v, nil
 	}
+	switch v.(type) {
+	case int64, uint64, float64, query.Decimal:
+		if t, ok := datetimeNumberTime(text); ok {
+			text = t // 20240229123000.123 is 12:30:00.123, as number_to_time reads it
+		}
+	}
 	// MySQL's TIME reads an empty text and a number with an exponent as
 	// 00:00:00 (PHP forms send '' for an empty time; it was 1292), and
 	// refuses a date without a time ('2024-02-29' was 00:00:00).
@@ -470,6 +476,35 @@ func normalizeTimeColumnValue(v interface{}, fsp int) (interface{}, error) {
 		return nil, fmt.Errorf("incorrect time value: '%s'", text)
 	}
 	return formatTimeColumn(d, fsp), nil
+}
+
+// datetimeNumberTime is the time part of a date-time number
+// ([YY]YYMMDDhhmmss[.frac]) written to a TIME column, as MySQL's
+// number_to_time takes it; ok is false for other numbers.
+func datetimeNumberTime(text string) (string, bool) {
+	whole, frac, _ := strings.Cut(strings.TrimPrefix(text, "+"), ".")
+	if len(whole) != 14 && len(whole) != 12 {
+		return "", false
+	}
+	for _, c := range whole {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+	}
+	n := len(whole)
+	month, _ := strconv.Atoi(whole[n-10 : n-8])
+	day, _ := strconv.Atoi(whole[n-8 : n-6])
+	hour, _ := strconv.Atoi(whole[n-6 : n-4])
+	minute, _ := strconv.Atoi(whole[n-4 : n-2])
+	second, _ := strconv.Atoi(whole[n-2:])
+	if month > 12 || day > 31 || hour > 23 || minute > 59 || second > 59 {
+		return "", false
+	}
+	t := whole[n-6:n-4] + ":" + whole[n-4:n-2] + ":" + whole[n-2:]
+	if frac != "" {
+		t += "." + frac
+	}
+	return t, true
 }
 
 // maxTimeValue is the largest TIME value, 838:59:59.
@@ -514,6 +549,10 @@ func lenientTimeValue(v interface{}, fsp int) string {
 		return formatTimeColumn(-maxTimeValue, fsp)
 	}
 	text := ValueToStringKey(v)
+	if dateOnlyRe.MatchString(strings.TrimSpace(text)) {
+		// A date is read by its leading number: '2024-02-29' is 00:20:24.
+		text = timePrefixRe.FindString(strings.TrimSpace(text))
+	}
 	if _, ok := parseTimeValue(text); !ok {
 		// MySQL keeps the time a value starts with: '12abc' is 00:00:12.
 		if prefix := timePrefixRe.FindString(strings.TrimSpace(text)); prefix != "" {

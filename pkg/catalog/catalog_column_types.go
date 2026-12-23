@@ -1142,7 +1142,9 @@ func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, v
 	}
 	// A BIT column truncates a double (Field_bit::store(double) casts it:
 	// 1.5e0 stores 1), and an integer column rounds it half to even.
-	bit := col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit
+	// A YEAR column truncates one too (Field_year::store(double): 99.9e0
+	// is 1999; rounding it to 100 was out of range).
+	bit := col.SQLType != "" && (declaredLimitsFor(col.SQLType).isBit || declaredLimitsFor(col.SQLType).isYear)
 	if !bit && math.Abs(f-math.Trunc(f)) != 0.5 {
 		return val
 	}

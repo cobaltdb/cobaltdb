@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A DOUBLE written to a YEAR column is truncated, as MySQL's
+  Field_year::store does (99.9e0 is 1999; rounding it to 100 failed as
+  out of range), while DECIMAL and text values still round.
+- A date-time number written to a TIME column is its time part rounded to
+  the column's digits (19991231235959.999 is 24:00:00; it was refused),
+  and a non-strict write of a date to a TIME column stores its leading
+  number ('2024-02-29' is 00:20:24), as MySQL 8.4 does.
 - ADDTIME/SUBTIME return NULL for a date-time second argument
   ('2024-02-29 13:45:10', 20240229010000), as MySQL does, and read a
   'T'-separated one by its leading number; ROUND of a hex literal with
