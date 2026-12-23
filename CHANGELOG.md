@@ -7,8 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
 ### Added
 
+- Offline encryption key rotation: `storage.RotateEncryptedDatabase` and
+  `cobaltdb-cli -path <db> rekey -old-key-file <f> -new-key-file <f>`
+  re-encrypt a closed database file atomically after verifying no
+  uncheckpointed WAL exists.
+- Persistent `server_uuid` in `<data_dir>/auto.cnf` (MySQL format, atomic
+  `0600` write on read-write opens; read-only opens never create it).
+- Core MySQL v4 binary log and GTID library (`pkg/binlog`): `GTIDSet` /
+  `GTIDAllocator`, CRC32-checksummed v4 `Writer` with rotation and
+  `binlog.index`, `TABLE_MAP_EVENT` and `WRITE`/`UPDATE`/`DELETE_ROWS_EVENTv2`,
+  `RepairSegmentTail` crash recovery, `COM_REGISTER_REPLICA` /
+  `COM_BINLOG_DUMP_GTID` decoders, and GTID-filtering `StreamEvents` /
+  `StreamIndex` readers. Live engine/protocol wiring remains follow-up work
+  (see `docs/BINLOG_GTID_DESIGN.md`).
+- Correlated scalar subqueries now inherit outer column wire metadata types
+  across nested scopes (`SELECT (SELECT (SELECT id)) FROM t` reports `INT`),
+  while nearest-scope shadowing is preserved.
+- MySQL 8.4 DDL/error compatibility: `FLOAT`/`DOUBLE`/`REAL`/`DOUBLE PRECISION`
+  `AUTO_INCREMENT` columns fail with `1063`, `Unknown system variable` errors
+  map to `1193` (`HY000`), and `LOCK TABLES ... LOW_PRIORITY WRITE` is
+  rejected by the parser.
 - SERIALIZABLE transactions read as in InnoDB: each plain SELECT of an
   explicit transaction (or any with autocommit off) is a locking read FOR
   SHARE of current rows, subqueries, derived tables, CTEs and set
