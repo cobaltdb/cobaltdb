@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/auth"
+	"github.com/cobaltdb/cobaltdb/pkg/binlog"
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 	"github.com/cobaltdb/cobaltdb/pkg/logger"
@@ -257,6 +258,7 @@ type MySQLServer struct {
 	maxAllowedPacket   atomic.Int64            // 0: defaultMaxAllowedPacket
 	waitTimeout        atomic.Int64            // nanoseconds; 0: defaultMySQLWaitTimeout
 	binlogDir          atomic.Pointer[string]  // optional MySQL v4 binlog directory (SetBinlogDir)
+	binlogWriter       atomic.Pointer[binlog.Writer]
 	nextID             uint32
 	auth               *auth.Authenticator
 	maxConnections     int
@@ -1816,6 +1818,7 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	if err != nil {
 		return c.sendEngineError(err)
 	}
+	c.recordBinlogDDL(sql)
 	if prevTrackedVars != nil {
 		c.diffTrackedVars(prevSchema, prevTrackedVars)
 	}

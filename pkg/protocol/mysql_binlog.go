@@ -1,6 +1,11 @@
 package protocol
 
-import "github.com/cobaltdb/cobaltdb/pkg/binlog"
+import (
+	"strings"
+	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/binlog"
+)
 
 // SetBinlogDir configures the directory containing MySQL v4 binlog segments
 // and binlog.index served by COM_BINLOG_DUMP_GTID.
@@ -21,6 +26,47 @@ func (s *MySQLServer) BinlogDir() string {
 		return *p
 	}
 	return ""
+}
+
+// SetBinlogWriter attaches a live binlog.Writer used to record successful DDL
+// statements executed over the MySQL protocol.
+func (s *MySQLServer) SetBinlogWriter(w *binlog.Writer) {
+	if s == nil {
+		return
+	}
+	s.binlogWriter.Store(w)
+}
+
+// BinlogWriter returns the attached live binlog.Writer, or nil if disabled.
+func (s *MySQLServer) BinlogWriter() *binlog.Writer {
+	if s == nil {
+		return nil
+	}
+	return s.binlogWriter.Load()
+}
+
+func isBinlogDDLStatement(sql string) bool {
+	fields := strings.Fields(strings.TrimSpace(sql))
+	if len(fields) == 0 {
+		return false
+	}
+	switch strings.ToUpper(fields[0]) {
+	case "CREATE", "DROP", "ALTER", "TRUNCATE", "RENAME":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *MySQLClient) recordBinlogDDL(sql string) {
+	if c == nil || c.server == nil {
+		return
+	}
+	bw := c.server.BinlogWriter()
+	if bw == nil || !isBinlogDDLStatement(sql) {
+		return
+	}
+	_, _ = bw.WriteQuery(c.database, sql, time.Now().UTC())
 }
 
 func (c *MySQLClient) handleRegisterReplica(data []byte) error {

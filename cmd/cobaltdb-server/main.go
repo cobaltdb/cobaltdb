@@ -428,6 +428,7 @@ func main() {
 			}
 			defer func() { _ = bw.Close() }()
 			mysqlSrv.SetBinlogDir(dir)
+			mysqlSrv.SetBinlogWriter(bw)
 		}
 		if err := mysqlSrv.SetAuthPlugin(*mysqlAuthPlugin); err != nil {
 			log.Fatalf("Invalid -mysql-auth-plugin: %v", err)

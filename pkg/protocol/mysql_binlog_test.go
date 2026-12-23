@@ -136,4 +136,20 @@ func TestMySQLBinlogCommands(t *testing.T) {
 	if len(streamed) != 3 || streamed[0] != binlog.EventFormatDescription || streamed[1] != binlog.EventGTIDLog || streamed[2] != binlog.EventXID {
 		t.Fatalf("streamed event types = %v, want [15 33 16]", streamed)
 	}
+
+	// 4. Live DDL hook appends GTID_LOG_EVENT + QUERY_EVENT to attached Writer.
+	bw, err := binlog.OpenWriter(binlog.Config{Dir: dir, ServerID: 1, ServerUUID: uuid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetBinlogWriter(bw)
+	ddlClient := &MySQLClient{server: srv}
+	ddlClient.recordBinlogDDL("SELECT 1") // ignored
+	ddlClient.recordBinlogDDL("CREATE TABLE live_t (id INT)")
+	if err := bw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := bw.ExecutedGTIDs(); got != uuid+":1-3" {
+		t.Fatalf("after live DDL hook ExecutedGTIDs() = %q, want %s:1-3", got, uuid)
+	}
 }
