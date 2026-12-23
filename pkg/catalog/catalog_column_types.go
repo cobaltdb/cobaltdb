@@ -410,6 +410,8 @@ func binaryStringColumn(col *ColumnDef) bool {
 func checkJSONColumnValue(v interface{}) (interface{}, error) {
 	var text string
 	switch x := v.(type) {
+	case refusedJSONNumber:
+		return nil, &jsonColumnTextError{preview: x.text, reason: "not a JSON text, may need CAST"}
 	case string:
 		text = x
 	case []byte:
@@ -1140,6 +1142,9 @@ func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, v
 // text was refused with 1265. A DATE column copied into an integer column
 // is its YYYYMMDD000000 date-time number, MySQL's field conversion.
 func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) interface{} {
+	if refused, ok := refuseJSONNumber(expr, col, val, ctx); ok {
+		return refused
+	}
 	return markRefusedZeroDate(col, c.statementValueForColumn(expr, col, val, ctx))
 }
 

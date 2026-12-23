@@ -2906,8 +2906,15 @@ func (r *insertSelectRows) row(i int) []query.Expression {
 				val = query.JSONExtractionText(r.textFromJSON[j], val)
 			}
 		}
+		jsonTarget := false
 		if r.temporalTo != nil && r.temporalTo[j] != nil {
+			jsonTarget = r.temporalTo[j].Type == "JSON"
 			val = r.c.temporalToNumberColumn(r.stmt.Select.Columns[j], r.temporalTo[j], val, r.temporalCtx)
+		}
+		if refused, ok := val.(refusedJSONNumber); ok {
+			// The VALUES path refuses a number literal for a JSON column.
+			exprRow[j] = &query.NumberLiteral{Raw: refused.text}
+			continue
 		}
 		if r.textTo != nil && r.textTo[j] != nil {
 			val = r.c.decimalTextColumn(r.stmt.Select.Columns[j], r.textTo[j], val, r.temporalCtx)
@@ -2950,8 +2957,18 @@ func (r *insertSelectRows) row(i int) []query.Expression {
 		default:
 			exprRow[j] = &query.StringLiteral{Value: ValueToStringKey(v)}
 		}
+		if _, number := exprRow[j].(*query.NumberLiteral); jsonTarget && (number || isBoolLiteral(exprRow[j])) {
+			// A number the query gave as JSON (CAST(i AS JSON), j->'$.a'):
+			// still JSON, or the VALUES path refuses it (refuseJSONNumber).
+			exprRow[j] = &query.CastExpr{Expr: exprRow[j], DataType: query.TokenJSON, TypeName: "JSON", Length: -1, Scale: -1}
+		}
 	}
 	return exprRow
+}
+
+func isBoolLiteral(e query.Expression) bool {
+	_, ok := e.(*query.BooleanLiteral)
+	return ok
 }
 
 // insertValueSource is an INSERT's value rows: its VALUES, or its
@@ -3040,8 +3057,10 @@ func (c *Catalog) insertSelectTemporalTargets(stmt *query.InsertStmt, n int, arg
 		} else if j < len(table.Columns) {
 			col = &table.Columns[j]
 		}
-		if numericTargetColumn(col) || temporalTargetColumn(col) || (col != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit) {
-			out[j] = col // a BIT column takes an ENUM's position (statementValueForColumn)
+		if numericTargetColumn(col) || temporalTargetColumn(col) || (col != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit) || (col != nil && col.Type == "JSON") {
+			// A BIT column takes an ENUM's position (statementValueForColumn),
+			// a JSON column refuses numbers (refuseJSONNumber).
+			out[j] = col
 			found = true
 		} else if col != nil && col.Type == "TEXT" && columnStoresText(col) {
 			text[j] = col // a DECIMAL item keeps its scale (decimalTextColumn)

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Over the MySQL protocol a number written to a JSON column (a literal, a
+  numeric column, arithmetic, SUM, JSON_LENGTH, TRUE) is refused with
+  MySQL's 3140 "not a JSON text, may need CAST"; CAST(n AS JSON), JSON
+  extractions and strings are still stored.
 - A SELECT alias named in the WHERE clause or the select list of a query
   over a derived table or view was accepted (MySQL's 1054; in a window's
   PARTITION BY or ORDER BY worded 'window partition by' / 'window order

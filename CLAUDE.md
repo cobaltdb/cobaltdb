@@ -3469,6 +3469,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   as stored, so the embedded API is unchanged.
   JSON column values are stored in MySQL's canonical form
   (`canonicalJSONText`, `normalizeJSONNumbers`, in `checkJSONColumnValue`).
+  In MySQL sessions a number written to one is 3140 ("not a JSON text,
+  may need CAST") when its expression is numeric by syntax
+  (`refuseJSONNumber`, `catalog_json_number_write.go`: literals, numeric
+  columns, arithmetic, non-JSON functions; IF/COALESCE/MIN/... pass their
+  argument's type, placeholders and subqueries are accepted); INSERT ...
+  SELECT rows wrap accepted numbers in CAST AS JSON (`insertSelectRows.row`).
   JSON-returning functions give MySQL's layout too (`query.MySQLJSONLayout`
   over `jsonLayoutFunctions` in `FunctionCall.Evaluate`, and the JSON
   aggregates): separators and key order only, numbers as written.
