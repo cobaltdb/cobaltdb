@@ -2189,7 +2189,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   converted to that form (`timeComparand` in `TemporalComparand`, IN lists
   and `datetimeSearchValue`; only once a table has a TIME column,
   `Catalog.timeColumns`), a constant rounded to the column's digits as
-  MySQL converts it (an IN list only when its items are constants of one
+  MySQL converts it (a date, '2024-01-01', is no TIME constant: the
+  comparison is text, `dateOnlyText`, while a BETWEEN bound reads its
+  leading number through `query.TemporalBoundEvaluator`,
+  `EvalContext.TemporalBoundOf`; an IN list only when its items are constants of one
   kind, no NULL; another column's value keeps its digits:
   `query.TemporalOperandEvaluator`, `TemporalComparandOf`'s constant
   flag); TIME texts of different digits compare and join equal

@@ -1540,6 +1540,17 @@ func parseTimeArg(v interface{}) (time.Duration, bool) {
 func parseTimeArgText(v interface{}) (time.Duration, string, bool) {
 	v = signedTimeNumber(v)
 	text := strings.TrimSpace(ValueToStringKey(v))
+	if arithmeticText(v) {
+		if m := dateOnlyTimeRe.FindStringSubmatch(text); m != nil {
+			// A date is read up to its first '-' as MySQL's str_to_time
+			// reads it: TIME('2024-01-01') is 00:20:24 (it was 00:00:00).
+			d, ok := parseTimeValue(m[1])
+			return d, m[1], ok
+		}
+		if d, ok := pastRangeTimeDigits(text); ok {
+			return d, text, true
+		}
+	}
 	if d, ok := parseTimeValue(v); ok {
 		return d, text, true
 	}
@@ -1559,6 +1570,31 @@ func parseTimeArgText(v interface{}) (time.Duration, string, bool) {
 	}
 	d, ok := parseTimeValue(prefix)
 	return d, prefix, ok
+}
+
+// dateOnlyTimeRe is a date without a time, read as a TIME by its
+// leading number.
+var dateOnlyTimeRe = regexp.MustCompile(`^(-?\d+)-\d{1,2}-\d{1,2}$`)
+
+// pastRangeTimeDigits reads text of digits [H...]HHMMSS whose hours pass
+// TIME's range and whose minutes and seconds are valid as MySQL does:
+// clipped to 838:59:59 (TIME('20240101'); it was NULL).
+func pastRangeTimeDigits(text string) (time.Duration, bool) {
+	neg := strings.HasPrefix(text, "-")
+	digits := strings.TrimPrefix(text, "-")
+	// From 12 characters str_to_time reads a date-time instead.
+	if len(digits) < 7 || len(text) >= 12 || strings.Trim(digits, "0123456789") != "" {
+		return 0, false
+	}
+	h, err := strconv.ParseInt(digits[:len(digits)-4], 10, 64)
+	m, s := digits[len(digits)-4:len(digits)-2], digits[len(digits)-2:]
+	if err != nil || h <= 838 || m > "59" || s > "59" {
+		return 0, false
+	}
+	if neg {
+		return -maxTimeValue, true
+	}
+	return maxTimeValue, true
 }
 
 // signedTimeNumber is a BIGINT UNSIGNED value past BIGINT read as the

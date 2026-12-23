@@ -507,9 +507,16 @@ func timeFieldFunc(unit time.Duration, modulo int64, fromDate func(t time.Time) 
 		if len(args) < 1 || args[0] == nil {
 			return nil, nil
 		}
-		if d, ok := parseTimeValue(args[0]); ok {
+		d, ok := parseTimeValue(args[0])
+		if !ok && arithmeticText(args[0]) {
+			d, ok = pastRangeTimeDigits(strings.TrimSpace(ValueToStringKey(args[0]))) // HOUR('20240101') is 838
+		}
+		if ok {
 			if d < 0 {
 				d = -d
+			}
+			if d > maxTimeValue {
+				d = maxTimeValue // HOUR('839:00:00') is 838, as MySQL clips the TIME
 			}
 			n := int64(d / unit)
 			if modulo > 0 {
@@ -1984,7 +1991,9 @@ func (ctx *EvalContext) EvalTemporalCast(val interface{}, typeName string, fsp i
 		fsp = 6
 	}
 	if typeName == "TIME" {
-		d, ok := parseTimeValue(signedTimeNumber(val))
+		// As TIME() reads its argument: junk after a time is dropped
+		// (CAST('10:30:00x' AS TIME) is 10:30:00; it was NULL).
+		d, ok := parseTimeArg(val)
 		if !ok {
 			return nil, nil
 		}

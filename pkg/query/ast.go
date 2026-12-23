@@ -1678,6 +1678,23 @@ type TemporalOperandEvaluator interface {
 	TemporalComparandOf(col Expression, colVal, other interface{}, constant bool) (newCol, newOther interface{}, ok bool)
 }
 
+// TemporalBoundEvaluator is TemporalOperandEvaluator for a BETWEEN bound,
+// which MySQL converts to the column's type even when a comparison
+// operator compares the values as text (a TIME column BETWEEN '00:00:00'
+// AND '2024-01-01' reads the bound as 00:20:24, while < '2024-01-01'
+// compares text).
+type TemporalBoundEvaluator interface {
+	TemporalBoundOf(col Expression, colVal, other interface{}, constant bool) (newCol, newOther interface{}, ok bool)
+}
+
+// temporalBound is temporalComparand for a BETWEEN bound.
+func temporalBound(tc TemporalComparisonEvaluator, col Expression, colVal, other interface{}, otherExpr Expression) (interface{}, interface{}, bool) {
+	if be, ok := tc.(TemporalBoundEvaluator); ok {
+		return be.TemporalBoundOf(col, colVal, other, otherExpr == nil || constantOperand(otherExpr))
+	}
+	return temporalComparand(tc, col, colVal, other, otherExpr)
+}
+
 // isTemporalExprShape reports an expression that may have a temporal
 // type: a CAST, a function call or arithmetic (d + INTERVAL 1 DAY).
 func isTemporalExprShape(e Expression) bool {
@@ -3308,13 +3325,13 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		// BETWEEN (a comparison operator, or a fractional bound, reads the
 		// column as its number instead): t BETWEEN 4294967295 AND '2024-12-31' holds, t BETWEEN
 		// '2023-01-01' AND 99999999999999 does not.
-		if v, l, ok := temporalComparand(tc, e.Expr, val, lower, e.Lower); ok {
+		if v, l, ok := temporalBound(tc, e.Expr, val, lower, e.Lower); ok {
 			lower = l
 			if _, integer := lower.(int64); integer && !sameComparand(v, val) {
 				lower = zeroDatetimeText
 			}
 		}
-		if v, u, ok := temporalComparand(tc, e.Expr, val, upper, e.Upper); ok {
+		if v, u, ok := temporalBound(tc, e.Expr, val, upper, e.Upper); ok {
 			upper = u
 			if _, integer := upper.(int64); integer && !sameComparand(v, val) {
 				upper = zeroDatetimeText

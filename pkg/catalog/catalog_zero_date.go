@@ -525,6 +525,36 @@ func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other in
 	return ctx.TemporalComparandOf(col, colVal, other, true)
 }
 
+// TemporalBoundOf implements query.TemporalBoundEvaluator: as
+// TemporalComparandOf, but a date compared with a TIME column is the
+// TIME its leading digits name ('2024-01-01' is 00:20:24), as MySQL
+// converts a BETWEEN bound.
+func (ctx *EvalContext) TemporalBoundOf(col query.Expression, colVal, other interface{}, constant bool) (interface{}, interface{}, bool) {
+	if s, isText := other.(string); isText && constant && dateOnlyText.MatchString(s) {
+		if def := ctx.columnOf(col); def != nil && def.SQLType != "" {
+			if l := declaredLimitsFor(def.SQLType); l.isTime {
+				lead := strings.TrimSpace(s)
+				lead = lead[:strings.IndexByte(lead, '-')]
+				if t, ok := timeComparandOf(lead, l.timeFSP, true); ok {
+					return colVal, t, true
+				}
+			}
+		}
+	}
+	return ctx.TemporalComparandOf(col, colVal, other, constant)
+}
+
+// columnOf is the column definition a column reference names.
+func (ctx *EvalContext) columnOf(col query.Expression) *ColumnDef {
+	switch x := col.(type) {
+	case *query.Identifier:
+		return ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		return ctx.columnNamed(x.Table, x.Column)
+	}
+	return nil
+}
+
 // TemporalComparandOf implements query.TemporalOperandEvaluator: as
 // TemporalComparand, told whether other is a constant. Only a constant is
 // converted to a TIME column's digits; another column's value keeps its
@@ -794,11 +824,20 @@ func timeComparand(v interface{}, fsp int) (string, bool) {
 
 // timeComparandOf is timeComparand for a constant v; another value keeps
 // the fractional digits it has past fsp, so it equals no stored value.
+// dateOnlyText is a date without a time ('2024-01-01').
+var dateOnlyText = regexp.MustCompile(`^\s*\d{2,4}-\d{1,2}-\d{1,2}\s*$`)
+
 func timeComparandOf(v interface{}, fsp int, constant bool) (string, bool) {
 	var d time.Duration
 	var ok bool
 	switch x := v.(type) {
 	case string:
+		if constant && dateOnlyText.MatchString(x) {
+			// A date is no TIME constant: MySQL compares the column with
+			// it as text (TIME '10:30:00' < '2024-01-01'; it was read as
+			// 00:00:00).
+			return "", false
+		}
 		d, ok = parseTimeValue(x)
 	case int64, float64:
 		d, ok = parseTimeValue(x)

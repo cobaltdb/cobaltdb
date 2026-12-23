@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A TIME column compared with a date ('2024-01-01') compares as text, as
+  MySQL does (it was read as 00:00:00), while a BETWEEN bound reads the
+  date's leading number. CAST(... AS TIME) and TIME() read a date as its
+  leading number ('2024-01-01' is 00:20:24), digits whose hours pass the
+  range clipped to 838:59:59 ('20240101'; they were NULL), and CAST drops
+  junk after a time ('10:30:00x' is 10:30:00, as TIME() did); HOUR()
+  clips past 838:59:59.
 - A bare ORDER BY or GROUP BY name that names two different select
   items fails with 1052 "Column 'v' in order clause is ambiguous" ("in
   group statement" for GROUP BY), as MySQL's find_item_in_list does:
