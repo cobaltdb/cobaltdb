@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Over the MySQL protocol a JSON column refuses what MySQL refuses:
+  NOW(), CURDATE(), CAST AS DATE and (SELECT d FROM t) are 3140 "not a
+  JSON text, may need CAST" (they were stored as JSON strings or refused
+  with a parse error), and so is (SELECT 1); a hex literal, a _binary
+  string and a BLOB/VARBINARY column are 3144 "Cannot create a JSON value
+  from a string with CHARACTER SET 'binary'" (they were stored). A DATE
+  or TIME column copied in is still its text, which MySQL parses.
+- A DOUBLE written to a TEXT or BLOB column takes MySQL's text: a FLOAT
+  column copied in is its six-digit text (1.2345678e-5 is '0.0000123457',
+  1e14 '1e14'), a DOUBLE column its my_gcvt text and any other DOUBLE
+  value String::set_real's 22 characters (FLOAT x * 1 is
+  '1.2345678442216013e-5'); a whole DOUBLE (-1000) is my_gcvt text in
+  CHAR/VARCHAR(n) too ('-1e3' in CHAR(4)), and one that does not fit is
+  my_gcvt's first n characters with warning 1265 under IGNORE or outside
+  strict mode.
+- A DECIMAL written to a BIT column is rounded half away from zero (2.5
+  stores 3) and a negative one is 1264 "Out of range" (0 with that
+  warning outside strict mode; it was 1406, or every bit set), as MySQL's
+  Field_bit::store_decimal. BIT(64) columns are BIT columns: text is
+  written as its bytes, DOUBLEs are truncated, and values with the top bit
+  set read as unsigned (b'1111...' + 0 is 18446744073709551615; it was
+  1690).
+- Warnings of INSERT ... SELECT conversions and UPDATE SET values name
+  the row they come from (they said row 1).
 - A DOUBLE written to a CHAR/VARCHAR(n) column is MySQL's my_gcvt text in
   n characters: 3221225470.5 into VARCHAR(8) stores '3.2212e9' (it was
   1406 in strict mode), 1.0000001 stores '1' (it was cut to '1.000000'),

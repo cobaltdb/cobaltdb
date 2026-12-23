@@ -1273,11 +1273,7 @@ func (ctx *EvalContext) ColumnBitWidth(table, column string) (int, bool) {
 			if !l.isBit {
 				return 0, false
 			}
-			width := 0
-			for m := l.maxInt; m > 0; m >>= 1 {
-				width++
-			}
-			return width, true
+			return l.bitWidth, true
 		}
 	}
 	return 0, false

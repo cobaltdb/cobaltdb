@@ -7,9 +7,23 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
-// refusedJSONNumber is a number a statement writes to a JSON column in a
-// MySQL session; checkJSONColumnValue refuses it with MySQL's 3140.
-type refusedJSONNumber struct{ text string }
+// refusedJSONNumber is a value a statement writes to a JSON column in a
+// MySQL session that MySQL takes for no JSON text: a number, a DATE,
+// DATETIME or TIME value (checkJSONColumnValue refuses them with 3140)
+// or a binary string (3144).
+type refusedJSONNumber struct {
+	text  string
+	kind  refusedJSONKind
+	ttype string // refusedTemporal: DATE, DATETIME or TIME
+}
+
+type refusedJSONKind int
+
+const (
+	refusedNumber refusedJSONKind = iota
+	refusedTemporal
+	refusedBinary
+)
 
 func (r refusedJSONNumber) String() string { return r.text }
 
@@ -25,15 +39,122 @@ func refuseJSONNumber(expr query.Expression, col *ColumnDef, val interface{}, ct
 	if col == nil || col.Type != "JSON" || expr == nil || !updateSetSequential() {
 		return val, false
 	}
-	switch val.(type) {
+	switch v := val.(type) {
 	case int, int32, int64, uint64, float32, float64, bool, query.Decimal:
+		if !numericSyntax(expr, ctx) {
+			return val, false
+		}
+		return refusedJSONNumber{text: fmt.Sprint(val)}, true
+	case string, StringBox, []byte:
+		text := fmt.Sprint(v)
+		if b, ok := v.([]byte); ok {
+			text = string(b)
+		}
+		if binarySyntax(expr, ctx) {
+			// x'7b7d', a BLOB column: MySQL's 3144.
+			return refusedJSONNumber{text: text, kind: refusedBinary}, true
+		}
+		if ctx == nil || query.JSONOperandKind(expr) != 0 {
+			return val, false
+		}
+		var ttype string
+		switch x := unaliased(expr).(type) {
+		case *query.Identifier, *query.QualifiedIdentifier:
+			// A DATE or TIME column copied in is its text, which
+			// MySQL parses as JSON (and refuses with RapidJSON's
+			// reason).
+		case *query.SubqueryExpr:
+			if col := subqueryItemColumn(x, ctx); col != nil {
+				ttype = temporalColumnType(col)
+			}
+		default:
+			ttype = ctx.TemporalType(x, text)
+		}
+		if ttype != "" {
+			// NOW(), CURDATE(), (SELECT d FROM t): "may need CAST".
+			return refusedJSONNumber{text: text, kind: refusedTemporal, ttype: ttype}, true
+		}
+	}
+	return val, false
+}
+
+// binarySyntax reports an expression MySQL types as a binary string: a
+// hexadecimal or bit-value literal, a _binary string, CAST AS BINARY or
+// a BINARY, VARBINARY or BLOB column.
+func binarySyntax(e query.Expression, ctx *EvalContext) bool {
+	switch x := unaliased(e).(type) {
+	case *query.StringLiteral:
+		return x.Hex || strings.EqualFold(x.Introducer, "_binary")
+	case *query.CastExpr:
+		return strings.EqualFold(x.TypeName, "BINARY")
+	case *query.Identifier:
+		col := ctx.columnNamed("", x.Name)
+		return col != nil && binaryStringColumn(col)
+	case *query.QualifiedIdentifier:
+		col := ctx.columnNamed(x.Table, x.Column)
+		return col != nil && binaryStringColumn(col)
+	case *query.SubqueryExpr:
+		col := subqueryItemColumn(x, ctx)
+		return col != nil && binaryStringColumn(col)
+	}
+	return false
+}
+
+// subqueryItemColumn is the column the single item of a scalar subquery
+// reads from its one FROM table ((SELECT d FROM t)), nil otherwise.
+func subqueryItemColumn(x *query.SubqueryExpr, ctx *EvalContext) *ColumnDef {
+	if ctx == nil || ctx.Catalog == nil || x.Query == nil || len(x.Query.Columns) != 1 ||
+		x.Query.From == nil || x.Query.From.Name == "" || len(x.Query.Joins) != 0 {
+		return nil
+	}
+	name := ""
+	switch item := unaliased(x.Query.Columns[0]).(type) {
+	case *query.Identifier:
+		name = item.Name
+	case *query.QualifiedIdentifier:
+		name = item.Column
 	default:
-		return val, false
+		return nil
 	}
-	if !numericSyntax(expr, ctx) {
-		return val, false
+	t, err := ctx.Catalog.getTableLocked(x.Query.From.Name)
+	if err != nil {
+		return nil
 	}
-	return refusedJSONNumber{text: fmt.Sprint(val)}, true
+	for i := range t.Columns {
+		if strings.EqualFold(t.Columns[i].Name, name) {
+			return &t.Columns[i]
+		}
+	}
+	return nil
+}
+
+// temporalColumnType is DATE, DATETIME (TIMESTAMP too) or TIME for such
+// a column, else "".
+func temporalColumnType(col *ColumnDef) string {
+	l := declaredLimitsFor(col.SQLType)
+	switch {
+	case col.SQLType == "":
+		return ""
+	case l.isTime:
+		return "TIME"
+	case l.temporal == temporalDate:
+		return "DATE"
+	case l.temporal != temporalNone:
+		return "DATETIME"
+	}
+	return ""
+}
+
+// refusedJSONExpr is an expression the VALUES path refuses again as r:
+// INSERT ... SELECT writes its rows as literals.
+func refusedJSONExpr(r refusedJSONNumber) query.Expression {
+	switch r.kind {
+	case refusedTemporal:
+		return &query.CastExpr{Expr: &query.StringLiteral{Value: r.text}, TypeName: r.ttype, Length: -1, Scale: -1}
+	case refusedBinary:
+		return &query.StringLiteral{Value: r.text, Hex: true}
+	}
+	return &query.NumberLiteral{Raw: r.text}
 }
 
 // jsonPassThroughFunctions return one of their arguments, so their type
@@ -61,6 +182,20 @@ func numericSyntax(e query.Expression, ctx *EvalContext) bool {
 		return true // CAST AS JSON is a JSON operand
 	case *query.FunctionCall:
 		return !jsonPassThroughFunctions[strings.ToUpper(x.Name)]
+	case *query.SubqueryExpr:
+		// (SELECT 1): the item's type, read without the subquery's
+		// columns (a column there is left to its value).
+		if col := subqueryItemColumn(x, ctx); col != nil {
+			return col.Type == "INTEGER" || col.Type == "REAL" || col.Type == "BOOLEAN"
+		}
+		if x.Query != nil && len(x.Query.Columns) == 1 {
+			switch item := unaliased(x.Query.Columns[0]).(type) {
+			case *query.Identifier, *query.QualifiedIdentifier, *query.SubqueryExpr:
+				return false
+			default:
+				return numericSyntax(item, nil)
+			}
+		}
 	}
 	return false
 }

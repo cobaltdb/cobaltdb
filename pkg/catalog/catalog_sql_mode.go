@@ -154,7 +154,10 @@ func lenientColumnValue(col *ColumnDef, v interface{}) (interface{}, bool) {
 		if col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit && updateSetSequential() && isTextValue(v) {
 			// Text too long for a BIT column sets every bit, as MySQL
 			// clips it ('abc' into BIT(8) is b'11111111').
-			return declaredLimitsFor(col.SQLType).maxInt, true
+			return declaredLimitsFor(col.SQLType).bitAllOnes(), true
+		}
+		if b, clipped := v.(bitOutOfRange); clipped {
+			return b.stored, true // a negative DECIMAL into BIT is 0
 		}
 		v = clipInt64(lenientNumber(v))
 	case "REAL":
@@ -223,7 +226,7 @@ func (l *declaredLimits) lenient(v interface{}) interface{} {
 		// Every bit set: MySQL reads a negative number as its 64-bit
 		// two's complement, which does not fit either (-1 into BIT(8) is
 		// b'11111111'; it was 0).
-		return l.maxInt
+		return l.bitAllOnes()
 	case l.hasRange:
 		n := clipInt64(lenientNumber(v))
 		if n < l.minInt {

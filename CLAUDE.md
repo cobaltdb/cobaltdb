@@ -2000,9 +2000,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column is stored as its text, `columnStoresText`/`numberAsColumnText`,
   with single text primary keys keyed the same way, `textPrimaryKey`;
   rows written before keep their numbers; a DOUBLE-typed value
-  (`query.ApproximateExpr`) into CHAR/VARCHAR(n) is MySQL's my_gcvt text
-  in n characters, `doubleCharColumnText`, `catalog_double_text.go`
-  (TEXT columns keep the shortest text); a DECIMAL-typed value keeps
+  (`query.ApproximateExpr`, whole ones read back as int64 too) into
+  CHAR/VARCHAR(n) is MySQL's my_gcvt text in n characters,
+  `doubleCharColumnText`, `catalog_double_text.go` (cut to n with 1265
+  when lenient), and into TEXT/BLOB `doubleLOBText`: a FLOAT column's
+  six digits (`gcvt` single), a DOUBLE column's my_gcvt in 24, any other
+  value in 22 (String::set_real); a DECIMAL-typed value keeps
   its scale there, a quotient or AVG nine-digit words,
   `decimalTextColumn`/`query.StoredDecimalText`, and a temporal value
   written to a numeric column is its number, `temporalToNumberColumn`
@@ -2148,7 +2151,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `declaredLimits.isBit`; a binary string is its big-endian bytes,
   `bitBytesValue`, and in MySQL sessions so is any text, '7' too, too
   long text all ones outside strict mode; an ENUM/SET column copied in
-  is its position/bit mask, `statementValueForColumn`), BINARY(n) padding with 0x00 bytes
+  is its position/bit mask, `statementValueForColumn`; a DECIMAL-typed
+  value rounds half away from zero and a negative one is 1264, 0 when
+  lenient, `decimalBitValue`, `catalog_bit_decimal_write.go`; BIT(64) is
+  `isBit` without a range, `bitWidth`, its values unsigned,
+  `bitColumnValue`), BINARY(n) padding with 0x00 bytes
   (`declaredLimits.binaryLen`, `padBinary`), and
   DECIMAL(p,s) rounding and integer digits. DATE/DATETIME/TIMESTAMP values are
   read in MySQL's input forms (text of digits by str_to_datetime's
@@ -3476,8 +3483,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   may need CAST") when its expression is numeric by syntax
   (`refuseJSONNumber`, `catalog_json_number_write.go`: literals, numeric
   columns, arithmetic, non-JSON functions; IF/COALESCE/MIN/... pass their
-  argument's type, placeholders and subqueries are accepted); INSERT ...
-  SELECT rows wrap accepted numbers in CAST AS JSON (`insertSelectRows.row`).
+  argument's type, placeholders are accepted; a scalar subquery by its
+  item, `subqueryItemColumn`), and so is a temporal function's value or
+  a subquery of a temporal column (a temporal column itself is its text,
+  parsed); a binary string (hex literal, _binary, CAST AS BINARY, binary
+  column, `binarySyntax`) is 3144; INSERT ... SELECT rows wrap accepted
+  numbers in CAST AS JSON and write refused values as literals the VALUES
+  path refuses again (`insertSelectRows.row`, `refusedJSONExpr`).
   JSON-returning functions give MySQL's layout too (`query.MySQLJSONLayout`
   over `jsonLayoutFunctions` in `FunctionCall.Evaluate`, and the JSON
   aggregates): separators and key order only, numbers as written.

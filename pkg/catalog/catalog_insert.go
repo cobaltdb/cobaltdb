@@ -2893,6 +2893,7 @@ func (r *insertSelectRows) len() int { return len(r.rows) }
 
 // row converts row i (once: the query's row is dropped).
 func (r *insertSelectRows) row(i int) []query.Expression {
+	setWarningRow(r.base + i + 1) // the conversions' warnings name the row
 	row := r.rows[i]
 	r.rows[i] = nil
 	exprRow := make([]query.Expression, len(row))
@@ -2912,8 +2913,8 @@ func (r *insertSelectRows) row(i int) []query.Expression {
 			val = r.c.temporalToNumberColumn(r.stmt.Select.Columns[j], r.temporalTo[j], val, r.temporalCtx)
 		}
 		if refused, ok := val.(refusedJSONNumber); ok {
-			// The VALUES path refuses a number literal for a JSON column.
-			exprRow[j] = &query.NumberLiteral{Raw: refused.text}
+			// The VALUES path refuses the literal again.
+			exprRow[j] = refusedJSONExpr(refused)
 			continue
 		}
 		if r.textTo != nil && r.textTo[j] != nil {
@@ -2954,6 +2955,10 @@ func (r *insertSelectRows) row(i int) []query.Expression {
 			exprRow[j] = &query.NumberLiteral{Value: f, Raw: string(v)}
 		case uint64:
 			exprRow[j] = &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatUint(v, 10)}
+		case bitOutOfRange:
+			// The DECIMAL again, which the VALUES path clips again.
+			f, _ := strconv.ParseFloat(v.text, 64)
+			exprRow[j] = &query.NumberLiteral{Value: f, Raw: v.text}
 		default:
 			exprRow[j] = &query.StringLiteral{Value: ValueToStringKey(v)}
 		}

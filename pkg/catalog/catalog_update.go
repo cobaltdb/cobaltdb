@@ -338,6 +338,7 @@ func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *Table
 	// single-table UPDATE's SET items left to right, each reading the
 	// values assigned before it (SET a = a + 1, b = a: b gets the new a).
 	evalRow := sequentialSetRow(stmt, row, updatedRow)
+	setWarningRow(snap.rowBase + len(*entries) + 1) // so do the SET values' conversions
 	for i, setClause := range stmt.Set {
 		colIdx := setColumnIndices[i]
 		if colIdx >= 0 {
@@ -1679,6 +1680,7 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 	// single-table UPDATE's SET items left to right, each reading the
 	// values assigned before it (SET a = a + 1, b = a: b gets the new a).
 	evalRow := sequentialSetRow(stmt, row, updatedRow)
+	setWarningRow(len(*entries) + 1) // so do the SET values' conversions
 	for i, setClause := range stmt.Set {
 		colIdx := setColumnIndices[i]
 		if colIdx >= 0 {

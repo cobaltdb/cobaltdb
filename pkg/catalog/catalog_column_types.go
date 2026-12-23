@@ -68,6 +68,10 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 				}
 				break
 			}
+			if b, clipped := row[i].(bitOutOfRange); clipped {
+				err = fmt.Errorf("value %s is out of range for %s", b.text, col.SQLType)
+				break
+			}
 			v, err = coerceIntegerColumnValue(row[i])
 			if err != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
 				// A binary string written to a BIT column is its bytes,
@@ -77,6 +81,9 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 				if n, ok := bitBytesValue(row[i]); ok {
 					v, err = n, nil
 				}
+			}
+			if u, isU := row[i].(uint64); isU && err != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).bitWidth == 64 {
+				v, err = u, nil // BIT(64) holds 2^63 .. 2^64-1 too
 			}
 			if err != nil && unsignedBigintType(col.SQLType) {
 				// BIGINT UNSIGNED holds 2^63 .. 2^64-1 too
@@ -194,6 +201,7 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			}
 			limits := declaredLimitsFor(col.SQLType)
 			v, err = limits.apply(v)
+			v = bitColumnValue(limits, v)
 			if err == nil && limits.isDecimal && decimalRounded(row[i], v) {
 				// 123.456 stored as 123.46: MySQL notes the lost digits,
 				// strict or not.
@@ -411,6 +419,9 @@ func checkJSONColumnValue(v interface{}) (interface{}, error) {
 	var text string
 	switch x := v.(type) {
 	case refusedJSONNumber:
+		if x.kind == refusedBinary {
+			return nil, &jsonColumnTextError{preview: x.text, binary: true}
+		}
 		return nil, &jsonColumnTextError{preview: x.text, reason: "not a JSON text, may need CAST"}
 	case string:
 		text = x
@@ -435,14 +446,25 @@ func checkJSONColumnValue(v interface{}) (interface{}, error) {
 type jsonColumnTextError struct {
 	preview, reason string
 	pos             int
+	binary          bool // a binary string: MySQL's 3144
 }
 
 func (e *jsonColumnTextError) Error() string {
+	if e.binary {
+		return errJSONFromBinary.Error()
+	}
 	return fmt.Sprintf("invalid JSON text: %q", e.preview)
 }
 
+// errJSONFromBinary is MySQL's 3144 for a binary string written to a JSON
+// column.
+var errJSONFromBinary = errors.New("Cannot create a JSON value from a string with CHARACTER SET 'binary'.") //nolint:staticcheck // MySQL's message (3144)
+
 // mysqlMessage is MySQL's 3140 text for column col of table.
 func (e *jsonColumnTextError) mysqlMessage(table, col string) error {
+	if e.binary {
+		return errJSONFromBinary
+	}
 	if e.reason == "" {
 		return nil
 	}
@@ -530,7 +552,8 @@ type declaredLimits struct {
 	bytesBinary    bool
 	isTime         bool // TIME(fsp): values checked and stored as [-]HH:MM:SS[.frac]
 	timeFSP        int
-	isBit          bool // BIT(n): 0 .. 2^n-1 (hasRange), "Data too long" past it
+	isBit          bool // BIT(n): 0 .. 2^n-1 (hasRange below 64 bits), "Data too long" past it
+	bitWidth       int  // BIT(n)'s n
 	// FLOAT (single precision: FLOAT, FLOAT(p<=24), FLOAT(M,D)) values are
 	// rounded to a float32 and must fit one; FLOAT(M,D)/DOUBLE(M,D) values
 	// are rounded to D decimals and must be below floatMaxAbs.
@@ -644,8 +667,12 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 			n = 1
 		}
 		if n >= 1 && n < 64 {
-			l.isBit, l.hasRange = true, true
+			l.isBit, l.hasRange, l.bitWidth = true, true, n
 			l.minInt, l.maxInt = 0, int64(1)<<uint(n)-1
+		} else if n == 64 {
+			// Every 64-bit value fits; the column is BIT all the same
+			// (text is its bytes, DOUBLEs are truncated).
+			l.isBit, l.bitWidth = true, 64
 		}
 	// INT and INTEGER keep the full int64 range: INTEGER is this engine's
 	// 64-bit integer type (as in SQLite), and INT columns hold int64 values
@@ -1149,6 +1176,11 @@ func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, 
 }
 
 func (c *Catalog) statementValueForColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) interface{} {
+	if val != nil && col != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
+		if v, ok := decimalBitValue(expr, val, ctx); ok {
+			return v
+		}
+	}
 	if val != nil && ctx != nil && (numericTargetColumn(col) || (col != nil && col.SQLType != "" && (declaredLimitsFor(col.SQLType).isYear || declaredLimitsFor(col.SQLType).isBit))) {
 		// An ENUM column copied into a numeric or BIT column is its
 		// position, a SET column its bit mask, as MySQL converts them
