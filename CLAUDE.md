@@ -2122,7 +2122,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column, DOUBLE functions, ABS/CEIL/ROUND/SUM/AVG/MIN/MAX of one, a string
   literal in arithmetic; `query.approximateExpr`) rounds half to even, and
   JSON embeds such a whole value as `2.0` (`JSONArgument`). Arithmetic
-  with a string operand returns a DOUBLE (`BinaryExpr.Evaluate`).
+  with a string operand returns a DOUBLE (`BinaryExpr.Evaluate`), and
+  so does arithmetic with a character, binary, ENUM or SET column
+  (`query.CharacterColumnEvaluator`, `EvalContext.IsCharacterColumn`, in
+  `approximateExpr`).
   + - * with such an operand skip that rounding (`approximateArithmetic`):
   0.1e0 + 0.2e0 is 0.30000000000000004 as in MySQL. CAST of a string AS
   SIGNED/UNSIGNED reads its leading integer (`leadingInteger`, 1292 for

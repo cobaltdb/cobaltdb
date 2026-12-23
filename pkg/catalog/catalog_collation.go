@@ -295,6 +295,7 @@ var fixedResultCollations = map[string]string{
 var literalStringFunctions = map[string]bool{
 	"EXPORT_SET": true, "MAKE_SET": true, "REPEAT": true, "SPACE": true, "INSERT": true,
 	"ELT": true, "QUOTE": true, "SOUNDEX": true, "SUBSTRING_INDEX": true,
+	"REGEXP_SUBSTR": true, "REGEXP_REPLACE": true,
 }
 
 // declaredBinaryColumn reports whether e is a column whose declared
@@ -1038,6 +1039,11 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 		if name, ok := fixedResultCollations[strings.ToUpper(x.Name)]; ok {
 			return name, true
 		}
+		if literalStringFunctions[strings.ToUpper(x.Name)] && ctx.isLiteralOperand(x) {
+			// MAKE_SET(3, 'a', 'b'), ELT(1, 2.5): the connection's
+			// collation, as MySQL reports it (it read utf8mb4_bin).
+			return ctx.Catalog.literalCollation(), true
+		}
 		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
 			// UPPER(col), LEFT(col, 2): the string argument's collation.
 			for _, arg := range collationArgs(x) {
@@ -1100,6 +1106,33 @@ func (ctx *EvalContext) IsTextColumn(e query.Expression) bool {
 	}
 	switch d.dataType {
 	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set":
+		return true
+	}
+	return false
+}
+
+// IsCharacterColumn implements query.CharacterColumnEvaluator: a CHAR,
+// VARCHAR, TEXT, ENUM, SET, BINARY, VARBINARY or BLOB column.
+func (ctx *EvalContext) IsCharacterColumn(e query.Expression) bool {
+	var col *ColumnDef
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	default:
+		return false
+	}
+	if col == nil || col.SQLType == "" {
+		return false
+	}
+	d, ok := mysqlDeclaredColumnType(col.SQLType)
+	if !ok {
+		return false
+	}
+	switch d.dataType {
+	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set",
+		"binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob":
 		return true
 	}
 	return false

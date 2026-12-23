@@ -58,7 +58,8 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 		case TokenPlus, TokenMinus, TokenStar, TokenSlash, TokenPercent:
 			// A string operand is read as a DOUBLE ('1' + 1).
 			return approximateExpr(x.Left, ev, depth+1) || approximateExpr(x.Right, ev, depth+1) ||
-				textLiteral(x.Left) || textLiteral(x.Right)
+				textLiteral(x.Left) || textLiteral(x.Right) ||
+				characterColumn(x.Left, ev) || characterColumn(x.Right, ev)
 		}
 	case *FunctionCall:
 		name := strings.ToUpper(x.Name)
@@ -125,6 +126,26 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 // literal, a FLOAT/DOUBLE column, a DOUBLE function, arithmetic with one).
 func ApproximateExpr(e Expression, ev Evaluator) bool {
 	return approximateExpr(e, ev, 0)
+}
+
+// CharacterColumnEvaluator reports a column holding character or binary
+// strings (CHAR, VARCHAR, TEXT, ENUM, SET, BINARY, VARBINARY, BLOB): such
+// a column in arithmetic is a DOUBLE in MySQL (s + 1 of '3.5' is 4.5e0;
+// an ENUM's position plus 0.5 rounds half to even).
+type CharacterColumnEvaluator interface {
+	IsCharacterColumn(e Expression) bool
+}
+
+// characterColumn reports e, a column reference ev knows as a
+// CharacterColumnEvaluator character column.
+func characterColumn(e Expression, ev Evaluator) bool {
+	switch e.(type) {
+	case *Identifier, *QualifiedIdentifier:
+	default:
+		return false
+	}
+	cc, ok := ev.(CharacterColumnEvaluator)
+	return ok && cc.IsCharacterColumn(e)
 }
 
 // textLiteral reports a string literal that is not a hex or bit-value

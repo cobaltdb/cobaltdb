@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Arithmetic with a CHAR, VARCHAR, TEXT, BLOB, ENUM or SET column is a
+  DOUBLE, as in MySQL: `y = s + 1` of '3.5' writes 4 to an INT column
+  (half to even; it wrote 5), and ROUND, SUM/AVG and JSON embedding treat
+  it as a DOUBLE.
+- COLLATION() of MAKE_SET, ELT, REPEAT, EXPORT_SET (and REGEXP_SUBSTR /
+  REGEXP_REPLACE) of literals reports the connection's collation (it read
+  utf8mb4_bin), and a regular expression built by REGEXP_SUBSTR of
+  literals matches case-insensitively under a `_ci` connection, as MySQL
+  does.
 - A TIME column compared with a date ('2024-01-01') compares as text, as
   MySQL does (it was read as 00:00:00), while a BETWEEN bound reads the
   date's leading number. CAST(... AS TIME) and TIME() read a date as its
