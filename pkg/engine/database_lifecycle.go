@@ -1885,3 +1885,12 @@ func (db *DB) setScratchPrefix() {
 	storage.RemoveScratchFiles(prefix)
 	db.catalog.SetScratchPrefix(prefix)
 }
+
+// ServerUUID returns the database's persisted server UUID (from auto.cnf on
+// disk databases, or the process fallback UUID for in-memory databases).
+func (db *DB) ServerUUID() string {
+	if db == nil || db.catalog == nil {
+		return ""
+	}
+	return db.catalog.ServerUUID()
+}

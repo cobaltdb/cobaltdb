@@ -82,3 +82,49 @@ func TestBinlogWriterAndVerifySegment(t *testing.T) {
 		t.Fatal("expected CRC32 verification failure on corrupted segment")
 	}
 }
+
+func TestBinlogWriterResumesExistingSegments(t *testing.T) {
+	dir := t.TempDir()
+	const uuid = "3e11fa47-71ca-11e1-9e33-c80aa9429562"
+	ts := time.Unix(1700000500, 0).UTC()
+
+	w1, err := OpenWriter(Config{Dir: dir, ServerID: 1, ServerUUID: uuid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w1.WriteXID(1, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w1.WriteXID(2, ts); err != nil {
+		t.Fatal(err)
+	}
+	if err := w1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopening must NOT overwrite binlog.000001 and must continue GNOs at 3.
+	w2, err := OpenWriter(Config{Dir: dir, ServerID: 1, ServerUUID: uuid})
+	if err != nil {
+		t.Fatalf("reopen OpenWriter: %v", err)
+	}
+	if got := w2.CurrentFile(); got != "binlog.000002" {
+		t.Fatalf("reopened CurrentFile() = %q, want binlog.000002", got)
+	}
+	g3, err := w2.WriteXID(3, ts)
+	if err != nil || g3 != 3 {
+		t.Fatalf("reopened WriteXID = (%d, %v), want (3, nil)", g3, err)
+	}
+	if err := w2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := w2.ExecutedGTIDs(), uuid+":1-3"; got != want {
+		t.Fatalf("ExecutedGTIDs() = %q, want %q", got, want)
+	}
+	segs, err := ListSegments(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(segs, []string{"binlog.000001", "binlog.000002"}) {
+		t.Fatalf("segments = %v, want [binlog.000001 binlog.000002]", segs)
+	}
+}

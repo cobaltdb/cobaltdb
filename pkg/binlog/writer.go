@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -81,10 +82,50 @@ func OpenWriter(cfg Config) (*Writer, error) {
 		alloc:   NewGTIDAllocator(cfg.ServerUUID, cfg.InitialGNO),
 		gtidSet: NewGTIDSet(),
 	}
+	if existing, err := ListSegments(cfg.Dir, cfg.BaseName); err == nil && len(existing) > 0 {
+		w.index = existing
+		var maxSeq int
+		var lastGNO uint64
+		for _, name := range existing {
+			if n := parseSegmentSeq(name, cfg.BaseName); n > maxSeq {
+				maxSeq = n
+			}
+			res, rerr := RepairSegmentTail(filepath.Join(cfg.Dir, name))
+			if rerr != nil {
+				return nil, fmt.Errorf("recover binlog segment %s: %w", name, rerr)
+			}
+			if res.LastGNO > lastGNO {
+				lastGNO = res.LastGNO
+			}
+			if cfg.ServerUUID != "" && res.ExecutedGTIDs != nil {
+				for g := uint64(1); g <= res.LastGNO; g++ {
+					if res.ExecutedGTIDs.Contains(cfg.ServerUUID, g) {
+						w.gtidSet.Add(cfg.ServerUUID, g)
+					}
+				}
+			}
+		}
+		w.seq = maxSeq
+		if lastGNO > cfg.InitialGNO {
+			w.alloc = NewGTIDAllocator(cfg.ServerUUID, lastGNO)
+		}
+	}
 	if err := w.openNextSegmentLocked(); err != nil {
 		return nil, err
 	}
 	return w, nil
+}
+
+func parseSegmentSeq(name, baseName string) int {
+	prefix := baseName + "."
+	if !strings.HasPrefix(name, prefix) {
+		return 0
+	}
+	n, err := strconv.Atoi(name[len(prefix):])
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 // CurrentFile returns the filename (basename) of the active binlog segment.
