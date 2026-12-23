@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Live MySQL v4 binary log server wiring (`-binlog-dir` /
+  `COBALTDB_BINLOG_DIR`): resumes existing segments with `RepairSegmentTail`
+  and the database's persisted `auto.cnf` `server_uuid` (`DB.ServerUUID`),
+  records successful DDL statements to the active segment, serves
+  `COM_REGISTER_REPLICA`, `COM_BINLOG_DUMP_GTID` (with GTID skip filtering),
+  `SHOW BINARY LOG STATUS` / `SHOW MASTER STATUS`, `SHOW BINARY LOGS`, and
+  rotates segments on `FLUSH BINARY LOGS`.
+
 ### Fixed
 
 - Bit operators (`& | ^ << >> ~`), CRC32, UUID_SHORT, INET_ATON and the

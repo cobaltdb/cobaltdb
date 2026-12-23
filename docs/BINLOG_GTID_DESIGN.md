@@ -118,7 +118,7 @@ On crash recovery:
 | **B2** | `GTIDSet` interval tracker & monotonic `GTIDAllocator` | ✅ Implemented (`2dd6ced8`, `pkg/binlog/gtid.go`) |
 | **B3** | MySQL v4 writer (CRC32, rotation, `binlog.index`, `VerifySegment`, `TABLE_MAP`, `WRITE`/`UPDATE`/`DELETE_ROWS_EVENTv2`) | ✅ Implemented (`5bb3861a`, `af7e9400`, `f38ca1eb`, `pkg/binlog/writer.go`, `pkg/binlog/rows.go`) |
 | **B4** | `RepairSegmentTail` crash recovery (torn tail & dangling `GTID_LOG_EVENT` truncation) | ✅ Implemented (`935e49de`, `pkg/binlog/recovery.go`) |
-| **B5** | `COM_BINLOG_DUMP_GTID` / `COM_REGISTER_REPLICA` decoders + `StreamEvents` / `StreamIndex` readers; live engine/protocol wiring | 🟡 Primitives implemented (`23fc167b`, `ca9a4977`, `aad1b3c7`); live commit-hook & protocol wiring + `mysqlbinlog` proof remain |
+| **B5** | `COM_BINLOG_DUMP_GTID` / `COM_REGISTER_REPLICA`, `-binlog-dir`, live DDL hook, `SHOW BINARY LOG STATUS` / `SHOW BINARY LOGS`, `FLUSH BINARY LOGS` | ✅ Wired (`d4062934`, `83d63f3c`, `2d83fb11`, `b015553d`, `5a03cb61`, `1349dabc`, `7a02b1d7`); live DML row commit-hook & external `mysqlbinlog` proof remain |
 
 ## 6. Open Decisions Before Implementation
 
