@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ADDTIME/SUBTIME read date text without a time ('2024-02-29',
+  '2024/02/29', '2024-02-29x') as a TIME by its leading number and a DATE
+  value as midnight, as MySQL 8.4 does: ADDTIME('2024-02-29', -1) is
+  00:20:23 (it was 2024-02-28 23:59:59); TIME functions read such text
+  the same way.
 - TIME functions read text of more than fourteen digits by the date-time
   of its first fourteen, as MySQL 8.4 does: TIME('1111111111111111111')
   is 11:11:11 and TIME_TO_SEC(BIN(-1)) 40271 (they were NULL).

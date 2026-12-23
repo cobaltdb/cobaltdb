@@ -1331,7 +1331,10 @@ func addTimeHandler(sign time.Duration) functionHandler {
 		if n := fractionDigits(ValueToStringKey(args[1])); n > frac {
 			frac = n
 		}
-		if t, ok := parseFlexibleTime(s); ok && len(s) >= 10 && strings.ContainsAny(s, "-/") {
+		// Date text without a time is a TIME read by its leading number
+		// (ADDTIME('2024-02-29', -1) is 00:20:23), as MySQL's get_time
+		// reads it; a DATE value arrives as midnight (query.dateAsMidnight).
+		if t, ok := parseFlexibleTime(s); ok && len(s) >= 10 && strings.ContainsAny(s, "-/") && !dateOnlyTimeRe.MatchString(strings.TrimSpace(s)) {
 			return formatAddedDatetime(t.Add(sign*delta), frac), nil
 		}
 		if dateTimeNumber(args[0]) {
@@ -1588,8 +1591,9 @@ func parseTimeArgText(v interface{}) (time.Duration, string, bool) {
 }
 
 // dateOnlyTimeRe is a date without a time, read as a TIME by its
-// leading number.
-var dateOnlyTimeRe = regexp.MustCompile(`^(-?\d+)-\d{1,2}-\d{1,2}$`)
+// leading number ('2024/02/29' and '2024-02-29x' too; a time after the
+// date makes it a date-time).
+var dateOnlyTimeRe = regexp.MustCompile(`^(-?\d+)[-/]\d{1,2}[-/]\d{1,2}(?:[^\d\s:.][^:]*|\s*)$`)
 
 // pastRangeTimeDigits reads text of digits [H...]HHMMSS whose hours pass
 // TIME's range and whose minutes and seconds are valid as MySQL does:

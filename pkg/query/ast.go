@@ -4689,7 +4689,7 @@ func fieldHexNumbers(exprs []Expression, args []interface{}) {
 // (TIME('2024-02-29') is 00:20:24).
 var dateAsTimeFunctions = map[string]bool{
 	"TIME": true, "HOUR": true, "MINUTE": true, "SECOND": true, "MICROSECOND": true,
-	"TIME_TO_SEC": true, "TIME_FORMAT": true,
+	"TIME_TO_SEC": true, "TIME_FORMAT": true, "ADDTIME": true, "SUBTIME": true,
 }
 
 // dateAsMidnight is v, the value of e, as the midnight date-time when e
