@@ -196,24 +196,55 @@ func validateColumnDefault(col *ColumnDef) error {
 	default:
 		return nil
 	}
+	if updateSetSequential() && lobDefaultType(col.SQLType) {
+		// A MySQL session: a literal DEFAULT of a TEXT, BLOB, JSON or
+		// spatial column is 1101 (columnDefault drops an empty string
+		// with a warning outside strict mode).
+		return lobDefaultError(col.Name)
+	}
 	v, err := EvalExpression(col.defaultExpr, nil)
 	if err != nil || v == nil {
 		return nil
 	}
 	if s, ok := v.(string); ok {
 		if _, zero := parseZeroDate(s); zero {
-			if zeroDateRefused("0000-00-00") {
-				// A session whose sql_mode has NO_ZERO_DATE (MySQL's
-				// default): 1067 when strict, else a 1264 warning.
-				if lenient, _ := lenientWrite(); !lenient {
-					return fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
-				}
-				noteWarning(fmt.Errorf("Out of range value for column '%s'", col.Name)) //nolint:staticcheck // MySQL's message (1264)
-			}
-			return nil
+			return zeroDateDefault(col)
 		}
 	}
 	invalid := fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+	if limits := declaredLimitsFor(col.SQLType); limits != nil {
+		if limits.isTime {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+				return invalid // TIME DEFAULT '' (MySQL's 1067 in every mode)
+			}
+		}
+		if limits.temporal != temporalNone {
+			if _, isNumber := col.defaultExpr.(*query.NumberLiteral); isNumber {
+				if _, zero := parseZeroDate(v); zero {
+					return zeroDateDefault(col) // DATE DEFAULT 0
+				}
+			}
+		}
+		if limits.isDecimal {
+			// DECIMAL DEFAULT '12abc': MySQL's 1366 when strict; otherwise
+			// the leading number is kept with a note (1265).
+			if s, ok := v.(string); ok {
+				trimmed := strings.TrimSpace(s)
+				if prefix := numericPrefixRe.FindString(trimmed); prefix != "" && prefix != trimmed {
+					if lenient, _ := lenientWrite(); !lenient {
+						return fmt.Errorf("column '%s': invalid decimal value \"%s\"", col.Name, s)
+					}
+					noteNote(fmt.Errorf("Data truncated for column '%s'", col.Name)) //nolint:staticcheck // MySQL's note (1265)
+					col.defaultExpr = &query.NumberLiteral{Value: mustParseFloat(prefix), Raw: prefix}
+					col.Default = prefix
+					v = col.defaultExpr.(*query.NumberLiteral).Value
+				}
+			}
+		}
+		if strings.Contains(strings.ToUpper(col.SQLType), "UNSIGNED") && negativeNumber(v) {
+			return invalid // INT UNSIGNED DEFAULT -1 (MySQL's 1067 in every mode)
+		}
+	}
 	if lit, isNumber := col.defaultExpr.(*query.NumberLiteral); isNumber {
 		if member, ok, listType := numericListDefault(col, lit, v); listType {
 			if !ok {
@@ -240,14 +271,78 @@ func validateColumnDefault(col *ColumnDef) error {
 		return nil
 	}
 	tmp := &TableDef{Columns: []ColumnDef{*col}}
+	row := []interface{}{hexForColumn(col.defaultExpr, col, v)}
 	var verr error
 	strictWrites(func() {
-		verr = enforceColumnTypes(tmp, []interface{}{hexForColumn(col.defaultExpr, col, v)})
+		verr = enforceColumnTypes(tmp, row)
 	})
 	if verr != nil {
 		return invalid
 	}
+	if l := declaredLimitsFor(col.SQLType); l != nil && l.temporal != temporalNone {
+		if _, zero := parseZeroDate(row[0]); zero {
+			return zeroDateDefault(col) // DATE DEFAULT '0' stores the zero date
+		}
+	}
 	return nil
+}
+
+// zeroDateDefault checks a zero date DEFAULT: refused in sessions whose
+// sql_mode has NO_ZERO_DATE (MySQL's default), 1067 when strict, else a
+// 1264 warning.
+func zeroDateDefault(col *ColumnDef) error {
+	if zeroDateRefused("0000-00-00") {
+		if lenient, _ := lenientWrite(); !lenient {
+			return fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+		}
+		noteWarning(fmt.Errorf("Out of range value for column '%s'", col.Name)) //nolint:staticcheck // MySQL's message (1264)
+	}
+	return nil
+}
+
+// negativeNumber reports whether v is a number (or numeric text) below 0.
+func negativeNumber(v interface{}) bool {
+	switch x := v.(type) {
+	case int64:
+		return x < 0
+	case float64:
+		return x < 0
+	case query.Decimal:
+		return strings.HasPrefix(string(x), "-") && strings.Trim(string(x), "-0.") != ""
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		return err == nil && f < 0
+	}
+	return false
+}
+
+// mustParseFloat reads a numeric prefix (numericPrefixRe's match).
+func mustParseFloat(s string) float64 {
+	f, _ := strconv.ParseFloat(s, 64)
+	return f
+}
+
+// lobDefaultType reports a declared type that takes no literal DEFAULT
+// in MySQL: TEXT/BLOB types, JSON and spatial types.
+func lobDefaultType(sqlType string) bool {
+	if textOrBlobType(sqlType) {
+		return true
+	}
+	base := strings.ToUpper(strings.TrimSpace(sqlType))
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	switch base {
+	case "JSON", "GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
+		return true
+	}
+	return false
+}
+
+// lobDefaultError is MySQL's 1101 for a DEFAULT of a TEXT, BLOB, JSON or
+// spatial column.
+func lobDefaultError(name string) error {
+	return fmt.Errorf("BLOB, TEXT, GEOMETRY or JSON column '%s' can't have a default value", name) //nolint:staticcheck // MySQL's message (1101)
 }
 
 // errGeneratedColumnDefault is MySQL's 1221 for a DEFAULT of a generated

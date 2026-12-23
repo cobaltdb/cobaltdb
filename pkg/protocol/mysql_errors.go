@@ -56,6 +56,7 @@ var mysqlSQLStates = map[uint16]string{
 	1054: "42S22", // ER_BAD_FIELD_ERROR
 	1247: "42S22", // ER_ILLEGAL_REFERENCE
 	1067: "42000", // ER_INVALID_DEFAULT
+	1101: "42000", // ER_BLOB_CANT_HAVE_DEFAULT
 	1582: "42000", // ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT
 	1583: "42000", // ER_WRONG_PARAMETERS_TO_NATIVE_FCT
 	1074: "42000", // ER_TOO_BIG_FIELDLENGTH
@@ -636,6 +637,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1366 // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD: bytes that are no UTF-8
 	case strings.HasPrefix(msg, "invalid default value for '"):
 		return 1067
+	case strings.HasPrefix(msg, "blob, text, geometry or json column '") && strings.HasSuffix(msg, "' can't have a default value"):
+		return 1101 // ER_BLOB_CANT_HAVE_DEFAULT
 	case strings.HasPrefix(msg, "column length too big for column '"):
 		return 1074
 	case has("ambiguous column name: "), has("in field list is ambiguous"), has("in from clause is ambiguous"):

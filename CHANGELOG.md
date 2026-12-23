@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Column DEFAULTs MySQL 8.4 refuses were accepted: over the MySQL protocol
+  a literal DEFAULT of a TEXT, BLOB or JSON column (1101; outside strict
+  mode an empty string is dropped with a warning) and any ALTER COLUMN SET
+  DEFAULT of one, and in every session a negative DEFAULT of an UNSIGNED
+  column, TIME DEFAULT '', and DATE/DATETIME DEFAULT 0 or '0' under
+  NO_ZERO_DATE (1067). DECIMAL DEFAULT '12abc' is MySQL's 1366 when strict
+  (it was 1067) and 12.00 with a note otherwise, and SHOW CREATE TABLE
+  prints a DECIMAL DEFAULT -0.0 as '0.00'.
+
 ## [0.8.0] - 2026-12-23
 
 ### Added

@@ -315,7 +315,10 @@ func lenientImpliedCheck(table *TableDef, row []interface{}, col ColumnDef) bool
 // literal DEFAULT of a TEXT or BLOB column without strict mode (with a
 // warning; strict mode refuses it, 1101), so `longtext NOT NULL DEFAULT
 // ”` from a non-strict session (BookStack's migrations) has no default,
-// as in MySQL. DEFAULT (expr) is kept.
+// as in MySQL. In MySQL sessions only an empty string is dropped so (of
+// JSON and spatial columns too); validateColumnDefault refuses others.
+// DEFAULT (expr) is kept. Call it once per column: it records the
+// warning.
 func columnDefault(col *query.ColumnDef) query.Expression {
 	if col.Default == nil || col.DefaultParenthesized {
 		return col.Default
@@ -323,7 +326,18 @@ func columnDefault(col *query.ColumnDef) query.Expression {
 	if _, isNull := col.Default.(*query.NullLiteral); isNull {
 		return col.Default
 	}
-	if lenient, _ := lenientWrite(); lenient && textOrBlobType(col.SQLType) {
+	lenient, _ := lenientWrite()
+	if !lenient {
+		return col.Default
+	}
+	if !updateSetSequential() {
+		if textOrBlobType(col.SQLType) {
+			return nil
+		}
+		return col.Default
+	}
+	if lit, ok := col.Default.(*query.StringLiteral); ok && lit.Value == "" && !lit.Hex && lobDefaultType(col.SQLType) {
+		noteWarning(lobDefaultError(col.Name))
 		return nil
 	}
 	return col.Default

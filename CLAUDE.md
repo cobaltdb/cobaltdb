@@ -1141,7 +1141,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `Catalog.RemovePrimaryKeyColumn`). A literal TEXT/BLOB DEFAULT is
   ignored in non-strict sessions (`columnDefault`;
   `ColumnDef.DefaultParenthesized` marks DEFAULT (expr)), and SHOW CREATE
-  TABLE writes such defaults as expressions. ALTER COLUMN DROP DEFAULT of a
+  TABLE writes such defaults as expressions. MySQL protocol sessions
+  follow MySQL there (`validateColumnDefault`, `lobDefaultType`): a
+  literal DEFAULT of a TEXT, BLOB, JSON or spatial column is 1101, except
+  an empty string outside strict mode (dropped with warning 1101), and
+  ALTER COLUMN SET DEFAULT of one is 1101 in every form. Every session
+  refuses an UNSIGNED column's negative DEFAULT and TIME DEFAULT '' (1067),
+  checks a zero date given as a number or short string ('0') against
+  NO_ZERO_DATE, and reads DECIMAL DEFAULT '12abc' as 1366 when strict,
+  else 12 with note 1265. ALTER COLUMN DROP DEFAULT of a
   nullable column sets `ColumnDef.NoDefault` (omitted: 1364, no DEFAULT
   NULL in SHOW CREATE). ADD COLUMN backfills a NOT NULL
   column without DEFAULT with the type's implicit default

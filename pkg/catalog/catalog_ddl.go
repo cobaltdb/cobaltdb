@@ -190,6 +190,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 	}
 
 	for i, col := range stmt.Columns {
+		colDefault := columnDefault(stmt.Columns[i])
 		tableDef.Columns[i] = ColumnDef{
 			Name:              col.Name,
 			Type:              tokenTypeToColumnType(col.Type),
@@ -198,12 +199,12 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			Unique:            col.Unique,
 			PrimaryKey:        col.PrimaryKey,
 			AutoIncrement:     col.AutoIncrement,
-			Default:           exprToSQL(columnDefault(stmt.Columns[i])),
+			Default:           exprToSQL(colDefault),
 			DefaultIsExpr:     stmt.Columns[i].DefaultParenthesized,
 			CheckStr:          exprToSQL(col.Check),
 			CheckName:         col.CheckName,
 			Check:             col.Check,
-			defaultExpr:       columnDefault(stmt.Columns[i]),
+			defaultExpr:       colDefault,
 			OnUpdate:          exprToSQL(col.OnUpdate),
 			onUpdateExpr:      col.OnUpdate,
 			Collation:         col.Collation,
@@ -1567,6 +1568,7 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		}
 	}
 
+	colDefault := columnDefault(&stmt.Column)
 	newCol := ColumnDef{
 		Name:              stmt.Column.Name,
 		Type:              tokenTypeToColumnType(stmt.Column.Type),
@@ -1576,12 +1578,12 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		Unique:            stmt.Column.Unique,
 		PrimaryKey:        stmt.Column.PrimaryKey,
 		AutoIncrement:     stmt.Column.AutoIncrement,
-		Default:           exprToSQL(columnDefault(&stmt.Column)),
+		Default:           exprToSQL(colDefault),
 		DefaultIsExpr:     stmt.Column.DefaultParenthesized,
 		CheckStr:          exprToSQL(stmt.Column.Check),
 		CheckName:         stmt.Column.CheckName,
 		Check:             stmt.Column.Check,
-		defaultExpr:       columnDefault(&stmt.Column),
+		defaultExpr:       colDefault,
 		OnUpdate:          exprToSQL(stmt.Column.OnUpdate),
 		onUpdateExpr:      stmt.Column.OnUpdate,
 		Collation:         stmt.Column.Collation,

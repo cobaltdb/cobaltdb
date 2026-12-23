@@ -122,7 +122,11 @@ func mysqlColumnDefaultText(col ColumnDef) string {
 		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok {
 			if f, err := strconv.ParseFloat(def, 64); err == nil {
 				if s, ok := d.scale.(int64); ok && d.dataType == "decimal" {
-					return "'" + strconv.FormatFloat(f, 'f', int(s), 64) + "'"
+					t := strconv.FormatFloat(f, 'f', int(s), 64)
+					if strings.Trim(t, "-0.") == "" {
+						t = strings.TrimPrefix(t, "-") // DECIMAL has no negative zero: '-0.00' is '0.00'
+					}
+					return "'" + t + "'"
 				}
 				if d.dataType == "float" || d.dataType == "double" {
 					if s, ok := d.scale.(int64); ok {

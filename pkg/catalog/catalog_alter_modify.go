@@ -73,6 +73,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 		if stmt.Column.PrimaryKey && !old.PrimaryKey && !containsFold(table.PrimaryKey, old.Name) {
 			return fmt.Errorf("ALTER TABLE MODIFY cannot add column %s to the primary key", old.Name)
 		}
+		colDefault := columnDefault(&stmt.Column)
 		newCol = ColumnDef{
 			Name:              old.Name,
 			Type:              tokenTypeToColumnType(stmt.Column.Type),
@@ -82,12 +83,12 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			Unique:            old.Unique || stmt.Column.Unique,
 			PrimaryKey:        old.PrimaryKey,
 			AutoIncrement:     stmt.Column.AutoIncrement,
-			Default:           exprToSQL(columnDefault(&stmt.Column)),
+			Default:           exprToSQL(colDefault),
 			DefaultIsExpr:     stmt.Column.DefaultParenthesized,
 			CheckStr:          exprToSQL(stmt.Column.Check),
 			CheckName:         stmt.Column.CheckName,
 			Check:             stmt.Column.Check,
-			defaultExpr:       columnDefault(&stmt.Column),
+			defaultExpr:       colDefault,
 			OnUpdate:          exprToSQL(stmt.Column.OnUpdate),
 			onUpdateExpr:      stmt.Column.OnUpdate,
 			Collation:         stmt.Column.Collation,
@@ -140,6 +141,12 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	case "SET_DEFAULT":
 		if old.Generated != "" {
 			return errGeneratedColumnDefault
+		}
+		if updateSetSequential() && lobDefaultType(old.SQLType) {
+			// MySQL refuses ALTER COLUMN SET DEFAULT on a TEXT, BLOB, JSON
+			// or spatial column in every form and mode (NULL and DEFAULT
+			// (expr) included), though CREATE TABLE takes DEFAULT (expr).
+			return lobDefaultError(old.Name)
 		}
 		newCol.NoDefault = false
 		newCol.Default = exprToSQL(stmt.Column.Default)
