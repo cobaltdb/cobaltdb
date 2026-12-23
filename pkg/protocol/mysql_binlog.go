@@ -48,25 +48,35 @@ func (s *MySQLServer) BinlogWriter() *binlog.Writer {
 	return s.binlogWriter.Load()
 }
 
-func isBinlogDDLStatement(sql string) bool {
+func binlogStatementKind(sql string) (ddl, dml bool) {
 	fields := strings.Fields(strings.TrimSpace(sql))
 	if len(fields) == 0 {
-		return false
+		return false, false
 	}
 	switch strings.ToUpper(fields[0]) {
 	case "CREATE", "DROP", "ALTER", "TRUNCATE", "RENAME":
-		return true
+		return true, false
+	case "INSERT", "UPDATE", "DELETE", "REPLACE":
+		return false, true
 	default:
-		return false
+		return false, false
 	}
 }
 
-func (c *MySQLClient) recordBinlogDDL(sql string) {
+// recordBinlogStatement records successful DDL and mutating DML statements to
+// the attached binlog.Writer as GTID-tagged QUERY_EVENTs. Engine-level
+// ROW-format capture (using binlog.Writer.WriteInsertRow/UpdateRow/DeleteRow)
+// remains a follow-up slice.
+func (c *MySQLClient) recordBinlogStatement(sql string, rowsAffected uint64) {
 	if c == nil || c.server == nil {
 		return
 	}
 	bw := c.server.BinlogWriter()
-	if bw == nil || !isBinlogDDLStatement(sql) {
+	if bw == nil {
+		return
+	}
+	isDDL, isDML := binlogStatementKind(sql)
+	if !isDDL && !(isDML && rowsAffected > 0) {
 		return
 	}
 	_, _ = bw.WriteQuery(c.database, sql, time.Now().UTC())

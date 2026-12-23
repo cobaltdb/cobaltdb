@@ -144,13 +144,17 @@ func TestMySQLBinlogCommands(t *testing.T) {
 	}
 	srv.SetBinlogWriter(bw)
 	ddlClient := &MySQLClient{server: srv}
-	ddlClient.recordBinlogDDL("SELECT 1") // ignored
-	ddlClient.recordBinlogDDL("CREATE TABLE live_t (id INT)")
+	ddlClient.recordBinlogStatement("SELECT 1", 0)                      // ignored
+	ddlClient.recordBinlogStatement("UPDATE live_t SET id = 2", 0)      // no-op DML ignored
+	ddlClient.recordBinlogStatement("CREATE TABLE live_t (id INT)", 0)  // DDL recorded (GNO 3)
+	ddlClient.recordBinlogStatement("INSERT INTO live_t VALUES (1)", 1) // DML recorded (GNO 4)
+	ddlClient.recordBinlogStatement("UPDATE live_t SET id = 2", 1)      // DML recorded (GNO 5)
+	ddlClient.recordBinlogStatement("DELETE FROM live_t", 1)            // DML recorded (GNO 6)
 	if err := bw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := bw.ExecutedGTIDs(); got != uuid+":1-3" {
-		t.Fatalf("after live DDL hook ExecutedGTIDs() = %q, want %s:1-3", got, uuid)
+	if got := bw.ExecutedGTIDs(); got != uuid+":1-6" {
+		t.Fatalf("after live DDL/DML hook ExecutedGTIDs() = %q, want %s:1-6", got, uuid)
 	}
 
 	// 5. SHOW BINARY LOG STATUS / SHOW BINARY LOGS serve live metadata.

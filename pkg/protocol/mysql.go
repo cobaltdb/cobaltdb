@@ -1821,7 +1821,6 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	if err != nil {
 		return c.sendEngineError(err)
 	}
-	c.recordBinlogDDL(sql)
 	if prevTrackedVars != nil {
 		c.diffTrackedVars(prevSchema, prevTrackedVars)
 	}
@@ -1830,6 +1829,7 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	if n := c.affectedRows(result); n > 0 {
 		rowsAffected = uint64(n)
 	}
+	c.recordBinlogStatement(sql, rowsAffected)
 	lastInsertID := uint64(0)
 	if id := result.OKInsertID(); id > 0 {
 		lastInsertID = uint64(id)
