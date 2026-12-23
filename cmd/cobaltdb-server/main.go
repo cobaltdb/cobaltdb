@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/auth"
+	"github.com/cobaltdb/cobaltdb/pkg/binlog"
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 	cblogger "github.com/cobaltdb/cobaltdb/pkg/logger"
@@ -416,6 +417,16 @@ func main() {
 		// -max-connections applied only to the wire protocol before.
 		mysqlSrv.SetMaxConnections(*maxConnections)
 		if dir := resolveBinlogDir(*binlogDir, os.Getenv("COBALTDB_BINLOG_DIR")); dir != "" {
+			bw, err := binlog.OpenWriter(binlog.Config{
+				Dir:           dir,
+				ServerID:      1,
+				ServerUUID:    db.ServerUUID(),
+				ServerVersion: catalog.MySQLServerVersion,
+			})
+			if err != nil {
+				log.Fatalf("Invalid -binlog-dir %q: %v", dir, err)
+			}
+			defer func() { _ = bw.Close() }()
 			mysqlSrv.SetBinlogDir(dir)
 		}
 		if err := mysqlSrv.SetAuthPlugin(*mysqlAuthPlugin); err != nil {
