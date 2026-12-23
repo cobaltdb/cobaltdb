@@ -1120,7 +1120,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   temporal value going to a numeric type is its number first
   (`temporalTextNumber`: '2024-03-04' is 20240304), and a TIME going to
   DATE/DATETIME/TIMESTAMP is put on the statement's day
-  (`timeOnStatementDay`). Every
+  (`timeOnStatementDay`); a DECIMAL/FLOAT(M,D) going to text keeps its
+  scale (`scaledNumberText`), an ENUM/SET going to a number is its
+  position/bit mask, and a value becoming the zero date is marked
+  `markRefusedZeroDate`. Every
   ALTER TABLE runs in an implicit transaction, on `:memory:` databases
   too (`execute`), so a failing action undoes the earlier ones. ALTER INDEX i
   VISIBLE/INVISIBLE (action INDEX_VISIBILITY) sets `IndexDef.Invisible`
@@ -2076,7 +2079,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   with 1265/1264 (`columnCheckError`, naming the row of a multi-row INSERT, `rowSuffix`), not as CHECK constraints,
   and only for written values: an UPDATE skips them for columns it leaves
   unchanged (`checkRowConstraintsFrom`; a non-strict write may store an
-  ENUM's error value ''). A DECIMAL
+  ENUM's error value ''). A strict write's error is the first failing
+  value in the statement's assignment order (`firstAssignmentError`,
+  `catalog_assignment_order.go`: INSERT column list or table order,
+  UPDATE SET order), these checks included. A DECIMAL
   value with more than 15 significant digits is a `query.Decimal`
   (canonical text, `pkg/query/decimal_value.go`): DECIMAL columns round
   writes exactly (`exactDecimalColumnValue`), rows store it as a JSON number

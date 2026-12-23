@@ -581,7 +581,7 @@ func (c *Catalog) validateInsertRowSnapshot(table *TableDef, tree btree.TreeStor
 		}
 	}
 	if err := enforceColumnTypes(table, rowValues); err != nil {
-		return key, false, err
+		return key, false, c.firstAssignmentError(table, insertColumnList(stmt), rowValues, nil, args, err)
 	}
 	if compositePK {
 		compositeKey, ok := buildCompositePK(table, rowValues)
@@ -598,6 +598,9 @@ func (c *Catalog) validateInsertRowSnapshot(table *TableDef, tree btree.TreeStor
 		return key, true, nil
 	}
 	if err := c.checkInsertConstraints(table, rowValues, nil); err != nil {
+		// A value the ENUM or UNSIGNED type refuses is reported in the
+		// statement's column order, before any CHECK constraint.
+		err = c.firstAssignmentError(table, insertColumnList(stmt), rowValues, nil, nil, err)
 		return key, ignoresViolations(stmt), ignorableViolation(stmt, err)
 	}
 	if err := c.checkForeignKeyConstraintsSnapshot(table, rowValues, ts, fkRefs); err != nil {
@@ -1997,7 +2000,7 @@ func (c *Catalog) validateInsertRow(table *TableDef, tree btree.TreeStore, stmt 
 		}
 	}
 	if err := enforceColumnTypes(table, rowValues); err != nil {
-		return key, false, err
+		return key, false, c.firstAssignmentError(table, insertColumnList(stmt), rowValues, nil, args, err)
 	}
 
 	// For composite primary keys, build the btree key from all PK column values
@@ -2048,12 +2051,12 @@ func (c *Catalog) checkConstraintsForInsert(table *TableDef, tree btree.TreeStor
 			err = c.checkForeignKeyConstraints(table, rowValues, ts)
 		}
 		if err != nil {
-			noteWarning(err)
+			noteWarning(c.firstAssignmentError(table, insertColumnList(stmt), rowValues, nil, nil, err))
 			return nil, true
 		}
 	}
 	if err := c.validateRowAgainstConstraints(table, rowValues, nil); err != nil {
-		return err, false
+		return c.firstAssignmentError(table, insertColumnList(stmt), rowValues, nil, nil, err), false
 	}
 
 	return nil, false
@@ -3469,7 +3472,7 @@ func (c *Catalog) validateRowAgainstConstraints(table *TableDef, rowValues []int
 		}
 	}
 	if err := enforceColumnTypes(table, rowValues); err != nil {
-		return err
+		return c.firstAssignmentError(table, nil, rowValues, nil, args, err)
 	}
 	// CHECK — column-level + table-level (NULL passes, false fails).
 	if err := c.checkRowConstraints(table, rowValues, args); err != nil {
@@ -3497,7 +3500,7 @@ func (c *Catalog) validateRowNonFKConstraints(table *TableDef, rowValues []inter
 		}
 	}
 	if err := enforceColumnTypes(table, rowValues); err != nil {
-		return err
+		return c.firstAssignmentError(table, nil, rowValues, nil, args, err)
 	}
 	// CHECK — column-level + table-level.
 	return c.checkRowConstraints(table, rowValues, args)
@@ -3565,7 +3568,7 @@ func (c *Catalog) checkRowConstraints(table *TableDef, rowValues []interface{}, 
 // validateUpdatedRowNonFKConstraints is validateRowNonFKConstraints for an
 // UPDATE's new row, whose columns that keep their old value skip the
 // check their type implies (see checkRowConstraintsFrom).
-func (c *Catalog) validateUpdatedRowNonFKConstraints(table *TableDef, rowValues, oldRow []interface{}, args []interface{}) error {
+func (c *Catalog) validateUpdatedRowNonFKConstraints(table *TableDef, rowValues, oldRow []interface{}, setCols []string, args []interface{}) error {
 	if err := c.computeGeneratedColumns(table, rowValues); err != nil {
 		return err
 	}
@@ -3575,9 +3578,12 @@ func (c *Catalog) validateUpdatedRowNonFKConstraints(table *TableDef, rowValues,
 		}
 	}
 	if err := enforceColumnTypes(table, rowValues); err != nil {
-		return err
+		return c.firstAssignmentError(table, setCols, rowValues, oldRow, args, err)
 	}
-	return c.checkRowConstraintsFrom(table, rowValues, oldRow, args)
+	if err := c.checkRowConstraintsFrom(table, rowValues, oldRow, args); err != nil {
+		return c.firstAssignmentError(table, setCols, rowValues, oldRow, args, err)
+	}
+	return nil
 }
 
 // unchangedColumnValue reports a column an UPDATE leaves as it was.

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A strict INSERT or UPDATE reports the first value that fails in the
+  order the statement assigns them (the INSERT's column list, else the
+  table's columns; the UPDATE's SET list), as MySQL 8.4 does: a value an
+  ENUM or UNSIGNED column refuses (1265/1264) was reported only after
+  every other column's conversion error, and in table order.
+- ALTER TABLE ... MODIFY of a DECIMAL or FLOAT(M,D) column to a text or
+  binary type writes each value with the old column's scale (DECIMAL(8,2)
+  12 became '12', and a VARCHAR(3) target took it instead of failing with
+  1406), of an ENUM or SET column to a numeric type stores the member's
+  position or bit mask (the member's text was read as a number), and a
+  value that becomes the zero date is refused under NO_ZERO_DATE (INT 0
+  to DATE was stored as '0000-00-00'; a zero YEAR is named '0000').
+
 ## [0.9.0] - 2026-12-23
 
 ### Added

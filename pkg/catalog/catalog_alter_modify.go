@@ -282,8 +282,22 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					}
 				}
 			}
-			if newCol.Type == "TEXT" {
-				v, _ = convertColumnValue(newCol, v) // a number becomes its text
+			if newCol.Type == "TEXT" || binaryStringColumn(&newCol) {
+				if text, ok := scaledNumberText(&old, v); ok {
+					// A DECIMAL or FLOAT(M,D) value is its text at the
+					// old column's scale, as MySQL copies it
+					// (DECIMAL(8,2) 12 is '12.00', too long for
+					// VARCHAR(3): 1406).
+					v = text
+				}
+				if newCol.Type == "TEXT" {
+					v, _ = convertColumnValue(newCol, v) // a number becomes its text
+				}
+			} else if members := orderValues(old.SQLType); members != nil && toNumber && v != nil {
+				// MODIFY e INT of an ENUM is each value's position, of a
+				// SET its bit mask, as MySQL converts them (the member's
+				// text was read as a number).
+				v = enumOrdinal(members, v)
 			} else if fromTemporal != "" && toNumber {
 				// MODIFY d INT: a date is its number (20240304), a TIME
 				// its signed digits, as MySQL converts them; the text was
@@ -305,6 +319,15 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			// strict mode (1406, 1264, 1292, 1366) and stores the nearest
 			// value otherwise. Old values used to be kept unchecked and
 			// stayed longer or larger than the column allows.
+			if hintBaseType(strings.ToUpper(old.SQLType)) != hintBaseType(strings.ToUpper(newCol.SQLType)) {
+				// A value converted to a date type that is the zero date
+				// is refused under NO_ZERO_DATE, as MySQL's copy stores
+				// it (INT 0 to DATE: 1292 "Incorrect date value: '0'").
+				if n, ok := toFloat64(v); ok && n == 0 && hintBaseType(strings.ToUpper(old.SQLType)) == "YEAR" {
+					v = "0000" // the zero YEAR is its text, as MySQL copies it
+				}
+				v = markRefusedZeroDate(&newCol, v)
+			}
 			setWarningRow(rowNum) // MODIFY's warnings name the row, as MySQL's do
 			v, err = ColumnStoredValue(&newCol, v)
 			setWarningRow(0)
@@ -642,4 +665,30 @@ var numericBaseTypes = map[string]bool{
 	"TINYINT": true, "SMALLINT": true, "MEDIUMINT": true, "INT": true, "INTEGER": true, "BIGINT": true,
 	"DECIMAL": true, "DEC": true, "NUMERIC": true, "FIXED": true, "FLOAT": true, "DOUBLE": true, "REAL": true,
 	"BIT": true, "BOOL": true, "BOOLEAN": true, "SERIAL": true,
+}
+
+// scaledNumberText is a value of a DECIMAL(p,s) or FLOAT/DOUBLE(M,D)
+// column written with the column's s or D decimals, as MySQL reads such a
+// column as text.
+func scaledNumberText(col *ColumnDef, v interface{}) (string, bool) {
+	if text, ok := decimalKeyText(col, v); ok {
+		return text, true
+	}
+	l := declaredLimitsFor(col.SQLType)
+	if !l.floatFixed || l.floatScale <= 0 {
+		return "", false
+	}
+	var f float64
+	switch x := v.(type) {
+	case float64:
+		f = x
+	case int64:
+		f = float64(x)
+	default:
+		return "", false
+	}
+	if l.floatSingle {
+		f = float64(float32(f))
+	}
+	return strconv.FormatFloat(f, 'f', l.floatScale, 64), true
 }

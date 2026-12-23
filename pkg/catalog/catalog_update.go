@@ -46,6 +46,8 @@ type updateSnapshot struct {
 	triggers    []*query.CreateTriggerStmt
 	// where is the statement's WHERE (uniqueHolderUpdated).
 	where query.Expression
+	// setCols names the SET columns in order (firstAssignmentError).
+	setCols []string
 	// rowBase counts the rows a chunked scan wrote already (warnings
 	// name a row by its ordinal in the statement).
 	rowBase int
@@ -268,6 +270,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 func (c *Catalog) buildUpdateSnapshot(snap *updateSnapshot, table *TableDef, stmt *query.UpdateStmt, args []interface{}) error {
 	snap.table = table
 	snap.where = stmt.Where
+	snap.setCols = updateSetColumns(stmt)
 	trees, treeNames, err := c.getPartitionTreesAndNames(table, "", stmt.Where, args)
 	if err != nil {
 		return err
@@ -529,7 +532,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 	// validated after the trigger ran (runBeforeUpdateTriggers), as in
 	// MySQL: the trigger may repair it.
 	if !hasBeforeTrigger(snap.triggers) {
-		if err := c.validateUpdatedRowNonFKConstraints(table, newRow, oldRow, args); err != nil {
+		if err := c.validateUpdatedRowNonFKConstraints(table, newRow, oldRow, snap.setCols, args); err != nil {
 			return err
 		}
 	}
@@ -1754,7 +1757,7 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 	// UPDATE trigger runs first (runBeforeUpdateTriggers validates).
 	if !c.hasBeforeTriggerLocked(table.Name, "UPDATE") {
 		setWarningRow(len(*entries) + 1) // conversions name the row, as MySQL's do
-		err := c.validateUpdatedRowNonFKConstraints(table, updatedRow, row, args)
+		err := c.validateUpdatedRowNonFKConstraints(table, updatedRow, row, updateSetColumns(stmt), args)
 		setWarningRow(0)
 		if err != nil {
 			return err
