@@ -1563,6 +1563,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if err := checkOrdinalRefs(stmt); err != nil {
 		return nil, nil, err
 	}
+	if canReleaseLock {
+		if err := cat.checkOrderGroupNames(stmt); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := validateSelectBounds(cat, stmt, args); err != nil {
 		return nil, nil, err
 	}
@@ -1722,7 +1727,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if err := validateSelectReferences(stmt, table, selectCols); err != nil {
 		return nil, nil, err
 	}
-	if err := cat.checkAmbiguousColumns(stmt, table); err != nil {
+	if err := cat.checkAmbiguousColumns(checked, table); err != nil {
 		return nil, nil, err
 	}
 

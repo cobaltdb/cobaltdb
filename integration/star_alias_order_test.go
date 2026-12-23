@@ -197,11 +197,11 @@ func TestStarAliasOrderOverProtocol(t *testing.T) {
 	}
 }
 
-// TestStarAliasOrderKeepsJoinFieldClash pins the parent's behavior for a
-// name two joined tables' star columns share: MySQL refuses SELECT *,
-// -a.w AS id FROM dwa a JOIN dwb b ... ORDER BY id with 1052 before it
-// reaches the alias, and until #97 reports that, CobaltDB keeps sorting by
-// the first column (a.id), not by the alias #96 prefers elsewhere.
+// TestStarAliasOrderKeepsJoinFieldClash pins the 1052 MySQL gives for a
+// name two joined tables' star columns share: SELECT *, -a.w AS id FROM
+// dwa a JOIN dwb b ... ORDER BY id is refused before the alias is reached
+// (find_item_in_list meets a.id and b.id first; checkOrderGroupNames). It
+// used to sort by the first column (a.id).
 func TestStarAliasOrderKeepsJoinFieldClash(t *testing.T) {
 	db, ctx := p2db(t)
 	t.Cleanup(func() { _ = db.Close() })
@@ -209,8 +209,11 @@ func TestStarAliasOrderKeepsJoinFieldClash(t *testing.T) {
 		mustExec(t, db, ctx, q)
 	}
 	const q = `SELECT *, -a.w AS id FROM dwa a JOIN dwb b ON a.id = b.id ORDER BY id`
-	const want = "1|10|3|1|x|-3;2|20|1|2|y|-1;2|5|2|2|y|-2;3|15|4|3|A|-4;3|NULL|5|3|A|-5"
-	if got := rowsToStr(t, db, ctx, q); got != want {
-		t.Errorf("%s = %q, want %q", q, got, want)
+	rows, err := db.Query(ctx, q)
+	if err == nil {
+		_ = rows.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "ambiguous column name: id in order clause") {
+		t.Errorf("%s: %v, want 1052 Column 'id' in order clause is ambiguous", q, err)
 	}
 }

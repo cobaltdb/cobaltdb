@@ -530,6 +530,11 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 	}
 	if sess := sessionFrom(ctx); sess != nil && sess.updateSetIsSequential() {
 		defer catalog.BindSequentialUpdateSet()()
+		// d = 'abc' in a data change: 1292 when strict, else 1525
+		// (catalog_temporal_constant_compare.go).
+		if err := db.catalog.CheckDataChangeTemporalConstants(stmt, strictMode); err != nil {
+			return Result{}, err
+		}
 	}
 	if sess := sessionFrom(ctx); sess != nil {
 		if !sess.ForeignKeyChecks() {

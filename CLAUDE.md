@@ -718,6 +718,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (and, in joins, an unqualified GROUP BY or ORDER BY name to the select
   list's column of that name, `selectColumnNamed`, as MySQL resolves it;
   a qualified star counts as its base table's columns, `starColumnLookup`).
+  A bare ORDER BY/GROUP BY name naming two different select items
+  (alias or column name; stars expanded from definitions) is 1052 before
+  any rewrite (`checkOrderGroupNames`, `catalog_order_name_ambiguity.go`,
+  MySQL's find_item_in_list; whole statements only).
   A qualified star names an aliased table by its alias only
   (`starQualifies`): `t.*` with `t AS t2` also joined is t's columns.
   A single-table `ORDER BY <cols> DESC LIMIT n` whose columns end an index
@@ -2197,7 +2201,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   it; in MySQL sessions a SELECT comparing such a column with a string
   literal of no date is 1525, `checkTemporalConstantComparisons`,
   `catalog_temporal_constant_compare.go`, `WrongTemporalValueError`;
-  queries bind `BindSequentialUpdateSet` too); a canonical one with another
+  queries bind `BindSequentialUpdateSet` too; UPDATE/DELETE/INSERT ...
+  SELECT check through `CheckDataChangeTemporalConstants` from
+  `DB.execute`: 1292 when strict, IN items and BETWEEN bounds too, else
+  1525); a canonical one with another
   number of fractional digits is padded or trimmed of zeros to the
   column's fsp (`alignFraction`; other digits kept, MySQL compares at
   full precision); a string

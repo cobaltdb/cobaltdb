@@ -30,28 +30,119 @@ func (c *Catalog) checkTemporalConstantComparisons(stmt *query.SelectStmt) error
 	if stmt == nil || stmt.From == nil || !updateSetSequential() {
 		return nil
 	}
+	refs := []*query.TableRef{stmt.From}
+	exprs := append([]query.Expression{stmt.Where, stmt.Having}, stmt.Columns...)
+	for _, j := range stmt.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+			exprs = append(exprs, j.Condition)
+		}
+	}
+	return c.temporalConstantCheck(refs, exprs, temporalCheckQuery)
+}
+
+// temporalCheckMode is how a statement treats a string constant of no
+// date compared with a temporal column.
+type temporalCheckMode int
+
+const (
+	// temporalCheckQuery: comparisons are 1525 (a SELECT).
+	temporalCheckQuery temporalCheckMode = iota
+	// temporalCheckStrict: comparisons, IN list items and BETWEEN bounds
+	// are 1292 "Incorrect date value: 'abc' for column 'd' at row 1"
+	// (a data change in a strict session).
+	temporalCheckStrict
+	// temporalCheckLenient: comparisons are 1525 after a 1292 warning
+	// (a non-strict or IGNORE data change).
+	temporalCheckLenient
+)
+
+// CheckDataChangeTemporalConstants is checkTemporalConstantComparisons
+// for UPDATE, DELETE and INSERT ... SELECT of a MySQL session: MySQL
+// 8.4 fails a strict data change with 1292 "Incorrect date value: 'abc'
+// for column 'd' at row 1" for a comparison, IN list item or BETWEEN
+// bound of a DATE, DATETIME or TIMESTAMP column of the statement's tables
+// with a string of no date, and a non-strict one (or IGNORE) with 1525
+// for a comparison. Subqueries are not checked.
+func (c *Catalog) CheckDataChangeTemporalConstants(stmt query.Statement, strict bool) error {
+	mode := temporalCheckLenient
+	if strict {
+		mode = temporalCheckStrict
+	}
+	var refs []*query.TableRef
+	var exprs []query.Expression
+	joins := func(js []*query.JoinClause) {
+		for _, j := range js {
+			if j != nil {
+				refs = append(refs, j.Table)
+				exprs = append(exprs, j.Condition)
+			}
+		}
+	}
+	switch s := stmt.(type) {
+	case *query.UpdateStmt:
+		if s.Ignore {
+			mode = temporalCheckLenient
+		}
+		refs = append(refs, &query.TableRef{Name: s.Table, Alias: s.Alias})
+		if s.From != nil {
+			refs = append(refs, s.From)
+		}
+		joins(s.Joins)
+		exprs = append(exprs, s.Where)
+	case *query.DeleteStmt:
+		if s.Truncate {
+			return nil
+		}
+		if s.Ignore {
+			mode = temporalCheckLenient
+		}
+		refs = append(refs, &query.TableRef{Name: s.Table, Alias: s.Alias})
+		refs = append(refs, s.Using...)
+		joins(s.Joins)
+		exprs = append(exprs, s.Where)
+	case *query.InsertStmt:
+		sel := s.Select
+		if sel == nil || sel.From == nil {
+			return nil
+		}
+		if s.ConflictAction == query.ConflictIgnore {
+			mode = temporalCheckLenient
+		}
+		refs = append(refs, sel.From)
+		joins(sel.Joins)
+		exprs = append(exprs, sel.Where, sel.Having)
+		exprs = append(exprs, sel.Columns...)
+	default:
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.temporalConstantCheck(refs, exprs, mode)
+}
+
+// temporalConstantCheck walks exprs, whose column references read the
+// tables refs name, for the comparisons mode refuses.
+func (c *Catalog) temporalConstantCheck(refs []*query.TableRef, exprs []query.Expression, mode temporalCheckMode) error {
 	tables := map[string]*TableDef{}
 	var order []*TableDef
-	add := func(ref *query.TableRef) {
+	for _, ref := range refs {
 		if ref == nil || ref.Name == "" || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil {
-			return
+			continue
 		}
 		t, err := c.getTableLocked(ref.Name)
 		if err != nil {
-			return
+			continue
 		}
 		name := ref.Alias
 		if name == "" {
 			name = ref.Name
 		}
+		if _, dup := tables[strings.ToLower(name)]; dup {
+			continue
+		}
 		tables[strings.ToLower(name)] = t
 		order = append(order, t)
-	}
-	add(stmt.From)
-	for _, j := range stmt.Joins {
-		if j != nil {
-			add(j.Table)
-		}
 	}
 	if len(order) == 0 {
 		return nil
@@ -78,6 +169,19 @@ func (c *Catalog) checkTemporalConstantComparisons(stmt *query.SelectStmt) error
 		}
 		return nil
 	}
+	check := func(col *ColumnDef, e query.Expression) error {
+		err := c.checkTemporalConstant(col, e)
+		if err == nil || mode == temporalCheckQuery {
+			return err
+		}
+		w := err.(*WrongTemporalValueError)
+		conv := fmt.Errorf("Incorrect %s value: '%s' for column '%s' at row 1", strings.ToLower(w.Type), w.Value, col.Name) //nolint:staticcheck // MySQL's message (1292)
+		if mode == temporalCheckStrict {
+			return conv
+		}
+		noteWarning(conv)
+		return err
+	}
 	var walk func(e query.Expression) error
 	walk = func(e query.Expression) error {
 		switch x := e.(type) {
@@ -85,16 +189,34 @@ func (c *Catalog) checkTemporalConstantComparisons(stmt *query.SelectStmt) error
 			return walk(x.Expr)
 		case *query.UnaryExpr:
 			return walk(x.Expr)
+		case *query.InExpr:
+			if mode != temporalCheckStrict || x.Not || x.Subquery != nil {
+				return nil
+			}
+			if col := column(x.Expr); col != nil {
+				for _, item := range x.List {
+					if err := check(col, item); err != nil {
+						return err
+					}
+				}
+			}
+		case *query.BetweenExpr:
+			if mode != temporalCheckStrict {
+				return nil
+			}
+			if col := column(x.Expr); col != nil {
+				if err := check(col, x.Lower); err != nil {
+					return err
+				}
+				return check(col, x.Upper)
+			}
 		case *query.BinaryExpr:
 			switch x.Operator {
 			case query.TokenEq, query.TokenNeq, query.TokenNullSafeEq, query.TokenLt, query.TokenLte, query.TokenGt, query.TokenGte:
-				if err := c.checkTemporalConstant(column(x.Left), x.Right); err != nil {
+				if err := check(column(x.Left), x.Right); err != nil {
 					return err
 				}
-				if err := c.checkTemporalConstant(column(x.Right), x.Left); err != nil {
-					return err
-				}
-				return nil
+				return check(column(x.Right), x.Left)
 			}
 			if err := walk(x.Left); err != nil {
 				return err
@@ -102,12 +224,6 @@ func (c *Catalog) checkTemporalConstantComparisons(stmt *query.SelectStmt) error
 			return walk(x.Right)
 		}
 		return nil
-	}
-	exprs := append([]query.Expression{stmt.Where, stmt.Having}, stmt.Columns...)
-	for _, j := range stmt.Joins {
-		if j != nil {
-			exprs = append(exprs, j.Condition)
-		}
 	}
 	for _, e := range exprs {
 		if e == nil {

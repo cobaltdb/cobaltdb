@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A bare ORDER BY or GROUP BY name that names two different select
+  items fails with 1052 "Column 'v' in order clause is ambiguous" ("in
+  group statement" for GROUP BY), as MySQL's find_item_in_list does:
+  `SELECT id AS v, v FROM t ORDER BY v`, `SELECT t.v, u.v FROM t JOIN u
+  USING (id) ORDER BY v` and `SELECT * FROM t JOIN u USING (id) ORDER BY
+  v` sorted by one of them. A HAVING moved into WHERE names the having
+  clause in its 1052, as MySQL does.
+- Over the MySQL protocol an UPDATE, DELETE or INSERT ... SELECT
+  comparing a DATE, DATETIME or TIMESTAMP column with a string of no date
+  fails with 1292 "Incorrect date value: 'abc' for column 'd' at row 1"
+  in a strict session (IN list items and BETWEEN bounds too), and with
+  1525 otherwise or with IGNORE, as MySQL 8.4 does (it changed nothing
+  and succeeded).
 - Date functions and CAST read text made of digits as MySQL's
   str_to_datetime does, by part widths: DATE('12121') is 2012-12-01 (it
   was NULL), DATE('121') NULL (it was 2000-01-21, the number's reading),
