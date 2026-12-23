@@ -7,12 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-23
+
 ### Added
 
 - Live MySQL v4 binary log server wiring (`-binlog-dir` /
   `COBALTDB_BINLOG_DIR`): resumes existing segments with `RepairSegmentTail`
   and the database's persisted `auto.cnf` `server_uuid` (`DB.ServerUUID`),
-  records successful DDL statements to the active segment, serves
+  records successful DDL and mutating DML (`INSERT`/`UPDATE`/`DELETE`/`REPLACE`)
+  statements to the active segment as GTID-tagged `QUERY_EVENT`s, serves
   `COM_REGISTER_REPLICA`, `COM_BINLOG_DUMP_GTID` (with GTID skip filtering),
   `SHOW BINARY LOG STATUS` / `SHOW MASTER STATUS`, `SHOW BINARY LOGS`, and
   rotates segments on `FLUSH BINARY LOGS`.
