@@ -168,6 +168,19 @@ func roundApproximate(name string, exprs []Expression, args []interface{}, ev Ev
 		f = leadingDouble(str)
 		goto rounding
 	}
+	if h, hex := IsHexLiteral(exprs[0]); hex && len(args) == 2 {
+		// A hex literal is a string to ROUND, so a DOUBLE: ROUND(0x41, -1)
+		// is 60, half to even.
+		if d, ok := args[1].(int64); ok && d < 0 {
+			switch n := h.HexNumber().(type) {
+			case int64:
+				f = float64(n)
+			case float64:
+				f = n
+			}
+			goto rounding
+		}
+	}
 	if !approximateExpr(exprs[0], ev, 0) {
 		return nil, false
 	}

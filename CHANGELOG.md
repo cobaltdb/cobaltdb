@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ADDTIME/SUBTIME return NULL for a date-time second argument
+  ('2024-02-29 13:45:10', 20240229010000), as MySQL does, and read a
+  'T'-separated one by its leading number; ROUND of a hex literal with
+  negative digits rounds half to even (ROUND(0x41, -1) is 60).
+- AVG of integers is MySQL's DECIMAL quotient with nine fraction digits,
+  truncated, also on the byte-level fast path: AVG(i) written to a TEXT or
+  DECIMAL(30,10) column or embedded in JSON keeps MySQL's digits
+  (306783390.428571428; a float wrote 306783390.428571403).
 - Bit operators (`& | ^ << >> ~`), CRC32, UUID_SHORT, INET_ATON and the
   BIT_AND/OR/XOR aggregates are BIGINT UNSIGNED, as in MySQL, so + - *
   with one going negative fails with 1690 (`0 - CRC32('a')` returned a

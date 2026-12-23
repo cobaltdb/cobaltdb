@@ -1315,7 +1315,10 @@ func addTimeHandler(sign time.Duration) functionHandler {
 		if len(args) < 2 || anyNil(args) {
 			return nil, nil
 		}
-		delta, ok := parseTimeArg(args[1]) // '12x' is 00:00:12, as in MySQL
+		if addTimeDatetimeDelta(args[1]) {
+			return nil, nil // a date-time is no interval: ADDTIME(t, '2024-02-29 13:45:10') is NULL
+		}
+		delta, ok := parseTimeArg(addTimeDeltaText(args[1])) // '12x' is 00:00:12, as in MySQL
 		if !ok {
 			return nil, nil
 		}
@@ -1648,4 +1651,32 @@ func convRange(n *big.Int, neg, unsignedIn, unsignedOut bool) *big.Int {
 		n = new(big.Int).Add(n, two64)
 	}
 	return n
+}
+
+// addTimeDatetimeDelta reports an ADDTIME/SUBTIME second argument that is
+// a date-time (text with a date and a time, or a date-time number), which
+// MySQL refuses with NULL; a 'T'-separated text is read as a time by its
+// leading number, as MySQL reads it.
+func addTimeDatetimeDelta(v interface{}) bool {
+	if isTextValue(v) {
+		s := ValueToStringKey(v)
+		return timediffKind(s) == 2 && !strings.ContainsRune(s, 'T')
+	}
+	return dateTimeNumber(signedTimeNumber(v)) // 18446744073709551614 is -2
+}
+
+// addTimeDeltaText is the part of a 'T'-separated date-time that MySQL
+// reads as ADDTIME's interval: its leading number ('2024-02-29T01:00:00'
+// adds 00:20:24).
+func addTimeDeltaText(v interface{}) interface{} {
+	if !isTextValue(v) {
+		return v
+	}
+	s := ValueToStringKey(v)
+	if i := strings.IndexByte(s, 'T'); i > 0 && timediffKind(s) == 2 {
+		if j := strings.IndexByte(s, '-'); j > 0 {
+			return s[:j]
+		}
+	}
+	return v
 }

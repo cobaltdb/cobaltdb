@@ -3,6 +3,7 @@ package catalog
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -497,6 +498,10 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 		}
 	}
 
+	integerSpec := make([]bool, len(specs))
+	for i, spec := range specs {
+		integerSpec[i] = spec.colIdx >= 0 && spec.colIdx < len(table.Columns) && table.Columns[spec.colIdx].Type == "INTEGER"
+	}
 	for iter.HasNext() {
 		_, valueData, err := iter.Next()
 		if err != nil {
@@ -533,7 +538,13 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 				for i := range specs {
 					states[i].count += rowCounts[i]
 					if rowHasVals[i] {
-						states[i].sacc.add(rowSums[i])
+						if f := rowSums[i]; integerSpec[i] && f == math.Trunc(f) && math.Abs(f) < 1<<53 {
+							// An INTEGER column's value stays an integer, so
+							// AVG is MySQL's exact quotient (DecimalAverage).
+							states[i].sacc.add(int64(f))
+						} else {
+							states[i].sacc.add(f)
+						}
 					}
 					if rowHasVals[i] {
 						states[i].hasVal = true

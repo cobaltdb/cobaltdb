@@ -357,7 +357,7 @@ func TestRegression_AllAggregateQuantifier(t *testing.T) {
 	cases := map[string]string{
 		"SELECT COUNT(ALL v) FROM agg_all_t": "3",
 		"SELECT SUM(ALL v) FROM agg_all_t":   "4",
-		"SELECT AVG(ALL v) FROM agg_all_t":   "1.3333333333333333",
+		"SELECT AVG(ALL v) FROM agg_all_t":   "1.333333333", // MySQL's DECIMAL quotient
 	}
 	for sql, want := range cases {
 		if got := scalar(t, db, sql); got != want {

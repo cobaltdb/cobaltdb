@@ -87,7 +87,8 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   and TIMEDIFF keep the wider argument's fractional digits,
   `addTimeHandler`, `padTimeFraction`; ADDTIME/SUBTIME of a string or
   number first argument are MySQL's string result instead, six digits
-  with microseconds, none without, `untypedAddTimeResult`;
+  with microseconds, none without, `untypedAddTimeResult`; a date-time second argument
+  is NULL, `addTimeDatetimeDelta`;
   TIME/TIMEDIFF/MAKETIME get DOUBLE and DECIMAL arguments as Decimals at
   their digits, `query.timeFractionArguments`, read by
   `argFractionDigits`; a string date or time read up to junk warns 1292,
@@ -2097,7 +2098,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   and AVG make it exact where float64 can hold the result by rounding to
   the operands' decimals (`decimalPlaces`, `decimalResult`; `%`/MOD by `decimalModulo`,
   `sumAccumulator.scale`/`average`, `catalog_decimal_round.go`; an AVG
-  path must use `sumAccumulator.average`, which divides exactly when the
+  path must use `sumAccumulator.average` (integers: `query.DecimalAverage` at scale 0,
+  nine digits truncated; the byte-level fast path adds INTEGER columns'
+  values as int64), which divides exactly when the
   quotient passes a double's 15 digits; a sum switches to exact
   accumulation once it nears 2^49 units of its last decimal,
   `floatSumLosesDigits`, and + - * of DECIMAL operands whose result's

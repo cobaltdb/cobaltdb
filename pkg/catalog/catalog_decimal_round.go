@@ -137,6 +137,13 @@ func (a *sumAccumulator) average(count int64) interface{} {
 		q := new(big.Rat).Quo(new(big.Rat).SetInt64(a.isum), new(big.Rat).SetInt64(count))
 		return query.ExactFraction(query.RoundRat(q, 4))
 	}
+	if !a.isFloat && !a.approx {
+		// An integer sum: MySQL's quotient of a DECIMAL with nine
+		// fraction digits, truncated (AVG of 1, 2, 2 is 1.666666666;
+		// the float 1.6666666666666667 wrote other digits to TEXT,
+		// DECIMAL(30,10) and JSON).
+		return query.DecimalAverage(new(big.Rat).SetInt64(a.isum), count, 0)
+	}
 	sum, _ := toFloat64(a.result())
 	return sum / float64(count)
 }
