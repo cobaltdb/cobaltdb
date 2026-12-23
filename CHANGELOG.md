@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An UPDATE of other columns keeps a row whose ENUM holds the error value
+  '' a non-strict write or UPDATE IGNORE left (it failed with 1265): the
+  check an ENUM or UNSIGNED type implies applies to written values only.
+- IF, IIF, IFNULL, COALESCE, NULLIF, GREATEST, LEAST, CASE and MIN/MAX of
+  numeric arguments written to a JSON column over the MySQL protocol are
+  3140 ("not a JSON text, may need CAST"), as MySQL types them; a string
+  branch still makes the result text parsed as JSON.
+- A multi-table UPDATE converts a JSON extraction as a single-table one:
+  3156 for a number written to a DATE/DATETIME/TIME column (1292 was
+  given), 1265 for one naming no ENUM member.
 - A DOUBLE written to a YEAR column is truncated, as MySQL's
   Field_year::store does (99.9e0 is 1999; rounding it to 100 failed as
   out of range), while DECIMAL and text values still round.

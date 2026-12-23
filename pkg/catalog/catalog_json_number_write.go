@@ -165,6 +165,63 @@ var jsonPassThroughFunctions = map[string]bool{
 	"FIRST_VALUE": true, "LAST_VALUE": true, "NTH_VALUE": true, "LAG": true, "LEAD": true,
 }
 
+// passThroughValueArgs are the arguments whose types decide a
+// pass-through function's result type: IF's branches, NULLIF's first
+// argument, an aggregate's or window function's argument, every argument
+// of COALESCE, IFNULL, GREATEST and LEAST. JSON_VALUE has none (its
+// RETURNING clause types it).
+func passThroughValueArgs(name string, args []query.Expression) []query.Expression {
+	switch name {
+	case "JSON_VALUE":
+		return nil
+	case "IF", "IIF":
+		if len(args) > 1 {
+			return args[1:]
+		}
+		return nil
+	case "COALESCE", "IFNULL", "GREATEST", "LEAST":
+		return args
+	}
+	if len(args) > 0 {
+		return args[:1]
+	}
+	return nil
+}
+
+// numericResultArgs reports value arguments (or CASE branches) that make
+// a numeric result in MySQL: every one but NULL is numeric-typed, and one
+// is not NULL. IF(c, d, f) of a DECIMAL and a DOUBLE column is a DOUBLE,
+// so MySQL refuses it in a JSON column (3140), while IF(c, s, f) with a
+// VARCHAR s is a string, whose text is parsed as JSON.
+func numericResultArgs(args []query.Expression, ctx *EvalContext) bool {
+	found := false
+	for _, a := range args {
+		switch x := unaliased(a).(type) {
+		case *query.NullLiteral:
+			continue
+		case *query.Identifier, *query.QualifiedIdentifier:
+			var col *ColumnDef
+			if ctx != nil {
+				if id, ok := x.(*query.Identifier); ok {
+					col = ctx.columnNamed("", id.Name)
+				} else {
+					q := x.(*query.QualifiedIdentifier)
+					col = ctx.columnNamed(q.Table, q.Column)
+				}
+			}
+			if col == nil || (col.Type != "INTEGER" && col.Type != "REAL" && col.Type != "BOOLEAN") || binaryStringColumn(col) {
+				return false
+			}
+		default:
+			if !numericSyntax(a, ctx) {
+				return false
+			}
+		}
+		found = true
+	}
+	return found
+}
+
 func numericSyntax(e query.Expression, ctx *EvalContext) bool {
 	if query.JSONOperandKind(e) != 0 {
 		return false
@@ -181,7 +238,20 @@ func numericSyntax(e query.Expression, ctx *EvalContext) bool {
 	case *query.CastExpr:
 		return true // CAST AS JSON is a JSON operand
 	case *query.FunctionCall:
-		return !jsonPassThroughFunctions[strings.ToUpper(x.Name)]
+		name := strings.ToUpper(x.Name)
+		if !jsonPassThroughFunctions[name] {
+			return true
+		}
+		return numericResultArgs(passThroughValueArgs(name, x.Args), ctx)
+	case *query.CaseExpr:
+		branches := make([]query.Expression, 0, len(x.Whens)+1)
+		for _, w := range x.Whens {
+			branches = append(branches, w.Result)
+		}
+		if x.Else != nil {
+			branches = append(branches, x.Else)
+		}
+		return numericResultArgs(branches, ctx)
 	case *query.SubqueryExpr:
 		// (SELECT 1): the item's type, read without the subquery's
 		// columns (a column there is left to its value).

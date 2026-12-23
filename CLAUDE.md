@@ -2073,7 +2073,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`catalog.ZerofillWidth`, int(10) by default) and the MySQL protocol
   pads text results with zeros (`ColumnOrigin.Zerofill`,
   `formatZerofill`). The checks ENUM and UNSIGNED imply fail
-  with 1265/1264 (`columnCheckError`, naming the row of a multi-row INSERT, `rowSuffix`), not as CHECK constraints. A DECIMAL
+  with 1265/1264 (`columnCheckError`, naming the row of a multi-row INSERT, `rowSuffix`), not as CHECK constraints,
+  and only for written values: an UPDATE skips them for columns it leaves
+  unchanged (`checkRowConstraintsFrom`; a non-strict write may store an
+  ENUM's error value ''). A DECIMAL
   value with more than 15 significant digits is a `query.Decimal`
   (canonical text, `pkg/query/decimal_value.go`): DECIMAL columns round
   writes exactly (`exactDecimalColumnValue`), rows store it as a JSON number
@@ -3513,8 +3516,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   In MySQL sessions a number written to one is 3140 ("not a JSON text,
   may need CAST") when its expression is numeric by syntax
   (`refuseJSONNumber`, `catalog_json_number_write.go`: literals, numeric
-  columns, arithmetic, non-JSON functions; IF/COALESCE/MIN/... pass their
-  argument's type, placeholders are accepted; a scalar subquery by its
+  columns, arithmetic, non-JSON functions; IF/COALESCE/MIN/CASE/... pass
+  their value arguments' type, `numericResultArgs`, placeholders are accepted; a scalar subquery by its
   item, `subqueryItemColumn`), and so is a temporal function's value or
   a subquery of a temporal column (a temporal column itself is its text,
   parsed); a binary string (hex literal, _binary, CAST AS BINARY, binary

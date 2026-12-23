@@ -3522,6 +3522,24 @@ func (c *Catalog) impliedCheckFails(table *TableDef, rowValues []interface{}, co
 	return err == nil && result != nil && !toBool(result)
 }
 
+// onlyImpliedCheckFails reports a failed column check whose declared
+// part (if any) holds, so only the check col's type implies fails.
+func (c *Catalog) onlyImpliedCheckFails(table *TableDef, rowValues []interface{}, col ColumnDef, args []interface{}) bool {
+	if implicitTypeCheck(col) == "" {
+		return false
+	}
+	declared := DeclaredCheck(col)
+	if declared == "" {
+		return true
+	}
+	expr, err := parseStoredExpression(declared, table.Columns)
+	if err != nil {
+		return false
+	}
+	result, err := evaluateExpression(c, rowValues, table.Columns, expr, args)
+	return err == nil && (result == nil || toBool(result))
+}
+
 // columnCheckError reports a failed column check. The check an ENUM or
 // UNSIGNED type implies fails with MySQL's error for the type (1265 data
 // truncated, 1264 out of range) rather than as a CHECK constraint (3819).
@@ -3541,7 +3559,43 @@ func columnCheckError(col ColumnDef, impliedFailed bool) error {
 }
 
 func (c *Catalog) checkRowConstraints(table *TableDef, rowValues []interface{}, args []interface{}) error {
-	for _, col := range table.Columns {
+	return c.checkRowConstraintsFrom(table, rowValues, nil, args)
+}
+
+// validateUpdatedRowNonFKConstraints is validateRowNonFKConstraints for an
+// UPDATE's new row, whose columns that keep their old value skip the
+// check their type implies (see checkRowConstraintsFrom).
+func (c *Catalog) validateUpdatedRowNonFKConstraints(table *TableDef, rowValues, oldRow []interface{}, args []interface{}) error {
+	if err := c.computeGeneratedColumns(table, rowValues); err != nil {
+		return err
+	}
+	for i, col := range table.Columns {
+		if (col.NotNull || col.PrimaryKey) && i < len(rowValues) && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
+			return fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
+		}
+	}
+	if err := enforceColumnTypes(table, rowValues); err != nil {
+		return err
+	}
+	return c.checkRowConstraintsFrom(table, rowValues, oldRow, args)
+}
+
+// unchangedColumnValue reports a column an UPDATE leaves as it was.
+func unchangedColumnValue(oldRow, row []interface{}, i int) bool {
+	if oldRow == nil || i >= len(oldRow) || i >= len(row) || oldRow[i] == nil || row[i] == nil {
+		return false
+	}
+	return rowKeyForDedup(oldRow[i:i+1]) == rowKeyForDedup(row[i:i+1])
+}
+
+// checkRowConstraintsFrom checks a row's CHECK constraints. With the row's
+// old values (an UPDATE), a column the statement leaves unchanged skips
+// the check its ENUM or UNSIGNED type implies: that check stands for
+// MySQL's conversion of a written value, and a non-strict write may have
+// stored the ENUM's error value ” (UPDATE of another column failed with
+// 1265, as MySQL never does). A declared CHECK is still evaluated.
+func (c *Catalog) checkRowConstraintsFrom(table *TableDef, rowValues, oldRow []interface{}, args []interface{}) error {
+	for i, col := range table.Columns {
 		if col.Check == nil {
 			continue
 		}
@@ -3551,6 +3605,9 @@ func (c *Catalog) checkRowConstraints(table *TableDef, rowValues []interface{}, 
 		}
 		if result != nil && !toBool(result) {
 			if lenientImpliedCheck(table, rowValues, col) {
+				continue
+			}
+			if unchangedColumnValue(oldRow, rowValues, i) && c.onlyImpliedCheckFails(table, rowValues, col, args) {
 				continue
 			}
 			err := columnCheckError(col, c.impliedCheckFails(table, rowValues, col, args))

@@ -529,7 +529,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 	// validated after the trigger ran (runBeforeUpdateTriggers), as in
 	// MySQL: the trigger may repair it.
 	if !hasBeforeTrigger(snap.triggers) {
-		if err := c.validateRowNonFKConstraints(table, newRow, args); err != nil {
+		if err := c.validateUpdatedRowNonFKConstraints(table, newRow, oldRow, args); err != nil {
 			return err
 		}
 	}
@@ -1479,6 +1479,9 @@ func (c *Catalog) joinedUpdateAsSingle(tableName string, table *TableDef, offset
 				joinCtx := NewEvalContext(c, evalRow, evalCols, args)
 				v = c.temporalToNumberColumn(expr, target, v, joinCtx)
 				v = c.decimalTextColumn(expr, target, v, joinCtx)
+				// A JSON extraction converts as in a single-table UPDATE:
+				// 3156 for a number into a DATE (1292 was given).
+				v = hexForColumn(expr, target, v)
 			}
 			return v, err
 		}}})
@@ -1751,7 +1754,7 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 	// UPDATE trigger runs first (runBeforeUpdateTriggers validates).
 	if !c.hasBeforeTriggerLocked(table.Name, "UPDATE") {
 		setWarningRow(len(*entries) + 1) // conversions name the row, as MySQL's do
-		err := c.validateRowNonFKConstraints(table, updatedRow, args)
+		err := c.validateUpdatedRowNonFKConstraints(table, updatedRow, row, args)
 		setWarningRow(0)
 		if err != nil {
 			return err
