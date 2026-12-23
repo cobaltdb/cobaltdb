@@ -181,4 +181,29 @@ func TestMySQLBinlogCommands(t *testing.T) {
 	}
 	_ = sc.Close()
 	_ = cc.Close()
+
+	// 6. FLUSH BINARY LOGS rotates the active segment.
+	beforeFile := bw2.CurrentFile()
+	sc, cc = net.Pipe()
+	flushClient := &MySQLClient{conn: sc, server: srv}
+	go func() {
+		handled, qerr := flushClient.handleBinlogShow("FLUSH BINARY LOGS")
+		if !handled {
+			errCh <- io.ErrUnexpectedEOF
+			return
+		}
+		errCh <- qerr
+	}()
+	_, body = readOne(cc)
+	if len(body) == 0 || body[0] != 0x00 {
+		t.Fatalf("FLUSH BINARY LOGS response header = %x, want 0x00", body)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("FLUSH BINARY LOGS: %v", err)
+	}
+	_ = sc.Close()
+	_ = cc.Close()
+	if afterFile := bw2.CurrentFile(); afterFile == beforeFile {
+		t.Fatalf("FLUSH BINARY LOGS did not rotate segment (still %q)", afterFile)
+	}
 }

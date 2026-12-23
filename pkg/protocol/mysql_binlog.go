@@ -80,6 +80,15 @@ func (c *MySQLClient) handleBinlogShow(sql string) (bool, error) {
 	}
 	norm := strings.Join(strings.Fields(strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(sql), ";"))), " ")
 	switch norm {
+	case "FLUSH BINARY LOGS", "FLUSH LOGS":
+		bw := c.server.BinlogWriter()
+		if bw == nil {
+			return false, nil
+		}
+		if err := bw.Rotate(); err != nil {
+			return true, c.sendErrorPacket(1236, err.Error())
+		}
+		return true, c.sendOKPacket(0, 0)
 	case "SHOW BINARY LOG STATUS", "SHOW MASTER STATUS":
 		bw := c.server.BinlogWriter()
 		if bw == nil {
