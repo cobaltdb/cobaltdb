@@ -39,7 +39,8 @@ func mysqlErrorExprText(e Expression) (string, bool) {
 		inner, ok := mysqlErrorExprText(x.Expr)
 		return "-(" + strings.TrimSuffix(strings.TrimPrefix(inner, "-("), ")") + ")", ok
 	case *BinaryExpr:
-		op, known := map[TokenType]string{TokenPlus: "+", TokenMinus: "-", TokenStar: "*", TokenSlash: "/", TokenPercent: "%"}[x.Operator]
+		op, known := map[TokenType]string{TokenPlus: "+", TokenMinus: "-", TokenStar: "*", TokenSlash: "/", TokenPercent: "%",
+			TokenBitAnd: "&", TokenBitOr: "|", TokenBitXor: "^", TokenShiftLeft: "<<", TokenShiftRight: ">>"}[x.Operator]
 		if !known {
 			return "", false
 		}

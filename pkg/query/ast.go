@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/big"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -2450,6 +2451,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if positions, ok := timeAsDateArguments[strings.ToUpper(e.Name)]; ok && len(e.Args) == len(args) {
 		timeArgumentsAsDatetimes(positions, e.Args, args, ev)
 	}
+	if strings.EqualFold(e.Name, "TIMEDIFF") && len(e.Args) == len(args) {
+		dateArgumentsAsDatetimes(e.Args, args, ev)
+	}
 	switch strings.ToUpper(e.Name) {
 	case "DATE_ADD", "DATE_SUB", "ADDDATE", "SUBDATE":
 		if len(e.Args) == 2 && len(args) == 2 {
@@ -4659,6 +4663,50 @@ var timeAsDateArguments = map[string][]int{
 	"TO_SECONDS": {0}, "UNIX_TIMESTAMP": {0}, "DATE_FORMAT": {0}, "TIMESTAMP": {0},
 	"CONVERT_TZ": {0}, "DATEDIFF": {0, 1}, "TIMESTAMPDIFF": {1, 2},
 }
+
+// dateArgumentsAsDatetimes types TIMEDIFF's DATE arguments as MySQL
+// does: two DATE values (or a DATE and date text, which takes its type)
+// subtract as midnight date-times (24:00:00 for consecutive days), and a
+// DATE with a DATETIME or a time is NULL; untyped date text next to a
+// time is left to the handler, which reads it as a time.
+func dateArgumentsAsDatetimes(exprs []Expression, args []interface{}, ev Evaluator) {
+	tt, ok := ev.(TemporalTypeEvaluator)
+	if !ok || len(args) != 2 {
+		return
+	}
+	text := func(i int) (string, bool) {
+		switch x := args[i].(type) {
+		case string:
+			return strings.TrimSpace(x), true
+		case fmt.Stringer: // a scanned column's text
+			return strings.TrimSpace(x.String()), true
+		}
+		return "", false
+	}
+	isDate := func(i int) bool {
+		s, isText := text(i)
+		return isText && len(s) == 10 && tt.TemporalType(exprs[i], s) == "DATE"
+	}
+	dateText := func(i int) bool {
+		s, isText := text(i)
+		return isText && dateOnlyLiteral.MatchString(s)
+	}
+	da, db := isDate(0), isDate(1)
+	switch {
+	case !da && !db:
+		return
+	case (da || dateText(0)) && (db || dateText(1)):
+		for i := range args {
+			s, _ := text(i)
+			args[i] = s + " 00:00:00"
+		}
+	default:
+		args[0] = nil // a DATE with a DATETIME or a time
+	}
+}
+
+// dateOnlyLiteral is date text without a time.
+var dateOnlyLiteral = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 // timeArgumentsAsDatetimes replaces TIME-typed arguments at positions by
 // their date-time on the statement's day.

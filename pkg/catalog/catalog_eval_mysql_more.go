@@ -807,10 +807,15 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		a, b := ValueToStringKey(args[0]), ValueToStringKey(args[1])
 		// Both arguments must be of one kind, as in MySQL: date-times
 		// subtract, two dates are 00:00:00 (their times), and a date-time
-		// with a date or a time is NULL.
+		// with a date or a time is NULL; a date with a time is read as a
+		// time by its leading number (TIMEDIFF('2024-02-29', '00:00:00')
+		// is 00:20:24).
 		ka, kb := timediffKind(a), timediffKind(b)
 		if ka != kb && (ka != 0 || kb != 0) {
-			return nil, nil
+			if ka+kb != 1 {
+				return nil, nil
+			}
+			ka = 0
 		}
 		// The result has the wider argument's fractional digits:
 		// TIMEDIFF('10:00:00.50', '01:00:00') is '09:00:00.50'.

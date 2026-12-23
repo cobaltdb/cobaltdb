@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Bit operators (`& | ^ << >> ~`), CRC32, UUID_SHORT, INET_ATON and the
+  BIT_AND/OR/XOR aggregates are BIGINT UNSIGNED, as in MySQL, so + - *
+  with one going negative fails with 1690 (`0 - CRC32('a')` returned a
+  negative number).
+- TIMEDIFF types its arguments as MySQL does: date text next to a time is
+  read as a time by its leading number (`TIMEDIFF('2024-02-29',
+  '00:00:00')` is 00:20:24; it was NULL), two DATE values subtract as
+  date-times (24:00:00 for consecutive days), and a DATE with a DATETIME
+  or a TIME is NULL.
 - An ENUM or SET column used as a condition (`WHERE e`, `IF(e, ...)`,
   CASE WHEN, NOT, AND/OR) is its position or bit mask, as in MySQL: every
   member counts as true (text like 'b' read as false).

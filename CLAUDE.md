@@ -2055,7 +2055,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`unsignedArithmetic`, `compareUnsigned`; DIV and % too,
   `exactIntegerDiv`); integer + - * with an UNSIGNED-typed operand (YEAR
   and BIT columns count as unsigned, as in MySQL) that
-  goes negative is 1690 (`query.UnsignedColumnEvaluator`,
+  goes negative is 1690 (bit operators and `unsignedFunctions` such as
+  CRC32 count as unsigned too; `query.UnsignedColumnEvaluator`,
   `unsignedResultError`; a DOUBLE operand, even a whole one like 1e3, makes
   it DOUBLE, `bigIntegerOperand`; ABS/FLOOR/CEIL/ROUND/TRUNCATE of such a
   value are exact, `unsignedMath`); BIGINT UNSIGNED columns

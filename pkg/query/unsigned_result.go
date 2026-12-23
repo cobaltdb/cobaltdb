@@ -33,13 +33,28 @@ func unsignedTyped(ev Evaluator, e Expression, depth int) bool {
 		}
 	case *CastExpr:
 		return strings.Contains(strings.ToUpper(x.TypeName), "UNSIGNED")
+	case *AliasExpr:
+		return unsignedTyped(ev, x.Expr, depth+1)
+	case *UnaryExpr:
+		return x.Operator == TokenBitNot // ~x is BIGINT UNSIGNED
 	case *BinaryExpr:
 		switch x.Operator {
 		case TokenPlus, TokenMinus, TokenStar:
 			return unsignedTyped(ev, x.Left, depth+1) || unsignedTyped(ev, x.Right, depth+1)
+		case TokenBitAnd, TokenBitOr, TokenBitXor, TokenShiftLeft, TokenShiftRight:
+			return true // bit operators are BIGINT UNSIGNED: (1 & 1) - 2 is 1690
 		}
+	case *FunctionCall:
+		return unsignedFunctions[strings.ToUpper(x.Name)]
 	}
 	return false
+}
+
+// unsignedFunctions return an UNSIGNED integer in MySQL, so + - * with
+// one going negative is 1690 (0 - CRC32('a')).
+var unsignedFunctions = map[string]bool{
+	"CRC32": true, "UUID_SHORT": true, "INET_ATON": true,
+	"BIT_AND": true, "BIT_OR": true, "BIT_XOR": true,
 }
 
 // unsignedResultError is MySQL's 1690 for a negative integer result of
