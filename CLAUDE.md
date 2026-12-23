@@ -129,7 +129,10 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   `castTypeNames`.
   `DATE_FORMAT` needs its own formatter (`applyMySQLDateFormat`): MySQL's specifiers
   differ from strftime's — `%i` is minutes and `%M` is the month name, whereas
-  `applyStrftime` uses `%M` for minutes.
+  `applyStrftime` uses `%M` for minutes. A date with a month and day 0
+  ('2000-10-00', DATE_FORMAT(1000, ...)) formats its calendar specifiers
+  as the day before the month's first, as calc_daynr counts it
+  (`formatZeroDate`).
 - `catalog_aggregate.go` - GROUP BY, aggregates, HAVING, hidden column management
 - `catalog_window.go` - Window functions (ROW_NUMBER, RANK, LAG, LEAD, aggregates OVER)
 - `catalog_insert.go` - INSERT logic with constraint validation
@@ -1565,7 +1568,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     the variables are global in MySQL and not settable here). Errors keep
     MySQL's wording (`regexpError`, `catalog_regexp_errors.go`) and the
     protocol maps them by message (`mysqlRegexpErrorCode`).
-    REGEXP_REPLACE replacements are ICU's (`regexpReplacement`). ORDER BY
+    REGEXP_REPLACE replacements are ICU's (`regexpReplacement`). A binary
+    subject or pattern next to a character string is 3995
+    (`query.CharsetMismatchError` from `regexpCharsetMismatch`; binary by
+    syntax: hex and _binary literals, CAST AS BINARY, BINARY/VARBINARY
+    columns but not BLOBs, `binaryResultFunctions` and collation-keeping
+    functions of one, `catalog_regexp_charset.go`). MySQL refuses it when
+    the statement is resolved; here only a call that runs fails. ORDER BY
     of joins, grouped queries (`markGroupOrderByFolds`, through the grouped
     resolver, so ORDER BY 1 counts; grouped joins call it from
     `executeSelectWithJoinAndGroupBy`) and derived results
@@ -2225,7 +2234,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   it; in MySQL sessions a SELECT comparing such a column with a string
   literal of no date is 1525, `checkTemporalConstantComparisons`,
   `catalog_temporal_constant_compare.go`, `WrongTemporalValueError`;
-  queries bind `BindSequentialUpdateSet` too; UPDATE/DELETE/INSERT ...
+  DATE/DATETIME expressions too, CAST AS DATE, CURDATE(), NOW(), DATE(),
+  a column plus an INTERVAL (`temporalExprColumn`), without FROM and
+  inside IF/COALESCE, a one-value IN counting as =; such an expression
+  BETWEEN a text bound of no date reads the bound as the zero date,
+  `query.StaticTemporalEvaluator`; queries bind `BindSequentialUpdateSet` too; UPDATE/DELETE/INSERT ...
   SELECT check through `CheckDataChangeTemporalConstants` from
   `DB.execute`: 1292 when strict, IN items and BETWEEN bounds too, else
   1525); a canonical one with another
@@ -3503,7 +3516,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   prints each row's branch with its own scale: a select-item IF/CASE,
   marked `ScaledResult` by the parser, `markScaledResult`, returns a
   DECIMAL branch's float as a Decimal with the branch's scale,
-  `scaledBranchValue`, unless a branch is DOUBLE) unless every non-NULL
+  `scaledBranchValue`, unless a branch is DOUBLE; an IF/CASE argument of
+  a string function in `decimalTextFunctions` is marked too and keeps its
+  branch's scale next to a DOUBLE branch, `markBranchText`, as MySQL's
+  val_str reads the branch) unless every non-NULL
   branch has one DECIMAL scale (`sameScaleBranches`), and as the argument
   of SUM/AVG/MIN/MAX the widest branch gives the scale
   (`aggregateArgScale`). A DECIMAL branch of an IF/CASE/COALESCE/IFNULL with a

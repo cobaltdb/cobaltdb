@@ -260,6 +260,10 @@ func mysqlErrorCode(err error) uint16 {
 	if errors.As(err, &wrongTemporal) {
 		return 1525 // ER_WRONG_VALUE: d = 'abc'
 	}
+	var charsetMismatch *query.CharsetMismatchError
+	if errors.As(err, &charsetMismatch) {
+		return 3995 // ER_CHARACTER_SET_MISMATCH: 0x41 REGEXP 'a'
+	}
 	// INSERT ... SELECT wraps its SELECT's errors; the message sent drops
 	// the prefix (sanitizeMySQLError), so the code is the error's own.
 	msg := strings.TrimPrefix(strings.ToLower(err.Error()), "insert...select failed: ")

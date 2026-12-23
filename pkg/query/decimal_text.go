@@ -318,6 +318,7 @@ var decimalTextFunctions = map[string]bool{
 	"ASCII": true, "ORD": true, "SOUNDEX": true, "ELT": true,
 	"REGEXP_LIKE": true, "REGEXP_INSTR": true, "REGEXP_SUBSTR": true, "REGEXP_REPLACE": true,
 	"INET_ATON": true, // INET_ATON(1.0000) reads '1.0000': 1.0.0.0
+	"UNHEX":     true, // UNHEX(1.0000) reads '1.0000': no hex digits, NULL
 }
 
 // textOfDecimalArguments writes the DECIMAL arguments of the string
@@ -484,7 +485,7 @@ func (e *CaseExpr) branchValue(branch Expression, ev Evaluator) (interface{}, er
 			for _, w := range e.Whens {
 				branches = append(branches, w.Result)
 			}
-			return scaledBranchValue(branches, branch, v, ev), nil
+			return scaledBranchValue(branches, branch, v, ev, e.BranchText), nil
 		}
 		return v, nil
 	}
@@ -499,11 +500,13 @@ func (e *CaseExpr) branchValue(branch Expression, ev Evaluator) (interface{}, er
 
 // scaledBranchValue is v, the value of a DECIMAL-typed branch, as a
 // Decimal written with the branch's scale; other values are returned
-// unchanged. Only select items are marked (markScaledResult), so nested
-// uses (SUM(IF(...))) keep their float64s.
-func scaledBranchValue(branches []Expression, branch Expression, v interface{}, ev Evaluator) interface{} {
+// unchanged. Only select items and string function arguments are marked
+// (markScaledResult, markBranchText), so other nested uses (SUM(IF(...)))
+// keep their float64s. A string function reads the branch's own text
+// (branchText), whatever the other branches' types.
+func scaledBranchValue(branches []Expression, branch Expression, v interface{}, ev Evaluator, branchText bool) interface{} {
 	for _, b := range branches {
-		if b != nil && ApproximateExpr(b, ev) {
+		if b != nil && !branchText && ApproximateExpr(b, ev) {
 			return v // a DOUBLE branch makes the result a DOUBLE
 		}
 	}
@@ -524,6 +527,19 @@ func scaledBranchValue(branches []Expression, branch Expression, v interface{}, 
 		return v
 	}
 	return Decimal(FloatAtScale(f, scale))
+}
+
+// markBranchText marks an IF or CASE argument of a string function (see
+// scaledBranchValue).
+func markBranchText(e Expression) {
+	switch x := e.(type) {
+	case *CaseExpr:
+		x.ScaledResult, x.BranchText = true, true
+	case *FunctionCall:
+		if strings.EqualFold(x.Name, "IF") {
+			x.ScaledResult, x.BranchText = true, true
+		}
+	}
 }
 
 // markScaledResult marks a select item that is IF or CASE (see

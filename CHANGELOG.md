@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MySQL sessions refuse a DATE or DATETIME expression (CAST AS DATE,
+  CURDATE(), NOW(), DATE(), FROM_DAYS(), a column plus an INTERVAL)
+  compared with a string constant that is no date with 1525, also in a
+  SELECT without FROM and inside IF/COALESCE, and such an expression
+  BETWEEN a text bound of no date reads the bound as the zero date, as
+  MySQL 8.4 does.
+- Regular expression functions given a binary string and a character
+  string (`0x41 REGEXP 'a'`, a VARBINARY column against a VARCHAR one)
+  fail with MySQL's 3995 instead of matching; UNHEX reads a DECIMAL
+  argument as its text with the scale (UNHEX(1.0000) is NULL).
+- String functions read an IF or CASE argument with the DECIMAL scale of
+  the branch that produced it (`CONCAT(IF(1, 1.50, 2))` is '1.50'), and
+  DATE_FORMAT of a date with a month and day 0 ('2000-10-00') formats
+  weekday, day of year and week specifiers as MySQL does instead of
+  returning NULL.
 - A strict INSERT or UPDATE reports the first value that fails in the
   order the statement assigns them (the INSERT's column list, else the
   table's columns; the UPDATE's SET list), as MySQL 8.4 does: a value an

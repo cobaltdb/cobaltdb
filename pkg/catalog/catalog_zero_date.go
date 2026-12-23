@@ -156,8 +156,17 @@ func zeroDateField(name string, v interface{}) (interface{}, bool) {
 }
 
 // formatZeroDate writes DATE_FORMAT of a zero date: numeric specifiers
-// with their zero parts, NULL when the format needs a calendar.
+// with their zero parts, NULL when the format needs a calendar. A date
+// with a month and day 0 ('2000-10-00', DATE_FORMAT(1000, ...)) is the
+// day before the month's first to MySQL's calendar specifiers (calc_daynr
+// counts day 0 so): %W of it is the weekday of the 30th of September,
+// %j 274 and %D 0th; %M names its month.
 func formatZeroDate(format string, z zeroDate) interface{} {
+	dayZero := z.day == 0 && z.year >= 1 && z.month >= 1 && z.month <= 12
+	var prev time.Time
+	if dayZero {
+		prev = time.Date(z.year, time.Month(z.month), 0, z.hour, z.minute, z.second, 0, time.UTC)
+	}
 	var b strings.Builder
 	for i := 0; i < len(format); i++ {
 		c := format[i]
@@ -213,8 +222,35 @@ func formatZeroDate(format string, z zeroDate) interface{} {
 			fmt.Fprintf(&b, "%02d:%02d:%02d %s", h12, z.minute, z.second, ampm)
 		case '%':
 			b.WriteByte('%')
-		case 'a', 'b', 'D', 'j', 'M', 'U', 'u', 'V', 'v', 'W', 'w', 'X', 'x':
-			return nil // needs a real calendar date
+		case 'b', 'M':
+			if !dayZero {
+				return nil
+			}
+			b.WriteString(applyMySQLDateFormat("%"+string(format[i]), time.Date(z.year, time.Month(z.month), 1, 0, 0, 0, 0, time.UTC)))
+		case 'D':
+			if !dayZero {
+				return nil
+			}
+			b.WriteString("0th")
+		case 'j':
+			if !dayZero {
+				return nil
+			}
+			n := 0
+			if z.month > 1 {
+				n = prev.YearDay() // the same year: the day before the month
+			}
+			fmt.Fprintf(&b, "%03d", n)
+		case 'a', 'W', 'w':
+			if !dayZero {
+				return nil
+			}
+			b.WriteString(applyMySQLDateFormat("%"+string(format[i]), prev))
+		case 'U', 'u', 'V', 'v', 'X', 'x':
+			if !dayZero || z.month == 1 {
+				return nil // MySQL counts January's day 0 in its own year
+			}
+			b.WriteString(applyMySQLDateFormat("%"+string(format[i]), prev))
 		default:
 			b.WriteByte(format[i])
 		}

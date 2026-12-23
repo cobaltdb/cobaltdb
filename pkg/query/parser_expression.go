@@ -1723,6 +1723,14 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 			return sessionLiteral(toUpperFast(name), v), nil
 		}
 	}
+	if decimalTextFunctions[toUpperFast(name)] {
+		// A string function reads an IF or CASE argument as the text of
+		// the branch that produced it (Item_func_if::val_str):
+		// CONCAT(IF(1, 1.50, 2)) is '1.50', also next to a DOUBLE branch.
+		for _, a := range args {
+			markBranchText(a)
+		}
+	}
 	return &FunctionCall{Name: toUpperFast(name), Args: args, Distinct: distinct, Filter: filter}, nil
 }
 

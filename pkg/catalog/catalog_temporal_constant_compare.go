@@ -21,13 +21,15 @@ func (e *WrongTemporalValueError) Error() string {
 
 // checkTemporalConstantComparisons refuses, in MySQL sessions, a
 // comparison (=, <>, <=>, <, <=, >, >=) of a DATE, DATETIME or TIMESTAMP
-// column of the statement's base tables with a string literal that is no
-// value of that type ('abc', ”, '2012-02-30', '12121x', and a zero date
-// or zero part the session's sql_mode refuses), as MySQL does even when
-// no row is read. BETWEEN, IN lists, subqueries and TIME/YEAR columns are
-// not checked, as in MySQL.
+// column of the statement's base tables, or of a DATE/DATETIME-typed
+// expression (CURDATE(), DATE(x), NOW(), CAST(x AS DATE), ...), with a
+// string constant that is no value of that type ('abc', ”, '2012-02-30',
+// '12121x', and a zero date or zero part the session's sql_mode refuses),
+// as MySQL does even when no row is read; comparisons inside function
+// arguments and CASE count too. BETWEEN, IN lists, subqueries and
+// TIME/YEAR values are not checked, as in MySQL.
 func (c *Catalog) checkTemporalConstantComparisons(stmt *query.SelectStmt) error {
-	if stmt == nil || stmt.From == nil || !updateSetSequential() {
+	if stmt == nil || !updateSetSequential() {
 		return nil
 	}
 	refs := []*query.TableRef{stmt.From}
@@ -144,10 +146,31 @@ func (c *Catalog) temporalConstantCheck(refs []*query.TableRef, exprs []query.Ex
 		tables[strings.ToLower(name)] = t
 		order = append(order, t)
 	}
-	if len(order) == 0 {
+	if len(order) == 0 && mode != temporalCheckQuery {
 		return nil
 	}
+	lookup := func(qualifier, name string) string {
+		if qualifier != "" {
+			if t := tables[strings.ToLower(qualifier)]; t != nil {
+				if i := t.GetColumnIndex(name); i >= 0 {
+					return t.Columns[i].SQLType
+				}
+			}
+			return ""
+		}
+		for _, t := range order {
+			if i := t.GetColumnIndex(name); i >= 0 {
+				return t.Columns[i].SQLType
+			}
+		}
+		return ""
+	}
 	column := func(e query.Expression) *ColumnDef {
+		if mode == temporalCheckQuery {
+			if col := temporalExprColumn(e, lookup); col != nil {
+				return col
+			}
+		}
 		switch x := e.(type) {
 		case *query.QualifiedIdentifier:
 			if t := tables[strings.ToLower(x.Table)]; t != nil {
@@ -189,7 +212,36 @@ func (c *Catalog) temporalConstantCheck(refs []*query.TableRef, exprs []query.Ex
 			return walk(x.Expr)
 		case *query.UnaryExpr:
 			return walk(x.Expr)
+		case *query.FunctionCall:
+			if mode == temporalCheckQuery {
+				for _, a := range x.Args {
+					if err := walk(a); err != nil {
+						return err
+					}
+				}
+			}
+		case *query.CaseExpr:
+			if mode == temporalCheckQuery {
+				parts := []query.Expression{x.Expr, x.Else}
+				for _, w := range x.Whens {
+					if w != nil {
+						parts = append(parts, w.Condition, w.Result)
+					}
+				}
+				for _, part := range parts {
+					if part != nil {
+						if err := walk(part); err != nil {
+							return err
+						}
+					}
+				}
+			}
 		case *query.InExpr:
+			if mode == temporalCheckQuery && len(x.List) == 1 && x.Subquery == nil && x.Compare == 0 && stringConstantSyntax(x.List[0]) {
+				// MySQL's parser makes a one-value IN (v) e = v (NOT IN
+				// e <> v), checked as such.
+				return check(column(x.Expr), x.List[0])
+			}
 			if mode != temporalCheckStrict || x.Not || x.Subquery != nil {
 				return nil
 			}
@@ -213,10 +265,15 @@ func (c *Catalog) temporalConstantCheck(refs []*query.TableRef, exprs []query.Ex
 		case *query.BinaryExpr:
 			switch x.Operator {
 			case query.TokenEq, query.TokenNeq, query.TokenNullSafeEq, query.TokenLt, query.TokenLte, query.TokenGt, query.TokenGte:
-				if err := check(column(x.Left), x.Right); err != nil {
-					return err
+				if stringConstantSyntax(x.Right) {
+					if err := check(column(x.Left), x.Right); err != nil {
+						return err
+					}
 				}
-				return check(column(x.Right), x.Left)
+				if stringConstantSyntax(x.Left) {
+					return check(column(x.Right), x.Left)
+				}
+				return nil
 			}
 			if err := walk(x.Left); err != nil {
 				return err
@@ -322,6 +379,10 @@ func (c *Catalog) constantStringCall(e query.Expression) *query.StringLiteral {
 			if x.Hex {
 				return nil
 			}
+		case *query.FunctionCall:
+			if c.constantStringCall(x) == nil {
+				return nil // RIGHT(RIGHT('10:30:00', 0), -1) folds too
+			}
 		default:
 			return nil
 		}
@@ -335,4 +396,59 @@ func (c *Catalog) constantStringCall(e query.Expression) *query.StringLiteral {
 		return nil
 	}
 	return &query.StringLiteral{Value: text}
+}
+
+// stringConstantSyntax reports an operand checkTemporalConstant may find
+// a string constant in: a literal or a function call.
+func stringConstantSyntax(e query.Expression) bool {
+	switch e.(type) {
+	case *query.StringLiteral, *query.FunctionCall:
+		return true
+	}
+	return false
+}
+
+// temporalExprColumn stands for e, an expression that is not a column
+// MySQL types DATE or DATETIME (CURDATE(), FROM_DAYS(n), NOW(),
+// CAST(x AS DATE), date arithmetic on such values), as a column of that
+// type, or nil.
+func temporalExprColumn(e query.Expression, lookup func(qualifier, column string) string) *ColumnDef {
+	switch x := e.(type) {
+	case nil, *query.Identifier, *query.QualifiedIdentifier:
+		return nil
+	case *query.CastExpr:
+		switch strings.ToUpper(x.TypeName) {
+		case "DATE":
+			return &ColumnDef{SQLType: "DATE"}
+		case "DATETIME":
+			return &ColumnDef{SQLType: "DATETIME"}
+		}
+		return nil
+	}
+	if temporalExprTyper == nil {
+		return nil
+	}
+	t := strings.ToUpper(temporalExprTyper(e, lookup))
+	switch {
+	case t == "DATE":
+		return &ColumnDef{SQLType: "DATE"}
+	case strings.HasPrefix(t, "DATETIME"):
+		return &ColumnDef{SQLType: "DATETIME"}
+	}
+	return nil
+}
+
+// StaticTemporalType is DATE or DATETIME for an expression that is not a
+// column MySQL types so (query.StaticTemporalEvaluator), else "".
+func (ctx *EvalContext) StaticTemporalType(e query.Expression) string {
+	col := temporalExprColumn(e, func(qualifier, name string) string {
+		if c := ctx.columnNamed(qualifier, name); c != nil {
+			return c.SQLType
+		}
+		return ""
+	})
+	if col == nil {
+		return ""
+	}
+	return col.SQLType
 }

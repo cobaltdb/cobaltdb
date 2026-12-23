@@ -2172,6 +2172,9 @@ type FunctionCall struct {
 	// ScaledResult marks an IF that is a select item: its DECIMAL branch's
 	// value keeps the branch's scale (scaledBranchValue).
 	ScaledResult bool
+	// BranchText marks an IF read by a string function: the branch's
+	// scale is kept even next to a DOUBLE branch (markBranchText).
+	BranchText bool
 	// OuterAggregate marks an aggregate in a nested query whose arguments
 	// read only columns of an enclosing query: it is that query's
 	// aggregate, as in MySQL (SELECT (SELECT COUNT(*) FROM c WHERE c.z <
@@ -2312,7 +2315,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 			v = stringTypedBranchValue(e.Args[1:], branch, v, ev)
 			if e.ScaledResult {
-				v = scaledBranchValue(e.Args[1:], branch, v, ev)
+				v = scaledBranchValue(e.Args[1:], branch, v, ev, e.BranchText)
 			}
 			return v, nil
 		}
@@ -2501,6 +2504,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		return v, err
 	}
 	foldCollatedArguments(e.Name, e.Args, args, ev)
+	if err := regexpCharsetMismatch(e.Name, e.Args, ev); err != nil {
+		return nil, err
+	}
 	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
 	if len(args) == 1 && strings.EqualFold(e.Name, "RAND") {
 		if !constantSeed(e.Args[0]) {
@@ -3351,6 +3357,13 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 		}
 	}
+	if st, ok := ev.(StaticTemporalEvaluator); ok && !isColumnRef(e.Expr) && val != nil {
+		// CAST(x AS DATE), CURDATE(), NOW() BETWEEN 'zz' AND ...: a text
+		// bound that names no date is the zero date, as next to a column.
+		if typ := st.StaticTemporalType(e.Expr); typ == "DATE" || typ == "DATETIME" {
+			lower, upper = noDateBound(ev, lower), noDateBound(ev, upper)
+		}
+	}
 	if cast, ok := ev.(TemporalCastEvaluator); ok {
 		// '2024-3-5' BETWEEN DATE '2024-01-01' AND ...: the string is read
 		// as a value of the bounds' type (and bounds as the value's).
@@ -3419,6 +3432,13 @@ func noDateBound(ev Evaluator, bound interface{}) interface{} {
 		return zeroDatetimeText
 	}
 	return bound
+}
+
+// StaticTemporalEvaluator is implemented by evaluators that know the
+// DATE or DATETIME type MySQL gives an expression that is not a column
+// (CAST(x AS DATE), CURDATE(), NOW(), ...): "" for other expressions.
+type StaticTemporalEvaluator interface {
+	StaticTemporalType(e Expression) string
 }
 
 // zeroDatetimeText is the zero date-time a BETWEEN bound that names no
@@ -3885,8 +3905,9 @@ type CaseExpr struct {
 	Expr  Expression
 	Whens []*WhenClause
 	Else  Expression
-	// ScaledResult: see FunctionCall.ScaledResult.
+	// ScaledResult, BranchText: see FunctionCall.ScaledResult.
 	ScaledResult bool
+	BranchText   bool
 }
 
 // WhenClause represents a WHEN clause in CASE
