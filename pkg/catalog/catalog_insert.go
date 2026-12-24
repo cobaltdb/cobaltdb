@@ -2906,6 +2906,8 @@ func (r *insertSelectRows) row(i int) []query.Expression {
 				val = v // a JSON string's text into a DATE/TIME column
 			} else if v, ok := jsonNumericColumnValue(r.textFromJSON[j], r.jsonTargets[j], val, r.base+i+1); ok {
 				val = v
+			} else if v, ok := jsonBitColumnValue(r.textFromJSON[j], r.jsonTargets[j], val); ok {
+				val = v
 			} else if r.jsonTargets[j].Type == "TEXT" {
 				val = query.JSONExtractionText(r.textFromJSON[j], val)
 			}
@@ -3127,7 +3129,7 @@ func (c *Catalog) insertSelectJSONTextColumns(stmt *query.InsertStmt, n int) ([]
 		} else if j < len(table.Columns) {
 			col = &table.Columns[j]
 		}
-		if col != nil && (col.Type == "TEXT" || temporalColumn(col) || numericTargetColumn(col) && query.JSONOperandKind(item) != 0) {
+		if col != nil && (col.Type == "TEXT" || temporalColumn(col) || (numericTargetColumn(col) || col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit) && query.JSONOperandKind(item) != 0) {
 			out[j], targets[j] = item, col
 			found = true
 		}

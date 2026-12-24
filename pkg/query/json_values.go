@@ -355,6 +355,9 @@ func StoredDecimalText(e Expression, v interface{}, ev Evaluator) (string, bool)
 	if nl, ok := inner.(*NumberLiteral); ok && nl.Source != nil {
 		inner = nl.Source
 	}
+	if text, ok := temporalArithmeticText(inner, v, ev); ok {
+		return text, true // DATETIME(3) + 0: '20240229123000.123000'
+	}
 	division := false
 	switch x := inner.(type) {
 	case *BinaryExpr:

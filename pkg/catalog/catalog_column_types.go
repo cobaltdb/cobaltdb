@@ -989,6 +989,27 @@ func coerceRealColumnValue(v interface{}) (interface{}, error) {
 	return nil, fmt.Errorf("invalid real value of type %T", v)
 }
 
+// jsonBitColumnValue is a JSON value written to a BIT column: its JSON
+// text, whose bytes MySQL stores (j->'$[1]' of 2 is b'00110010', of 2.5
+// too long, 1406); the number was stored. ok is false for other values.
+func jsonBitColumnValue(expr query.Expression, col *ColumnDef, val interface{}) (interface{}, bool) {
+	if val == nil || col == nil || col.SQLType == "" || !declaredLimitsFor(col.SQLType).isBit || query.JSONOperandKind(expr) == 0 {
+		return nil, false
+	}
+	switch n := query.JSONExtractionText(expr, val).(type) {
+	case int64:
+		return strconv.FormatInt(n, 10), true
+	case int:
+		return strconv.Itoa(n), true
+	case uint64:
+		return strconv.FormatUint(n, 10), true
+	case query.Decimal:
+		return string(n), true
+	default:
+		return n, true
+	}
+}
+
 // hexForColumn gives a numeric column the number of a hex literal (0x10,
 // x'10'), which MySQL stores as 16 there; other columns keep its bytes.
 func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interface{} {
@@ -999,6 +1020,9 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 		return v
 	}
 	if v, ok := jsonNumericColumnValue(expr, col, val, 0); ok {
+		return v
+	}
+	if v, ok := jsonBitColumnValue(expr, col, val); ok {
 		return v
 	}
 	if col.Type == "TEXT" {

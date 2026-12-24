@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A JSON extraction written to a BIT column stores its JSON text's
+  bytes, as MySQL does (JSON_EXTRACT('[2]', '$[0]') is b'00110010', 2.5
+  is 1406); it stored the number.
+- + - * over a DATETIME, TIMESTAMP or TIME value written to a string
+  column keeps MySQL's six fraction digits when the value has
+  microseconds (DATETIME(3) + 0 stores '20240229123000.123000'; it
+  stored the three digits a SELECT shows).
 - Temporal column writes follow MySQL 8.4's readings: a number with a
   fraction whose whole part is a date number (20000103.5, 103.5) is 1292,
   or the date with warning 1265 when lenient (the fraction was kept as

@@ -1296,6 +1296,23 @@ func (ctx *EvalContext) ColumnIsYear(table, column string) bool {
 	return false
 }
 
+// ColumnTemporalType is a DATE, DATETIME, TIMESTAMP or TIME column's
+// declared type (query.TemporalColumnEvaluator), "" for other columns.
+func (ctx *EvalContext) ColumnTemporalType(table, column string) string {
+	for _, col := range ctx.Columns {
+		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {
+			if col.SQLType == "" {
+				return ""
+			}
+			if l := declaredLimitsFor(col.SQLType); l.temporal != temporalNone || l.isTime {
+				return col.SQLType
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
 // ColumnBitWidth reports a BIT(n) column's n (query.BitColumnEvaluator).
 func (ctx *EvalContext) ColumnBitWidth(table, column string) (int, bool) {
 	for _, col := range ctx.Columns {
