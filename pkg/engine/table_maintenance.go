@@ -60,6 +60,9 @@ func (db *DB) executeTableMaintenance(ctx context.Context, stmt *query.TableMain
 			if err = db.catalog.VacuumTable(t, db.options.Maintenance.AutoVacuumRetention); err == nil {
 				err = db.catalog.Analyze(t)
 			}
+			if err == nil {
+				db.catalog.ResetNullPartKeys(t, nil, false, nil) // MySQL recreates the table
+			}
 		case "CHECK":
 			problems, err = db.catalog.CheckTable(t)
 		case "REPAIR":

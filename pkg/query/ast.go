@@ -570,7 +570,7 @@ type CreateTableStmt struct {
 	// "u:<i>" (UniqueConstraints[i]), "n:<i>" (NamedUniqueConstraints[i]),
 	// "k:<i>" (Indexes[i]), "f:<i>" (ForeignKeys[i], whose generated index
 	// MySQL lists where the key is defined).
-	KeyOrder []string
+	KeyOrder []string // "p:" marks a table-level PRIMARY KEY
 	// AutoIncrementStart is the AUTO_INCREMENT=N table option (0 = unset).
 	AutoIncrementStart int64
 	// LikeTable is the source of CREATE TABLE name LIKE source.

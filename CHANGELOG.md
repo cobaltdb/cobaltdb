@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A CREATE TABLE with several foreign keys over the same columns gets
+  the index MySQL 8.4 generates: named after the last of them and placed
+  there, and none for a foreign key whose columns start another foreign
+  key's (FOREIGN KEY (a) ..., FOREIGN KEY (a, b) ... is indexed by (a, b)
+  alone).
+- ALTER TABLE runs as MySQL 8.4's ALGORITHM=COPY, for its foreign key
+  column rules (1846, 1832), when it adds a STORED generated column,
+  changes a generated column, or adds or drops a VIRTUAL one with other
+  actions INSTANT cannot take. Dropping a column that narrows a key to
+  the columns of a generated foreign key index drops that index, as
+  MySQL does.
+- SHOW CREATE TABLE lists a UNIQUE key that CREATE TABLE defines before
+  the PRIMARY KEY making its column NOT NULL (or that an ALTER TABLE ADD
+  PRIMARY KEY makes so) with the keys over nullable columns, until the
+  table's next ALTER TABLE, as MySQL 8.4 orders them; duplicate key
+  errors name keys in the same order.
 - CONV, BIN and OCT read a DOUBLE argument through its text as MySQL
   8.4 does (BIN(1e19) is 1, OCT(2.5e20) 2), and an integer value in a
   DECIMAL-typed result keeps its digits in string contexts:

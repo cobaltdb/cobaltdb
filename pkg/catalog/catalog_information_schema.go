@@ -1236,6 +1236,9 @@ func indexKeyLess(t *TableDef, a, b *IndexDef) bool {
 		if !idx.Unique {
 			return 2
 		}
+		if idx.NullPart {
+			return 1
+		}
 		for _, name := range idx.Columns {
 			col := columnByName(t, name)
 			if col == nil || !(col.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, name)) {

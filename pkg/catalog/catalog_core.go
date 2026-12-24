@@ -295,6 +295,12 @@ type IndexDef struct {
 	// index, and for unique prefix indexes built before prefixes were
 	// enforced: their keys hold whole values until REINDEX.
 	PrefixLengths []int `json:"prefix_lengths,omitempty"`
+	// NullPart: a UNIQUE key CREATE TABLE defined before the PRIMARY KEY
+	// that made one of its columns NOT NULL, or one an ALTER TABLE ADD
+	// PRIMARY KEY made so. MySQL sorted it with the keys over nullable
+	// columns then and keeps that order until the table's next ALTER
+	// (indexKeyLess; catalog_key_null_part.go).
+	NullPart bool `json:"null_part,omitempty"`
 	// Seq orders a table's indexes by creation, as MySQL lists them
 	// (0 for indexes created before it was recorded: sorted by name).
 	Seq int64 `json:"seq,omitempty"`

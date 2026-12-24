@@ -1089,7 +1089,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `indexNameOnTable` resolution go through the in-table name; DROP INDEX
   resolves through `indexToDrop`, which refuses another table's index of
   that name with 1091). Statement
-  index snapshots are sorted in MySQL's key order (`sortIndexSnapshots`).
+  index snapshots are sorted in MySQL's key order (`sortIndexSnapshots`);
+  a UNIQUE key CREATE TABLE defines before the PRIMARY KEY that makes
+  its column NOT NULL (KeyOrder's "p:"), or one an ALTER TABLE ADD
+  PRIMARY KEY makes so, sorts with the keys over nullable columns until
+  the table's next ALTER TABLE, CREATE/DROP INDEX or OPTIMIZE
+  (`IndexDef.NullPart`, `catalog_key_null_part.go`), as MySQL's
+  sort_keys saw it when it prepared the key.
   A CREATE TABLE's foreign keys are in `KeyOrder` ("f:<i>") and their
   generated indexes are ordered where they are defined
   (`orderCreateTableKeys`, `Catalog.OrderTableIndexes`); unnamed keys are
@@ -1117,7 +1123,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `ColumnInForeignKey`), and with checks on may not change its data
   (1832/1833, `copyAlterForeignKeyLocked`, through
   `AlterTableStmt.CopyAlgorithm`); a CHECK dropped twice is dropped once
-  (`dropRepeatedCheckDrops`).
+  (`dropRepeatedCheckDrops`). Generated columns make it a copy too: a
+  STORED one added, a generated one changed, a VIRTUAL one added or
+  dropped with actions INSTANT cannot take (`checkCopyAlgorithm`; InnoDB's
+  choice there also depends on rows and existing VIRTUAL columns, the
+  rule is its answer for a table with rows and none).
   Catalog changes a failed ALTER must undo record undo entries
   (`undoIndexAttributes` for visibility and in-table renames,
   `undoIndexOrder` for `freezeIndexOrderLocked`). MODIFY/CHANGE and
@@ -2663,7 +2673,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   primary key starts with gets an index (`DB.indexForeignKeys`,
   `pkg/engine/foreign_key_index.go`, `Catalog.ForeignKeysWithoutIndex`;
   named after the constraint, else its `FOREIGN KEY index_name`, else its
-  first column, `ForeignKeyDef.generatedIndexName`; on
+  first column, `ForeignKeyDef.generatedIndexName`; of foreign keys over
+  the same columns the last gets it, placed there, and none goes to one
+  whose columns start another foreign key's, as MySQL prepares the
+  generated keys; a DROP COLUMN narrowing a key drops the generated
+  indexes it then covers; on
   CREATE TABLE, ADD FOREIGN KEY, ADD COLUMN and on open; marked
   `IndexDef.Implicit`), and DROP INDEX of one a key needs fails with 1553
   (`Catalog.IndexNeededByForeignKey`). Statement-created indexes go

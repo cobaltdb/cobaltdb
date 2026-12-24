@@ -189,7 +189,40 @@ func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableS
 // (1832/1833, `query.AlterTableStmt.CopyAlgorithm`).
 func (db *DB) checkCopyAlgorithm(table string, actions []*query.AlterTableStmt) error {
 	algorithm, addsForeignKey, copies := "", false, false
+	virtual, plainAdds, renames, others := 0, 0, 0, 0
 	for _, a := range actions {
+		switch {
+		case a.Action == "KEYS_HINT":
+		case a.Action == "ADD" && a.Column.Generated != nil:
+			if a.Column.GeneratedStored {
+				copies = true // a STORED column is computed by copying the table
+			} else {
+				virtual++
+			}
+		case a.Action == "ADD":
+			plainAdds++ // INSTANT on a table with rows, wherever it goes
+		case a.Action == "DROP":
+			if db.virtualColumn(table, a) {
+				virtual++
+			} else {
+				plainAdds++
+			}
+		case a.Action == "MODIFY" || a.Action == "CHANGE":
+			// A generated column changed, or an ordinary one made STORED
+			// (one becoming VIRTUAL is 3106 first).
+			name := a.Column.Name
+			if a.Action == "CHANGE" {
+				name = a.OldName
+			}
+			if db.generatedKind(table, name) != "" || a.Column.Generated != nil && a.Column.GeneratedStored {
+				copies = true
+			}
+			others++
+		case a.Action == "RENAME_COLUMN":
+			renames++
+		default:
+			others++
+		}
 		switch {
 		case a.Action == "KEYS_HINT" && a.Algorithm != "":
 			algorithm = a.Algorithm
@@ -202,6 +235,14 @@ func (db *DB) checkCopyAlgorithm(table string, actions []*query.AlterTableStmt) 
 		case a.Action == "CHANGE" && a.Column.SQLType != "":
 			copies = copies || db.catalog.ColumnTypeRebuilds(table, a.OldName, a.Column.SQLType)
 		}
+	}
+	// Adding or dropping a VIRTUAL column with other actions is a copy,
+	// unless INSTANT takes them all: columns added or dropped, and
+	// renames. (InnoDB's choice also depends on whether the table has
+	// rows and VIRTUAL columns already; this is its answer for a table
+	// with rows and none.)
+	if virtual > 0 && (others > 0 || renames > 0 && plainAdds == 0) {
+		copies = true
 	}
 	checks := !db.catalog.ForeignKeyChecksOff()
 	if algorithm == "INPLACE" && addsForeignKey && checks {
@@ -236,6 +277,34 @@ func (db *DB) checkCopyAlgorithm(table string, actions []*query.AlterTableStmt) 
 		}
 	}
 	return nil
+}
+
+// virtualColumn reports whether a DROP action drops a VIRTUAL generated
+// column of table.
+func (db *DB) virtualColumn(table string, a *query.AlterTableStmt) bool {
+	name := a.Column.Name
+	if name == "" {
+		name = a.NewName
+	}
+	return db.generatedKind(table, name) == "VIRTUAL"
+}
+
+// generatedKind is VIRTUAL or STORED for a generated column of table,
+// else "".
+func (db *DB) generatedKind(table, column string) string {
+	def, err := db.catalog.GetTable(table)
+	if err != nil {
+		return ""
+	}
+	for _, col := range def.Columns {
+		if strings.EqualFold(col.Name, column) && col.Generated != "" {
+			if strings.EqualFold(col.GeneratedKind, "STORED") {
+				return "STORED"
+			}
+			return "VIRTUAL"
+		}
+	}
+	return ""
 }
 
 // dropRepeatedCheckDrops leaves out a DROP CHECK (or DROP CONSTRAINT of a

@@ -160,6 +160,14 @@ func (db *DB) orderCreateTableKeys(stmt *query.CreateTableStmt, keyNames map[str
 				continue
 			}
 			if name := db.catalog.ImplicitIndexFor(stmt.Table, stmt.ForeignKeys[i].Columns); name != "" {
+				// At the last foreign key over the columns, which MySQL
+				// generated it for.
+				for k, n := range order {
+					if n == name {
+						order = append(order[:k], order[k+1:]...)
+						break
+					}
+				}
 				order = append(order, name)
 			}
 		case "c":

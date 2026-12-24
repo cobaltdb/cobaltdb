@@ -145,6 +145,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 		return Result{}, cleanupOnError(err)
 	}
 	db.orderCreateTableKeys(stmt, keyNames)
+	db.catalog.MarkNullPartKeys(stmt.Table, keysBeforePrimaryKey(stmt, keyNames))
 	if stmt.AutoIncrementStart > 1 {
 		if err := db.catalog.SetAutoIncrementStart(stmt.Table, stmt.AutoIncrementStart); err != nil {
 			return Result{}, cleanupOnError(err)
@@ -624,6 +625,16 @@ func (db *DB) executeCreateForeignTable(ctx context.Context, stmt *query.CreateF
 
 // executeAlterTable executes ALTER TABLE
 func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt) (Result, error) {
+	nullable := db.catalog.NullableUniqueKeyColumns(stmt.Table)
+	res, err := db.executeAlterTableActions(ctx, stmt)
+	if err == nil && stmt.Action != "RENAME_TABLE" {
+		primaryAdded, notNull := alterPrimaryKeyAdded(stmt)
+		db.catalog.ResetNullPartKeys(stmt.Table, nullable, primaryAdded, notNull)
+	}
+	return res, err
+}
+
+func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTableStmt) (Result, error) {
 	// ALTER TABLE t a, b, ...: the actions in order, stopping at the first
 	// failure; the statement's implicit transaction (execute) then undoes
 	// the ones before it, as MySQL's atomic DDL leaves the table unchanged.
@@ -866,6 +877,13 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 				return Result{}, err
 			}
 		}
+		if len(narrowed) > 0 {
+			// A generated foreign key index a narrowed key now covers goes,
+			// as MySQL drops it.
+			if err := db.dropRedundantImplicitIndexes(stmt.Table, ""); err != nil {
+				return Result{}, err
+			}
+		}
 	case "RENAME_TABLE":
 		if err := db.catalog.AlterTableRename(stmt); err != nil {
 			return Result{}, err
@@ -1034,6 +1052,14 @@ func (db *DB) executeDropCollection(ctx context.Context, stmt *query.DropCollect
 
 // executeCreateIndex executes CREATE INDEX
 func (db *DB) executeCreateIndex(ctx context.Context, stmt *query.CreateIndexStmt) (Result, error) {
+	res, err := db.executeCreateIndexOnly(ctx, stmt)
+	if err == nil && stmt.Table != "" {
+		db.catalog.ResetNullPartKeys(stmt.Table, nil, false, nil) // an ALTER TABLE in MySQL
+	}
+	return res, err
+}
+
+func (db *DB) executeCreateIndexOnly(ctx context.Context, stmt *query.CreateIndexStmt) (Result, error) {
 	if _, isTable := db.catalog.ColumnExists(stmt.Table, ""); !isTable && stmt.Table != "" {
 		if v, err := db.catalog.GetView(stmt.Table); err == nil && v != nil {
 			return Result{}, fmt.Errorf("'%s' is not BASE TABLE", stmt.Table) //nolint:staticcheck // MySQL's message (1347)

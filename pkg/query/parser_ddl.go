@@ -308,6 +308,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			}
 			stmt.PrimaryKey = append(stmt.PrimaryKey, cols...)
 			stmt.PrimaryKeyOptions = p.indexColumnOptions
+			stmt.KeyOrder = append(stmt.KeyOrder, "p:")
 			if _, err := p.expect(TokenRParen); err != nil {
 				return nil, err
 			}

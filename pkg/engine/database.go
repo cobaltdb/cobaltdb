@@ -1318,6 +1318,7 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		}
 		if indexTable != "" {
 			db.dropFunctionalColumns(indexTable, s.Index)
+			db.catalog.ResetNullPartKeys(indexTable, nil, false, nil) // an ALTER TABLE in MySQL
 		}
 		if db.auditLogger != nil {
 			db.auditLogger.Log(audit.EventDDL, auditUser(ctx), "DROP_INDEX")

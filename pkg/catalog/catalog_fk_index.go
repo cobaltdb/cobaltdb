@@ -26,20 +26,29 @@ func (c *Catalog) ForeignKeysWithoutIndex(table string) []ForeignKeyIndexNeed {
 	if !ok || t.Partition != nil || t.Type == "foreign" {
 		return nil
 	}
+	var need []*ForeignKeyDef
+	for i := range t.ForeignKeys {
+		if fk := &t.ForeignKeys[i]; len(fk.Columns) > 0 && !c.keyLeadsWithLocked(t, fk.Columns) {
+			need = append(need, fk)
+		}
+	}
+	// As MySQL prepares the generated keys: one that another key's
+	// columns start with is dropped, and of keys over the same columns
+	// the last one stays, so FOREIGN KEY x2 (a) ..., FOREIGN KEY x1 (a)
+	// ... is indexed by x1, and FOREIGN KEY (a) ..., FOREIGN KEY (a, b)
+	// ... by (a, b) alone.
 	var out []ForeignKeyIndexNeed
-	for _, fk := range t.ForeignKeys {
-		if len(fk.Columns) == 0 || c.keyLeadsWithLocked(t, fk.Columns) {
-			continue
+	for i, fk := range need {
+		covered := false
+		for j, other := range need {
+			if j != i && columnsLead(other.Columns, fk.Columns) && (len(other.Columns) > len(fk.Columns) || j > i) {
+				covered = true
+				break
+			}
 		}
-		dup := false
-		for _, n := range out {
-			dup = dup || columnsLead(n.Columns, fk.Columns)
+		if !covered {
+			out = append(out, ForeignKeyIndexNeed{Name: fk.generatedIndexName(), Columns: append([]string(nil), fk.Columns...)})
 		}
-		if dup {
-			continue
-		}
-		name := fk.generatedIndexName()
-		out = append(out, ForeignKeyIndexNeed{Name: name, Columns: append([]string(nil), fk.Columns...)})
 	}
 	return out
 }
