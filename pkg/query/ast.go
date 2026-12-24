@@ -2227,6 +2227,39 @@ type FunctionCall struct {
 	// aggregate, as in MySQL (SELECT (SELECT COUNT(*) FROM c WHERE c.z <
 	// SUM(a.x)) FROM a). Set by the catalog on its copy of the statement.
 	OuterAggregate bool
+	// BinaryCollation marks the call as the argument of MD5/SHA1/SHA2, which
+	// set it to their charset's binary collation (checksumBinaryArgument).
+	BinaryCollation bool
+}
+
+// checksumCollationFunctions compare strings under their own collation,
+// which MD5, SHA, SHA1 and SHA2 set to the binary one when such a call is
+// their argument: MD5(LOCATE('B', 'abc')) hashes '0' in MySQL 8.4, as
+// does MD5(GREATEST('a', 'B')) 'a'.
+var checksumCollationFunctions = map[string]bool{
+	"INSTR": true, "LOCATE": true, "POSITION": true, "FIELD": true, "GREATEST": true, "LEAST": true,
+}
+
+// checksumBinaryArgument is e with its argument marked BinaryCollation
+// when e is a checksum function over one of checksumCollationFunctions.
+func (e *FunctionCall) checksumBinaryArgument() (*FunctionCall, bool) {
+	switch strings.ToUpper(e.Name) {
+	case "MD5", "SHA", "SHA1", "SHA2":
+	default:
+		return e, false
+	}
+	if len(e.Args) == 0 {
+		return e, false
+	}
+	inner, ok := e.Args[0].(*FunctionCall)
+	if !ok || inner.BinaryCollation || !checksumCollationFunctions[strings.ToUpper(inner.Name)] {
+		return e, false
+	}
+	marked := *inner
+	marked.BinaryCollation = true
+	out := *e
+	out.Args = append([]Expression{&marked}, e.Args[1:]...)
+	return &out, true
 }
 
 func (e *FunctionCall) nodeType() string { return "FunctionCall" }
@@ -2315,6 +2348,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if v, ok, err := e.unquoteExtract(ev); ok || err != nil {
 		return v, err
+	}
+	if marked, ok := e.checksumBinaryArgument(); ok {
+		return marked.Evaluate(ev)
 	}
 	switch strings.ToUpper(e.Name) {
 	case "COALESCE", "IFNULL":
@@ -2481,7 +2517,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := temporalExtreme(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
-	if v, ok := foldedExtreme(e.Name, e.Args, args, ev); ok {
+	if v, ok := foldedExtreme(e.Name, e.Args, args, ev); ok && !e.BinaryCollation {
 		return v, nil
 	}
 	if temporalRound {
@@ -2610,7 +2646,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := truncateDecimalFloat(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
-	if v, ok := foldedLocate(e.Name, e.Args, args, ev); ok {
+	if v, ok := foldedLocate(e.Name, e.Args, args, ev); ok && !e.BinaryCollation {
 		return v, nil
 	}
 	if strings.EqualFold(e.Name, "COERCIBILITY") && len(e.Args) == 1 && len(args) == 1 {
@@ -2622,7 +2658,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok, err := nullIfByEquality(e, args, ev); ok {
 		return v, err
 	}
-	foldCollatedArguments(e.Name, e.Args, args, ev)
+	if !e.BinaryCollation {
+		foldCollatedArguments(e.Name, e.Args, args, ev)
+	}
 	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
 	if err := regexpPatternOfNullSubject(e.Name, args, ev); err != nil {
 		return nil, err

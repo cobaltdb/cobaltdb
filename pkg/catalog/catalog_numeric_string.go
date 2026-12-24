@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -70,6 +71,10 @@ func numericOperand(v interface{}, warn bool) interface{} {
 	}
 	if !strings.ContainsAny(prefix, ".eE") {
 		if n, err := strconv.ParseInt(prefix, 10, 64); err == nil {
+			if n == 0 && strings.HasPrefix(prefix, "-") {
+				// MySQL reads text as a DOUBLE: '-00:00:04' is -0.
+				return math.Copysign(0, -1)
+			}
 			return n
 		}
 	}

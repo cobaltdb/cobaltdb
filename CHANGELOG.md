@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MD5, SHA1 and SHA2 of LOCATE/INSTR/POSITION/FIELD/GREATEST/LEAST
+  compare that call's strings byte-wise, as MySQL 8.4 gives it their
+  binary collation: MD5(LOCATE('B', 'abc')) hashes '0' under a _ci
+  collation; it hashed '2'.
+- Text read as a number keeps a zero's sign, as MySQL's DOUBLE does:
+  'a' * -1 and -1 * 'a' are -0, TRUNCATE('-00:00:04', -1) is -0; they
+  were 0.
 - A quotient written to a date column is named in its 1292 at its
   internal nine digits ('0.333333333', as MySQL 8.4 words it), and an
   INSERT ... SELECT names the value it read, not the zero date.

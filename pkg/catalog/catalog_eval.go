@@ -4242,6 +4242,12 @@ func multiplyValues(a, b interface{}) (interface{}, error) {
 	if ai, aok := wholeInt64(a); aok {
 		if bi, bok := wholeInt64(b); bok {
 			if p, ok := int64MulChecked(ai, bi); ok {
+				if p == 0 && text {
+					// A DOUBLE: 'a' * -1 is -0, as in MySQL.
+					af, _ := toFloat64(a)
+					bf, _ := toFloat64(b)
+					return af * bf, nil
+				}
 				return p, nil
 			}
 			if err := bigintOverflow(a, b, "*"); err != nil && !text {
