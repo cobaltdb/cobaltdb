@@ -484,9 +484,42 @@ func doubleOperand(e query.Expression, lookup func(qualifier, column string) str
 	case *query.BinaryExpr:
 		return doubleArithmetic(x, lookup, depth)
 	case *query.FunctionCall:
-		return depth < 32 && doubleFunction(x, lookup) // EXP(a) + 1 is DOUBLE
+		return depth < 32 && (doubleFunction(x, lookup) || stringBranchesOperand(x, lookup)) // EXP(a) + 1 is DOUBLE
+	case *query.CaseExpr:
+		return stringBranchesOperand(x, lookup)
 	}
 	return false
+}
+
+// stringBranchesOperand reports an IF, CASE, IFNULL or COALESCE whose
+// branches MySQL aggregates to a string: a hex or bit literal, or a
+// temporal value next to another kind (IF(1, 2, 0x41), IF(1, 1,
+// CURDATE())). Arithmetic reads it as a DOUBLE (IF(1, 2, 0x41) * 1.5 is
+// 3, not the DECIMAL 3.0).
+func stringBranchesOperand(e query.Expression, lookup func(qualifier, column string) string) bool {
+	if fc, ok := e.(*query.FunctionCall); ok {
+		switch strings.ToUpper(fc.Name) {
+		case "IF", "IFNULL", "COALESCE":
+		default:
+			return false
+		}
+	}
+	branches, ok := valueBranches(e)
+	if !ok {
+		return false
+	}
+	temporal, other := false, false
+	for _, b := range branches {
+		if s, lit := b.(*query.StringLiteral); lit && s.Hex {
+			return true
+		}
+		if staticTemporalType(b, lookup, 1) != "" {
+			temporal = true
+		} else {
+			other = true
+		}
+	}
+	return temporal && other
 }
 
 // doubleType reports a FLOAT, DOUBLE or REAL column type, or an ENUM or

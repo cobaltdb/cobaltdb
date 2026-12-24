@@ -82,6 +82,9 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 			if (name == "IF" || name == "IIF") && len(args) == 3 {
 				args = args[1:]
 			}
+			if name != "GREATEST" && name != "LEAST" && stringTypedBranches(args, ev) {
+				return true
+			}
 			for _, a := range args {
 				if approximateExpr(a, ev, depth+1) {
 					return true
@@ -90,10 +93,17 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 		}
 		return false
 	case *CaseExpr:
+		branches := make([]Expression, 0, len(x.Whens)+1)
 		for _, w := range x.Whens {
+			if w != nil {
+				branches = append(branches, w.Result)
+			}
 			if w != nil && approximateExpr(w.Result, ev, depth+1) {
 				return true
 			}
+		}
+		if stringTypedBranches(append(branches, x.Else), ev) {
+			return true
 		}
 		return x.Else != nil && approximateExpr(x.Else, ev, depth+1)
 	case *WindowExpr:
@@ -155,6 +165,66 @@ func characterColumn(e Expression, ev Evaluator) bool {
 
 // textLiteral reports a string literal that is not a hex or bit-value
 // literal (those are numbers in arithmetic).
+// stringTypedBranches reports branches MySQL's IF, CASE, IFNULL and
+// COALESCE aggregate to a string type: a hex or bit literal (VARBINARY),
+// or a DATE/DATETIME/TIME value next to another kind (IF(1, 1, CURDATE())
+// is VARCHAR), so the expression is a DOUBLE in a number context
+// (IF(1, 2, 0x41) * 1.5 is 3, ROUND(IF(1, 2.5, CURDATE())) 2).
+func stringTypedBranches(branches []Expression, ev Evaluator) bool {
+	temporal, other := false, false
+	se, _ := ev.(StaticTemporalEvaluator)
+	for _, b := range branches {
+		if b == nil {
+			continue
+		}
+		if _, hex := IsHexLiteral(b); hex {
+			return true
+		}
+		if _, null := b.(*NullLiteral); null {
+			continue
+		}
+		if se != nil && se.StaticTemporalType(b) != "" {
+			temporal = true
+		} else {
+			other = true
+		}
+	}
+	return temporal && other
+}
+
+// stringTypedOperand reports an IF, CASE, IFNULL or COALESCE whose
+// branches make it a string (stringTypedBranches): arithmetic over it is
+// DOUBLE even when the chosen branch is an integer (IF(1, 1, CURDATE()) *
+// 9223372036854775807 is 9.223372036854776e18).
+func stringTypedOperand(e Expression, ev Evaluator) bool {
+	switch x := e.(type) {
+	case *AliasExpr:
+		return stringTypedOperand(x.Expr, ev)
+	case *FunctionCall:
+		args := x.Args
+		switch strings.ToUpper(x.Name) {
+		case "IF", "IIF":
+			if len(args) != 3 {
+				return false
+			}
+			args = args[1:]
+		case "IFNULL", "COALESCE":
+		default:
+			return false
+		}
+		return stringTypedBranches(args, ev)
+	case *CaseExpr:
+		branches := make([]Expression, 0, len(x.Whens)+1)
+		for _, w := range x.Whens {
+			if w != nil {
+				branches = append(branches, w.Result)
+			}
+		}
+		return stringTypedBranches(append(branches, x.Else), ev)
+	}
+	return false
+}
+
 func textLiteral(e Expression) bool {
 	s, ok := e.(*StringLiteral)
 	return ok && !s.Hex
@@ -303,20 +373,28 @@ func leadingDouble(s string) float64 {
 // 0.1e0 + 0.2e0 = 0.3e0 true (MySQL: 0.30000000000000004, false). ok is
 // false for other operands.
 func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{}) (interface{}, bool, error) {
+	stringTyped := false
 	switch e.Operator {
 	case TokenPlus, TokenMinus, TokenStar, TokenPercent:
+		stringTyped = stringTypedOperand(e.Left, ev) || stringTypedOperand(e.Right, ev)
+	case TokenSlash:
+		// Only an IF or CASE typed as a string by its branches: other
+		// quotients are the evaluator's (DECIMAL division).
+		if stringTyped = stringTypedOperand(e.Left, ev) || stringTypedOperand(e.Right, ev); !stringTyped {
+			return nil, false, nil
+		}
 	default:
 		return nil, false, nil
 	}
 	l, lok := plainFloat(left)
 	r, rok := plainFloat(right)
-	if !lok || !rok || (e.Operator == TokenPercent && r == 0) {
+	if !lok || !rok || ((e.Operator == TokenPercent || e.Operator == TokenSlash) && r == 0) {
 		return nil, false, nil // a zero divisor is the evaluator's (NULL or 1365)
 	}
 	_, lf := left.(float64)
 	_, rf := right.(float64)
 	jsonOperand := jsonOperandKind(e.Left) != 0 || jsonOperandKind(e.Right) != 0
-	if !lf && !rf && !jsonOperand {
+	if !lf && !rf && !jsonOperand && !stringTyped {
 		return nil, false, nil // integers: exact either way
 	}
 	if !approximateExpr(e.Left, ev, 0) && !approximateExpr(e.Right, ev, 0) {
@@ -332,12 +410,14 @@ func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{})
 		// fmod, as MySQL's DOUBLE %: 3.14159 % 1e0 is 0.14158999999999988
 		// (the DECIMAL remainder 0.14159 was taken).
 		return math.Mod(l, r), true, nil
+	case TokenSlash:
+		v = l / r
 	default:
 		v = l * r
 	}
 	if math.IsInf(v, 0) || math.IsNaN(v) {
 		// MySQL's 1690 names the operation: '(1e308 * 10)'.
-		sym := map[TokenType]string{TokenPlus: "+", TokenMinus: "-"}[e.Operator]
+		sym := map[TokenType]string{TokenPlus: "+", TokenMinus: "-", TokenSlash: "/"}[e.Operator]
 		if sym == "" {
 			sym = "*"
 		}

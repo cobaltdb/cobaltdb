@@ -39,7 +39,7 @@ func unsignedArithmetic(a, b interface{}, op byte) (result interface{}, ok bool,
 		return nil, false, nil
 	}
 	if r.Sign() < 0 || r.Cmp(maxUint64Big) > 0 {
-		return nil, true, fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %c %s)'", ValueToStringKey(a), op, ValueToStringKey(b))
+		return nil, true, fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %c %s)'", mysqlNegatedText(ValueToStringKey(a)), op, mysqlNegatedText(ValueToStringKey(b)))
 	}
 	if r.IsInt64() {
 		return r.Int64(), true, nil

@@ -1,6 +1,10 @@
 package query
 
-import "strings"
+import (
+	"math"
+	"strconv"
+	"strings"
+)
 
 // MySQL's IF and CASE read a date or time through the branch they choose
 // (Item_func_if::get_date, Item_func_case::get_time): LAST_DAY(IF(1, 1e3,
@@ -42,13 +46,25 @@ func (e *FunctionCall) withChosenBranches(ev Evaluator) (*FunctionCall, bool, er
 		}
 	}
 	positions := chosenBranchDateArgs[up]
+	if up == "TIME" {
+		positions = []int{0} // a NULLIF only: TIME's type follows its argument's
+	}
 	for _, i := range positions {
 		if i >= len(e.Args) {
 			continue
 		}
-		branch, err := chosenBranch(ev, e.Args[i], 0)
-		if err != nil {
+		branch := e.Args[i]
+		if up != "TIME" {
+			b, err := chosenBranch(ev, e.Args[i], 0)
+			if err != nil {
+				return nil, false, err
+			}
+			branch = b
+		}
+		if n, ok, err := nullifIntegerBranch(ev, branch); err != nil {
 			return nil, false, err
+		} else if ok {
+			branch = n
 		}
 		if branch == e.Args[i] || args != nil && branch == args[i] {
 			continue
@@ -64,6 +80,109 @@ func (e *FunctionCall) withChosenBranches(ev Evaluator) (*FunctionCall, bool, er
 	fc := *e
 	fc.Args = args
 	return &fc, true, nil
+}
+
+// nullifIntegerBranch is a NULLIF call x as MySQL's date and time
+// functions read it: NULLIF is an integer function there
+// (Item_bool_func's get_date_from_int reads its val_int), so
+// CAST(NULLIF('2024-02-29', 'a') AS DATE) reads 2024, no date (NULL), and
+// TIME(NULLIF('10:30:00', 'a')) reads 10, 00:00:10. A temporal first
+// argument keeps its value (its number names the same date). ok is false
+// for other expressions.
+func nullifIntegerBranch(ev Evaluator, x Expression) (Expression, bool, error) {
+	c, isCall := x.(*FunctionCall)
+	if !isCall || !strings.EqualFold(c.Name, "NULLIF") || len(c.Args) != 2 {
+		return x, false, nil
+	}
+	if se, ok := ev.(StaticTemporalEvaluator); ok && se.StaticTemporalType(c.Args[0]) != "" {
+		return x, false, nil
+	}
+	v, err := c.Evaluate(ev)
+	if err != nil {
+		return nil, false, err
+	}
+	if v == nil {
+		return &NullLiteral{}, true, nil
+	}
+	if f, isFloat := v.(float64); isFloat && ApproximateExpr(c.Args[0], ev) {
+		if r := math.RoundToEven(f); r >= -(1<<63) && r < 1<<63 {
+			v = int64(r)
+		}
+	}
+	if s, ok := stringArgument(v); ok {
+		noteIntegerTruncation(ev, s)
+		v = leadingIntegerValue(s)
+	}
+	switch n := integerArgument(v).(type) {
+	case int64:
+		return &NumberLiteral{Value: float64(n), Raw: strconv.FormatInt(n, 10)}, true, nil
+	case uint64:
+		return &NumberLiteral{Value: float64(n), Raw: strconv.FormatUint(n, 10)}, true, nil
+	}
+	return x, false, nil
+}
+
+// hasNullifBranch reports a NULLIF call, or an IF or CASE with one among
+// its branches.
+func hasNullifBranch(x Expression, depth int) bool {
+	if depth > 16 {
+		return false
+	}
+	switch c := x.(type) {
+	case *FunctionCall:
+		up := strings.ToUpper(c.Name)
+		if up == "NULLIF" {
+			return len(c.Args) == 2
+		}
+		if (up != "IF" && up != "IIF") || len(c.Args) != 3 {
+			return false
+		}
+		return hasNullifBranch(c.Args[1], depth+1) || hasNullifBranch(c.Args[2], depth+1)
+	case *CaseExpr:
+		for _, w := range c.Whens {
+			if w != nil && hasNullifBranch(w.Result, depth+1) {
+				return true
+			}
+		}
+		return c.Else != nil && hasNullifBranch(c.Else, depth+1)
+	}
+	return false
+}
+
+// castBranchOperand is the operand a CAST reads, as MySQL reads an IF or
+// CASE through the branch it chooses: a DECIMAL or DOUBLE cast takes a
+// chosen hex literal's number (Item_func_if::val_real: CAST(IF(1, 0x41,
+// 'x') AS DOUBLE) is 65, while SIGNED parses the string), and a DATE,
+// DATETIME or TIME cast reads a chosen NULLIF as its integer. Conditions
+// are evaluated once: the operand returned has their truth values.
+func (e *CastExpr) castBranchOperand(ev Evaluator) (Expression, bool, error) {
+	if e.Array || e.KeepJSON {
+		return nil, false, nil
+	}
+	switch strings.ToUpper(e.TypeName) {
+	case "DECIMAL", "NUMERIC", "DOUBLE", "FLOAT", "REAL":
+		if !hasHexBranch(e.Expr, 0) {
+			return nil, false, nil
+		}
+		return hexBranchOperand(ev, e.Expr)
+	case "DATE", "DATETIME", "TIME", "TIMESTAMP":
+		if !hasNullifBranch(e.Expr, 0) {
+			return nil, false, nil
+		}
+		fixed, _, err := fixBranches(ev, e.Expr, 0)
+		if err != nil {
+			return nil, false, err
+		}
+		branch, err := chosenBranch(ev, fixed, 0)
+		if err != nil {
+			return nil, false, err
+		}
+		if n, ok, err := nullifIntegerBranch(ev, branch); err != nil || ok {
+			return n, ok, err
+		}
+		return fixed, fixed != e.Expr, nil
+	}
+	return nil, false, nil
 }
 
 // chosenBranch is the expression an IF or CASE expression x takes its

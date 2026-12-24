@@ -971,6 +971,28 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 	if s, ok := sameScaleBranches(expr, lookup, depth); ok {
 		return s, scaleDecimal
 	}
+	switch c := expr.(type) {
+	case *query.FunctionCall, *query.CaseExpr:
+		// A temporal expression is its number, with its fractional
+		// digits: CURDATE() / 2 is the DECIMAL 10120612.0000, NOW(3) * 1
+		// has scale 3, as a DATE or DATETIME column does.
+		if t := staticTemporalType(expr, lookup, 0); t != "" {
+			return declaredScale(t)
+		}
+	case *query.CastExpr:
+		switch strings.ToUpper(c.TypeName) {
+		case "DATE":
+			if !c.Array {
+				return 0, scaleInteger // CAST(s AS DATE) / 2 has scale 4
+			}
+		case "DATETIME", "TIME", "TIMESTAMP":
+			if !c.Array && c.Length > 0 {
+				return c.Length, scaleDecimal
+			} else if !c.Array {
+				return 0, scaleInteger
+			}
+		}
+	}
 	switch e := expr.(type) {
 	case *query.AliasExpr:
 		return scaleOf(e.Expr, lookup, depth+1)
@@ -1019,6 +1041,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			// Bit operators are BIGINT UNSIGNED: (5 & 7) / 2 is the
 			// DECIMAL 2.5000, (5 | 0) * 1.5 the DECIMAL 7.5.
 			return 0, scaleInteger
+		}
+		if stringBranchesOperand(e.Left, lookup) || stringBranchesOperand(e.Right, lookup) {
+			return 0, scaleUnknown // a DOUBLE: IF(1, 2, 0x41) * 1.5 is 3
 		}
 		// An IF/CASE operand counts with its widest branch's scale, as
 		// MySQL types it: IF(vip, price, 0) * qty is a DECIMAL with

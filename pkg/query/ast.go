@@ -2655,6 +2655,10 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	byteWise := binaryByteArguments(e.Name, e.Args, args, ev)
 	binarySoundexArgument(e, args, ev)
 	v, err := ev.EvalFunctionCall(e.Name, args, e.Distinct)
+	if err != nil && len(e.Args) == 2 && len(args) == 2 && strings.EqualFold(e.Name, "INTDIV") && err.Error() == "BIGINT value is out of range in DIV" {
+		// MySQL names the expression: '(9223372036854775807 DIV 0.5)'.
+		err = fmt.Errorf("BIGINT value is out of range in '(%s DIV %s)'", operandText(e.Args[0], args[0]), operandText(e.Args[1], args[1])) //nolint:staticcheck // MySQL's message (1690)
+	}
 	if err == nil && precise != nil {
 		v = preciseTimeResult(ev, e, precise, v)
 	}
@@ -3742,6 +3746,13 @@ type CastExpr struct {
 func (e *CastExpr) nodeType() string { return "CastExpr" }
 func (e *CastExpr) expressionNode()  {}
 func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
+	if x, ok, err := e.castBranchOperand(ev); err != nil {
+		return nil, err
+	} else if ok {
+		c := *e
+		c.Expr = x
+		e = &c
+	}
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err

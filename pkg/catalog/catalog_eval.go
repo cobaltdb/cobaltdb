@@ -625,6 +625,9 @@ func parseFlexibleTimeAny(s string) (time.Time, bool) {
 	if t, ok := parseDelimitedDate(s); ok {
 		return t, true
 	}
+	if t, ok := strToDatetimeFallback(s); ok {
+		return t, true // '1.2.3' is 2001-02-03, '1-2-3' 0001-02-03
+	}
 	if t, ok := parseTruncatedDatetime(s); ok {
 		return t, true // '2024-01-01x': the date-time before the junk
 	}

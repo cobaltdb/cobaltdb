@@ -12,6 +12,7 @@ import (
 	"hash/crc32"
 	"math"
 	"math/big"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -1050,6 +1051,16 @@ func exactIntegerDiv(a, b interface{}) (interface{}, bool, error) {
 				return integerRat(x)
 			}
 		}
+		if arithmeticText(v) {
+			// A number written as text is a DECIMAL to DIV, read exactly:
+			// '1000000000000000001' DIV 7 is 142857142857142857.
+			if m := exactNumberTextRe.FindString(strings.TrimSpace(ValueToStringKey(v))); m != "" {
+				if strings.HasPrefix(m, ".") || strings.HasPrefix(m, "-.") || strings.HasPrefix(m, "+.") {
+					m = strings.Replace(m, ".", "0.", 1)
+				}
+				return new(big.Rat).SetString(strings.TrimPrefix(m, "+"))
+			}
+		}
 		return nil, false
 	}
 	ra, aExact := exact(a)
@@ -1087,6 +1098,9 @@ func exactIntegerDiv(a, b interface{}) (interface{}, bool, error) {
 	}
 	return nil, true, fmt.Errorf("BIGINT value is out of range in DIV")
 }
+
+// exactNumberTextRe is a text that is a whole number literal.
+var exactNumberTextRe = regexp.MustCompile(`^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d{1,4})?$`)
 
 // divOperandRat is an integer, or a float64 DECIMAL value read through its
 // shortest text, as an exact rational: 18446744073709551615 DIV 1.0000 is

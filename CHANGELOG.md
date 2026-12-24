@@ -9,6 +9,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Arithmetic over a temporal function or an IF/CASE/COALESCE of temporal
+  values takes its number's scale, as over a temporal column (CURDATE() /
+  2 is the DECIMAL 10120612.0000, IF(1, CURDATE(), NOW()) * 1.5
+  30361836.0, CAST(x AS DATE) / 2 scale 4), as in MySQL 8.4.
+- Date texts MySQL 8.4's str_to_datetime reads are dates: leading digits
+  followed by '.' are its fixed-width internal format ('1.2.3' is
+  2001-02-03, '123.1.1' 2012-03-01 01:00:00, '1.0000' 2001-00-00), and
+  a delimited date's year of one or three digits is read as written
+  ('1-2-3' is 0001-02-03, '123/1/1' 0123-01-01), in functions and
+  column writes; they were no dates.
+- BIT_AND, BIT_OR and BIT_XOR results are NOT NULL, as in MySQL 8.4
+  (column metadata, and CREATE TABLE ... AS SELECT's bigint unsigned NOT
+  NULL DEFAULT '0').
+- Date and time functions and CAST AS DATE/DATETIME/TIME read a NULLIF
+  as its integer, as MySQL 8.4's Item_bool_func does
+  (CAST(NULLIF('2024-02-29', '') AS DATE) is NULL with 1292, TIME(NULLIF(
+  '10:30:00', 'a')) 00:00:10); CAST AS DECIMAL/DOUBLE reads an IF or
+  CASE choosing a hex literal as its number (CAST(IF(1, 0x41, 'x') AS
+  DOUBLE) is 65); and an IF, CASE, IFNULL or COALESCE with a hex branch,
+  or a temporal branch next to another kind, is a DOUBLE in arithmetic
+  and ROUND (IF(1, 2, 0x41) * 1.5 is 3, IF(1, 1, CURDATE()) /
+  9223372036854775807 1.0842021724855044e-19).
+- INET6_ATON, ST_AsBinary/ST_AsWKB and the functions returning a
+  geometry are binary strings, as in MySQL 8.4 (CHARSET(POINT(1, 1)) is
+  binary, a regular expression over one is 3995).
+- DIV reads a number written as text exactly, as MySQL 8.4's DECIMAL
+  division does ('1000000000000000001' DIV 7 is 142857142857142857, it
+  went through a double), an integer literal past BIGINT is BIGINT
+  UNSIGNED (9223372036854775808 DIV -1 is 1690), and DIV's 1690 names
+  the expression ('(9223372036854775807 DIV 0.5)').
+- A TIME text of days and hours alone reads as MySQL 8.4's str_to_time
+  does: TIME('1 10') is 34:00:00 (it was 10 seconds), '2 3 4' 51:00:00,
+  '0 900' 838:59:59, and a day number followed by fewer than two
+  characters is the number itself (TIME('1 2') is 00:00:01; a column
+  write refuses both junk forms with 1292). Functions read a text past
+  TIME's range as 838:59:59, as MySQL clips it (TIME_TO_SEC('900:00:00')
+  is 3020399, ADDTIME('900:00:00', '-100:00:00') 738:59:59).
 - Bit operators, BIT_COUNT and HEX read a number past BIGINT as MySQL
   8.4's val_int does: a number literal or an exact DECIMAL is clamped to
   BIGINT (1e19 | 0 is 9223372036854775807, ~1e19 9223372036854775808),

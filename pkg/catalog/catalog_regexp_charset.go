@@ -10,7 +10,34 @@ import (
 var binaryResultFunctions = map[string]bool{
 	"UNHEX": true, "FROM_BASE64": true, "COMPRESS": true, "UNCOMPRESS": true,
 	"UUID_TO_BIN": true, "AES_ENCRYPT": true, "AES_DECRYPT": true, "RANDOM_BYTES": true,
+	"INET6_ATON": true, "ST_ASBINARY": true, "ST_ASWKB": true, "ST_BUFFER_STRATEGY": true,
 	"CHAR": true, // CHAR(n, ...) without USING utf8mb4 (CHAR_UTF8)
+}
+
+// geometryResultFunctions return a geometry, a binary string in MySQL:
+// CHARSET(POINT(1, 1)) is binary and REGEXP_LIKE(POINT(1, 1), 'x') 3995.
+var geometryResultFunctions = map[string]bool{
+	"POINT": true, "LINESTRING": true, "POLYGON": true, "MULTIPOINT": true, "MULTILINESTRING": true,
+	"MULTIPOLYGON": true, "GEOMETRYCOLLECTION": true, "GEOMCOLLECTION": true, "ST_GEOMFROMGEOJSON": true,
+	"ST_ENVELOPE": true, "ST_CENTROID": true, "ST_MAKEENVELOPE": true, "ST_STARTPOINT": true,
+	"ST_ENDPOINT": true, "ST_POINTN": true, "ST_GEOMETRYN": true, "ST_EXTERIORRING": true,
+	"ST_INTERIORRINGN": true, "ST_POINTFROMGEOHASH": true, "ST_SWAPXY": true, "ST_VALIDATE": true,
+	"ST_CONVEXHULL": true, "ST_SIMPLIFY": true, "ST_BUFFER": true, "ST_LINEINTERPOLATEPOINT": true,
+	"ST_LINEINTERPOLATEPOINTS": true, "ST_POINTATDISTANCE": true, "ST_COLLECT": true, "ST_UNION": true,
+	"ST_INTERSECTION": true, "ST_DIFFERENCE": true, "ST_SYMDIFFERENCE": true, "ST_TRANSFORM": true,
+	"ST_GEOMCOLLFROMTXT": true,
+}
+
+// geometryResultCall reports a call returning a geometry: the functions
+// above, ST_xFROMTEXT/ST_xFROMWKB, and the setter forms of ST_SRID, ST_X,
+// ST_Y, ST_LATITUDE and ST_LONGITUDE.
+func geometryResultCall(name string, args int) bool {
+	switch name {
+	case "ST_SRID", "ST_X", "ST_Y", "ST_LATITUDE", "ST_LONGITUDE":
+		return args == 2
+	}
+	return geometryResultFunctions[name] || (strings.HasPrefix(name, "ST_") &&
+		(strings.HasSuffix(name, "FROMTEXT") || strings.HasSuffix(name, "FROMWKB")))
 }
 
 // binaryArgPositions are the arguments whose character set decides a
@@ -76,7 +103,7 @@ func binaryStringExpr(e query.Expression, ctx *EvalContext, depth int, blob bool
 		return binaryColumn(subqueryItemColumn(x, ctx))
 	case *query.FunctionCall:
 		name := strings.ToUpper(x.Name)
-		if binaryResultFunctions[name] {
+		if binaryResultFunctions[name] || geometryResultCall(name, len(x.Args)) {
 			return true
 		}
 		if name == query.CollateFunction && len(x.Args) == 2 {

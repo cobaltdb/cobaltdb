@@ -64,6 +64,11 @@ func parseZeroDate(v interface{}) (zeroDate, bool) {
 		return z, true // '20240100', read by str_to_datetime's part widths
 	}
 	if len(s) < 10 || s[4] != '-' || s[7] != '-' {
+		// Other delimited forms by str_to_datetime's rules: '1.0000' is
+		// 2001-00-00, '1-00-00' 0001-00-00.
+		if z, _, ok := strToDatetimeParts(s); ok && (z.month == 0 || z.day == 0) {
+			return z, true
+		}
 		return zeroDate{}, false
 	}
 	num := func(t string) (int, bool) {

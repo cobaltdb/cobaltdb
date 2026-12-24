@@ -111,7 +111,14 @@ func parseMySQLTemporal(s string) (temporalParts, bool) {
 	}
 	m := delimitedTemporal.FindStringSubmatch(s)
 	if m == nil {
-		return temporalParts{}, false
+		// str_to_datetime's other forms: '1.2.3' is 2001-02-03 (its
+		// internal format), '1-2-3' 0001-02-03.
+		z, fields, ok := strToDatetimeParts(s)
+		if !ok {
+			return temporalParts{}, false
+		}
+		return temporalParts{year: z.year, month: z.month, day: z.day, hour: z.hour, min: z.minute,
+			sec: z.second, frac: z.frac, hasTime: fields > 3}, true
 	}
 	atoi := func(x string) int { n, _ := strconv.Atoi(x); return n }
 	p := temporalParts{year: atoi(m[1]), month: atoi(m[2]), day: atoi(m[3])}

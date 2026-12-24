@@ -211,8 +211,8 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		return all(results)
 	case *query.FunctionCall:
 		switch strings.ToUpper(x.Name) {
-		case "COUNT", "ISNULL":
-			return true
+		case "COUNT", "ISNULL", "BIT_AND", "BIT_OR", "BIT_XOR":
+			return true // BIT_OR over no rows is 0, BIT_AND all ones
 		case "NOW", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "SYSDATE", "UTC_TIMESTAMP",
 			"CURDATE", "CURRENT_DATE", "UTC_DATE", "CURTIME", "CURRENT_TIME", "UTC_TIME",
 			"CONNECTION_ID", "PI", "RAND", "COERCIBILITY", "ICU_VERSION":

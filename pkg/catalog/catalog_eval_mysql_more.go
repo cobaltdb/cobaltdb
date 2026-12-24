@@ -101,6 +101,13 @@ func anyNil(args []interface{}) bool {
 // parseTimeValue reads a MySQL TIME ('[-][D ]HH:MM:SS[.fraction]', 'HH:MM',
 // a datetime's time part, or seconds as a number) as a duration.
 func parseTimeValue(v interface{}) (time.Duration, bool) {
+	return parseTimeValueMode(v, false)
+}
+
+// parseTimeValueMode is parseTimeValue; lenient reads a days-and-hours
+// text up to junk after it ('2 3 4' is 51:00:00, '1 2' 00:00:01), as
+// MySQL's functions do, where a column write refuses it (1292).
+func parseTimeValueMode(v interface{}, lenient bool) (time.Duration, bool) {
 	if v == nil {
 		return 0, false
 	}
@@ -120,10 +127,56 @@ func parseTimeValue(v interface{}) (time.Duration, bool) {
 	var days int64
 	if i := strings.IndexByte(s, ' '); i > 0 {
 		d, err := strconv.ParseInt(s[:i], 10, 64)
-		if err != nil {
-			return 0, false
+		if err != nil || d > math.MaxUint32 {
+			return 0, false // '99999999999999 10' is no TIME
 		}
-		days, s = d, strings.TrimLeft(s[i+1:], " ") // '-10  1:22:33' (MySQL skips the spaces)
+		rest := strings.TrimLeft(s[i+1:], " ") // '-10  1:22:33' (MySQL skips the spaces)
+		if len(rest) < 2 || rest[0] < '0' || rest[0] > '9' {
+			// No day part (str_to_time wants two characters after it):
+			// '1 2' and '1 x' are the number 1, 00:00:01.
+			if !lenient && rest != "" {
+				return 0, false
+			}
+			dur, ok := hhmmssNumber(float64(d))
+			if neg {
+				dur = -dur
+			}
+			return dur, ok
+		}
+		days, s = d, rest
+		if !strings.Contains(s, ":") {
+			// 'D H[.f]': the hours follow the days ('1 10' is 34:00:00,
+			// '2 3 4' 51:00:00, the rest read up to).
+			j := 0
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			hours, err := strconv.ParseInt(s[:j], 10, 64)
+			if err != nil || hours > 1<<20 {
+				hours = 1 << 20 // past TIME's range: 838:59:59
+			}
+			frac := 0.0
+			if j < len(s) && s[j] == '.' {
+				k := j + 1
+				for k < len(s) && s[k] >= '0' && s[k] <= '9' {
+					k++
+				}
+				frac, _ = strconv.ParseFloat("0"+s[j:k], 64)
+				j = k
+			}
+			if !lenient && j < len(s) {
+				return 0, false
+			}
+			if days > 1<<20 || days*24+hours > 1<<20 {
+				hours = 1 << 20
+				days = 0
+			}
+			dur := time.Duration(days*24+hours)*time.Hour + time.Duration(math.Round(frac*1e6))*time.Microsecond
+			if neg {
+				dur = -dur
+			}
+			return dur, true
+		}
 	}
 	frac := 0.0
 	if i := strings.IndexByte(s, '.'); i >= 0 {
@@ -1560,6 +1613,20 @@ func parseTimeArg(v interface{}) (time.Duration, bool) {
 // parseTimeArgText is parseTimeArg returning the text the time was read
 // from (the prefix for junk-suffixed text).
 func parseTimeArgText(v interface{}) (time.Duration, string, bool) {
+	d, text, ok := parseTimeArgTextUnclipped(v)
+	if ok && arithmeticText(v) {
+		// str_to_time clips a text past TIME's range, so every function
+		// reads 838:59:59: TIME_TO_SEC('900:00:00') is 3020399.
+		if d > maxTimeValue {
+			d = maxTimeValue
+		} else if d < -maxTimeValue {
+			d = -maxTimeValue
+		}
+	}
+	return d, text, ok
+}
+
+func parseTimeArgTextUnclipped(v interface{}) (time.Duration, string, bool) {
 	v = signedTimeNumber(v)
 	text := strings.TrimSpace(ValueToStringKey(v))
 	if arithmeticText(v) {
@@ -1585,6 +1652,9 @@ func parseTimeArgText(v interface{}) (time.Duration, string, bool) {
 	}
 	if !arithmeticText(v) {
 		return 0, "", false
+	}
+	if d, ok := parseTimeValueMode(v, true); ok {
+		return d, text, true
 	}
 	prefix := timeArgPrefixRe.FindString(text)
 	if prefix == "" || prefix == text {

@@ -38,6 +38,13 @@ func unsignedTyped(ev Evaluator, e Expression, depth int) bool {
 		return strings.Contains(strings.ToUpper(x.TypeName), "UNSIGNED")
 	case *StringLiteral:
 		return x.Hex && !x.Bit // a hex literal is BIGINT UNSIGNED: 0x41 - 66 is 1690 (b'1' - 2 is -1)
+	case *NumberLiteral:
+		// An integer literal past BIGINT is BIGINT UNSIGNED:
+		// 9223372036854775808 DIV -1 is 1690.
+		if x.Source == nil && x.Raw != "" && strings.Trim(x.Raw, "0123456789") == "" {
+			u, err := strconv.ParseUint(x.Raw, 10, 64)
+			return err == nil && u > math.MaxInt64
+		}
 	case *AliasExpr:
 		return unsignedTyped(ev, x.Expr, depth+1)
 	case *UnaryExpr:
