@@ -20,6 +20,20 @@ var integerArgumentPositions = map[string][]int{
 	"REPEAT": {1}, "LPAD": {1}, "RPAD": {1}, "SPACE": {0}, "INSERT": {1, 2},
 	"LOCATE": {2}, "ELT": {0}, "SUBSTRING_INDEX": {2}, "MAKE_SET": {0},
 	"ROUND": {1}, "TRUNCATE": {1}, "PERIOD_ADD": {0, 1}, "PERIOD_DIFF": {0, 1},
+	// FROM_DAYS(730000.6) is 1998-09-04 and FROM_DAYS(TIME('10:29:59'))
+	// reads 102959, as MySQL's val_int does.
+	"FROM_DAYS": {0},
+}
+
+// NumericResultFunction reports a builtin that returns a number (or
+// NULL) in MySQL whatever its arguments.
+func NumericResultFunction(name string) bool {
+	n := strings.ToUpper(name)
+	switch n {
+	case "CHAR", "CHAR_UTF8", "SEC_TO_TIME", "FORMAT":
+		return false
+	}
+	return integerFunctions[n] || hexNumberFunctions[n]
 }
 
 // integerArguments rewrites the integer parameters of fn in args; a
@@ -288,4 +302,21 @@ func bitApproximateOperands(ev Evaluator, e *BinaryExpr, left, right interface{}
 		return v
 	}
 	return round(e.Left, left), round(e.Right, right)
+}
+
+// ZeroDateTextEvaluator is implemented by evaluators that know the
+// session's NO_ZERO_DATE (the catalog's EvalContext).
+type ZeroDateTextEvaluator interface {
+	// RefusedZeroDateText reports (and warns about) a zero date
+	// '0000-00-00[ 00:00:00]' given as text, not a DATE/DATETIME value,
+	// while the session's sql_mode has NO_ZERO_DATE.
+	RefusedZeroDateText(e Expression, v interface{}) bool
+}
+
+// zeroDateTextFunctions read a zero date given as text as NULL under
+// NO_ZERO_DATE, as MySQL's str_to_datetime refuses it: DAY('0000-00-00')
+// is NULL in MySQL's default sql_mode, 0 without it; a DATE column's or a
+// number's zero date stays 0.
+var zeroDateTextFunctions = map[string]bool{
+	"YEAR": true, "MONTH": true, "DAY": true, "DAYOFMONTH": true, "QUARTER": true, "DATE_FORMAT": true,
 }

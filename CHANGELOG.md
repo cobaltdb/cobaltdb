@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- YEAR, MONTH, DAY, QUARTER and DATE_FORMAT of the zero date given as
+  text are NULL with warning 1292 while the session's sql_mode has
+  NO_ZERO_DATE (MySQL 8.4's default), as in MySQL; DATE/DATETIME values
+  and numbers holding it still give 0.
+- FROM_DAYS reads its argument as MySQL 8.4's integer parameters: a
+  DECIMAL rounds (FROM_DAYS(730000.6) is 1998-09-04) and a DATE, TIME or
+  date-time value is its number (FROM_DAYS(TIME('10:29:59')) is
+  0281-11-22, it read the text's leading 10). An IF/CASE whose other
+  branch is a numeric function reads a temporal branch's number in
+  arithmetic too (IF(c, ADDTIME(t, 1e3), MOD(5, '12x')) / 1 was 0).
 - An UPDATE without ORDER BY checks UNIQUE index keys as MySQL 8.4
   writes its rows, one by one in scan order: a row fails on a key an
   earlier row of the statement took or a later row still holds, so the

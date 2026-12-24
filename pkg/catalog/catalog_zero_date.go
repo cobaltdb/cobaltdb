@@ -445,6 +445,9 @@ func (ctx *EvalContext) branchTemporalBase(branches []query.Expression, s string
 			if x, isBinary := b.(*query.BinaryExpr); numbers && isBinary && x.Operator != query.TokenConcat {
 				continue // a number, or a predicate's truth value
 			}
+			if x, isCall := b.(*query.FunctionCall); numbers && isCall && query.NumericResultFunction(x.Name) {
+				continue // IF(c, ADDTIME(t, 1e3), MOD(5, '12x')) / 1 reads the time's number
+			}
 			return ""
 		}
 		temporal = true
@@ -1061,4 +1064,25 @@ func timeOnStatementDay(v interface{}) (time.Time, bool) {
 	now := clockNow()
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	return day.Add(d), true
+}
+
+// RefusedZeroDateText implements query.ZeroDateTextEvaluator.
+func (ctx *EvalContext) RefusedZeroDateText(e query.Expression, v interface{}) bool {
+	if !arithmeticText(v) {
+		return false
+	}
+	mode, bound := zeroDateModeBound()
+	if !bound || !mode.noZeroDate {
+		return false
+	}
+	z, ok := parseZeroDate(v)
+	if !ok || z.year != 0 || z.month != 0 || z.day != 0 || z.hour != 0 || z.minute != 0 || z.second != 0 || strings.Trim(z.frac, "0") != "" {
+		return false
+	}
+	s := ValueToStringKey(v)
+	if ctx.temporalExprBase(e, s) != "" {
+		return false // a DATE/DATETIME column's zero date
+	}
+	noteConversion(fmt.Errorf("Incorrect datetime value: '%s'", s)) //nolint:staticcheck // MySQL's message (1292)
+	return true
 }

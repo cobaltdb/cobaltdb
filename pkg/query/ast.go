@@ -2392,6 +2392,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			return nullStopResult(e.Name), nil
 		}
 	}
+	if zeroDateTextFunctions[strings.ToUpper(e.Name)] && len(args) > 0 {
+		if zr, ok := ev.(ZeroDateTextEvaluator); ok && zr.RefusedZeroDateText(e.Args[0], args[0]) {
+			return nil, nil
+		}
+	}
 	if len(args) == 1 && strings.EqualFold(e.Name, "BIT_COUNT") && binaryBitOperand(ev, e.Args[0], args[0]) {
 		n := int64(0)
 		for _, c := range []byte(binaryBitBytes(args[0])) {
