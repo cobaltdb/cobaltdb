@@ -2230,6 +2230,10 @@ type FunctionCall struct {
 	// BinaryCollation marks the call as the argument of MD5/SHA1/SHA2, which
 	// set it to their charset's binary collation (checksumBinaryArgument).
 	BinaryCollation bool
+	// GroupConcatList marks the CONCAT that GROUP_CONCAT(a, b, ...) builds
+	// from its expressions, which MySQL's view text writes as
+	// GROUP_CONCAT's own list.
+	GroupConcatList bool
 }
 
 // checksumCollationFunctions compare strings under their own collation,

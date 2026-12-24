@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SHOW CREATE VIEW and VIEWS.VIEW_DEFINITION write GROUP_CONCAT as MySQL
+  does: its expressions as a list, ORDER BY items with ASC or DESC and
+  the separator (group_concat(`t`.`a`,`t`.`b` order by `t`.`a` ASC
+  separator ',')); a separator was written as a second argument, which
+  MySQL reads as an expression to concatenate.
 - GREATEST/LEAST over a date read zero dates and dates with a zero
   month or day as values (LEAST(d, z) of a '0000-00-00' z is
   '0000-00-00'; it was d), and when an argument is no date they warn

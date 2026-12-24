@@ -300,6 +300,9 @@ func writeCanonicalExprCtx(b *strings.Builder, ctx *viewWriter, expr query.Expre
 			b.WriteByte(')')
 		}
 	case *query.FunctionCall:
+		if ctx != nil && strings.EqualFold(e.Name, "GROUP_CONCAT") && e.Filter == nil {
+			return writeCanonicalGroupConcat(b, ctx, e)
+		}
 		if (e.Distinct && ctx == nil) || len(e.OrderBy) > 0 || e.Filter != nil {
 			return false
 		}
@@ -341,6 +344,55 @@ func writeCanonicalExprCtx(b *strings.Builder, ctx *viewWriter, expr query.Expre
 	default:
 		return false
 	}
+	return true
+}
+
+// writeCanonicalGroupConcat writes GROUP_CONCAT as MySQL's view text does:
+// its expressions as a list, ORDER BY items with ASC or DESC and the
+// separator always (group_concat(`t`.`a`,`t`.`b` order by `t`.`a` ASC
+// separator ',')).
+func writeCanonicalGroupConcat(b *strings.Builder, ctx *viewWriter, e *query.FunctionCall) bool {
+	if len(e.Args) == 0 || len(e.Args) > 2 {
+		return false
+	}
+	sep := ","
+	if len(e.Args) == 2 {
+		lit, ok := e.Args[1].(*query.StringLiteral)
+		if !ok || lit.Hex {
+			return false
+		}
+		sep = lit.Value
+	}
+	b.WriteString("group_concat(")
+	if e.Distinct {
+		b.WriteString("distinct ")
+	}
+	list := e.Args[:1]
+	if c, ok := e.Args[0].(*query.FunctionCall); ok && c.GroupConcatList {
+		list = c.Args
+	}
+	if !writeCanonicalListCtx(b, ctx, list) {
+		return false
+	}
+	for i, o := range e.OrderBy {
+		if o.NullsSpecified {
+			return false
+		}
+		if i == 0 {
+			b.WriteString(" order by ")
+		} else {
+			b.WriteByte(',')
+		}
+		if !writeCanonicalExprCtx(b, ctx, o.Expr) {
+			return false
+		}
+		if o.Desc {
+			b.WriteString(" DESC")
+		} else {
+			b.WriteString(" ASC")
+		}
+	}
+	b.WriteString(" separator '" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(sep) + "')")
 	return true
 }
 

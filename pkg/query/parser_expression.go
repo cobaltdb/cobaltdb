@@ -1841,7 +1841,7 @@ func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, e
 		if len(args) >= 3 || (len(args) == 2 && (clauses || distinct || p.mysqlGroupConcat)) {
 			// Several expressions: each row contributes their CONCAT
 			// (NULL when one is NULL, so the row is skipped, as in MySQL).
-			args = []Expression{&FunctionCall{Name: "CONCAT", Args: args}}
+			args = []Expression{&FunctionCall{Name: "CONCAT", Args: args, GroupConcatList: true}}
 		}
 		if sep != nil {
 			args = append(args, sep)
