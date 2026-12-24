@@ -49,6 +49,13 @@ func binaryStringExpr(e query.Expression, ctx *EvalContext, depth int, blob bool
 		if binaryResultFunctions[name] {
 			return true
 		}
+		if name == query.CollateFunction && len(x.Args) == 2 {
+			// BINARY x is a binary string (CHARSET 'binary'), as CAST(x AS
+			// BINARY): LEFT(BINARY 'ß', 1) is 0xC3. The parser writes it as
+			// COLLATE 'binary', a name COLLATE itself refuses.
+			lit, ok := x.Args[1].(*query.StringLiteral)
+			return ok && strings.EqualFold(lit.Value, "binary")
+		}
 		if collationKeepingFunctions[name] {
 			for _, a := range collationArgs(x) {
 				if binaryStringExpr(a, ctx, depth+1, blob) {

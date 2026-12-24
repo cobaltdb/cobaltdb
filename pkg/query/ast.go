@@ -2305,6 +2305,14 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		if be, ok := ev.(BinaryColumnEvaluator); ok && len(e.Args) == 1 && be.IsBinaryStringColumn(e.Args[0]) {
 			return e.Args[0].Evaluate(ev)
 		}
+	case "COLLATION", "CHARSET":
+		// A binary string by syntax (hex literal, BINARY x, CAST AS
+		// BINARY, UNHEX(...), a BLOB column) is 'binary' for both.
+		if be, ok := ev.(BinaryStringEvaluator); ok && len(e.Args) == 1 && be.IsBinaryString(e.Args[0]) {
+			return "binary", nil
+		}
+	}
+	switch strings.ToUpper(e.Name) {
 	case "COLLATION":
 		// COLLATION(col) is the column's collation, not the value's.
 		if ce, ok := ev.(ExprCollationEvaluator); ok && len(e.Args) == 1 {
@@ -2574,6 +2582,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	byteWise := binaryByteArguments(e.Name, e.Args, args, ev)
+	binarySoundexArgument(e, args, ev)
 	v, err := ev.EvalFunctionCall(e.Name, args, e.Distinct)
 	if err == nil && byteWise {
 		v = bytesOfRunes(v)
@@ -3603,6 +3612,15 @@ func (e *LikeExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	// A DECIMAL matches as its text with the scale (amt LIKE '%.50').
 	val = StringContextText(e.Expr, val, ev)
+	if be, ok := ev.(BinaryStringEvaluator); ok && (be.IsBinaryString(e.Expr) || be.IsBinaryString(e.Pattern)) {
+		// A binary operand matches bytes: BINARY 'ß' LIKE '_' is 0 (two
+		// bytes), as MySQL compares under the binary collation.
+		val, pattern = byteRunes(val), byteRunes(pattern)
+		if escape != nil {
+			escape = byteRunes(escape)
+		}
+		return ev.EvalLike(val, pattern, escape, e.Not)
+	}
 	if f := comparisonFold(ev, e.Expr, e.Pattern); f != nil {
 		val, pattern = f.FoldLike(val), f.FoldLike(pattern)
 	}

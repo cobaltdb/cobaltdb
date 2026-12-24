@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- BINARY x is a binary string, as MySQL 8.4 types it: string functions
+  work on its bytes (LEFT(BINARY 'ß', 1) is 0xC3, CHAR_LENGTH 2), it
+  matches LIKE by bytes, CHARSET()/COLLATION() of it, of hex literals and
+  of CAST AS BINARY are 'binary', and REGEXP with it next to a character
+  string is 3995 (it was a utf8mb4_bin string).
+- SOUNDEX of a binary string skips its bytes past ASCII, as MySQL 8.4's
+  binary character set has only ASCII letters: SOUNDEX(BINARY 'ßtest') is
+  T230 and '' SOUNDS LIKE CONCAT('ß', 0x) is 1.
 - CHAR() reads DATE/DATETIME/TIME arguments as their numbers, as MySQL
   8.4 does: CHAR(SEC_TO_TIME(5)) is 0x05 and CHAR(DATE('2024-01-01'))
   the bytes of 20240101 (they read the text's leading number).

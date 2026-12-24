@@ -104,6 +104,65 @@ func binaryByteArguments(name string, exprs []Expression, args []interface{}, ev
 	return true
 }
 
+// binarySoundexArgument drops the bytes past ASCII from SOUNDEX's binary
+// argument: MySQL's binary character set has only ASCII letters, so
+// SOUNDEX(BINARY 'ßtest') is T230 (it took 'ß' for the first letter).
+func binarySoundexArgument(e *FunctionCall, args []interface{}, ev Evaluator) {
+	if !strings.EqualFold(e.Name, "SOUNDEX") || len(e.Args) != 1 || len(args) != 1 {
+		return
+	}
+	be, ok := ev.(BinaryStringEvaluator)
+	if !ok || !be.IsBinaryString(e.Args[0]) {
+		return
+	}
+	var s string
+	switch x := args[0].(type) {
+	case string:
+		s = x
+	case []byte:
+		s = string(x)
+	default:
+		return
+	}
+	if isASCIIText(s) {
+		return
+	}
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x80 {
+			out = append(out, s[i])
+		}
+	}
+	args[0] = string(out)
+}
+
+// byteRunes is a text value with each byte as one character (U+0000 to
+// U+00FF); other values are returned as they are.
+func byteRunes(v interface{}) interface{} {
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case []byte:
+		s = string(x)
+	case fmt.Stringer:
+		if _, isDecimal := v.(Decimal); isDecimal {
+			return v
+		}
+		s = x.String()
+	default:
+		return v
+	}
+	if isASCIIText(s) {
+		return s
+	}
+	r := make([]rune, len(s))
+	for j := 0; j < len(s); j++ {
+		r[j] = rune(s[j])
+	}
+	return string(r)
+}
+
 // bytesOfRunes turns a string result of binaryByteArguments' arguments
 // back into bytes.
 func bytesOfRunes(v interface{}) interface{} {

@@ -1582,9 +1582,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     REGEXP_REPLACE replacements are ICU's (`regexpReplacement`). A binary
     subject or pattern next to a character string is 3995
     (`query.CharsetMismatchError` from `regexpCharsetMismatch`; binary by
-    syntax: hex and _binary literals, CAST AS BINARY, BINARY/VARBINARY
+    syntax: hex and _binary literals, CAST AS BINARY, the BINARY
+    operator (parsed as COLLATE 'binary'), BINARY/VARBINARY
     columns but not BLOBs, `binaryResultFunctions` and collation-keeping
-    functions of one, `catalog_regexp_charset.go`). MySQL refuses it when
+    functions of one, `catalog_regexp_charset.go`; the same test,
+    `IsBinaryString`, makes LIKE match bytes and CHARSET()/COLLATION()
+    'binary'). MySQL refuses it when
     the statement is resolved; here only a call that runs fails. ORDER BY
     of joins, grouped queries (`markGroupOrderByFolds`, through the grouped
     resolver, so ORDER BY 1 counts; grouped joins call it from
