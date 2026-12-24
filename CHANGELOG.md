@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Bit operators read an IF or CASE operand through the branch it
+  chooses, as MySQL 8.4's val_int does: IF(1, -0.75, 'x') << 0 is
+  18446744073709551615 (the DECIMAL -0.75 read as -1); the IF's string
+  '-0.75' read 0.
+- CEIL/FLOOR of a DOUBLE or a string keep a negative zero, as MySQL 8.4
+  prints it (CEIL(-0.75e0) and CEIL('-0.2') are -0); CEIL of a DECIMAL
+  stays 0.
 - MD5, SHA1 and SHA2 of LOCATE/INSTR/POSITION/FIELD/GREATEST/LEAST
   compare that call's strings byte-wise, as MySQL 8.4 gives it their
   binary collation: MD5(LOCATE('B', 'abc')) hashes '0' under a _ci

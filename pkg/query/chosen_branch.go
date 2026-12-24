@@ -273,6 +273,9 @@ func (e *CaseExpr) chosenResult(ev Evaluator) (Expression, error) {
 // withHexBranches is e with its operands replaced as hexBranchOperand
 // does (only the left one of AND/OR, whose right one may not run).
 func (e *BinaryExpr) withHexBranches(ev Evaluator) (*BinaryExpr, bool, error) {
+	if isBitOperator(e.Operator) {
+		return e.withChosenBitBranches(ev)
+	}
 	l, lc, err := hexBranchOperand(ev, e.Left)
 	if err != nil {
 		return nil, false, err
@@ -289,6 +292,55 @@ func (e *BinaryExpr) withHexBranches(ev Evaluator) (*BinaryExpr, bool, error) {
 	be := *e
 	be.Left, be.Right = l, r
 	return &be, true, nil
+}
+
+// withChosenBitBranches is e with an IF or CASE operand replaced by the
+// branch it chooses: a bit operator reads IF/CASE by MySQL's val_int,
+// which is the chosen branch's (IF(1, -0.75, 'x') << 0 reads -0.75 as -1,
+// 18446744073709551615, where the IF's string value '-0.75' reads 0).
+func (e *BinaryExpr) withChosenBitBranches(ev Evaluator) (*BinaryExpr, bool, error) {
+	l, lc, err := bitBranchOperand(ev, e.Left)
+	if err != nil {
+		return nil, false, err
+	}
+	r, rc := e.Right, false
+	if _, null := l.(*NullLiteral); !null {
+		// A NULL left operand ends the operator before its right one
+		// (BinaryExpr.Evaluate), so the right's conditions are not read.
+		if r, rc, err = bitBranchOperand(ev, e.Right); err != nil {
+			return nil, false, err
+		}
+	}
+	if !lc && !rc {
+		return e, false, nil
+	}
+	be := *e
+	be.Left, be.Right = l, r
+	return &be, true, nil
+}
+
+// bitBranchOperand is the branch an IF or CASE x chooses (its conditions
+// evaluated once); changed is false for other expressions.
+func bitBranchOperand(ev Evaluator, x Expression) (Expression, bool, error) {
+	switch c := x.(type) {
+	case *FunctionCall:
+		if up := strings.ToUpper(c.Name); (up != "IF" && up != "IIF") || len(c.Args) != 3 {
+			return x, false, nil
+		}
+	case *CaseExpr:
+	default:
+		return x, false, nil
+	}
+	if be, ok := ev.(BinaryStringEvaluator); ok && be.IsBinaryString(x) {
+		// A binary string works bytewise (binaryStringBitOp), unless it
+		// chooses a hex literal, which is its number.
+		return hexBranchOperand(ev, x)
+	}
+	branch, err := chosenBranch(ev, x, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	return branch, true, nil
 }
 
 // hexBranchOperand is the hex literal an IF or CASE x with a hex literal

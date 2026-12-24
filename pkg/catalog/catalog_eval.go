@@ -2824,7 +2824,10 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return decimalFloorCeil(d, false), true, nil
 		}
 		if f, ok := toFloat64(evalArgs[0]); ok {
-			return math.Floor(f) + 0, true, nil // + 0: no -0
+			// A DOUBLE keeps -0 (FLOOR(-0e0), as MySQL prints it); an
+			// exact argument's result becomes an integer
+			// (query.exactFloorCeil), which has none.
+			return math.Floor(f), true, nil
 		}
 		return evalArgs[0], true, nil
 
@@ -2842,7 +2845,9 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return decimalFloorCeil(d, true), true, nil
 		}
 		if f, ok := toFloat64(evalArgs[0]); ok {
-			return math.Ceil(f) + 0, true, nil // CEIL(-0.5) is 0, not -0
+			// CEIL(-0.5) is 0 (exactFloorCeil), CEIL(-0.5e0) and
+			// CEIL('-0.2') the DOUBLE -0, as in MySQL.
+			return math.Ceil(f), true, nil
 		}
 		return evalArgs[0], true, nil
 

@@ -2762,8 +2762,8 @@ func exactFloorCeil(e *FunctionCall, v interface{}, ev Evaluator) interface{} {
 	default:
 		return v
 	}
-	if approximateExpr(e.Args[0], ev, 0) {
-		return v
+	if approximateExpr(e, ev, 0) {
+		return v // a DOUBLE or string argument: CEIL('-0.2') is -0
 	}
 	return int64(f)
 }
