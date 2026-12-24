@@ -7,7 +7,10 @@ import (
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/binlog"
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 )
+
+type binlogRowSchemaAlias = catalog.BinlogRowSchema
 
 var binlogRowWriters atomic.Pointer[map[*DB]*binlog.Writer]
 
@@ -69,14 +72,21 @@ func (db *DB) FlushCommittedBinlogRows(schemaName string) (int, error) {
 	}
 	ts := time.Now().UTC()
 	emitted := 0
-	for i, op := range commit.Ops {
+	type decodedOp struct {
+		tree    string
+		key     string
+		schema  binlogRowSchemaAlias
+		row     []interface{}
+		deleted bool
+	}
+	ops := make([]decodedOp, 0, len(commit.Ops))
+	for _, op := range commit.Ops {
 		if op.Index {
 			continue
 		}
 		if op.Deleted {
-			// btree.WriteObserver does not supply the deleted row's pre-image;
-			// emit a GTID-tagged QUERY_EVENT comment marker so consumers see
-			// the deletion boundary without losing GTID continuity.
+			// Hard delete without pre-image: emit a GTID-tagged comment marker
+			// so consumers retain GTID continuity.
 			msg := fmt.Sprintf("/* DELETE %s key=%q */", op.Tree, op.Key)
 			if _, err := bw.WriteQuery(schemaName, msg, ts); err != nil {
 				return emitted, err
@@ -88,13 +98,36 @@ func (db *DB) FlushCommittedBinlogRows(schemaName string) (int, error) {
 		if err != nil {
 			return emitted, err
 		}
-		cols, normRow := buildBinlogColumns(schema.Types, row)
-		if isTombstone {
-			if _, err := bw.WriteDeleteRow(schema.TableID, schemaName, schema.Table, cols, normRow, uint64(i+1), ts); err != nil {
+		ops = append(ops, decodedOp{
+			tree:    op.Tree,
+			key:     op.Key,
+			schema:  schema,
+			row:     row,
+			deleted: isTombstone,
+		})
+	}
+	// Pair a tombstone immediately followed by a live write to the same
+	// (tree, key) into a single UPDATE_ROWS_EVENTv2 with before/after images.
+	for i := 0; i < len(ops); i++ {
+		cur := ops[i]
+		if cur.deleted && i+1 < len(ops) && !ops[i+1].deleted && ops[i+1].tree == cur.tree && ops[i+1].key == cur.key {
+			after := ops[i+1]
+			cols, beforeNorm := buildBinlogColumns(cur.schema.Types, cur.row)
+			_, afterNorm := buildBinlogColumns(after.schema.Types, after.row)
+			if _, err := bw.WriteUpdateRow(cur.schema.TableID, schemaName, cur.schema.Table, cols, beforeNorm, afterNorm, uint64(i+1), ts); err != nil {
+				return emitted, err
+			}
+			emitted++
+			i++
+			continue
+		}
+		cols, normRow := buildBinlogColumns(cur.schema.Types, cur.row)
+		if cur.deleted {
+			if _, err := bw.WriteDeleteRow(cur.schema.TableID, schemaName, cur.schema.Table, cols, normRow, uint64(i+1), ts); err != nil {
 				return emitted, err
 			}
 		} else {
-			if _, err := bw.WriteInsertRow(schema.TableID, schemaName, schema.Table, cols, normRow, uint64(i+1), ts); err != nil {
+			if _, err := bw.WriteInsertRow(cur.schema.TableID, schemaName, cur.schema.Table, cols, normRow, uint64(i+1), ts); err != nil {
 				return emitted, err
 			}
 		}

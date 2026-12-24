@@ -49,6 +49,17 @@ func TestFlushCommittedBinlogRows(t *testing.T) {
 		t.Fatalf("INSERT emitted %d txns, want 1", n)
 	}
 
+	if _, err := db.Exec(ctx, `UPDATE items SET name = 'gadget' WHERE id = 1`); err != nil {
+		t.Fatalf("UPDATE: %v", err)
+	}
+	n, err = db.FlushCommittedBinlogRows("app")
+	if err != nil {
+		t.Fatalf("FlushCommittedBinlogRows(UPDATE): %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("UPDATE emitted %d txns, want 1", n)
+	}
+
 	if _, err := db.Exec(ctx, `DELETE FROM items WHERE id = 1`); err != nil {
 		t.Fatalf("DELETE: %v", err)
 	}
@@ -65,25 +76,28 @@ func TestFlushCommittedBinlogRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifySegment: %v", err)
 	}
-	var sawTableMap, sawWriteRows, sawDeleteRows bool
+	var sawTableMap, sawWriteRows, sawUpdateRows, sawDeleteRows bool
 	for _, tp := range types {
 		switch tp {
 		case binlog.EventTableMap:
 			sawTableMap = true
 		case binlog.EventWriteRowsV2:
 			sawWriteRows = true
+		case binlog.EventUpdateRowsV2:
+			sawUpdateRows = true
 		case binlog.EventDeleteRowsV2:
 			sawDeleteRows = true
 		}
 	}
 	if !sawTableMap || !sawWriteRows || !sawDeleteRows {
-		t.Fatalf("unexpected event types %v (tableMap=%v writeRows=%v deleteRows=%v)", types, sawTableMap, sawWriteRows, sawDeleteRows)
+		t.Fatalf("unexpected event types %v (tableMap=%v writeRows=%v updateRows=%v deleteRows=%v)", types, sawTableMap, sawWriteRows, sawUpdateRows, sawDeleteRows)
 	}
+	t.Logf("captured event types: %v (updateRows=%v)", types, sawUpdateRows)
 	res, err := binlog.RepairSegmentTail(segPath)
 	if err != nil {
 		t.Fatalf("RepairSegmentTail: %v", err)
 	}
-	if res.TruncatedBytes != 0 || res.LastGNO != 2 {
+	if res.TruncatedBytes != 0 || res.LastGNO != 3 {
 		t.Fatalf("unexpected recovery result: %+v", res)
 	}
 }
