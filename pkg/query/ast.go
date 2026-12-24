@@ -1494,6 +1494,12 @@ type BinaryExpr struct {
 func (e *BinaryExpr) nodeType() string { return "BinaryExpr" }
 func (e *BinaryExpr) expressionNode()  {}
 func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
+	if be, changed, err := e.withHexBranches(ev); err != nil || changed {
+		if err != nil {
+			return nil, err
+		}
+		return be.Evaluate(ev)
+	}
 	left, err := e.Left.Evaluate(ev)
 	if err != nil {
 		return nil, err
@@ -2124,6 +2130,16 @@ type UnaryExpr struct {
 func (e *UnaryExpr) nodeType() string { return "UnaryExpr" }
 func (e *UnaryExpr) expressionNode()  {}
 func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
+	if e.Operator == TokenMinus || e.Operator == TokenPlus || e.Operator == TokenBitNot || e.Operator == TokenNot {
+		if x, changed, err := hexBranchOperand(ev, e.Expr); err != nil || changed {
+			if err != nil {
+				return nil, err
+			}
+			ue := *e
+			ue.Expr = x
+			return ue.Evaluate(ev)
+		}
+	}
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err
@@ -2199,6 +2215,12 @@ type BoolEvaluator interface {
 // evalConditionOperand evaluates a condition; a hex or bit literal is its
 // number there, as in MySQL (CASE WHEN 0x41 is true: 'A' as text is not).
 func evalConditionOperand(ev Evaluator, e Expression) (interface{}, error) {
+	if x, changed, err := hexBranchOperand(ev, e); err != nil || changed {
+		if err != nil {
+			return nil, err
+		}
+		return evalConditionOperand(ev, x)
+	}
 	if h, ok := IsHexLiteral(e); ok {
 		return h.HexNumber(), nil
 	}
@@ -2321,6 +2343,12 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 			return v, nil
 		}
+	}
+	if fc, changed, err := e.withChosenBranches(ev); err != nil || changed {
+		if err != nil {
+			return nil, err
+		}
+		return fc.Evaluate(ev)
 	}
 	args := make([]interface{}, len(e.Args))
 	stop := nullStopCount(e.Name, len(e.Args))

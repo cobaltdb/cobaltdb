@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An IF/CASE that chooses a hex or bit literal is that literal's number
+  in arithmetic, comparisons with numbers, NOT, conditions and numeric
+  functions (IF(1, 0x41, '') + 0 is 65; it read the string 'A' as 0),
+  and its bytes in string contexts, as MySQL 8.4 reads the chosen branch.
+- Date and time functions (DAY, LAST_DAY, QUARTER, HOUR, DATE_FORMAT,
+  DATEDIFF, ...) read an IF/CASE argument through the branch it chooses,
+  as MySQL 8.4 does: LAST_DAY(IF(1, 1e3, ' 5 ')) is 2000-10-31 (it read
+  the IF's string '1000' and was NULL).
 - DIV with an unsigned operand (an UNSIGNED column, CAST AS UNSIGNED, a
   hex literal) and a negative quotient is 1690, as MySQL 8.4 types it
   (CAST(1 AS UNSIGNED) DIV -1 returned -1).
