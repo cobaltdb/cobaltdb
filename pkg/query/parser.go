@@ -22,6 +22,7 @@ type Parser struct {
 	userVars               UserVariables                         // ParseOptions.UserVariables
 	input                  string                                // the SQL text, for result column names
 	noBackslashEscapes     bool                                  // ParseOptions.NoBackslashEscapes
+	mysqlGroupConcat       bool                                  // ParseOptions.MySQLGroupConcat
 	// conditions maps the names of DECLARE ... CONDITION to the handler
 	// conditions they stand for ("ERRNO:1136", "SQLSTATE:42S98").
 	conditions map[string]string
@@ -1032,6 +1033,10 @@ type ParseOptions struct {
 	// and gives LIKE no default escape character, as MySQL does with
 	// sql_mode NO_BACKSLASH_ESCAPES.
 	NoBackslashEscapes bool
+	// MySQLGroupConcat reads GROUP_CONCAT(a, b) as MySQL does, the
+	// concatenation of a and b per row; otherwise b is the separator, as
+	// in SQLite.
+	MySQLGroupConcat bool
 	// UserVariables, when the statement assigns user variables in an
 	// expression (AssignsUserVariables), is where its @variables are read
 	// and written at evaluation time; nil gives it a store of its own.
@@ -1064,6 +1069,7 @@ func ParseWith(sql string, opts ParseOptions) (Statement, error) {
 	}
 	parser.variables = opts.Variables
 	parser.noBackslashEscapes = opts.NoBackslashEscapes
+	parser.mysqlGroupConcat = opts.MySQLGroupConcat
 	if parser.userVars != nil && opts.UserVariables != nil {
 		parser.userVars = opts.UserVariables
 	}

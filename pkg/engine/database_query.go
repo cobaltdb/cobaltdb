@@ -98,7 +98,7 @@ func (db *DB) parseUncached(sql string) (query.Statement, error) {
 	if err != nil {
 		return nil, err
 	}
-	annotateDDLRawSQL(stmt, sql)
+	annotateDDLRawSQL(stmt, sql, query.ParseOptions{})
 	return stmt, nil
 }
 
@@ -210,6 +210,7 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 	if sess != nil && sess.NoBackslashEscapes() && (strings.Contains(sql, `\`) || strings.Contains(strings.ToUpper(sql), "LIKE")) {
 		opts.NoBackslashEscapes = true
 	}
+	opts.MySQLGroupConcat = mysqlGroupConcatSession(sess, sql)
 	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() && !query.DefinesStoredProgram(sql) {
 		// A trigger, procedure, function or event body keeps its
 		// @variables: it reads the variables of the session running it.
@@ -224,7 +225,7 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 	}
 	var stmt query.Statement
 	var err error
-	if opts.DoubleQuotedStrings || opts.PipesAsOr || opts.NoBackslashEscapes || opts.Variables != nil || assigns {
+	if opts.DoubleQuotedStrings || opts.PipesAsOr || opts.NoBackslashEscapes || opts.MySQLGroupConcat || opts.Variables != nil || assigns {
 		if n := query.CountPlaceholders(sql); n > len(args) {
 			return nil, fmt.Errorf("parse error: statement has %d placeholder(s) but %d argument(s) were provided", n, len(args))
 		}
@@ -240,7 +241,7 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 			stmt, err = query.ParseWith(sql, opts)
 		}
 		if err == nil {
-			annotateDDLRawSQL(stmt, sql)
+			annotateDDLRawSQL(stmt, sql, opts)
 		}
 	} else {
 		stmt, err = db.getPreparedStatement(sql, args...)
@@ -267,6 +268,7 @@ func (db *DB) ValidateSQLForSession(ctx context.Context, sql string) error {
 	if sess != nil && sess.NoBackslashEscapes() && (strings.Contains(sql, `\`) || strings.Contains(strings.ToUpper(sql), "LIKE")) {
 		opts.NoBackslashEscapes = true
 	}
+	opts.MySQLGroupConcat = mysqlGroupConcatSession(sess, sql)
 	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() && !query.DefinesStoredProgram(sql) {
 		opts.Variables = sess.parseVariable
 	}
@@ -275,6 +277,14 @@ func (db *DB) ValidateSQLForSession(ctx context.Context, sql string) error {
 	}
 	_, err := query.ParseWith(sql, opts)
 	return err
+}
+
+// mysqlGroupConcatSession reports a MySQL protocol session's statement
+// with a GROUP_CONCAT, whose GROUP_CONCAT(a, b) concatenates a and b as in
+// MySQL (ParseOptions.MySQLGroupConcat); the embedded API keeps SQLite's
+// separator argument.
+func mysqlGroupConcatSession(sess *Session, sql string) bool {
+	return sess != nil && len(sql) >= 12 && strings.Contains(strings.ToUpper(sql), "GROUP_CONCAT") && sess.updateSetIsSequential()
 }
 
 // storesExpressions reports whether stmt stores expressions to evaluate
@@ -292,9 +302,16 @@ func storesExpressions(stmt query.Statement) bool {
 	return false
 }
 
-func annotateDDLRawSQL(stmt query.Statement, sql string) {
-	normalized := query.StripExecutableComments(strings.TrimSpace(sql))
+func annotateDDLRawSQL(stmt query.Statement, sql string, opts query.ParseOptions) {
+	// The stored text is parsed again with query.Parse (on open, and an
+	// event body when it runs): a MySQL session's "text", || and
+	// backslashes are rewritten into what that parse reads the same way.
+	normalized := query.EngineDialectText(query.StripExecutableComments(strings.TrimSpace(sql)), opts)
 	switch s := stmt.(type) {
+	case *query.CreateEventStmt:
+		s.BodyText = query.EngineDialectText(s.BodyText, opts)
+	case *query.AlterEventStmt:
+		s.BodyText = query.EngineDialectText(s.BodyText, opts)
 	case *query.CreateViewStmt:
 		s.RawSQL = normalized
 	case *query.CreateMaterializedViewStmt:

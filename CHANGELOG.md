@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GROUP_CONCAT(a, b) concatenates a and b per row in MySQL sessions and
+  with DISTINCT, as MySQL does (GROUP_CONCAT(h, '-') is 'a-,b-'); b was
+  the separator ('a-b'), SQLite's meaning, which the embedded API keeps
+  for the plain two-argument form.
+- Views, triggers, stored procedures and functions, materialized views
+  and events created in a MySQL session keep their meaning after a
+  restart: their stored text is rewritten into the engine's dialect
+  ("text" becomes 'text', || becomes OR, backslashes are escaped again
+  under NO_BACKSLASH_ESCAPES), since it is parsed again without the
+  session's sql_mode. A trigger or procedure with a double-quoted string
+  failed with "column not found" after a restart, a view's 1 || 0 became
+  '10', and an event body with a double-quoted string failed every run.
+- A JSON value written to a YEAR column rounds a number half away from
+  zero (JSON_EXTRACT('[2.5]', '$[0]') is 2003; it was truncated to
+  2002) and refuses strings and booleans (1366), as MySQL does.
 - A JSON extraction written to a BIT column stores its JSON text's
   bytes, as MySQL does (JSON_EXTRACT('[2]', '$[0]') is b'00110010', 2.5
   is 1406); it stored the number.

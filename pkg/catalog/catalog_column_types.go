@@ -1010,6 +1010,38 @@ func jsonBitColumnValue(expr query.Expression, col *ColumnDef, val interface{}) 
 	}
 }
 
+// jsonYearColumnValue is a JSON value written to a YEAR column: a number
+// rounded half away from zero, as MySQL's JSON val_int reads it
+// (JSON_EXTRACT('[2.5]', '$[0]') is 2003; the DOUBLE was truncated to
+// 2002), anything else its JSON text, which the YEAR refuses (1366 for
+// '"5"' and 'true'). ok is false for other values.
+func jsonYearColumnValue(expr query.Expression, col *ColumnDef, val interface{}) (interface{}, bool) {
+	if val == nil || col == nil || col.SQLType == "" || !declaredLimitsFor(col.SQLType).isYear {
+		return nil, false
+	}
+	kind := query.JSONOperandKind(expr)
+	if kind == 0 {
+		return nil, false
+	}
+	v, ok := decodedJSONValue(kind, val)
+	if !ok {
+		return nil, false
+	}
+	switch x := v.(type) {
+	case float64:
+		return int64(math.Round(x)), true
+	case int64, int, uint64, query.Decimal:
+		return x, true
+	}
+	text := query.JSONExtractionText(expr, val)
+	if _, isText := text.(string); !isText {
+		if t, ok := query.MySQLJSONText(v); ok {
+			text = t
+		}
+	}
+	return text, true
+}
+
 // hexForColumn gives a numeric column the number of a hex literal (0x10,
 // x'10'), which MySQL stores as 16 there; other columns keep its bytes.
 func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interface{} {
@@ -1023,6 +1055,9 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 		return v
 	}
 	if v, ok := jsonBitColumnValue(expr, col, val); ok {
+		return v
+	}
+	if v, ok := jsonYearColumnValue(expr, col, val); ok {
 		return v
 	}
 	if col.Type == "TEXT" {
@@ -1177,6 +1212,9 @@ func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, v
 	// 1.5e0 stores 1), and an integer column rounds it half to even.
 	// A YEAR column truncates one too (Field_year::store(double): 99.9e0
 	// is 1999; rounding it to 100 was out of range).
+	if col.SQLType != "" && declaredLimitsFor(col.SQLType).isYear && query.JSONOperandKind(expr) != 0 {
+		return val // a JSON number rounds (jsonYearColumnValue)
+	}
 	bit := col.SQLType != "" && (declaredLimitsFor(col.SQLType).isBit || declaredLimitsFor(col.SQLType).isYear)
 	if !bit && math.Abs(f-math.Trunc(f)) != 0.5 {
 		return val

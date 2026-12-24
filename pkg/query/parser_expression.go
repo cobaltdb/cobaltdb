@@ -1778,8 +1778,10 @@ func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, e
 	if p.current().Type != TokenRParen {
 		// MySQL's GROUP_CONCAT(expr [, expr ...] [ORDER BY ...]
 		// [SEPARATOR s]) concatenates the expressions of each row; the
-		// two-argument form without ORDER BY or SEPARATOR keeps SQLite's
-		// GROUP_CONCAT(x, separator).
+		// two-argument form without DISTINCT, ORDER BY or SEPARATOR keeps
+		// SQLite's GROUP_CONCAT(x, separator) outside MySQL sessions
+		// (ParseOptions.MySQLGroupConcat). SQLite refuses DISTINCT with
+		// two arguments.
 		for {
 			arg, err := p.parseExpression()
 			if err != nil {
@@ -1836,7 +1838,7 @@ func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, e
 			}
 			clauses = true
 		}
-		if len(args) >= 3 || (len(args) == 2 && clauses) {
+		if len(args) >= 3 || (len(args) == 2 && (clauses || distinct || p.mysqlGroupConcat)) {
 			// Several expressions: each row contributes their CONCAT
 			// (NULL when one is NULL, so the row is skipped, as in MySQL).
 			args = []Expression{&FunctionCall{Name: "CONCAT", Args: args}}
