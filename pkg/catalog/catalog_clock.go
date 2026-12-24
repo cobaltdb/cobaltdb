@@ -259,6 +259,9 @@ func noteConversion(cond error) {
 // (query.ConversionNoter).
 func (ctx *EvalContext) NoteConversion(err error) { noteConversion(err) }
 
+// WarningRowNumber is the row a warning names (query.WarningRowEvaluator).
+func (ctx *EvalContext) WarningRowNumber() int { return warningRowNumber() }
+
 // pendingConversions counts bound statements holding a conversion error,
 // so the writers' checks (pendingConversionError) cost an atomic load.
 var pendingConversions atomic.Int64

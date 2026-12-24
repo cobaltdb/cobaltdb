@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GREATEST/LEAST over a date read zero dates and dates with a zero
+  month or day as values (LEAST(d, z) of a '0000-00-00' z is
+  '0000-00-00'; it was d), and when an argument is no date they warn
+  1292 and compare the arguments' texts, as MySQL does (LEAST(d, 5,
+  20230101) is '20230101'); the argument was skipped.
 - GROUP_CONCAT(a, b) concatenates a and b per row in MySQL sessions and
   with DISTINCT, as MySQL does (GROUP_CONCAT(h, '-') is 'a-,b-'); b was
   the separator ('a-b'), SQLite's meaning, which the embedded API keeps
