@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- DIV with an unsigned operand (an UNSIGNED column, CAST AS UNSIGNED, a
+  hex literal) and a negative quotient is 1690, as MySQL 8.4 types it
+  (CAST(1 AS UNSIGNED) DIV -1 returned -1).
 - A long literal regular expression compiles in linear time: REGEXP
   SPACE(6382179) compiled for hours while holding the catalog's read
   lock, so DDL behind it and then every statement waited (the parser

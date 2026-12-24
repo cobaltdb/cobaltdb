@@ -2389,6 +2389,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 		}
 	}
+	if err := unsignedDivError(ev, e, args); err != nil {
+		return nil, err
+	}
 	if v, ok := temporalExtreme(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}

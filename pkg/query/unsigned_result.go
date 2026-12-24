@@ -81,6 +81,30 @@ func unsignedResultError(ev Evaluator, e *BinaryExpr, left, right interface{}) e
 	return fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %s %s)'", operandText(e.Left, left), op, operandText(e.Right, right))
 }
 
+// unsignedDivError is MySQL's 1690 for a DIV of integers whose quotient
+// is negative while an operand is unsigned-typed: CAST(1 AS UNSIGNED)
+// DIV -1 and 0x41 DIV -1 fail, 5 DIV CAST(1 AS UNSIGNED) does not.
+func unsignedDivError(ev Evaluator, e *FunctionCall, args []interface{}) error {
+	if !strings.EqualFold(e.Name, "INTDIV") || len(e.Args) != 2 || len(args) != 2 {
+		return nil
+	}
+	if !integerValue(args[0]) || !integerValue(args[1]) {
+		return nil
+	}
+	if !unsignedTyped(ev, e.Args[0], 0) && !unsignedTyped(ev, e.Args[1], 0) {
+		return nil
+	}
+	a, aSigned := args[0].(int64)
+	b, bSigned := args[1].(int64)
+	if _, big := args[0].(uint64); big && bSigned && b < 0 {
+		aSigned, a, b = true, 1, -1 // past BIGINT DIV a negative: negative
+	}
+	if !aSigned || !bSigned || b == 0 || (a < 0) == (b < 0) || a/b == 0 {
+		return nil // a uint64 divisor is past BIGINT, so the quotient is 0; a zero quotient fits
+	}
+	return fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s DIV %s)'", operandText(e.Args[0], args[0]), operandText(e.Args[1], args[1]))
+}
+
 func integerValue(v interface{}) bool {
 	switch v.(type) {
 	case int64, int, uint64:
