@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- LPAD, RPAD and INSERT count characters or bytes by the string they
+  change: LPAD('ß', 3, 0x61) is 'aaß' and INSERT('ßa', 2, 1, 0x62) 'ßb'
+  as in MySQL 8.4 (a binary pad or insertion made them count bytes).
+- SEC_TO_TIME, TIME and MAKETIME give an IF/CASE/IFNULL/COALESCE
+  argument the fractional digits of its branches' type, whichever branch
+  gives the value (SEC_TO_TIME(IF(c, 0, 2.5)) is 00:00:00.0), and QUOTE,
+  MID, INSERT, SUBSTRING_INDEX, SPACE, ELT and HEX of constants compared
+  with a DATE expression are folded first and refused with 1525 like
+  other constant strings, as MySQL 8.4 does.
 - ADDTIME/SUBTIME of a date-time keep a number argument's fractional
   digits (ADDTIME('2024-02-29 13:45:10.5', -0.75) is '... 09.750000', it
   was '... 09.700000'), and IFNULL/COALESCE with a TRUE/FALSE branch next

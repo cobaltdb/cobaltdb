@@ -2444,7 +2444,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if strings.EqualFold(e.Name, "SEC_TO_TIME") && len(e.Args) == 1 && len(args) == 1 {
 		// A DOUBLE argument gives six fractional digits, as text does
 		// (SEC_TO_TIME(1e3) is 00:16:40.000000): passed on as its text.
-		if f, isFloat := args[0].(float64); isFloat && ApproximateExpr(e.Args[0], ev) {
+		if _, _, branched := branchResultScale(e.Args[0], ev); branched {
+			timeFractionArgument(e.Args, args, 0, ev) // SEC_TO_TIME(IF(c, 0, 2.5)) is 00:00:00.0
+		} else if f, isFloat := args[0].(float64); isFloat && ApproximateExpr(e.Args[0], ev) {
 			args[0] = strconv.FormatFloat(f, 'f', -1, 64)
 		} else if s, ok := decimalScaleOf(e.Args[0], ev); ok && s > 0 && isFloat {
 			args[0] = Decimal(FloatAtScale(f, s)) // its scale shows

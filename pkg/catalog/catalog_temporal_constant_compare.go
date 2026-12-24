@@ -376,6 +376,8 @@ var constantStringFunctions = map[string]bool{
 	"CONCAT": true, "CONCAT_WS": true, "LOWER": true, "UPPER": true, "LCASE": true, "UCASE": true,
 	"TRIM": true, "LTRIM": true, "RTRIM": true, "SUBSTRING": true, "SUBSTR": true, "LEFT": true,
 	"RIGHT": true, "REPLACE": true, "LPAD": true, "RPAD": true, "REPEAT": true, "REVERSE": true,
+	"QUOTE": true, "MID": true, "INSERT": true, "SUBSTRING_INDEX": true, "SPACE": true, "ELT": true,
+	"HEX": true,
 }
 
 // constantStringCall is the value of e, a constantStringFunctions call

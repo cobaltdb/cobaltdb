@@ -68,6 +68,11 @@ func binaryByteArguments(name string, exprs []Expression, args []interface{}, ev
 	if textWins && !binaryColumn {
 		binary = false
 	}
+	if (upper == "LPAD" || upper == "RPAD" || upper == "INSERT") && len(exprs) > 0 {
+		// The string padded or changed decides: LPAD('ß', 3, 0x61) pads
+		// characters ('aaß'), LPAD(0xC39F, 3, 'a') bytes.
+		binary = be.IsBinaryString(exprs[0])
+	}
 	if !binary {
 		return false
 	}
