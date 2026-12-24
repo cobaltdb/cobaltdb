@@ -59,6 +59,10 @@ func timeFractionArgument(exprs []Expression, args []interface{}, i int, ev Eval
 	}
 	f, isFloat := args[i].(float64)
 	if !isFloat {
+		if n, isInt := args[i].(int64); isInt && ApproximateExpr(exprs[i], ev) {
+			// A whole DOUBLE: TIMEDIFF(-10, CEIL('')) is -00:00:10.000000.
+			args[i] = Decimal(strconv.FormatFloat(float64(n), 'f', 6, 64))
+		}
 		return
 	}
 	if ApproximateExpr(exprs[i], ev) {
@@ -82,7 +86,7 @@ func branchResultScale(e Expression, ev Evaluator) (scale int, approx, ok bool) 
 				return 0, false, false
 			}
 			branches = x.Args[1:]
-		case "IFNULL", "COALESCE":
+		case "IFNULL", "COALESCE", "GREATEST", "LEAST":
 			branches = x.Args
 		default:
 			return 0, false, false

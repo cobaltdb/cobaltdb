@@ -33,6 +33,8 @@ func unsignedTyped(ev Evaluator, e Expression, depth int) bool {
 		}
 	case *CastExpr:
 		return strings.Contains(strings.ToUpper(x.TypeName), "UNSIGNED")
+	case *StringLiteral:
+		return x.Hex && !x.Bit // a hex literal is BIGINT UNSIGNED: 0x41 - 66 is 1690 (b'1' - 2 is -1)
 	case *AliasExpr:
 		return unsignedTyped(ev, x.Expr, depth+1)
 	case *UnaryExpr:

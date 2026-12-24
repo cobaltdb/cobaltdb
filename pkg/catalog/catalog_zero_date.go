@@ -364,6 +364,17 @@ func (ctx *EvalContext) temporalExprBase(e query.Expression, s string) string {
 				// These convert a number next to a temporal value to the
 				// string result: IFNULL(t, 2) + 0 is 10 for t 10:00:00.
 				return ctx.branchTemporalBase(y.Args, s, false)
+			case "GREATEST", "LEAST":
+				// With a DATE/DATETIME argument they return that type
+				// (query.temporalExtreme): GREATEST(d, 20250101) + 0 is
+				// 20250101.
+				for _, a := range y.Args {
+					switch ctx.temporalExprBase(a, s) {
+					case "DATE", "DATETIME", "TIMESTAMP":
+						return temporalShapeBase(s)
+					}
+				}
+				return ""
 			}
 			if up := strings.ToUpper(y.Name); (up == "MIN" || up == "MAX" || up == "ANY_VALUE") && len(y.Args) == 1 {
 				// MAX(d) + 0: the aggregate has its column's type.
@@ -404,14 +415,17 @@ func (ctx *EvalContext) temporalExprBase(e query.Expression, s string) string {
 // reads the chosen branch's own number, so ABS(IF(c, TIME('10:00:00'),
 // 1)) is 100000 (it read '10:00:00' as 10). A string branch makes the
 // result a string, read by its leading number, and so does a number
-// branch of IFNULL/COALESCE (numbers false).
+// branch of IFNULL/COALESCE (numbers false). IF/CASE (numbers true) read
+// the chosen branch alone, so other branches that cannot have given s
+// (arithmetic, a string literal of another value) do not count:
+// IF(1, LAST_DAY(d), NULL & 2.5) + 0 is 20240229.
 func (ctx *EvalContext) branchTemporalBase(branches []query.Expression, s string, numbers bool) string {
 	if s == "" {
 		return ""
 	}
 	temporal := false
 	for _, b := range branches {
-		switch b.(type) {
+		switch x := b.(type) {
 		case *query.NullLiteral:
 			continue
 		case *query.NumberLiteral, *query.BooleanLiteral:
@@ -419,8 +433,15 @@ func (ctx *EvalContext) branchTemporalBase(branches []query.Expression, s string
 				continue
 			}
 			return ""
+		case *query.StringLiteral:
+			if numbers && x.Value != s {
+				continue
+			}
 		}
 		if ctx.temporalExprBase(b, s) == "" {
+			if x, isBinary := b.(*query.BinaryExpr); numbers && isBinary && x.Operator != query.TokenConcat {
+				continue // a number, or a predicate's truth value
+			}
 			return ""
 		}
 		temporal = true

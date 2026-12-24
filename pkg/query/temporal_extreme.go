@@ -73,16 +73,8 @@ func temporalExtreme(name string, exprs []Expression, args []interface{}, ev Eva
 	if kind == "" {
 		return nil, false
 	}
-	if kind == "DATE" {
-		// A DATE next to strings and numbers stays a DATE.
-		for i, e := range exprs {
-			if te.TemporalType(e, args[i]) == "" {
-				if _, isString := textArgument(args[i]); !isString {
-					kind = "DATETIME"
-				}
-			}
-		}
-	}
+	// A DATE next to strings and numbers stays a DATE: GREATEST(d,
+	// 20250101123000) is 2025-01-01, as MySQL 8.4 returns it.
 	if kind == "DATE" {
 		fsp = 0
 	}

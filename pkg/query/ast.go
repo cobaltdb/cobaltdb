@@ -1089,6 +1089,8 @@ type StringLiteral struct {
 	// numbers and numeric columns read it as an unsigned number
 	// (HexNumber), as MySQL does.
 	Hex bool
+	// Bit: written as a bit-value literal (b'1'), signed in arithmetic.
+	Bit bool
 	// Introducer is the character set introducer written before the
 	// string (_utf8mb4), "" without one: MySQL's view text keeps it.
 	Introducer string
@@ -2448,6 +2450,8 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			timeFractionArgument(e.Args, args, 0, ev) // SEC_TO_TIME(IF(c, 0, 2.5)) is 00:00:00.0
 		} else if f, isFloat := args[0].(float64); isFloat && ApproximateExpr(e.Args[0], ev) {
 			args[0] = strconv.FormatFloat(f, 'f', -1, 64)
+		} else if n, isInt := args[0].(int64); isInt && ApproximateExpr(e.Args[0], ev) {
+			args[0] = strconv.FormatInt(n, 10) // a whole DOUBLE: SEC_TO_TIME(CEIL('1'))
 		} else if s, ok := decimalScaleOf(e.Args[0], ev); ok && s > 0 && isFloat {
 			args[0] = Decimal(FloatAtScale(f, s)) // its scale shows
 		}

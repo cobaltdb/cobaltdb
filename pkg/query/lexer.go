@@ -507,8 +507,9 @@ func (l *Lexer) nextToken() Token {
 			return l.NextToken()
 		}
 		if (l.ch == 'x' || l.ch == 'X' || l.ch == 'b' || l.ch == 'B') && l.peekChar() == '\'' {
+			bit := l.ch == 'b' || l.ch == 'B'
 			if lit, ok := l.readBinaryLiteral(); ok {
-				return Token{Type: TokenString, Literal: lit, Line: l.line, Column: l.column, Hex: true}
+				return Token{Type: TokenString, Literal: lit, Line: l.line, Column: l.column, Hex: true, Bit: bit}
 			}
 		}
 		if isLetter(l.ch) {

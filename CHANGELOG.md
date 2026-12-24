@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GREATEST/LEAST of a DATE and numbers are a DATE (GREATEST(d,
+  20250101123000) is 2025-01-01, not a DATETIME) and read as its number
+  in arithmetic; a hex literal is BIGINT UNSIGNED in + - * (0x41 - 66 is
+  1690, written as MySQL does), a bit literal stays signed, as MySQL 8.4
+  types them.
+- ABS/CEIL/FLOOR/ROUND/TRUNCATE of a string are DOUBLE (ROUND(ABS('2.5'))
+  is 2, JSON_ARRAY(CEIL('1')) [1.0], TIMEDIFF(-10, CEIL('')) six digits);
+  IF/CASE read a chosen DATE branch's number next to arithmetic or other
+  string branches (IF(1, LAST_DAY(d), 'x') + 0 is 20240229); TIME
+  functions read a number below 1e10 that is no TIME as NULL
+  (SECOND(323032342)); SEC_TO_TIME takes GREATEST/LEAST's scale, as
+  MySQL 8.4 does.
 - A DECIMAL or TRUE/FALSE written to a DATE/DATETIME column is named in
   its 1292 as MySQL 8.4 words it ('0.0', '3.0', '0'; they read '0', '3'
   and 'false').

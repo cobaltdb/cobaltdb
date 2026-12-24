@@ -1,6 +1,7 @@
 package query
 
 import (
+	"encoding/hex"
 	"fmt"
 	"math"
 	"strings"
@@ -22,6 +23,9 @@ func mysqlErrorExprText(e Expression) (string, bool) {
 		}
 		return x.Raw, x.Raw != ""
 	case *StringLiteral:
+		if x.Hex && !x.Bit && x.Value != "" {
+			return "0x" + hex.EncodeToString([]byte(x.Value)), true // (0x41 - 66)
+		}
 		if x.Hex {
 			return "", false
 		}

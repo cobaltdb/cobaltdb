@@ -548,7 +548,12 @@ func timeFieldFunc(unit time.Duration, modulo int64, fromDate func(t time.Time) 
 				}
 			}
 		}
-		if _, number := args[0].(int64); number {
+		if n, number := args[0].(int64); number {
+			if n > -1e10 && n < 1e10 {
+				// A number below 1e10 that is no TIME is none, as MySQL's
+				// number_to_time reads it: SECOND(323032342) is NULL.
+				return nil, nil
+			}
 			return byNumber(args)
 		}
 		return byDate(args)

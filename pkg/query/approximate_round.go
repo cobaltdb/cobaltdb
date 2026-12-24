@@ -67,7 +67,12 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 			return true
 		}
 		switch name {
-		case "ABS", "CEIL", "CEILING", "FLOOR", "ROUND", "TRUNCATE", "SUM", "AVG", "MIN", "MAX", "NULLIF":
+		case "ABS", "CEIL", "CEILING", "FLOOR", "ROUND", "TRUNCATE":
+			// These keep a DOUBLE argument's type, and read a string as
+			// one: ROUND(ABS('2.5')) is 2, JSON_ARRAY(CEIL('1')) [1.0].
+			return len(x.Args) > 0 && (approximateExpr(x.Args[0], ev, depth+1) ||
+				TextTypedExpression(x.Args[0]) || characterColumn(x.Args[0], ev))
+		case "SUM", "AVG", "MIN", "MAX", "NULLIF":
 			// These keep a DOUBLE argument's type.
 			return len(x.Args) > 0 && approximateExpr(x.Args[0], ev, depth+1)
 		case "IF", "IIF", "COALESCE", "IFNULL", "GREATEST", "LEAST":
