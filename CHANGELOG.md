@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ALTER TABLE follows MySQL 8.4's ALGORITHM=COPY rules for foreign
+  key columns: with ALGORITHM=COPY, or ADD FOREIGN KEY while foreign
+  key checks are on, renaming a column a foreign key uses is 1846, and
+  with checks on making it NOT NULL, narrowing it or changing its type
+  is 1832 (1833 for another table's key on it); ADD FOREIGN KEY with
+  ALGORITHM=INPLACE needs foreign_key_checks=OFF (1846). An enforced
+  ADD CHECK and a column type change run as ALGORITHM=COPY too.
+  ALGORITHM and LOCK take their value without "=" too, and a CHECK
+  dropped twice in one ALTER TABLE is dropped once, as in MySQL (it was
+  3821).
 - ROUND of a DATE/DATETIME/TIME value rounds its number half to even
   as MySQL 8.4 does (it reads it as a DOUBLE):
   ROUND(CAST('2024-02-29 13:45:10.5' AS DATETIME(1))) is 20240229134510.

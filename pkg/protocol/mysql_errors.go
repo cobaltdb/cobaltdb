@@ -205,6 +205,7 @@ var mysqlSQLStates = map[uint16]string{
 	4034: "22S05", // ER_GIS_DIFFERENT_SRIDS_AGGREGATION
 	3706: "22003", // ER_NONPOSITIVE_RADIUS
 	1235: "42000", // ER_NOT_SUPPORTED_YET
+	1846: "0A000", // ER_ALTER_OPERATION_NOT_SUPPORTED_REASON
 }
 
 const mysqlErrUnknown uint16 = 1105 // ER_UNKNOWN_ERROR
@@ -382,6 +383,12 @@ func mysqlErrorCode(err error) uint16 {
 		return 3152
 	case has("cannot be not null: needed in a foreign key constraint"):
 		return 1830
+	case strings.HasPrefix(msg, "cannot change column '") && has("used in a foreign key constraint") && has("' of table '"):
+		return 1833 // ER_FK_COLUMN_CANNOT_CHANGE_CHILD
+	case strings.HasPrefix(msg, "cannot change column '") && has("used in a foreign key constraint"):
+		return 1832 // ER_FK_COLUMN_CANNOT_CHANGE
+	case strings.HasPrefix(msg, "algorithm=") && has("is not supported. reason:"):
+		return 1846 // ER_ALTER_OPERATION_NOT_SUPPORTED_REASON
 	case strings.HasPrefix(msg, "cannot drop column") && has("needed in a foreign key constraint") && has("' of table '"):
 		return 1829
 	case strings.HasPrefix(msg, "cannot drop column") && has("needed in a foreign key constraint"):

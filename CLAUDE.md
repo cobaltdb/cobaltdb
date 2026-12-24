@@ -1110,7 +1110,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   for column actions (ALTER COLUMN included) naming no column of the
   table before the statement or one another action changes; a dropped
   index a foreign key needs is checked after every action,
-  `deferredForeignKeyDrop`).
+  `deferredForeignKeyDrop`). A statement MySQL runs as ALGORITHM=COPY
+  (named, ADD FOREIGN KEY with checks on, an enforced ADD CHECK or a
+  type change, `checkCopyAlgorithm`, `ColumnTypeRebuilds`) may not
+  rename a foreign key's column unless it drops that key (1846,
+  `ColumnInForeignKey`), and with checks on may not change its data
+  (1832/1833, `copyAlterForeignKeyLocked`, through
+  `AlterTableStmt.CopyAlgorithm`); a CHECK dropped twice is dropped once
+  (`dropRepeatedCheckDrops`).
   Catalog changes a failed ALTER must undo record undo entries
   (`undoIndexAttributes` for visibility and in-table renames,
   `undoIndexOrder` for `freezeIndexOrderLocked`). MODIFY/CHANGE and

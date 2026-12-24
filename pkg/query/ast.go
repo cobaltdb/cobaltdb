@@ -4439,6 +4439,13 @@ type AlterTableStmt struct {
 	// TableOptions are the display table options of Action
 	// "TABLE_OPTIONS" (ROW_FORMAT among them; "" resets one).
 	TableOptions map[string]string
+	// Algorithm is the value of an ALGORITHM [=] x action (Action
+	// "KEYS_HINT"), upper-cased: COPY, INPLACE, INSTANT or DEFAULT.
+	Algorithm string
+	// CopyAlgorithm is set by the engine on MODIFY/CHANGE actions of a
+	// statement MySQL runs as ALGORITHM=COPY, which may not change the
+	// data of a foreign key's column (1832/1833).
+	CopyAlgorithm bool
 	// More holds the further actions of ALTER TABLE t action, action, ...
 	More []*AlterTableStmt
 }

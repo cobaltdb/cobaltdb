@@ -3024,9 +3024,13 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			stmt.Action = "CONVERT_CHARSET"
 			stmt.TableCollation = collation
 		case word == "ALGORITHM" || word == "LOCK" || word == "FORCE":
-			// Online DDL hints: ALGORITHM=INPLACE, LOCK=NONE, FORCE.
+			// Online DDL hints: ALGORITHM [=] INPLACE, LOCK [=] NONE, FORCE.
 			p.advance()
-			if p.match(TokenEq) {
+			if word != "FORCE" {
+				p.match(TokenEq)
+				if word == "ALGORITHM" {
+					stmt.Algorithm = strings.ToUpper(p.current().Literal)
+				}
 				p.advance()
 			}
 			stmt.Action = "KEYS_HINT"

@@ -1904,6 +1904,12 @@ func (c *Catalog) DisableForeignKeyChecks() func() {
 	}
 }
 
+// ForeignKeyChecksOff reports FOREIGN_KEY_CHECKS=0 on the calling
+// goroutine (DisableForeignKeyChecks).
+func (c *Catalog) ForeignKeyChecksOff() bool {
+	return c.foreignKeyChecksOff()
+}
+
 func (c *Catalog) foreignKeyChecksOff() bool {
 	_, off := c.fkChecksOff.m.Load(goroutineID())
 	return off

@@ -192,6 +192,11 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	if err := c.foreignKeyTypesAfterChangeLocked(&newTable, newCol.Name); err != nil {
 		return err
 	}
+	if stmt.CopyAlgorithm && !c.foreignKeyChecksOff() {
+		if err := c.copyAlterForeignKeyLocked(table, &old, &newCol); err != nil {
+			return err
+		}
+	}
 	if err := c.keysAfterChangeLocked(&newTable, newCol.Name); err != nil {
 		return err
 	}

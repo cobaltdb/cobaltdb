@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -178,6 +179,110 @@ func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableS
 		changed[lower] = true
 	}
 	return nil
+}
+
+// checkCopyAlgorithm gives MySQL's answers to an ALTER TABLE's algorithm
+// and its foreign keys: ADD FOREIGN KEY with ALGORITHM=INPLACE needs
+// foreign key checks off (1846); with ALGORITHM=COPY, or ADD FOREIGN KEY
+// while checks are on, a column a foreign key uses cannot be renamed
+// (1846) and MODIFY/CHANGE are marked for the catalog's data change check
+// (1832/1833, `query.AlterTableStmt.CopyAlgorithm`).
+func (db *DB) checkCopyAlgorithm(table string, actions []*query.AlterTableStmt) error {
+	algorithm, addsForeignKey, copies := "", false, false
+	for _, a := range actions {
+		switch {
+		case a.Action == "KEYS_HINT" && a.Algorithm != "":
+			algorithm = a.Algorithm
+		case a.Action == "ADD_CONSTRAINT" && a.ForeignKey != nil:
+			addsForeignKey = true
+		case a.Action == "ADD_CONSTRAINT" && a.ConstraintType == "CHECK" && !a.ConstraintNotEnforced:
+			copies = true // an enforced CHECK is validated by copying the table
+		case a.Action == "MODIFY" && a.Column.SQLType != "":
+			copies = copies || db.catalog.ColumnTypeRebuilds(table, a.Column.Name, a.Column.SQLType)
+		case a.Action == "CHANGE" && a.Column.SQLType != "":
+			copies = copies || db.catalog.ColumnTypeRebuilds(table, a.OldName, a.Column.SQLType)
+		}
+	}
+	checks := !db.catalog.ForeignKeyChecksOff()
+	if algorithm == "INPLACE" && addsForeignKey && checks {
+		return errors.New("ALGORITHM=INPLACE is not supported. Reason: Adding foreign keys needs foreign_key_checks=OFF. Try ALGORITHM=COPY.") //nolint:staticcheck // MySQL's message (1846)
+	}
+	if algorithm != "COPY" && !(algorithm != "INPLACE" && (copies || addsForeignKey && checks)) {
+		return nil
+	}
+	dropped := map[string]bool{}
+	for _, a := range actions {
+		if a.Action == "DROP_CONSTRAINT" && a.ConstraintType != "CHECK" {
+			dropped[strings.ToLower(a.ConstraintName)] = true // its columns may be renamed
+		}
+	}
+	for _, a := range actions {
+		renamed := ""
+		switch a.Action {
+		case "CHANGE":
+			if a.Column.Name != "" && !strings.EqualFold(a.Column.Name, a.OldName) {
+				renamed = a.OldName
+			}
+		case "RENAME_COLUMN":
+			renamed = a.OldName
+		}
+		if renamed != "" && db.catalog.ColumnInForeignKey(table, renamed, dropped) {
+			return errors.New("ALGORITHM=COPY is not supported. Reason: Columns participating in a foreign key are renamed. Try ALGORITHM=INPLACE.") //nolint:staticcheck // MySQL's message (1846)
+		}
+	}
+	for _, a := range actions {
+		if a.Action == "MODIFY" || a.Action == "CHANGE" {
+			a.CopyAlgorithm = true
+		}
+	}
+	return nil
+}
+
+// dropRepeatedCheckDrops leaves out a DROP CHECK (or DROP CONSTRAINT of a
+// CHECK) of a name an earlier action of the statement drops: MySQL drops
+// the check once, while a repeated DROP FOREIGN KEY or DROP INDEX is 1091.
+func (db *DB) dropRepeatedCheckDrops(table string, actions []*query.AlterTableStmt) []*query.AlterTableStmt {
+	var fkNames map[string]bool
+	isCheck := func(a *query.AlterTableStmt) bool {
+		if a.ConstraintType == "CHECK" {
+			return true
+		}
+		if a.ConstraintType != "" {
+			return false
+		}
+		if fkNames == nil {
+			fkNames = map[string]bool{}
+			if def, err := db.catalog.GetTable(table); err == nil {
+				for _, fk := range def.ForeignKeys {
+					fkNames[strings.ToLower(fk.Name)] = true
+				}
+			}
+		}
+		return !fkNames[strings.ToLower(a.ConstraintName)] && !db.tableHasIndexNamed(table, a.ConstraintName)
+	}
+	dropped := map[string]bool{}
+	out := actions[:0:0]
+	for _, a := range actions {
+		if a.Action == "DROP_CONSTRAINT" && isCheck(a) {
+			name := strings.ToLower(a.ConstraintName)
+			if dropped[name] {
+				continue
+			}
+			dropped[name] = true
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// tableHasIndexNamed reports an index of table shown as name.
+func (db *DB) tableHasIndexNamed(table, name string) bool {
+	for _, idx := range db.catalog.GetTableIndexes(table) {
+		if strings.EqualFold(idx.DisplayName(), name) {
+			return true
+		}
+	}
+	return false
 }
 
 // alterForeignKeyCheck defers the foreign key check of a multi-action

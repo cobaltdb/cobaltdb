@@ -631,7 +631,11 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		head := *stmt
 		head.More = nil
 		actions := append([]*query.AlterTableStmt{&head}, stmt.More...)
+		actions = db.dropRepeatedCheckDrops(stmt.Table, actions)
 		if err := db.checkAlterColumnActions(stmt.Table, actions); err != nil {
+			return Result{}, err
+		}
+		if err := db.checkCopyAlgorithm(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}
 		actions = dropPrimaryKeyFirst(orderAlterActions(actions))
