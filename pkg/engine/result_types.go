@@ -1063,6 +1063,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			}
 			return 0, scaleDecimal
 		}
+		if t := strings.ToUpper(strings.TrimSpace(e.TypeName)); !e.Array && (strings.HasPrefix(t, "SIGNED") || strings.HasPrefix(t, "UNSIGNED")) {
+			return 0, scaleInteger // CAST(7 AS SIGNED) / 2 is 3.5000
+		}
 	case *query.FunctionCall:
 		name := strings.ToUpper(e.Name)
 		if _, integer := integerFunctionTypes[name]; integer && name != "COUNT" {

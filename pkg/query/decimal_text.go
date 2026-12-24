@@ -145,7 +145,7 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 				if sc, ok := decimalScaleOf(a, ev); ok {
 					any = true
 					best = max(best, sc)
-				} else if !isIntegerLiteral(a) {
+				} else if !integerOperand(a, ev) {
 					switch a.(type) {
 					case *NullLiteral, *BooleanLiteral:
 					default:
@@ -174,10 +174,26 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 	switch x := v.(type) {
 	case float64:
 		f = x
-	case int64:
-		f = float64(x)
-	case int:
-		f = float64(x)
+	case int64, int, uint64:
+		// An integer is exact at any scale: CONCAT(IFNULL(123456789012345678,
+		// 2.5)) is '123456789012345678.0' (through a float64, ...680.0).
+		scale, ok := decimalScaleOf(e, ev)
+		if !ok || scale > 30 {
+			return v
+		}
+		var text string
+		switch n := x.(type) {
+		case int64:
+			text = strconv.FormatInt(n, 10)
+		case int:
+			text = strconv.Itoa(n)
+		case uint64:
+			text = strconv.FormatUint(n, 10)
+		}
+		if scale > 0 {
+			text += "." + strings.Repeat("0", scale)
+		}
+		return text
 	case bool:
 		// A truth value branch: QUOTE(IFNULL(FALSE, 3.14159)) is
 		// '0.00000'.
@@ -410,6 +426,10 @@ func integerOperand(e Expression, ev Evaluator) bool {
 	case *QualifiedIdentifier:
 		ie, ok := ev.(IntegerColumnEvaluator)
 		return ok && ie.ColumnIsInteger(x.Table, x.Column)
+	case *CastExpr:
+		// CAST(x AS SIGNED/UNSIGNED): IFNULL(CAST(5 AS UNSIGNED), 2.5) is 5.0.
+		t := strings.ToUpper(strings.TrimSpace(x.TypeName))
+		return !x.Array && (strings.HasPrefix(t, "SIGNED") || strings.HasPrefix(t, "UNSIGNED"))
 	}
 	return false
 }

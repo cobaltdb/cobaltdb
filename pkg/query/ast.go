@@ -2557,6 +2557,15 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			return v, nil
 		}
 	}
+	if up := strings.ToUpper(e.Name); (up == "CONV" || up == "BIN" || up == "OCT") && len(args) > 0 && len(e.Args) == len(args) {
+		// CONV reads its number as text: a DOUBLE's is MySQL's, so
+		// BIN(1e19) reads "1e19" up to the exponent, 1.
+		if f, isFloat := args[0].(float64); isFloat && ApproximateExpr(e.Args[0], ev) {
+			args[0] = MySQLDoubleText(f)
+		} else if d, isDecimal := args[0].(Decimal); isDecimal {
+			args[0] = string(d) // BIN(12345678901234567.5): its digits, not a float64's
+		}
+	}
 	if strings.EqualFold(e.Name, "BIT_COUNT") && len(e.Args) == 1 && len(args) == 1 {
 		// A DOUBLE is rounded half to even, as the bit operators read it
 		// (BIT_COUNT(2.5e0) counts 2's bits).

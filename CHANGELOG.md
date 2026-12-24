@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CONV, BIN and OCT read a DOUBLE argument through its text as MySQL
+  8.4 does (BIN(1e19) is 1, OCT(2.5e20) 2), and an integer value in a
+  DECIMAL-typed result keeps its digits in string contexts:
+  CONCAT(IFNULL(123456789012345678, 2.5)) is '123456789012345678.0' (it
+  went through a float64, ...680.0). CAST(x AS SIGNED/UNSIGNED) and
+  integer columns count as integers next to a DECIMAL (IFNULL(i, 2.5)
+  of 5 is '5.0', CAST(7 AS SIGNED) / 2 is 3.5000).
 - ALTER TABLE follows MySQL 8.4's ALGORITHM=COPY rules for foreign
   key columns: with ALGORITHM=COPY, or ADD FOREIGN KEY while foreign
   key checks are on, renaming a column a foreign key uses is 1846, and
