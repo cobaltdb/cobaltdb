@@ -3194,7 +3194,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   written (`orderUpdateEntries`; DELETE: `orderDeleteEntries`, so a
   self-referencing foreign key sees children deleted first); a UNIQUE value whose holder the WHERE
   also matches is checked at write time (`uniqueHolderUpdated`), where a
-  pending delete of the key frees it.
+  pending delete of the key frees it. Without ORDER BY (and BEFORE UPDATE
+  triggers) the scan checks unique index keys as each row's write will,
+  in scan order (`updateSnapshot.scanOrder`, `statementRows`): a key an
+  earlier row took or a later row still holds fails the row, as MySQL
+  writes rows one by one (MySQL's index-order scans of a range on an
+  indexed column are not followed, so its 1062 may name another value).
 - **Objects that depend on a table by name** — triggers, RLS state and
   policies, indexes, full-text indexes and foreign keys name their table.
   DROP TABLE/VIEW drops the triggers (`dropTriggersOnLocked`); RENAME

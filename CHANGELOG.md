@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An UPDATE without ORDER BY checks UNIQUE index keys as MySQL 8.4
+  writes its rows, one by one in scan order: a row fails on a key an
+  earlier row of the statement took or a later row still holds, so the
+  1062 names the first such row's value (a later row meeting a holder the
+  statement does not update was reported first).
 - REGEXP_REPLACE refuses a binary replacement next to a character
   subject or pattern, and the reverse, with MySQL 8.4's 3995, also when
   an argument is NULL (REGEXP_REPLACE('abc', 'b', 0x78) replaced), and

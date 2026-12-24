@@ -55,6 +55,45 @@ type updateSnapshot struct {
 	// (readOnWrite) rather than recording them; not when the entries are
 	// rebuilt after the scan (orderedSetEvaluation).
 	readsOnEntries bool
+	// scanOrder: the rows are written in scan order (no ORDER BY, no
+	// BEFORE UPDATE trigger changing them after the scan), so the scan
+	// checks unique keys as each row's write will (statementRows).
+	scanOrder bool
+	// done holds the rows this statement updated so far and their unique
+	// index keys.
+	done statementRows
+}
+
+// statementRows is the row keys of the first n collected entries of an
+// UPDATE, and each unique index's keys of their new rows.
+type statementRows struct {
+	n    int
+	rows map[string]struct{}
+	keys map[string]map[string]struct{}
+}
+
+// syncDone brings snap.done up to collected (entries a chunked scan
+// handed over are no longer in it: started again).
+func (snap *updateSnapshot) syncDone(table *TableDef, collected []updateEntry) {
+	d := &snap.done
+	if d.rows == nil || len(collected) < d.n {
+		d.n, d.rows, d.keys = 0, make(map[string]struct{}), make(map[string]map[string]struct{})
+	}
+	for _, e := range collected[d.n:] {
+		d.rows[string(e.key)] = struct{}{}
+		for _, idx := range snap.indexes {
+			if !idx.def.Unique || len(idx.def.Columns) == 0 {
+				continue
+			}
+			if k, ok := buildCompositeIndexKey(table, idx.def, e.newRow); ok {
+				if d.keys[idx.name] == nil {
+					d.keys[idx.name] = make(map[string]struct{})
+				}
+				d.keys[idx.name][k] = struct{}{}
+			}
+		}
+	}
+	d.n = len(collected)
 }
 
 func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []interface{}) (int64, int64, error) {
@@ -322,6 +361,8 @@ func (c *Catalog) buildUpdateSnapshot(snap *updateSnapshot, table *TableDef, stm
 		clear(snap.fkRefs)
 	}
 	snap.triggers = c.getTriggersForTableLocked(table.Name, "UPDATE")
+	snap.scanOrder = len(stmt.OrderBy) == 0 && !hasBeforeTrigger(snap.triggers)
+	snap.done = statementRows{}
 	return nil
 }
 
@@ -498,7 +539,14 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 		}
 	}
 
-	// Check UNIQUE INDEX constraints using the snapshot index list
+	// Check UNIQUE INDEX constraints using the snapshot index list. Rows
+	// written in scan order are checked as MySQL writes them, one by one:
+	// a key a row of this statement took already, or one a row it has not
+	// reached yet still holds (whether or not the WHERE matches that row),
+	// fails this row (UPDATE t SET a = b reports the first such row).
+	if snap.scanOrder {
+		snap.syncDone(table, collected)
+	}
 	for _, idx := range snap.indexes {
 		if !idx.def.Unique || len(idx.def.Columns) == 0 {
 			continue
@@ -507,11 +555,23 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 		if !newOk {
 			continue
 		}
+		if snap.scanOrder {
+			if _, taken := snap.done.keys[idx.name][newIdxKey]; taken {
+				return duplicateIndexRowError(table, idx.def, idx.name, newIdxKey, newRow)
+			}
+		}
 		oldIdxKey, _ := buildCompositeIndexKey(table, idx.def, oldRow)
 		if newIdxKey == oldIdxKey {
 			continue
 		}
-		if idx.tree != nil {
+		if idx.tree != nil && snap.scanOrder {
+			if holder, err := idx.tree.Get([]byte(newIdxKey)); err == nil &&
+				(ts == nil || ts.pendingIndexKeyState(idx.name, newIdxKey) >= 0) {
+				if _, updated := snap.done.rows[string(holder)]; !updated && string(holder) != string(key) {
+					return duplicateIndexRowError(table, idx.def, idx.name, newIdxKey, newRow)
+				}
+			}
+		} else if idx.tree != nil {
 			// The committed holder of the value no longer holds it when
 			// this transaction's buffered writes deleted the key last (an
 			// earlier statement updated or deleted that row): UPDATE ...
