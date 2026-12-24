@@ -97,9 +97,11 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 			}
 		case "ROUND", "TRUNCATE":
 			if len(x.Args) == 2 {
-				if _, ok := decimalScaleOf(x.Args[0], ev); ok {
+				if sc, ok := decimalScaleOf(x.Args[0], ev); ok {
 					if n, ok := x.Args[1].(*NumberLiteral); ok && n.Value >= 0 && n.Value == float64(int(n.Value)) {
-						return int(n.Value), true
+						// No more digits than the argument has:
+						// CAST(ROUND(2.5, 2) AS CHAR) is '2.5'.
+						return min(int(n.Value), sc), true
 					}
 				}
 			}
@@ -133,7 +135,9 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 					any = true
 					best = max(best, sc)
 				} else if !isIntegerLiteral(a) {
-					if _, null := a.(*NullLiteral); !null {
+					switch a.(type) {
+					case *NullLiteral, *BooleanLiteral:
+					default:
 						return 0, false
 					}
 				}
@@ -163,6 +167,12 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 		f = float64(x)
 	case int:
 		f = float64(x)
+	case bool:
+		// A truth value branch: QUOTE(IFNULL(FALSE, 3.14159)) is
+		// '0.00000'.
+		if x {
+			f = 1
+		}
 	case Decimal:
 		scale, ok := decimalScaleOf(e, ev)
 		if !ok || scale > 30 {

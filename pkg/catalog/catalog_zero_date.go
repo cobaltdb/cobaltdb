@@ -338,12 +338,33 @@ func (ctx *EvalContext) temporalExprBase(e query.Expression, s string) string {
 			return ""
 		}
 		return temporalShapeBase(s)
+	case *query.CaseExpr:
+		branches := make([]query.Expression, 0, len(x.Whens)+1)
+		for _, w := range x.Whens {
+			if w != nil {
+				branches = append(branches, w.Result)
+			}
+		}
+		if x.Else != nil {
+			branches = append(branches, x.Else)
+		}
+		return ctx.branchTemporalBase(branches, s, true)
 	case *query.CastExpr, *query.FunctionCall:
 		// NOW() + 0, CURDATE() + 0, SEC_TO_TIME(2378) + 0 and CAST(... AS
 		// DATETIME) + 0: a temporal function's or cast's value is its
 		// number too (MySQL types it DATE, DATETIME or TIME).
 		switch y := x.(type) {
 		case *query.FunctionCall:
+			switch strings.ToUpper(y.Name) {
+			case "IF":
+				if len(y.Args) == 3 {
+					return ctx.branchTemporalBase(y.Args[1:], s, true)
+				}
+			case "IFNULL", "COALESCE":
+				// These convert a number next to a temporal value to the
+				// string result: IFNULL(t, 2) + 0 is 10 for t 10:00:00.
+				return ctx.branchTemporalBase(y.Args, s, false)
+			}
 			if up := strings.ToUpper(y.Name); (up == "MIN" || up == "MAX" || up == "ANY_VALUE") && len(y.Args) == 1 {
 				// MAX(d) + 0: the aggregate has its column's type.
 				return ctx.temporalExprBase(y.Args[0], s)
@@ -376,6 +397,38 @@ func (ctx *EvalContext) temporalExprBase(e query.Expression, s string) string {
 		return base
 	}
 	return ""
+}
+
+// branchTemporalBase is the temporal type of an IF/CASE/IFNULL/COALESCE
+// value s whose branches are temporal expressions, numbers or NULL: MySQL
+// reads the chosen branch's own number, so ABS(IF(c, TIME('10:00:00'),
+// 1)) is 100000 (it read '10:00:00' as 10). A string branch makes the
+// result a string, read by its leading number, and so does a number
+// branch of IFNULL/COALESCE (numbers false).
+func (ctx *EvalContext) branchTemporalBase(branches []query.Expression, s string, numbers bool) string {
+	if s == "" {
+		return ""
+	}
+	temporal := false
+	for _, b := range branches {
+		switch b.(type) {
+		case *query.NullLiteral:
+			continue
+		case *query.NumberLiteral, *query.BooleanLiteral:
+			if numbers {
+				continue
+			}
+			return ""
+		}
+		if ctx.temporalExprBase(b, s) == "" {
+			return ""
+		}
+		temporal = true
+	}
+	if !temporal {
+		return ""
+	}
+	return temporalShapeBase(s)
 }
 
 // TemporalType implements query.TemporalTypeEvaluator: the temporal type

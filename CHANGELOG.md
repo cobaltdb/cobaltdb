@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ADDTIME/SUBTIME of a date-time keep a number argument's fractional
+  digits (ADDTIME('2024-02-29 13:45:10.5', -0.75) is '... 09.750000', it
+  was '... 09.700000'), and IFNULL/COALESCE with a TRUE/FALSE branch next
+  to a DECIMAL write the DECIMAL's scale ('0.00000').
+- IF and CASE read a chosen DATE/DATETIME/TIME branch as its number in
+  number contexts (ABS(IF(c, t, 1)) is 100000 for t 10:00:00; it was 10),
+  while IFNULL/COALESCE with a number branch stay strings as in MySQL 8.4
+  (IFNULL(t, 2) + 0 is 10); ROUND/TRUNCATE(x, n) of a DECIMAL write no more
+  digits than x has in string contexts (CAST(ROUND(2.5, 2) AS CHAR) is
+  '2.5', it was '2.50').
 - ADDTIME/SUBTIME read date text without a time ('2024-02-29',
   '2024/02/29', '2024-02-29x') as a TIME by its leading number and a DATE
   value as midnight, as MySQL 8.4 does: ADDTIME('2024-02-29', -1) is

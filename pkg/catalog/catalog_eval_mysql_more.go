@@ -1366,6 +1366,12 @@ func addTimeHandler(sign time.Duration) functionHandler {
 // frac fractional digits, or the digits it has when frac is 0.
 func formatAddedDatetime(out time.Time, frac int) string {
 	if frac > 0 {
+		// A number's fraction counts too (fractionDigits reads time
+		// text only): ADDTIME('... 10.5', -0.75) is '... 09.75', not
+		// the '... 09.7' a one-digit format cut it to.
+		if us := strings.TrimRight(fmt.Sprintf("%06d", out.Nanosecond()/1000), "0"); len(us) > frac {
+			frac = len(us)
+		}
 		return out.Format("2006-01-02 15:04:05." + strings.Repeat("0", frac))
 	}
 	if out.Nanosecond() != 0 {

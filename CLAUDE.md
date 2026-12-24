@@ -3663,7 +3663,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `coalescedStarTypes`, to MIN/MAX of
   such a column (`minMaxColumnType`) and to CAST AS DATE/DATETIME/TIME;
   temporal functions, `d +/- INTERVAL` and COALESCE/IFNULL/IF/CASE over
-  temporal values are declared `temporalDecl` (over columns of one
+  temporal values are declared `temporalDecl` (in number contexts IF/CASE
+  read a temporal branch's number, IFNULL/COALESCE only without number
+  branches, `branchTemporalBase`; over columns of one
   temporal type that type, ENUM/SET VARCHAR(n), `branchColumnType`, so a
   column of NULLs stays typed), and `ColumnTypeHints` picks
   DATE, DATETIME(fsp) or TIME(fsp) from their values (`temporalHint`), or,
