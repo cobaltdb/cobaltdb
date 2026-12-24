@@ -2962,6 +2962,14 @@ func (r *insertSelectRows) row(i int) []query.Expression {
 			// The DECIMAL again, which the VALUES path clips again.
 			f, _ := strconv.ParseFloat(v.text, 64)
 			exprRow[j] = &query.NumberLiteral{Value: f, Raw: v.text}
+		case refusedZeroDate:
+			// The value as written, which the VALUES path refuses again
+			// naming it ('0.142857142', not the zero date).
+			if f, err := strconv.ParseFloat(v.text, 64); err == nil {
+				exprRow[j] = &query.NumberLiteral{Value: f, Raw: v.text}
+			} else {
+				exprRow[j] = &query.StringLiteral{Value: v.text}
+			}
 		default:
 			exprRow[j] = &query.StringLiteral{Value: ValueToStringKey(v)}
 		}
@@ -3037,12 +3045,18 @@ func (c *Catalog) insertSelectDoubleColumns(stmt *query.InsertStmt, n int, args 
 // the FROM table; nil when there is none.
 func (c *Catalog) insertSelectTemporalTargets(stmt *query.InsertStmt, n int, args []interface{}) ([]*ColumnDef, []*ColumnDef, *EvalContext) {
 	sel := stmt.Select
-	if sel == nil || len(sel.Columns) != n || sel.From == nil || sel.From.Name == "" || len(sel.Joins) > 0 {
+	if sel == nil || len(sel.Columns) != n || len(sel.Joins) > 0 || (sel.From != nil && sel.From.Name == "") {
 		return nil, nil, nil
 	}
-	src, err := c.getTableLocked(sel.From.Name)
-	if err != nil {
-		return nil, nil, nil
+	var srcCols []ColumnDef
+	if sel.From != nil {
+		// Without FROM the items read no columns: INSERT ... SELECT
+		// -0.3 converts like INSERT ... VALUES (-0.3).
+		src, err := c.getTableLocked(sel.From.Name)
+		if err != nil {
+			return nil, nil, nil
+		}
+		srcCols = src.Columns
 	}
 	table, err := c.getTableLocked(stmt.Table)
 	if err != nil {
@@ -3078,7 +3092,7 @@ func (c *Catalog) insertSelectTemporalTargets(stmt *query.InsertStmt, n int, arg
 	if !found {
 		return nil, nil, nil
 	}
-	return out, text, NewEvalContext(c, nil, src.Columns, args)
+	return out, text, NewEvalContext(c, nil, srcCols, args)
 }
 
 // insertSelectJSONTextColumns gives, per INSERT ... SELECT column, the

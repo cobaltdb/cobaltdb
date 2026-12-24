@@ -1179,8 +1179,13 @@ func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, 
 	}
 	if f, isFloat := val.(float64); isFloat && col != nil && declaredLimitsFor(col.SQLType).temporal != temporalNone {
 		// A DECIMAL written to a date column is read, and named in its
-		// 1292, at its scale: '3.0', '0.00', as MySQL words them.
-		if text, ok := query.DecimalText(expr, f, ctx).(string); ok && strings.Contains(text, ".") {
+		// 1292, at its scale: '3.0', '0.00', as MySQL words them; a
+		// quotient at its internal nine-digit words ('0.333333333').
+		text, ok := query.StoredDecimalText(expr, f, ctx)
+		if !ok {
+			text, ok = query.DecimalText(expr, f, ctx).(string)
+		}
+		if ok && strings.Contains(text, ".") {
 			val = query.Decimal(text)
 		}
 	}
@@ -1192,6 +1197,9 @@ func (c *Catalog) statementValueForColumn(expr query.Expression, col *ColumnDef,
 		if v, ok := decimalBitValue(expr, val, ctx); ok {
 			return v
 		}
+	}
+	if v, ok := negativeDecimalUnsigned(expr, col, val, ctx); ok {
+		return v
 	}
 	if val != nil && ctx != nil && (numericTargetColumn(col) || (col != nil && col.SQLType != "" && (declaredLimitsFor(col.SQLType).isYear || declaredLimitsFor(col.SQLType).isBit))) {
 		// An ENUM column copied into a numeric or BIT column is its

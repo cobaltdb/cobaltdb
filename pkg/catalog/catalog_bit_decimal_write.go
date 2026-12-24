@@ -3,6 +3,7 @@ package catalog
 import (
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -17,6 +18,43 @@ type bitOutOfRange struct {
 }
 
 func (b bitOutOfRange) String() string { return b.text }
+
+// negativeDecimalUnsigned is a negative DECIMAL-typed value that rounds
+// to 0 (-0.3, -2.25/7) written to an UNSIGNED integer column: MySQL's
+// Field_long::store_decimal refuses any negative decimal there (1264;
+// 0 with that warning outside strict mode), while a DOUBLE or a string
+// rounds first and stores 0. Values from -0.5 down round to a negative
+// integer, which the implied check refuses already.
+func negativeDecimalUnsigned(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) (interface{}, bool) {
+	if expr == nil || ctx == nil || col == nil || col.Type != "INTEGER" || !numericTargetColumn(col) ||
+		!strings.Contains(strings.ToUpper(col.SQLType), "UNSIGNED") {
+		return val, false
+	}
+	var f float64
+	text := ""
+	switch x := val.(type) {
+	case float64:
+		f, text = x, ValueToStringKey(x)
+	case query.Decimal:
+		var err error
+		if f, err = strconv.ParseFloat(string(x), 64); err != nil {
+			return val, false
+		}
+		text = string(x)
+	default:
+		return val, false
+	}
+	if !(f < 0 && f > -0.5) {
+		return val, false
+	}
+	if _, ok := query.DecimalScale(expr, ctx); !ok || query.ApproximateExpr(expr, ctx) {
+		return val, false
+	}
+	if d, ok := query.DecimalText(expr, f, ctx).(string); ok && d != "" {
+		text = d
+	}
+	return bitOutOfRange{text: text, stored: int64(0)}, true
+}
 
 // decimalBitValue converts a DECIMAL-typed value (a decimal literal, a
 // DECIMAL column, arithmetic on them) written to a BIT column as MySQL

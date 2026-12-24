@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A quotient written to a date column is named in its 1292 at its
+  internal nine digits ('0.333333333', as MySQL 8.4 words it), and an
+  INSERT ... SELECT names the value it read, not the zero date.
+- A negative DECIMAL value that rounds to 0 (-0.3, -2.25 / 7) written to
+  an UNSIGNED integer column is out of range (1264; 0 with that warning
+  outside strict mode), as MySQL 8.4 stores decimals there; it stored 0.
+- INSERT ... SELECT without FROM converts its values for the target
+  columns as INSERT ... VALUES does (SELECT CURDATE() into an integer
+  column is its number, SELECT 1/7 into a DATE names '0.142857142' in its
+  1292); it refused the date with 1265.
 - Arithmetic over a temporal function or an IF/CASE/COALESCE of temporal
   values takes its number's scale, as over a temporal column (CURDATE() /
   2 is the DECIMAL 10120612.0000, IF(1, CURDATE(), NOW()) * 1.5
