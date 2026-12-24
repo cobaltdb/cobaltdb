@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ROUND of a DATE/DATETIME/TIME value rounds its number half to even
+  as MySQL 8.4 does (it reads it as a DOUBLE):
+  ROUND(CAST('2024-02-29 13:45:10.5' AS DATETIME(1))) is 20240229134510.
+- a DIV b is BIGINT UNSIGNED when an operand is, as in MySQL 8.4, so
+  0 - (0x41 DIV 2) is 1690 (it was -32), and a negative quotient of
+  an unsigned operand and a DECIMAL, DOUBLE or string one is 1690 too
+  (0x41 DIV '-3.5e1' was -1).
 - Bit operators work on binary strings as MySQL 8.4 does when their
   operands are binary strings that are no hex, bit or NULL literals:
   CHAR(1, 128) << 1 is 0x0300, ~CHAR(1, 254) 0xFE01, BINARY 'A' & 0x7F

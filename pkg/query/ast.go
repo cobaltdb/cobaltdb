@@ -2418,6 +2418,10 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = h.HexNumber() // a condition reads a hex literal as its number
 		}
 	}
+	// ROUND of a DATE/DATETIME/TIME value rounds its number as a DOUBLE,
+	// half to even: ROUND(CAST('... 13:45:10.5' AS DATETIME(1))) ends in 10.
+	temporalRound := strings.EqualFold(e.Name, "ROUND") && len(args) > 0 && len(e.Args) == len(args) &&
+		isTextValue(args[0]) && temporalTyped(ev, e.Args[0], args[0])
 	if up := strings.ToUpper(e.Name); hexNumberFunctions[up] {
 		e.temporalArgsAsNumbers(ev, args)
 	}
@@ -2453,6 +2457,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if v, ok := foldedExtreme(e.Name, e.Args, args, ev); ok {
 		return v, nil
+	}
+	if temporalRound {
+		if v, ok := roundTemporalDouble(e.Args, args, ev); ok {
+			return v, nil
+		}
 	}
 	if v, ok := roundApproximate(e.Name, e.Args, args, ev); ok {
 		return v, nil

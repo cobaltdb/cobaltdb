@@ -2,6 +2,8 @@ package query
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 )
 
@@ -47,6 +49,11 @@ func unsignedTyped(ev Evaluator, e Expression, depth int) bool {
 			return true // bit operators are BIGINT UNSIGNED: (1 & 1) - 2 is 1690
 		}
 	case *FunctionCall:
+		if strings.EqualFold(x.Name, "INTDIV") && len(x.Args) == 2 {
+			// a DIV b is unsigned when an operand is, whatever the other:
+			// 0 - (0x41 DIV 2) is 1690.
+			return unsignedTyped(ev, x.Args[0], depth+1) || unsignedTyped(ev, x.Args[1], depth+1)
+		}
 		return unsignedFunctions[strings.ToUpper(x.Name)]
 	}
 	return false
@@ -88,11 +95,18 @@ func unsignedDivError(ev Evaluator, e *FunctionCall, args []interface{}) error {
 	if !strings.EqualFold(e.Name, "INTDIV") || len(e.Args) != 2 || len(args) != 2 {
 		return nil
 	}
-	if !integerValue(args[0]) || !integerValue(args[1]) {
-		return nil
-	}
 	if !unsignedTyped(ev, e.Args[0], 0) && !unsignedTyped(ev, e.Args[1], 0) {
 		return nil
+	}
+	if !integerValue(args[0]) || !integerValue(args[1]) {
+		// A DECIMAL, DOUBLE or string operand: the quotient's sign
+		// decides too (0x41 DIV '-3.5e1' and 0x41 DIV -0.5 are 1690).
+		a, aok := divOperandFloat(args[0])
+		b, bok := divOperandFloat(args[1])
+		if !aok || !bok || b == 0 || math.Trunc(a/b) > -1 {
+			return nil
+		}
+		return fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s DIV %s)'", operandText(e.Args[0], args[0]), operandText(e.Args[1], args[1]))
 	}
 	a, aSigned := args[0].(int64)
 	b, bSigned := args[1].(int64)
@@ -103,6 +117,26 @@ func unsignedDivError(ev Evaluator, e *FunctionCall, args []interface{}) error {
 		return nil // a uint64 divisor is past BIGINT, so the quotient is 0; a zero quotient fits
 	}
 	return fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s DIV %s)'", operandText(e.Args[0], args[0]), operandText(e.Args[1], args[1]))
+}
+
+// divOperandFloat reads a DIV operand as a number: text by its leading
+// number.
+func divOperandFloat(v interface{}) (float64, bool) {
+	switch x := v.(type) {
+	case int64:
+		return float64(x), true
+	case uint64:
+		return float64(x), true
+	case float64:
+		return x, !math.IsNaN(x)
+	case Decimal:
+		f, err := strconv.ParseFloat(string(x), 64)
+		return f, err == nil
+	}
+	if s, ok := stringArgument(v); ok {
+		return leadingDouble(s), true
+	}
+	return 0, false
 }
 
 func integerValue(v interface{}) bool {

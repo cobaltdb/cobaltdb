@@ -163,6 +163,27 @@ func textLiteral(e Expression) bool {
 // roundApproximate answers ROUND(x[, d]) for an approximate x, reporting
 // false when x is not one (the engine's ROUND then rounds half away from
 // zero).
+// roundTemporalDouble is ROUND of a temporal argument already read as
+// its number: MySQL rounds it as a DOUBLE.
+func roundTemporalDouble(exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {
+	var f float64
+	switch v := args[0].(type) {
+	case float64:
+		f = v
+	case Decimal:
+		p, err := strconv.ParseFloat(string(v), 64)
+		if err != nil {
+			return nil, false
+		}
+		f = p
+	default:
+		return nil, false
+	}
+	doubles := append([]Expression{&CastExpr{Expr: exprs[0], TypeName: "DOUBLE"}}, exprs[1:]...)
+	vals := append([]interface{}{f}, args[1:]...)
+	return roundApproximate("ROUND", doubles, vals, ev)
+}
+
 func roundApproximate(name string, exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {
 	if !strings.EqualFold(name, "ROUND") || len(args) == 0 || len(args) > 2 || len(exprs) != len(args) {
 		return nil, false
