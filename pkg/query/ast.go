@@ -1596,6 +1596,9 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			left = markTypedInterval(left, e.Right, right, ev)
 		}
 	}
+	if v, ok, err := unsignedTypedArithmetic(ev, e, left, right); ok {
+		return v, err
+	}
 	v, err := ev.EvalBinaryExpr(left, right, e.Operator)
 	if e.Operator == TokenSlash && err == nil {
 		// A Decimal quotient too: a 16-decimal dividend divided by 7 keeps

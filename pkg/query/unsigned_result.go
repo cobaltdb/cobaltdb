@@ -3,6 +3,7 @@ package query
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 )
@@ -86,6 +87,41 @@ func unsignedResultError(ev Evaluator, e *BinaryExpr, left, right interface{}) e
 	}
 	op := map[TokenType]string{TokenPlus: "+", TokenMinus: "-", TokenStar: "*"}[e.Operator]
 	return fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %s %s)'", operandText(e.Left, left), op, operandText(e.Right, right))
+}
+
+// unsignedTypedArithmetic computes integer + - * whose result passes
+// BIGINT while an operand is unsigned-typed: MySQL's result is BIGINT
+// UNSIGNED, so 9223372036854775807 + 0x41 is 9223372036854775872, and
+// only a result past 2^64-1 is 1690. ok is false for every other case.
+func unsignedTypedArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{}) (interface{}, bool, error) {
+	var r big.Int
+	a, aok := left.(int64)
+	b, bok := right.(int64)
+	if !aok || !bok {
+		return nil, false, nil
+	}
+	x, y := big.NewInt(a), big.NewInt(b)
+	switch e.Operator {
+	case TokenPlus:
+		r.Add(x, y)
+	case TokenMinus:
+		if us, ok := ev.(UnsignedSubtractionEvaluator); ok && us.NoUnsignedSubtraction() {
+			return nil, false, nil
+		}
+		r.Sub(x, y)
+	case TokenStar:
+		r.Mul(x, y)
+	default:
+		return nil, false, nil
+	}
+	if r.IsInt64() || !unsignedTyped(ev, e.Left, 0) && !unsignedTyped(ev, e.Right, 0) {
+		return nil, false, nil
+	}
+	if r.Sign() > 0 && r.IsUint64() {
+		return r.Uint64(), true, nil
+	}
+	op := map[TokenType]string{TokenPlus: "+", TokenMinus: "-", TokenStar: "*"}[e.Operator]
+	return nil, true, fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %s %s)'", operandText(e.Left, left), op, operandText(e.Right, right))
 }
 
 // unsignedDivError is MySQL's 1690 for a DIV of integers whose quotient

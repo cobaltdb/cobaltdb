@@ -101,6 +101,25 @@ func BindZeroDateMode(noZeroInDate, noZeroDate bool) func() {
 	}
 }
 
+// zeroDateModeBound is the session's bound zero-date mode, false when no
+// session bound one.
+func zeroDateModeBound() (zeroDateMode, bool) {
+	v, ok := zeroDateModes.Load(goroutineID())
+	if !ok {
+		return zeroDateMode{}, false
+	}
+	return v.(zeroDateMode), true
+}
+
+// refuses reports whether the mode refuses zero date z: NO_ZERO_DATE the
+// date of zeros, NO_ZERO_IN_DATE another with a zero month or day.
+func (m zeroDateMode) refuses(z zeroDate) bool {
+	if z.year == 0 && z.month == 0 && z.day == 0 {
+		return m.noZeroDate
+	}
+	return m.noZeroInDate && (z.month == 0 || z.day == 0)
+}
+
 func boundZeroDateMode() zeroDateMode {
 	if v, ok := zeroDateModes.Load(goroutineID()); ok {
 		return v.(zeroDateMode)

@@ -54,6 +54,9 @@ func parseZeroDate(v interface{}) (zeroDate, bool) {
 		return zeroDate{}, false
 	}
 	s := strings.TrimSpace(ValueToStringKey(v))
+	if z, ok := digitTextZeroDate(s); ok {
+		return z, true // '20240100', read by str_to_datetime's part widths
+	}
 	if len(s) < 10 || s[4] != '-' || s[7] != '-' {
 		return zeroDate{}, false
 	}

@@ -794,8 +794,18 @@ func dateTimeFunc(layout string) func(args []interface{}) (interface{}, error) {
 			case bool, float64: // DATE(FALSE), DATE(1e3): no zero date
 				number = true
 			}
-			if z, isZero := parseZeroDate(args[0]); isZero && !number && len(args) == 1 && layout == "2006-01-02" {
-				return fmt.Sprintf("%04d-%02d-%02d", z.year, z.month, z.day), nil // DATE('0000-00-00 ...')
+			if z, isZero := parseZeroDate(args[0]); isZero && len(args) == 1 && layout == "2006-01-02" {
+				// DATE('0000-00-00 ...'), DATE(20240100): a session's
+				// NO_ZERO_DATE / NO_ZERO_IN_DATE make it NULL, as in MySQL.
+				if mode, bound := zeroDateModeBound(); bound {
+					if mode.refuses(z) {
+						return nil, nil
+					}
+					return fmt.Sprintf("%04d-%02d-%02d", z.year, z.month, z.day), nil
+				}
+				if !number {
+					return fmt.Sprintf("%04d-%02d-%02d", z.year, z.month, z.day), nil
+				}
 			}
 			return nil, nil
 		}

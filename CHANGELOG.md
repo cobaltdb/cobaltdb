@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Integer + - * with an UNSIGNED-typed operand (a hex literal, a bit
+  operator, CAST AS UNSIGNED, an UNSIGNED column) whose result passes
+  BIGINT is BIGINT UNSIGNED as in MySQL 8.4: 9223372036854775807 + 0x41
+  is 9223372036854775872 (it was 1690); only results past 2^64-1 fail.
+- Date functions read digit text with a zero month or day as MySQL 8.4
+  does (MONTH('20240100') is 1, DATE_FORMAT of it '2024-01-00', it was
+  NULL), and DATE() of a zero date follows the session's NO_ZERO_DATE /
+  NO_ZERO_IN_DATE: NULL under MySQL's default sql_mode, the zero date
+  (numbers too, DATE(20240100)) without them.
 - A CREATE TABLE with several foreign keys over the same columns gets
   the index MySQL 8.4 generates: named after the last of them and placed
   there, and none for a foreign key whose columns start another foreign
