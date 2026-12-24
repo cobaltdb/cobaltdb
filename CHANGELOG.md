@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- REGEXP_REPLACE refuses a binary replacement next to a character
+  subject or pattern, and the reverse, with MySQL 8.4's 3995, also when
+  an argument is NULL (REGEXP_REPLACE('abc', 'b', 0x78) replaced), and
+  regular expression functions of a NULL subject compile their pattern
+  first, so NULL REGEXP '' is 3685 and NULL REGEXP '(' 3691 (were NULL).
+- TIMEDIFF, MAKETIME and SEC_TO_TIME read a DECIMAL quotient at
+  microseconds and cut the result to its digits, as MySQL 8.4 does:
+  TIMEDIFF(2/3, 0) is 00:00:00.6666 and TIMEDIFF('00:00:01.99999', 1/3)
+  00:00:01.66665 (the quotient was rounded to its shown scale first).
 - Integer + - * with an UNSIGNED-typed operand (a hex literal, a bit
   operator, CAST AS UNSIGNED, an UNSIGNED column) whose result passes
   BIGINT is BIGINT UNSIGNED as in MySQL 8.4: 9223372036854775807 + 0x41

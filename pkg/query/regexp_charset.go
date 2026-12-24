@@ -30,8 +30,9 @@ func (e *CharsetMismatchError) Error() string {
 
 // regexpCharsetMismatch is the 3995 error for a regular expression
 // function (REGEXP and RLIKE are REGEXP_LIKE) whose subject and pattern
-// are a binary and a character string, as MySQL refuses them; nil
-// otherwise.
+// are a binary and a character string, or REGEXP_REPLACE whose
+// replacement is one and the subject and pattern (a number or NULL takes
+// the other's) the other, as MySQL refuses them; nil otherwise.
 func regexpCharsetMismatch(name string, exprs []Expression, ev Evaluator) error {
 	if _, ok := regexpMatchTypeArg[strings.ToUpper(name)]; !ok || len(exprs) < 2 {
 		return nil
@@ -42,8 +43,34 @@ func regexpCharsetMismatch(name string, exprs []Expression, ev Evaluator) error 
 	}
 	left, lbin, lknown := re.RegexpOperandCharset(exprs[0])
 	right, rbin, rknown := re.RegexpOperandCharset(exprs[1])
-	if !lknown || !rknown || lbin == rbin {
+	if lknown && rknown && lbin != rbin {
+		return &CharsetMismatchError{Left: left, Right: right, Function: strings.ToLower(name)}
+	}
+	if strings.EqualFold(name, "REGEXP_REPLACE") && len(exprs) >= 3 {
+		if !lknown {
+			left, lbin, lknown = right, rbin, rknown
+		}
+		repl, pbin, pknown := re.RegexpOperandCharset(exprs[2])
+		if lknown && pknown && lbin != pbin {
+			// REGEXP_REPLACE('abc', 'b', 0x78)
+			return &CharsetMismatchError{Left: left, Right: repl, Function: strings.ToLower(name)}
+		}
+	}
+	return nil
+}
+
+// regexpPatternOfNullSubject compiles the pattern of a regular expression
+// function whose subject is NULL, as MySQL compiles it before reading the
+// subject: an empty pattern is 3685 and NULL REGEXP '(' 3691, not NULL.
+func regexpPatternOfNullSubject(name string, args []interface{}, ev Evaluator) error {
+	pos, ok := regexpMatchTypeArg[strings.ToUpper(name)]
+	if !ok || len(args) < 2 || args[0] != nil || args[1] == nil {
 		return nil
 	}
-	return &CharsetMismatchError{Left: left, Right: right, Function: strings.ToLower(name)}
+	probe := []interface{}{"", args[1]}
+	if strings.EqualFold(name, "REGEXP_LIKE") && pos < len(args) && args[pos] != nil {
+		probe = append(probe, args[pos])
+	}
+	_, err := ev.EvalFunctionCall("REGEXP_LIKE", probe, false)
+	return err
 }

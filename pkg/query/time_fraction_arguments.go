@@ -123,3 +123,76 @@ func branchResultScale(e Expression, ev Evaluator) (scale int, approx, ok bool) 
 	}
 	return scale, approx, fraction
 }
+
+// preciseTimePositions are the arguments of TIMEDIFF, MAKETIME and
+// SEC_TO_TIME that MySQL converts to a time at microseconds whatever
+// digits their type shows; the result is then cut, not rounded, to its
+// digits: TIMEDIFF(2/3, 0) is 00:00:00.6666 (2/3 holds 0.666666666),
+// while TIME(2/3) rounds to the scale, 00:00:00.6667.
+var preciseTimePositions = map[string][]int{
+	"TIMEDIFF": {0, 1}, "MAKETIME": {2}, "SEC_TO_TIME": {0},
+}
+
+// preciseTimeArguments returns a copy of args whose DECIMAL arguments
+// holding more fraction digits than their scale (quotients) are at
+// microseconds, or nil when no argument does.
+func preciseTimeArguments(e *FunctionCall, args []interface{}, ev Evaluator) []interface{} {
+	positions, ok := preciseTimePositions[strings.ToUpper(e.Name)]
+	if !ok || len(e.Args) != len(args) {
+		return nil
+	}
+	var out []interface{}
+	for _, i := range positions {
+		if i >= len(args) {
+			continue
+		}
+		f, isFloat := args[i].(float64)
+		if !isFloat || ApproximateExpr(e.Args[i], ev) {
+			continue
+		}
+		if _, _, branched := branchResultScale(e.Args[i], ev); branched {
+			continue
+		}
+		scale, ok := decimalScaleOf(e.Args[i], ev)
+		if !ok || scale >= 6 {
+			continue
+		}
+		if held, ok := internalDecimalFrac(e.Args[i], ev, 0); !ok || held <= scale {
+			continue
+		}
+		if out == nil {
+			out = append([]interface{}(nil), args...)
+		}
+		out[i] = Decimal(strconv.FormatFloat(f, 'f', 6, 64))
+	}
+	return out
+}
+
+// preciseTimeResult evaluates e again over its precise arguments and cuts
+// the result to the fraction digits shown has.
+func preciseTimeResult(ev Evaluator, e *FunctionCall, precise []interface{}, shown interface{}) interface{} {
+	text, ok := shown.(string)
+	if !ok {
+		return shown
+	}
+	digits := 0
+	if dot := strings.LastIndexByte(text, '.'); dot >= 0 && strings.Contains(text[:dot], ":") {
+		digits = len(text) - dot - 1
+	}
+	v, err := ev.EvalFunctionCall(e.Name, precise, e.Distinct)
+	full, isText := v.(string)
+	if err != nil || !isText {
+		return shown
+	}
+	dot := strings.LastIndexByte(full, '.')
+	if dot < 0 || !strings.Contains(full[:dot], ":") {
+		return shown
+	}
+	if digits == 0 {
+		return full[:dot]
+	}
+	if have := len(full) - dot - 1; have > digits {
+		return full[:dot+1+digits]
+	}
+	return full
+}

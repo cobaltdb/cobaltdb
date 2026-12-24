@@ -2374,6 +2374,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		return fc.Evaluate(ev)
 	}
+	if err := regexpCharsetMismatch(e.Name, e.Args, ev); err != nil {
+		// Before the arguments: MySQL refuses the call when it resolves
+		// it, so REGEXP_REPLACE(NULL, 'b', 0x61) fails too.
+		return nil, err
+	}
 	args := make([]interface{}, len(e.Args))
 	stop := nullStopCount(e.Name, len(e.Args))
 	for i, arg := range e.Args {
@@ -2514,6 +2519,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 		}
 	}
+	precise := preciseTimeArguments(e, args, ev)
 	if strings.EqualFold(e.Name, "SEC_TO_TIME") && len(e.Args) == 1 && len(args) == 1 {
 		// A DOUBLE argument gives six fractional digits, as text does
 		// (SEC_TO_TIME(1e3) is 00:16:40.000000): passed on as its text.
@@ -2593,10 +2599,10 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		return v, err
 	}
 	foldCollatedArguments(e.Name, e.Args, args, ev)
-	if err := regexpCharsetMismatch(e.Name, e.Args, ev); err != nil {
+	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
+	if err := regexpPatternOfNullSubject(e.Name, args, ev); err != nil {
 		return nil, err
 	}
-	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
 	if len(args) == 1 && strings.EqualFold(e.Name, "RAND") {
 		if !constantSeed(e.Args[0]) {
 			// RAND(col): MySQL seeds the generator again on every row, so
@@ -2625,6 +2631,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	byteWise := binaryByteArguments(e.Name, e.Args, args, ev)
 	binarySoundexArgument(e, args, ev)
 	v, err := ev.EvalFunctionCall(e.Name, args, e.Distinct)
+	if err == nil && precise != nil {
+		v = preciseTimeResult(ev, e, precise, v)
+	}
 	if err == nil && byteWise {
 		v = bytesOfRunes(v)
 	}
