@@ -233,12 +233,17 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 	default:
 		return v, nil
 	}
+	if _, ok := dateNumberWithFraction(v); ok {
+		// A date number has no time to give a fraction to (MySQL's
+		// number_to_datetime): 1292, or 1265 and the date when lenient.
+		return nil, incorrectTemporal(k, text)
+	}
 	var (
 		p  temporalParts
 		ok bool
 	)
-	if digits, frac, hasFrac := strings.Cut(strings.TrimSpace(text), "."); isTextValue(v) && allDigitsString(digits) && (!hasFrac || allDigitsString(frac) || frac == "") {
-		p, ok = temporalFromDigitText(digits, frac)
+	if dp, dok, digitText := digitTextTemporal(v, text); digitText {
+		p, ok = dp, dok
 	} else {
 		p, ok = parseMySQLTemporal(text)
 	}
@@ -280,6 +285,100 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 		}
 	}
 	return out, nil
+}
+
+// digitTextTemporal reads text v made of digits, with an optional
+// fraction, as str_to_datetime does (digitText false for other values):
+// by part widths (temporalFromDigitText), and when the digits end before
+// the seconds a '.' is no fraction but the next part's delimiter, so
+// '20000103.5' is 2000-01-03 05:00:00 and '20000103.123' 12:03:00, read
+// in str_to_datetime's internal format (strToDatetimeParts).
+func digitTextTemporal(v interface{}, text string) (temporalParts, bool, bool) {
+	trimmed := strings.TrimSpace(text)
+	digits, frac, hasFrac := strings.Cut(trimmed, ".")
+	if !isTextValue(v) || !allDigitsString(digits) || hasFrac && frac != "" && !allDigitsString(frac) {
+		return temporalParts{}, false, false
+	}
+	if frac == "" || len(digits) >= 12 {
+		p, ok := temporalFromDigitText(digits, frac)
+		return p, ok, true
+	}
+	z, fields, ok := strToDatetimeParts(trimmed)
+	if !ok {
+		return temporalParts{}, false, true
+	}
+	return temporalParts{year: z.year, month: z.month, day: z.day, hour: z.hour, min: z.minute,
+		sec: z.second, frac: z.frac, hasTime: fields > 3}, true, true
+}
+
+// dateNumberWithFraction reports a number with a fraction whose whole part
+// is a date number without a time (20000103.5, 103.5), returning the
+// whole part: MySQL refuses it in a temporal column (1292), or stores
+// the date with 1265 when lenient.
+func dateNumberWithFraction(v interface{}) (int64, bool) {
+	var text string
+	switch x := v.(type) {
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return 0, false
+		}
+		text = strconv.FormatFloat(x, 'f', -1, 64)
+	case query.Decimal:
+		text = string(x)
+	default:
+		return 0, false
+	}
+	whole, frac, found := strings.Cut(strings.TrimPrefix(text, "+"), ".")
+	if !found || strings.Trim(frac, "0") == "" || !allDigitsString(whole) {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(whole, 10, 64)
+	if err != nil || n == 0 || n > 99991231 {
+		return 0, false
+	}
+	if _, ok := mysqlDateNumber(strconv.FormatInt(n, 10)); !ok {
+		return 0, false
+	}
+	return n, true
+}
+
+// temporalWriteNote is the note of a value whose time (a DATE column) or
+// date (a TIME column) the write drops: MySQL's 1292 naming the value
+// in strict writes, 1265 in lenient ones.
+func temporalWriteNote(kind, text, column string) error {
+	if lenient, _ := lenientWrite(); lenient {
+		return fmt.Errorf("Data truncated for column '%s'", column) //nolint:staticcheck // MySQL's message (1265)
+	}
+	return fmt.Errorf("Incorrect %s value: '%s' for column '%s'", kind, text, column) //nolint:staticcheck // MySQL's message (1292)
+}
+
+// timeDateDropped reports a date-time written to a TIME column, whose
+// date is dropped (a date-time number or text, not a DATETIME-typed
+// value, temporalToTemporalColumn), and the value's text.
+func timeDateDropped(v interface{}) (string, bool) {
+	var text string
+	switch x := v.(type) {
+	case string:
+		text = x
+	case StringBox:
+		text = x.String()
+	case int64, uint64, float64, query.Decimal:
+		text = temporalInputText(v)
+		if _, ok := datetimeNumberTime(text); ok {
+			return text, true
+		}
+		return "", false
+	default:
+		return "", false
+	}
+	trimmed := strings.TrimSpace(text)
+	if _, ok := datetimeNumberTime(trimmed); ok {
+		return text, true
+	}
+	if m := delimitedTemporal.FindStringSubmatch(trimmed); m != nil && m[4] != "" {
+		return text, true
+	}
+	return "", false
 }
 
 // zeroPartsDatetimeText is the stored text of a date-time whose date is
@@ -659,12 +758,15 @@ func dateTimeDropped(v interface{}) (string, bool) {
 		text = x
 	case StringBox:
 		text = x.String()
-	case int64:
-		text = strconv.FormatInt(x, 10)
+	case int64, uint64, float64, query.Decimal:
+		text = temporalInputText(v)
 	default:
 		return "", false
 	}
-	p, ok := parseMySQLTemporal(text)
+	p, ok, digitText := digitTextTemporal(v, text)
+	if !digitText {
+		p, ok = parseMySQLTemporal(text)
+	}
 	if !ok || !p.hasTime {
 		return "", false
 	}

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Temporal column writes follow MySQL 8.4's readings: a number with a
+  fraction whose whole part is a date number (20000103.5, 103.5) is 1292,
+  or the date with warning 1265 when lenient (the fraction was kept as
+  fractional seconds); digit text whose digits end before the seconds
+  reads a '.' as the next part's delimiter ('20000103.5' is 05:00:00,
+  '20000103.123' 12:03:00); a DATE column dropping a time and a TIME
+  column dropping a date (new) note 1292 in strict writes and 1265 in
+  lenient ones (it was 1292 always), numbers with fractions included;
+  a TIME written to a DATE column is rounded to the second first
+  (23:59:59.6 is the next day). CAST of a negative time below one second
+  AS TIME keeps its sign (CAST('-00:00:00.6' AS TIME(1)) was 00:00:00.6).
 - Bit operators read an IF or CASE operand through the branch it
   chooses, as MySQL 8.4's val_int does: IF(1, -0.75, 'x') << 0 is
   18446744073709551615 (the DECIMAL -0.75 read as -1); the IF's string

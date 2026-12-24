@@ -213,7 +213,13 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			if err == nil && limits.temporal == temporalDate {
 				if text, dropped := dateTimeDropped(row[i]); dropped {
 					// A DATE keeps the date of a date-time: MySQL notes it.
-					noteNote(fmt.Errorf("Incorrect date value: '%s' for column '%s'", text, col.Name)) //nolint:staticcheck // MySQL's message (1292)
+					noteNote(temporalWriteNote("date", text, col.Name))
+				}
+			}
+			if err == nil && limits.isTime {
+				if text, dropped := timeDateDropped(row[i]); dropped {
+					// A TIME keeps the time of a date-time: MySQL notes it.
+					noteNote(temporalWriteNote("time", text, col.Name))
 				}
 			}
 		}
@@ -1475,13 +1481,36 @@ func temporalToTemporalColumn(expr query.Expression, col *ColumnDef, val interfa
 	switch src := ctx.TemporalType(expr, val); {
 	case l.isTime && src == "DATE":
 		return "00:00:00", true
+	case l.isTime && (src == "DATETIME" || src == "TIMESTAMP"):
+		// A date-time value's time, without the note a date-time text
+		// gets (timeDateDropped), as MySQL converts typed values.
+		if s, ok := toString(val); ok {
+			if _, t, found := strings.Cut(strings.TrimSpace(s), " "); found {
+				return t, true
+			}
+		}
+		return nil, false
 	case l.temporal != temporalNone && src == "TIME":
 		t, ok := timeOnStatementDay(val)
 		if !ok {
 			return nil, false
 		}
 		if l.temporal == temporalDate {
-			return t.Format("2006-01-02"), true
+			// The TIME is rounded to the second first (23:59:59.6 is the
+			// next day); a time left is dropped, and MySQL notes it.
+			rounded := t.Round(time.Second)
+			if rounded.Hour() != 0 || rounded.Minute() != 0 || rounded.Second() != 0 {
+				text := temporalInputText(val)
+				if d, ok := parseTimeValue(text); ok {
+					// Named by its whole seconds (-00:00:00.6 is -00:00:00).
+					text = formatTimeColumn(d.Truncate(time.Second), 0)
+					if d < 0 && !strings.HasPrefix(text, "-") {
+						text = "-" + text
+					}
+				}
+				noteNote(temporalWriteNote("date", text, col.Name))
+			}
+			return rounded.Format("2006-01-02"), true
 		}
 		return t.Format("2006-01-02 15:04:05.999999"), true
 	}

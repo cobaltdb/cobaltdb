@@ -200,6 +200,11 @@ func lenientColumnValue(col *ColumnDef, v interface{}) (interface{}, bool) {
 // end, the DECIMAL's largest value, the first maxChars characters, or a
 // zero date.
 func (l *declaredLimits) lenient(v interface{}) interface{} {
+	if n, ok := dateNumberWithFraction(v); ok && l.temporal != temporalNone {
+		if out, err := normalizeTemporalValue(n, l.temporal, l.datetimeFSP); err == nil {
+			return out // 20000103.5: the date, its fraction dropped
+		}
+	}
 	switch {
 	case l.temporal == temporalDate:
 		return "0000-00-00"
@@ -425,6 +430,9 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 			// 1264 in MySQL's non-strict writes.
 			return outOfRange
 		}
+	}
+	if _, ok := dateNumberWithFraction(original); ok && col.SQLType != "" && declaredLimitsFor(col.SQLType).temporal != temporalNone {
+		return truncated // 20000103.5 stores the date
 	}
 	if col.SQLType != "" && declaredLimitsFor(col.SQLType).temporal != temporalNone {
 		// A zero date NO_ZERO_DATE refuses is out of range (1264), as is a

@@ -2024,9 +2024,16 @@ func (ctx *EvalContext) EvalTemporalCast(val interface{}, typeName string, fsp i
 		if !ok {
 			return nil, nil
 		}
+		// A negative time keeps its sign when it has no whole second
+		// (CAST('-00:00:00.6' AS TIME(1)) is -00:00:00.6, CAST('-00:00:00'
+		// AS TIME) -00:00:00), as MySQL's TIME does.
+		negative := d < 0 || d == 0 && negativeTimeText(val)
 		unit := time.Duration(math.Pow10(9 - fsp))
 		d = d.Round(unit)
 		out := formatTimeValue(d.Truncate(time.Second))
+		if negative && !strings.HasPrefix(out, "-") {
+			out = "-" + out
+		}
 		if fsp > 0 {
 			frac := (d - d.Truncate(time.Second)) / unit
 			if frac < 0 {
@@ -2075,6 +2082,17 @@ func (ctx *EvalContext) EvalTemporalCast(val interface{}, typeName string, fsp i
 		layout += "." + strings.Repeat("0", fsp)
 	}
 	return t.Format(layout), nil
+}
+
+// negativeTimeText reports a TIME argument written as text with a minus
+// sign ('-00:00:00'), which a zero duration cannot hold; a number's zero
+// has no sign (CAST(-0.0 AS TIME) is 00:00:00).
+func negativeTimeText(v interface{}) bool {
+	s, ok := v.(string)
+	if b, isBox := v.(StringBox); isBox {
+		s, ok = b.String(), true
+	}
+	return ok && strings.HasPrefix(strings.TrimSpace(s), "-")
 }
 
 var looseDatetime = regexp.MustCompile(`^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?(\.\d+)?)?$`)
