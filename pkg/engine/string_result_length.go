@@ -72,6 +72,10 @@ func binaryOperand(e query.Expression, lookup func(qualifier, column string) str
 		return strings.EqualFold(x.TypeName, "BINARY")
 	case *query.StringLiteral:
 		return x.Hex
+	case *query.FunctionCall:
+		// UNHEX(...), CHAR(65), BINARY x: CONCAT(CHAR(65), 'b') is binary.
+		_, ok := binaryFunctionType(x, lookup)
+		return ok
 	default:
 		return false
 	}
@@ -472,8 +476,144 @@ func binaryFunctionType(fc *query.FunctionCall, lookup func(qualifier, column st
 		return "VARBINARY(1024)", true
 	case "COMPRESS", "UNCOMPRESS":
 		return "LONGBLOB", true
+	case "CHAR":
+		// CHAR(n, ...) without USING utf8mb4 (CHAR_UTF8): four bytes an
+		// argument, MySQL's VARBINARY(4) for CHAR(65).
+		return varbinary(4*len(fc.Args), len(fc.Args) > 0)
+	case query.CollateFunction:
+		// BINARY x (COLLATE 'binary'): a literal's bytes, else four bytes
+		// a character.
+		if len(fc.Args) != 2 {
+			break
+		}
+		if name, ok := fc.Args[1].(*query.StringLiteral); !ok || !strings.EqualFold(name.Value, "binary") {
+			break
+		}
+		n, ok := binaryCharsLength(fc.Args[0], lookup)
+		return varbinary(n, ok)
 	}
 	return "", false
+}
+
+// binaryBitResultType is the type of a bit operator (or ~) that works on
+// binary strings (query.binaryStringBitOp's rule): VARBINARY of its
+// first operand's length (& | ^: the longer one's).
+func binaryBitResultType(e query.Expression, lookup func(qualifier, column string) string) (string, bool) {
+	nonLiteral := func(x query.Expression) bool {
+		switch v := x.(type) {
+		case *query.StringLiteral:
+			return !v.Hex
+		case *query.NullLiteral:
+			return false
+		}
+		return true
+	}
+	var n int
+	var known bool
+	switch x := e.(type) {
+	case *query.BinaryExpr:
+		switch x.Operator {
+		case query.TokenShiftLeft, query.TokenShiftRight:
+			if !staticBinaryString(x.Left, lookup) || !nonLiteral(x.Left) {
+				return "", false
+			}
+			n, known = binaryStringLength(x.Left, lookup)
+		case query.TokenBitAnd, query.TokenBitOr, query.TokenBitXor:
+			if !staticBinaryString(x.Left, lookup) || !staticBinaryString(x.Right, lookup) ||
+				!nonLiteral(x.Left) && !nonLiteral(x.Right) {
+				return "", false
+			}
+			l, lok := binaryStringLength(x.Left, lookup)
+			r, rok := binaryStringLength(x.Right, lookup)
+			n, known = maxInt(l, r), lok && rok
+		default:
+			return "", false
+		}
+	case *query.UnaryExpr:
+		if x.Operator != query.TokenBitNot || !staticBinaryString(x.Expr, lookup) || !nonLiteral(x.Expr) {
+			return "", false
+		}
+		n, known = binaryStringLength(x.Expr, lookup)
+	default:
+		return "", false
+	}
+	if !known || n > 65535 {
+		return "LONGBLOB", true
+	}
+	return "VARBINARY(" + strconv.Itoa(n) + ")", true
+}
+
+// staticBinaryString reports an expression whose value is a binary
+// string by syntax and declared types.
+func staticBinaryString(e query.Expression, lookup func(qualifier, column string) string) bool {
+	switch x := e.(type) {
+	case *query.StringLiteral:
+		return x.Hex || strings.EqualFold(x.Introducer, "_binary")
+	case *query.FunctionCall:
+		if _, ok := binaryFunctionType(x, lookup); ok {
+			return true
+		}
+		if t, ok := stringFunctionType(x, lookup); ok {
+			u := strings.ToUpper(t)
+			return strings.HasPrefix(u, "VARBINARY") || strings.HasSuffix(u, "BLOB")
+		}
+		return false
+	case *query.BinaryExpr, *query.UnaryExpr:
+		_, ok := binaryBitResultType(x, lookup)
+		return ok
+	}
+	return binaryOperand(e, lookup)
+}
+
+// binaryStringLength is a binary string expression's length in bytes.
+func binaryStringLength(e query.Expression, lookup func(qualifier, column string) string) (int, bool) {
+	fromType := func(t string) (int, bool) {
+		u := strings.ToUpper(strings.TrimSpace(t))
+		switch hintBase(u) {
+		case "VARBINARY", "BINARY":
+			if n, ok := typeLength(u); ok {
+				return n, true
+			}
+			return 1, hintBase(u) == "BINARY"
+		}
+		return declaredTextLength(t)
+	}
+	switch x := e.(type) {
+	case *query.StringLiteral:
+		return binaryCharsLength(x, lookup)
+	case *query.Identifier:
+		return fromType(lookup("", x.Name))
+	case *query.QualifiedIdentifier:
+		return fromType(lookup(x.Table, x.Column))
+	case *query.CastExpr:
+		if x.Length > 0 {
+			return x.Length, true
+		}
+		return binaryCharsLength(x.Expr, lookup)
+	case *query.FunctionCall:
+		if t, ok := binaryFunctionType(x, lookup); ok {
+			return fromType(t)
+		}
+		if t, ok := stringFunctionType(x, lookup); ok {
+			return fromType(t)
+		}
+	case *query.BinaryExpr, *query.UnaryExpr:
+		if t, ok := binaryBitResultType(x, lookup); ok {
+			return fromType(t)
+		}
+	}
+	return 0, false
+}
+
+// binaryCharsLength is the byte length MySQL gives a binary string made
+// of e: a hex literal's bytes, else four bytes a character (the utf8mb4
+// connection's maximum: BINARY 'ab' is VARBINARY(8)).
+func binaryCharsLength(e query.Expression, lookup func(qualifier, column string) string) (int, bool) {
+	if lit, ok := e.(*query.StringLiteral); ok && lit.Hex {
+		return len(lit.Value), true
+	}
+	n, ok := operandLength(e, lookup, 0)
+	return 4 * n, ok
 }
 
 // strToDateType is STR_TO_DATE's result type for a constant format

@@ -10,6 +10,7 @@ import (
 var binaryResultFunctions = map[string]bool{
 	"UNHEX": true, "FROM_BASE64": true, "COMPRESS": true, "UNCOMPRESS": true,
 	"UUID_TO_BIN": true, "AES_ENCRYPT": true, "AES_DECRYPT": true, "RANDOM_BYTES": true,
+	"CHAR": true, // CHAR(n, ...) without USING utf8mb4 (CHAR_UTF8)
 }
 
 // binaryStringExpr reports an expression MySQL types as a binary string

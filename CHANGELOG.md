@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Bit operators work on binary strings as MySQL 8.4 does when their
+  operands are binary strings that are no hex, bit or NULL literals:
+  CHAR(1, 128) << 1 is 0x0300, ~CHAR(1, 254) 0xFE01, BINARY 'A' & 0x7F
+  0x41 and BIT_COUNT(CHAR(255, 1)) 9 (all read the strings as 0);
+  operands of different lengths are 3513, and results are VARBINARY.
+  CHAR(n, ...) without USING is a binary string (VARBINARY(4n)), as is
+  BINARY x (VARBINARY): CHARSET(CHAR(65)) is 'binary' and CHAR(65) LIKE
+  'a' 0.
 - VALUES(col) warns as MySQL 8.4 does: 1287 for each call in ON
   DUPLICATE KEY UPDATE, and outside it (where it failed with "unknown
   function") it is NULL with warning 1681.

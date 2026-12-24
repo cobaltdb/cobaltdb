@@ -1374,7 +1374,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `multiplyValues`, and % in `moduloValues`, fmod), nor DECIMAL
   rounding or exact DECIMAL results next to a DECIMAL ('0.1' + d is
   0.30000000000000004; declared DOUBLE through `doubleOperand`). Bit operators and
-  BIT_COUNT read text past BIGINT up to 2^64-1 (`textBitOperand`).
+  BIT_COUNT read text past BIGINT up to 2^64-1 (`textBitOperand`); on
+  binary strings that are no hex, bit or NULL literals (CHAR() without
+  USING, BINARY x, CAST AS BINARY, binary columns) they work bytewise
+  (`binaryStringBitOp`, `pkg/query/binary_bit_ops.go`: & | ^ of equal
+  lengths, else 3513; shifts keep the length), typed VARBINARY by
+  `binaryBitResultType`.
   Numbers as TIME seconds round their fraction to
   microseconds (`hhmmssNumber`), not truncate; a TIME text's fraction is
   digits only (`parseTimeValue`), and TIME() rounds past six digits.

@@ -122,6 +122,9 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 			query.TokenGte, query.TokenNullSafeEq, query.TokenAnd, query.TokenOr:
 			return intDecl, true
 		case query.TokenBitAnd, query.TokenBitOr, query.TokenBitXor, query.TokenShiftLeft, query.TokenShiftRight:
+			if t, ok := binaryBitResultType(x, lookup); ok {
+				return t, true // CHAR(65) << 1 is VARBINARY(4)
+			}
 			// flags & 4 is BIGINT UNSIGNED in MySQL, also with no rows
 			// (a COM_STMT_PREPARE probe declared it VARCHAR).
 			return "BIGINT UNSIGNED", true
@@ -133,6 +136,9 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 			return intDecl, true
 		}
 		if x.Operator == query.TokenBitNot {
+			if t, ok := binaryBitResultType(x, lookup); ok {
+				return t, true
+			}
 			return "BIGINT UNSIGNED", true
 		}
 	}

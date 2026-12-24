@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/bits"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -1520,6 +1521,11 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if isBitOperator(e.Operator) {
+		if v, ok, err := binaryStringBitOp(ev, e, left, right); ok || err != nil {
+			return v, err
+		}
+	}
 	if isCollatedComparison(e.Operator) {
 		if v, ok := jsonComparison(ev, e.Operator, e.Left, e.Right, left, right); ok {
 			return v, nil
@@ -2144,6 +2150,13 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if e.Operator == TokenBitNot && binaryBitOperand(ev, e.Expr, val) {
+		b := []byte(binaryBitBytes(val))
+		for i := range b {
+			b[i] = ^b[i]
+		}
+		return string(b), nil // ~CHAR(1, 254) is 0xFE01
+	}
 	if h, ok := IsHexLiteral(e.Expr); ok && (e.Operator == TokenMinus || e.Operator == TokenPlus || e.Operator == TokenBitNot || e.Operator == TokenNot) {
 		val = h.HexNumber()
 	}
@@ -2370,6 +2383,13 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			// MySQL reads no argument after this NULL (null_argument_stop.go).
 			return nullStopResult(e.Name), nil
 		}
+	}
+	if len(args) == 1 && strings.EqualFold(e.Name, "BIT_COUNT") && binaryBitOperand(ev, e.Args[0], args[0]) {
+		n := int64(0)
+		for _, c := range []byte(binaryBitBytes(args[0])) {
+			n += int64(bits.OnesCount8(c))
+		}
+		return n, nil // BIT_COUNT(CHAR(255, 1)) is 9: the string's bits
 	}
 	embedJSONArguments(e.Name, e.Args, args, ev)
 	jsonExtractionsAsText(e.Name, e.Args, args)
