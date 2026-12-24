@@ -762,6 +762,13 @@ func temporalInputText(v interface{}) string {
 		return strconv.FormatInt(x, 10)
 	case float64:
 		return strconv.FormatFloat(x, 'f', -1, 64)
+	case bool:
+		if x {
+			return "1"
+		}
+		return "0" // SET d = FALSE: Incorrect date value: '0'
+	case query.Decimal:
+		return string(x)
 	}
 	return fmt.Sprint(v)
 }

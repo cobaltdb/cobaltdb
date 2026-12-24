@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A DECIMAL or TRUE/FALSE written to a DATE/DATETIME column is named in
+  its 1292 as MySQL 8.4 words it ('0.0', '3.0', '0'; they read '0', '3'
+  and 'false').
+- UNIX_TIMESTAMP of a number keeps its decimals in string contexts
+  (CONCAT(UNIX_TIMESTAMP(20240101.5)) is '1704067200.0', six for a
+  DOUBLE), as MySQL 8.4 prints them.
 - LPAD, RPAD and INSERT count characters or bytes by the string they
   change: LPAD('ß', 3, 0x61) is 'aaß' and INSERT('ßa', 2, 1, 0x62) 'ßb'
   as in MySQL 8.4 (a binary pad or insertion made them count bytes).

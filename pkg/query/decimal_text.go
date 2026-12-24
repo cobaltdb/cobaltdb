@@ -95,6 +95,17 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 					return 4, true // AVG of integers is a DECIMAL: AVG(LENGTH(s)) is 0.8636
 				}
 			}
+		case "UNIX_TIMESTAMP":
+			// A number argument's decimals (six for a DOUBLE): CONCAT(
+			// UNIX_TIMESTAMP(20240101.5)) is '1704067200.0'.
+			if len(x.Args) == 1 {
+				if ApproximateExpr(x.Args[0], ev) {
+					return 6, true
+				}
+				if sc, ok := decimalScaleOf(x.Args[0], ev); ok && sc > 0 {
+					return min(sc, 6), true
+				}
+			}
 		case "ROUND", "TRUNCATE":
 			if len(x.Args) == 2 {
 				if sc, ok := decimalScaleOf(x.Args[0], ev); ok {

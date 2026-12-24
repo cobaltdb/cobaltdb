@@ -1177,6 +1177,13 @@ func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, 
 	if refused, ok := refuseJSONNumber(expr, col, val, ctx); ok {
 		return refused
 	}
+	if f, isFloat := val.(float64); isFloat && col != nil && declaredLimitsFor(col.SQLType).temporal != temporalNone {
+		// A DECIMAL written to a date column is read, and named in its
+		// 1292, at its scale: '3.0', '0.00', as MySQL words them.
+		if text, ok := query.DecimalText(expr, f, ctx).(string); ok && strings.Contains(text, ".") {
+			val = query.Decimal(text)
+		}
+	}
 	return markRefusedZeroDate(col, c.statementValueForColumn(expr, col, val, ctx))
 }
 
