@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A long literal regular expression compiles in linear time: REGEXP
+  SPACE(6382179) compiled for hours while holding the catalog's read
+  lock, so DDL behind it and then every statement waited (the parser
+  copied the literal run at each character).
 - GREATEST/LEAST of a DATE and numbers are a DATE (GREATEST(d,
   20250101123000) is 2025-01-01, not a DATETIME) and read as its number
   in arithmetic; a hex literal is BIGINT UNSIGNED in + - * (0x41 - 66 is

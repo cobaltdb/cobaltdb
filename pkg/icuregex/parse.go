@@ -214,20 +214,30 @@ func (p *parser) parseConcat() (*node, error) {
 	return &node{kind: nConcat, sub: mergeLiterals(items)}, nil
 }
 
-// mergeLiterals joins adjacent single literals of the same case mode.
+// mergeLiterals joins adjacent single literals of the same case mode. A
+// run is copied once and then appended to in place: copying it at every
+// literal made a long pattern quadratic (REGEXP SPACE(6382179) compiled
+// for hours, holding the catalog's read lock).
 func mergeLiterals(items []*node) []*node {
 	out := items[:0]
+	owned := false // out's last node is a merged copy made here
 	for _, it := range items {
 		if it.kind == nLit && len(out) > 0 {
 			last := out[len(out)-1]
 			if last.kind == nLit && last.fold == it.fold {
-				merged := *last
-				merged.runes = append(append([]rune(nil), last.runes...), it.runes...)
-				out[len(out)-1] = &merged
+				if !owned {
+					merged := *last
+					merged.runes = append([]rune(nil), last.runes...)
+					last = &merged
+					out[len(out)-1] = last
+					owned = true
+				}
+				last.runes = append(last.runes, it.runes...)
 				continue
 			}
 		}
 		out = append(out, it)
+		owned = false
 	}
 	return out
 }
