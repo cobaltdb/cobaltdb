@@ -43,8 +43,14 @@ func parseZeroDate(v interface{}) (zeroDate, bool) {
 		}
 		if n > 0 && n < 1e15 {
 			// A fraction is the date number's microseconds: DAY(0.1) and
-			// DAY(20240100.5) are 0, as for 0 and 20240100.
-			return zeroDateNumber(int64(n))
+			// DAY(20240100.5) are 0, as for 0 and 20240100, and
+			// DATE_FORMAT(0.1, '%f') is 100000 (the zero date's and
+			// date-time numbers' microseconds; a date number's go).
+			z, ok := zeroDateNumber(int64(n))
+			if f := strconv.FormatFloat(n-math.Trunc(n), 'f', 6, 64); ok && (n < 1 || n >= 101000000) && strings.HasPrefix(f, "0.") {
+				z.frac = f[2:]
+			}
+			return z, ok
 		}
 		return zeroDate{}, false
 	case bool:
@@ -165,11 +171,7 @@ func zeroDateField(name string, v interface{}) (interface{}, bool) {
 // counts day 0 so): %W of it is the weekday of the 30th of September,
 // %j 274 and %D 0th; %M names its month.
 func formatZeroDate(format string, z zeroDate) interface{} {
-	dayZero := z.day == 0 && z.year >= 1 && z.month >= 1 && z.month <= 12
-	var prev time.Time
-	if dayZero {
-		prev = time.Date(z.year, time.Month(z.month), 0, z.hour, z.minute, z.second, 0, time.UTC)
-	}
+	daynr := mysqlDayNumber(z.year, z.month, z.day)
 	var b strings.Builder
 	for i := 0; i < len(format); i++ {
 		c := format[i]
@@ -226,34 +228,37 @@ func formatZeroDate(format string, z zeroDate) interface{} {
 		case '%':
 			b.WriteByte('%')
 		case 'b', 'M':
-			if !dayZero {
+			if z.month == 0 {
 				return nil
 			}
-			b.WriteString(applyMySQLDateFormat("%"+string(format[i]), time.Date(z.year, time.Month(z.month), 1, 0, 0, 0, 0, time.UTC)))
+			b.WriteString(applyMySQLDateFormat("%"+string(format[i]), time.Date(2000, time.Month(z.month), 1, 0, 0, 0, 0, time.UTC)))
 		case 'D':
-			if !dayZero {
-				return nil
-			}
-			b.WriteString("0th")
+			fmt.Fprintf(&b, "%d%s", z.day, ordinalSuffix(z.day))
 		case 'j':
-			if !dayZero {
-				return nil
-			}
-			n := 0
-			if z.month > 1 {
-				n = prev.YearDay() // the same year: the day before the month
-			}
-			fmt.Fprintf(&b, "%03d", n)
+			fmt.Fprintf(&b, "%03d", daynr-mysqlDayNumber(z.year, 1, 1)+1)
 		case 'a', 'W', 'w':
-			if !dayZero {
+			if z.month == 0 && z.year == 0 {
 				return nil
 			}
-			b.WriteString(applyMySQLDateFormat("%"+string(format[i]), prev))
-		case 'U', 'u', 'V', 'v', 'X', 'x':
-			if !dayZero || z.month == 1 {
-				return nil // MySQL counts January's day 0 in its own year
+			wd := mysqlWeekday(daynr, false) // 0 is Monday
+			switch format[i] {
+			case 'w':
+				fmt.Fprintf(&b, "%d", (wd+1)%7)
+			case 'W':
+				b.WriteString(time.Weekday((wd + 1) % 7).String())
+			default:
+				b.WriteString(time.Weekday((wd + 1) % 7).String()[:3])
 			}
-			b.WriteString(applyMySQLDateFormat("%"+string(format[i]), prev))
+		case 'U', 'u', 'V', 'v', 'X', 'x':
+			behaviour := map[byte]int{'U': weekFirstWeekday, 'u': weekMondayFirst,
+				'V': weekYear | weekFirstWeekday, 'v': weekYear | weekMondayFirst,
+				'X': weekYear | weekFirstWeekday, 'x': weekYear | weekMondayFirst}[format[i]]
+			week, year := mysqlCalcWeek(z.year, z.month, z.day, behaviour)
+			if format[i] == 'X' || format[i] == 'x' {
+				fmt.Fprintf(&b, "%04d", year)
+			} else {
+				fmt.Fprintf(&b, "%02d", week)
+			}
 		default:
 			b.WriteByte(format[i])
 		}
@@ -1085,4 +1090,72 @@ func (ctx *EvalContext) RefusedZeroDateText(e query.Expression, v interface{}) b
 	}
 	noteConversion(fmt.Errorf("Incorrect datetime value: '%s'", s)) //nolint:staticcheck // MySQL's message (1292)
 	return true
+}
+
+// ordinalSuffix is the English suffix of a day number (%D).
+func ordinalSuffix(day int) string {
+	if day >= 10 && day <= 19 {
+		return "th"
+	}
+	switch day % 10 {
+	case 1:
+		return "st"
+	case 2:
+		return "nd"
+	case 3:
+		return "rd"
+	}
+	return "th"
+}
+
+// MySQL's week_behaviour flags for calc_week.
+const (
+	weekMondayFirst  = 1
+	weekYear         = 2
+	weekFirstWeekday = 4
+)
+
+// mysqlDaysInYear is calc_days_in_year over MySQL's unsigned year.
+func mysqlDaysInYear(year uint32) int {
+	if year&3 == 0 && (year%100 != 0 || (year%400 == 0 && year != 0)) {
+		return 366
+	}
+	return 365
+}
+
+// mysqlCalcWeek is MySQL's calc_week with its unsigned arithmetic, for
+// dates with a zero part: DATE_FORMAT(0, '%U') is 613566757 (the zero
+// date's day number 0 lies before its year's first day) and
+// DATE_FORMAT('0000-01-00', '%X') 4294967295 (the year before 0).
+func mysqlCalcWeek(year, month, day, behaviour int) (week, outYear uint32) {
+	daynr := int64(mysqlDayNumber(year, month, day))
+	first := int64(mysqlDayNumber(year, 1, 1))
+	mondayFirst := behaviour&weekMondayFirst != 0
+	inWeekYear := behaviour&weekYear != 0
+	firstWeekday := behaviour&weekFirstWeekday != 0
+	weekday := mysqlWeekday(int(first), !mondayFirst)
+	y := uint32(year)
+	if month == 1 && day <= 7-weekday {
+		if !inWeekYear && ((firstWeekday && weekday != 0) || (!firstWeekday && weekday >= 4)) {
+			return 0, y
+		}
+		inWeekYear = true
+		y--
+		days := mysqlDaysInYear(y)
+		first -= int64(days)
+		weekday = (weekday + 53*7 - days) % 7
+	}
+	var days uint32
+	if (firstWeekday && weekday != 0) || (!firstWeekday && weekday >= 4) {
+		days = uint32(daynr - (first + int64(7-weekday)))
+	} else {
+		days = uint32(daynr - (first - int64(weekday)))
+	}
+	if inWeekYear && days >= 52*7 {
+		weekday = (weekday + mysqlDaysInYear(y)) % 7
+		if (!firstWeekday && weekday < 4) || (firstWeekday && weekday == 0) {
+			return 1, y + 1
+		}
+	}
+	return days/7 + 1, y
 }

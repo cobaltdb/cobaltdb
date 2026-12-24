@@ -1553,6 +1553,14 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if ee, ok := ev.(EnumEvaluator); ok {
 		left, right = numericEnumOperands(ee, e.Operator, e.Left, e.Right, left, right)
 	}
+	if isBitOperator(e.Operator) {
+		if left, err = bitIntegerOperand(ev, e.Left, left); err != nil {
+			return nil, err
+		}
+		if right, err = bitIntegerOperand(ev, e.Right, right); err != nil {
+			return nil, err
+		}
+	}
 	left, right = bitApproximateOperands(ev, e, left, right)
 	if te, ok := ev.(TemporalNumberEvaluator); ok && (isArithmeticOperator(e.Operator) || isBitOperator(e.Operator)) && !intervalOperand(left, right) {
 		// A DATE/DATETIME/TIME column in arithmetic is its number
@@ -2163,6 +2171,11 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if h, ok := IsHexLiteral(e.Expr); ok && (e.Operator == TokenMinus || e.Operator == TokenPlus || e.Operator == TokenBitNot || e.Operator == TokenNot) {
 		val = h.HexNumber()
 	}
+	if e.Operator == TokenBitNot {
+		if val, err = bitIntegerOperand(ev, e.Expr, val); err != nil {
+			return nil, err
+		}
+	}
 	if e.Operator == TokenNot {
 		if t, ok := jsonLogicalOperand(ev, e.Expr, val); ok {
 			val = t
@@ -2580,9 +2593,15 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = string(d) // BIN(12345678901234567.5): its digits, not a float64's
 		}
 	}
-	if strings.EqualFold(e.Name, "BIT_COUNT") && len(e.Args) == 1 && len(args) == 1 {
+	if (strings.EqualFold(e.Name, "BIT_COUNT") || strings.EqualFold(e.Name, "HEX")) && len(e.Args) == 1 && len(args) == 1 {
+		var err error
+		if args[0], err = bitIntegerOperand(ev, e.Args[0], args[0]); err != nil {
+			return nil, err
+		}
+	}
+	if (strings.EqualFold(e.Name, "BIT_COUNT") || strings.EqualFold(e.Name, "HEX")) && len(e.Args) == 1 && len(args) == 1 {
 		// A DOUBLE is rounded half to even, as the bit operators read it
-		// (BIT_COUNT(2.5e0) counts 2's bits).
+		// (BIT_COUNT(2.5e0) counts 2's bits, HEX(2.5e0) is 2).
 		if f, isFloat := args[0].(float64); isFloat && ApproximateExpr(e.Args[0], ev) {
 			args[0] = math.RoundToEven(f)
 		}

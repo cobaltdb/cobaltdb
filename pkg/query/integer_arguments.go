@@ -320,3 +320,47 @@ type ZeroDateTextEvaluator interface {
 var zeroDateTextFunctions = map[string]bool{
 	"YEAR": true, "MONTH": true, "DAY": true, "DAYOFMONTH": true, "QUARTER": true, "DATE_FORMAT": true,
 }
+
+// bitIntegerOperand reads a number past BIGINT as MySQL's val_int does
+// for bit operators, BIT_COUNT and HEX: a number literal or an exact
+// DECIMAL is clamped to BIGINT (1e19 | 0 is 9223372036854775807,
+// BIT_COUNT(1e19) 63), while a computed DOUBLE fails with 1690
+// ((1e19 + 0) >> 1, -(1e19) | 0, ('1e19' + 0) & 1). Integers, BIGINT
+// UNSIGNED ones past 2^63 included, and text are left alone.
+func bitIntegerOperand(ev Evaluator, e Expression, v interface{}) (interface{}, error) {
+	switch x := v.(type) {
+	case Decimal:
+		r := x.Rat()
+		if r.Cmp(new(big.Rat).SetInt64(math.MaxInt64)) > 0 {
+			return int64(math.MaxInt64), nil
+		}
+		if r.Cmp(new(big.Rat).SetInt64(math.MinInt64)) < 0 {
+			return int64(math.MinInt64), nil
+		}
+		return v, nil
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return v, nil
+		}
+		if r := math.Round(x); r < 1<<63 && r >= -(1<<63) {
+			return v, nil
+		}
+		inner := e
+		if a, ok := inner.(*AliasExpr); ok {
+			inner = a.Expr
+		}
+		// A negative literal is a negation in MySQL: -1e19 | 0 is 1690.
+		if lit, literal := inner.(*NumberLiteral); (!literal || strings.HasPrefix(lit.Raw, "-")) && ApproximateExpr(inner, ev) {
+			text, ok := mysqlErrorExprText(inner)
+			if !ok {
+				text = MySQLDoubleText(x)
+			}
+			return nil, fmt.Errorf("BIGINT value is out of range in '%s'", text) //nolint:staticcheck // MySQL's message (1690)
+		}
+		if x > 0 {
+			return int64(math.MaxInt64), nil
+		}
+		return int64(math.MinInt64), nil
+	}
+	return v, nil
+}

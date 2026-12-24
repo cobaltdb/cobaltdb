@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Bit operators, BIT_COUNT and HEX read a number past BIGINT as MySQL
+  8.4's val_int does: a number literal or an exact DECIMAL is clamped to
+  BIGINT (1e19 | 0 is 9223372036854775807, ~1e19 9223372036854775808),
+  and a computed DOUBLE fails with 1690 ((1e19 + 0) >> 1, POW(2, 64) & 1,
+  -1e19 | 0); they were read as BIGINT UNSIGNED values. HEX of a DOUBLE
+  rounds half to even (HEX(2.5e0) is 2).
+- A string function's result is a binary string by the arguments MySQL
+  8.4 aggregates character sets over: ELT, MAKE_SET, EXPORT_SET,
+  REPEAT, SOUNDEX, SUBSTRING_INDEX, INSERT and TRIM ... FROM of a binary
+  string are binary (CHARSET(), byte-counting functions, LIKE, 3995 in
+  regular expressions), while a binary pad, search or replacement
+  argument no longer makes LPAD/RPAD/REPLACE/NULLIF binary
+  (CHAR_LENGTH(LPAD('ß', 3, 0x62)) is 3).
+- DATE_FORMAT of dates with zero parts formats them as MySQL 8.4's
+  make_date_time does: %j, %D and the week specifiers of the zero date
+  and of year 0 or January day-zero dates (DATE_FORMAT(0, '%j %U') is
+  '000 613566757', '0000-05-00' gives week 18), %a/%W/%w unless month and
+  year are both zero, %M/%b unless the month is, and a fractional date
+  number keeps its microseconds (DATE_FORMAT(0.1, '%f') is 100000).
 - YEAR, MONTH, DAY, QUARTER and DATE_FORMAT of the zero date given as
   text are NULL with warning 1292 while the session's sql_mode has
   NO_ZERO_DATE (MySQL 8.4's default), as in MySQL; DATE/DATETIME values

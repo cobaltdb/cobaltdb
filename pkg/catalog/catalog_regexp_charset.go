@@ -13,6 +13,35 @@ var binaryResultFunctions = map[string]bool{
 	"CHAR": true, // CHAR(n, ...) without USING utf8mb4 (CHAR_UTF8)
 }
 
+// binaryArgPositions are the arguments whose character set decides a
+// string function's, as MySQL aggregates them (the others are converted
+// to it): LPAD('a', 3, 0x62) and REPLACE('a', 0x61, 'b') are utf8mb4,
+// EXPORT_SET(5, 'a', 0x62) and ELT(1, 'a', 0x61) binary. A negative entry
+// -n means every argument from n on; NULL arguments do not count.
+var binaryArgPositions = map[string][]int{
+	"LEFT": {0}, "RIGHT": {0}, "SUBSTRING": {0}, "SUBSTR": {0}, "MID": {0},
+	"LPAD": {0}, "RPAD": {0}, "REPEAT": {0}, "INSERT": {0}, "REPLACE": {0},
+	"NULLIF": {0}, "SUBSTRING_INDEX": {0}, "SOUNDEX": {0}, "REVERSE": {0},
+	"MYSQL_TRIM": {0}, "EXPORT_SET": {1, 2, 3}, "MAKE_SET": {-1}, "ELT": {-1},
+}
+
+// positionedArgs lists args at positions (binaryArgPositions' form).
+func positionedArgs(args []query.Expression, positions []int) []query.Expression {
+	var out []query.Expression
+	for _, p := range positions {
+		if p < 0 {
+			if -p < len(args) {
+				out = append(out, args[-p:]...)
+			}
+			continue
+		}
+		if p < len(args) {
+			out = append(out, args[p])
+		}
+	}
+	return out
+}
+
 // binaryStringExpr reports an expression MySQL types as a binary string
 // in a regular expression call: hex and _binary literals, CAST AS
 // BINARY, BINARY/VARBINARY columns (a BLOB is matched as text there),
@@ -56,6 +85,14 @@ func binaryStringExpr(e query.Expression, ctx *EvalContext, depth int, blob bool
 			// COLLATE 'binary', a name COLLATE itself refuses.
 			lit, ok := x.Args[1].(*query.StringLiteral)
 			return ok && strings.EqualFold(lit.Value, "binary")
+		}
+		if positions, ok := binaryArgPositions[name]; ok {
+			for _, a := range positionedArgs(x.Args, positions) {
+				if _, null := a.(*query.NullLiteral); !null && binaryStringExpr(a, ctx, depth+1, blob) {
+					return true
+				}
+			}
+			return false
 		}
 		if collationKeepingFunctions[name] {
 			for _, a := range collationArgs(x) {
