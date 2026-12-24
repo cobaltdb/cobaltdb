@@ -192,6 +192,15 @@ func versionCommentSpaced(s string) bool {
 // VersionCommentNoSpace is MySQL's warning 4164, raised once for each
 // executable comment whose version number is followed by something other
 // than whitespace (VersionCommentWarnings).
+// ValuesFunctionDeprecated and ValuesFunctionNoReplacement are MySQL's
+// warnings 1287 and 1681 for a VALUES(col) call: one per call, in ON
+// DUPLICATE KEY UPDATE (1287, naming the row alias that replaces it) and
+// elsewhere (1681, where it is NULL).
+var (
+	ValuesFunctionDeprecated    = errors.New("'VALUES function' is deprecated and will be removed in a future release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) in the ON DUPLICATE KEY UPDATE clause with alias.col instead") //nolint:staticcheck // MySQL's message (1287)
+	ValuesFunctionNoReplacement = errors.New("'VALUES function' is deprecated and will be removed in a future release.")                                                                                                                                                  //nolint:staticcheck // MySQL's message (1681)
+)
+
 var VersionCommentNoSpace = errors.New("Immediately starting the version comment after the version number is deprecated and may change behavior in a future release. Please insert a white-space character after the version number.") //nolint:staticcheck // MySQL's message (4164)
 
 // VersionCommentWarnings counts the executable comments of sql whose

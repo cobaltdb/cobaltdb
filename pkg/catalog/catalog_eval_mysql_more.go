@@ -1150,6 +1150,11 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		return soundex(ValueToStringKey(args[0])), nil
 	},
+	// VALUES(col) outside ON DUPLICATE KEY UPDATE (which replaces it
+	// before evaluation) is NULL, with warning 1681 (engine).
+	"VALUES": func(args []interface{}) (interface{}, error) {
+		return nil, nil
+	},
 	"ANY_VALUE": func(args []interface{}) (interface{}, error) {
 		if len(args) != 1 {
 			return nil, fmt.Errorf("ANY_VALUE requires 1 argument")

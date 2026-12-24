@@ -252,6 +252,12 @@ func mysqlErrorCode(err error) uint16 {
 	if errors.Is(err, query.VersionCommentNoSpace) {
 		return 4164 // ER_WARN_NO_SPACE_VERSION_COMMENT
 	}
+	if errors.Is(err, query.ValuesFunctionDeprecated) {
+		return 1287 // ER_WARN_DEPRECATED_SYNTAX
+	}
+	if errors.Is(err, query.ValuesFunctionNoReplacement) {
+		return 1681 // ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT
+	}
 	var forward *catalog.ForwardReferenceError
 	if errors.As(err, &forward) {
 		return 1247 // ER_ILLEGAL_REFERENCE (catalog_forward_alias.go)

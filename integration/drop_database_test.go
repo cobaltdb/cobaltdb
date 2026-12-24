@@ -30,7 +30,7 @@ func TestDropDatabaseDropsSessionDatabaseObjects(t *testing.T) {
 		"CREATE INDEX child_pid ON child (pid)",
 		"CREATE VIEW v AS SELECT id FROM child",
 		"CREATE TRIGGER trg AFTER INSERT ON parent FOR EACH ROW BEGIN INSERT INTO child VALUES (NEW.id, NEW.id); END",
-		"CREATE EVENT ev ON SCHEDULE EVERY 1 DAY DO DELETE FROM child",
+		"CREATE EVENT ev ON SCHEDULE EVERY 1 DAY STARTS CURRENT_TIMESTAMP + INTERVAL 1 DAY DO DELETE FROM child",
 	} {
 		mustExec(t, db, ctx, sql)
 	}

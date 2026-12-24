@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- VALUES(col) warns as MySQL 8.4 does: 1287 for each call in ON
+  DUPLICATE KEY UPDATE, and outside it (where it failed with "unknown
+  function") it is NULL with warning 1681.
 - BINARY x is a binary string, as MySQL 8.4 types it: string functions
   work on its bytes (LEFT(BINARY 'ß', 1) is 0xC3, CHAR_LENGTH 2), it
   matches LIKE by bytes, CHARSET()/COLLATION() of it, of hex literals and

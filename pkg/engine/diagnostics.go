@@ -2,6 +2,8 @@ package engine
 
 import (
 	"errors"
+	"reflect"
+	"strings"
 	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
@@ -24,19 +26,70 @@ func noWarnings() ([]catalog.Condition, int) { return nil, 0 }
 // version is not followed by whitespace (query.VersionCommentWarnings).
 // They are added when collected, so a statement that restarts
 // (catalog.ResetWarnings) keeps them, and a cached parse gets them too.
-func withParseWarnings(sql string, collect func() ([]catalog.Condition, int)) func() ([]catalog.Condition, int) {
+func withParseWarnings(sql string, stmt query.Statement, collect func() ([]catalog.Condition, int)) func() ([]catalog.Condition, int) {
 	n := query.VersionCommentWarnings(sql)
-	if n == 0 {
+	values := 0
+	if strings.Contains(strings.ToUpper(sql), "VALUES") {
+		values = valuesFunctionCalls(stmt)
+	}
+	if n == 0 && values == 0 {
 		return collect
+	}
+	valuesErr := query.ValuesFunctionNoReplacement
+	if _, insert := stmt.(*query.InsertStmt); insert {
+		valuesErr = query.ValuesFunctionDeprecated
 	}
 	return func() ([]catalog.Condition, int) {
 		conds, total := collect()
-		out := make([]catalog.Condition, 0, n+len(conds))
+		out := make([]catalog.Condition, 0, n+values+len(conds))
 		for i := 0; i < n; i++ {
 			out = append(out, catalog.Condition{Level: "Warning", Err: query.VersionCommentNoSpace})
 		}
-		return append(out, conds...), total + n
+		for i := 0; i < values; i++ {
+			out = append(out, catalog.Condition{Level: "Warning", Err: valuesErr})
+		}
+		return append(out, conds...), total + n + values
 	}
+}
+
+// valuesFunctionCalls counts the VALUES(col) calls in a statement, which
+// MySQL 8.4 warns about when it parses them (one warning per call).
+func valuesFunctionCalls(stmt query.Statement) int {
+	n := 0
+	seen := map[uintptr]bool{}
+	var walk func(v reflect.Value, depth int)
+	walk = func(v reflect.Value, depth int) {
+		if depth > 200 {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Interface:
+			if !v.IsNil() {
+				walk(v.Elem(), depth+1)
+			}
+		case reflect.Pointer:
+			if v.IsNil() || seen[v.Pointer()] {
+				return
+			}
+			seen[v.Pointer()] = true
+			if fc, ok := v.Interface().(*query.FunctionCall); ok && strings.EqualFold(fc.Name, "VALUES") {
+				n++
+			}
+			walk(v.Elem(), depth+1)
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i), depth+1)
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i), depth+1)
+			}
+		}
+	}
+	walk(reflect.ValueOf(stmt), 0)
+	return n
 }
 
 // Diagnostic is one condition as SHOW WARNINGS lists it.

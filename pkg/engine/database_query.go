@@ -578,7 +578,7 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 		var releaseWarnings func()
 		collectWarnings, releaseWarnings = catalog.BindWarnings()
 		defer releaseWarnings()
-		collectWarnings = withParseWarnings(sql, collectWarnings)
+		collectWarnings = withParseWarnings(sql, stmt, collectWarnings)
 	}
 	if sess != nil {
 		wasActive := db.catalog.IsTransactionActive()
@@ -679,7 +679,7 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 		var releaseWarnings func()
 		collectWarnings, releaseWarnings = catalog.BindWarnings()
 		defer releaseWarnings()
-		collectWarnings = withParseWarnings(sql, collectWarnings)
+		collectWarnings = withParseWarnings(sql, stmt, collectWarnings)
 	}
 	if sess := sessionFrom(runCtx); sess != nil {
 		wasActive := db.catalog.IsTransactionActive()
