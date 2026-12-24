@@ -2390,7 +2390,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = h.HexNumber() // a condition reads a hex literal as its number
 		}
 	}
-	if up := strings.ToUpper(e.Name); hexNumberFunctions[up] && up != "CHAR" {
+	if up := strings.ToUpper(e.Name); hexNumberFunctions[up] {
 		e.temporalArgsAsNumbers(ev, args)
 	}
 	enumArgsAsNumbers(e.Name, e.Args, args, ev)

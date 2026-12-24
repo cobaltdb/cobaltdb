@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CHAR() reads DATE/DATETIME/TIME arguments as their numbers, as MySQL
+  8.4 does: CHAR(SEC_TO_TIME(5)) is 0x05 and CHAR(DATE('2024-01-01'))
+  the bytes of 20240101 (they read the text's leading number).
 - An IF/CASE that chooses a hex or bit literal is that literal's number
   in arithmetic, comparisons with numbers, NOT, conditions and numeric
   functions (IF(1, 0x41, '') + 0 is 65; it read the string 'A' as 0),
