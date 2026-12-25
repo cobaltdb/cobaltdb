@@ -1533,13 +1533,23 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (`IndexDef.FoldVersion`, `CurrentFoldVersion`); older ones are rebuilt
     on open (`IndexesWithoutNullEntries`). MAX of an indexed folding column
     without WHERE returns the last of equal values, as MySQL reads the
-    index's end (`columnLeadsIndex`). Every collation
-    orders punctuation by the folded bytes: MySQL's general_ci weighs
-    uppercase letters (so '_' sorts after letters) and its UCA collations
-    (0900_ai_ci, unicode_ci) put punctuation before digits before letters;
-    ORDER BY of values that differ only there can come out in another order
-    (changing it means a new folded key order for indexes, which range
-    scans rely on). The PAD SPACE folding collations (general_ci,
+    index's end (`columnLeadsIndex`). Punctuation is placed as each
+    collation orders it (fold version 4): general_ci weighs letters as
+    capitals, so [ \ ] ^ _ ` { | } ~ follow the letters (`weighASCII`:
+    0x7f and the character; non-ASCII letters fold to capitals, 'Æ' <
+    '×'), and the UCA collations fold punctuation, symbols, spaces,
+    numbers and controls by MySQL 8.4's primary weights (`ucaFoldTable`,
+    `uca_punct.bin`, written by `mkuca/extract.py` and `mkuca/pack.go`
+    from a MySQL server: a weight below the digits is 0x01 and two
+    bytes, one of an ASCII letter or digit that character, an ignorable
+    character nothing; 0900_as_ci leaves out accented ones). Characters
+    past the BMP are one weight in general_ci (U+FFFD's) and the UCA
+    4.0.0 collations (`oneSupplementaryWeight`), and trailing characters
+    weighed as a space are padding in PAD SPACE ones. Letters of other
+    scripts still fold by code point (Greek and Cyrillic order and their
+    accents, kana, fullwidth forms), as do the PAD SPACE collations'
+    characters weighed below a space at the end ('a\t' < 'a' in MySQL).
+    The PAD SPACE folding collations (general_ci,
     unicode_ci, unicode_520_ci, turkish_ci: `foldKind.padSpace`) drop
     trailing spaces in their fold ('a' = 'a ', one UNIQUE value), while LIKE
     and the 0900 collations count them, as in MySQL; byte-wise comparisons

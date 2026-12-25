@@ -1517,7 +1517,20 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		// a NULL d raises no warning, nor a strict data change's error.
 		return nil, nil
 	}
-	right, err := e.Right.Evaluate(ev)
+	// The right operand of AND/OR, read only when the left one does not
+	// decide, takes a hex literal an IF/CASE chooses as its number too
+	// (NULL OR IF(0, 'x', 0x41) is 1), as withHexBranches does elsewhere.
+	rightExpr := e.Right
+	if e.Operator == TokenAnd || e.Operator == TokenOr {
+		x, changed, err := hexBranchOperand(ev, e.Right)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			rightExpr = x
+		}
+	}
+	right, err := rightExpr.Evaluate(ev)
 	if err != nil {
 		return nil, err
 	}
@@ -1527,7 +1540,7 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	if isCollatedComparison(e.Operator) {
-		if v, ok := jsonComparison(ev, e.Operator, e.Left, e.Right, left, right); ok {
+		if v, ok := jsonComparison(ev, e.Operator, e.Left, rightExpr, left, right); ok {
 			return v, nil
 		}
 	}
@@ -1535,7 +1548,7 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if t, ok := jsonLogicalOperand(ev, e.Left, left); ok {
 			left = t
 		}
-		if t, ok := jsonLogicalOperand(ev, e.Right, right); ok {
+		if t, ok := jsonLogicalOperand(ev, rightExpr, right); ok {
 			right = t
 		}
 	}
@@ -1543,21 +1556,21 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	case isArithmeticOperator(e.Operator) && !intervalOperand(left, right):
 		// A TEXT/BLOB column reads as a number quietly (lob_numbers.go);
 		// body + INTERVAL 1 DAY is date arithmetic.
-		left, right = lobNumber(ev, e.Left, left), lobNumber(ev, e.Right, right)
+		left, right = lobNumber(ev, e.Left, left), lobNumber(ev, rightExpr, right)
 	case isCollatedComparison(e.Operator) && isNumberValue(right):
 		left = lobNumber(ev, e.Left, left)
 	case isCollatedComparison(e.Operator) && isNumberValue(left):
-		right = lobNumber(ev, e.Right, right)
+		right = lobNumber(ev, rightExpr, right)
 	}
-	left, right = NumericHexOperands(e.Operator, e.Left, e.Right, left, right)
+	left, right = NumericHexOperands(e.Operator, e.Left, rightExpr, left, right)
 	if ee, ok := ev.(EnumEvaluator); ok {
-		left, right = numericEnumOperands(ee, e.Operator, e.Left, e.Right, left, right)
+		left, right = numericEnumOperands(ee, e.Operator, e.Left, rightExpr, left, right)
 	}
 	if isBitOperator(e.Operator) {
 		if left, err = bitIntegerOperand(ev, e.Left, left); err != nil {
 			return nil, err
 		}
-		if right, err = bitIntegerOperand(ev, e.Right, right); err != nil {
+		if right, err = bitIntegerOperand(ev, rightExpr, right); err != nil {
 			return nil, err
 		}
 	}
@@ -1572,16 +1585,16 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 		}
 		if isTextValue(right) {
-			if v, ok := te.TemporalNumber(e.Right, right); ok {
+			if v, ok := te.TemporalNumber(rightExpr, right); ok {
 				right = v
 			}
 		}
 	}
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && isTemporalComparison(e.Operator) {
-		left, right = temporalComparands(tc, e.Left, e.Right, left, right)
+		left, right = temporalComparands(tc, e.Left, rightExpr, left, right)
 	}
 	if isCollatedComparison(e.Operator) {
-		if f := comparisonFold(ev, e.Left, e.Right); f != nil {
+		if f := comparisonFold(ev, e.Left, rightExpr); f != nil {
 			left, right = f.Fold(left), f.Fold(right)
 		}
 	}
@@ -1597,11 +1610,11 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if e.Operator == TokenPlus || e.Operator == TokenMinus {
 		left = timeForDateInterval(ev, e.Left, left, right)
 		if e.Operator == TokenPlus {
-			right = timeForDateInterval(ev, e.Right, right, left) // INTERVAL 1 DAY + t
+			right = timeForDateInterval(ev, rightExpr, right, left) // INTERVAL 1 DAY + t
 		}
 		right = markTypedInterval(right, e.Left, left, ev)
 		if e.Operator == TokenPlus {
-			left = markTypedInterval(left, e.Right, right, ev)
+			left = markTypedInterval(left, rightExpr, right, ev)
 		}
 	}
 	if v, ok, err := unsignedTypedArithmetic(ev, e, left, right); ok {

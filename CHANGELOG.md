@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Case-insensitive collations order punctuation as MySQL 8.4 does:
+  utf8mb4_general_ci after the letters ('abc' < '_', as it weighs letters
+  as capitals, also 'Æ' < '×'), the UCA collations (unicode_ci,
+  unicode_520_ci, 0900_ai_ci, turkish_ci, 0900_as_ci) by MySQL's weights,
+  before the digits and letters ('a_1' < 'a-1' < 'a1', '“Hello' <
+  'apple'), with '…' = '...', '½' between '1' and '2', ignorable
+  characters ignored and trailing no-break spaces padding; characters past
+  the BMP are one value in general_ci and unicode_ci ('😀' = '😁'), and
+  turkish_ci keeps 'ö' and 'ø' apart. ORDER BY, comparisons,
+  GREATEST/LEAST, MIN/MAX, GROUP BY, UNIQUE and index ranges followed
+  byte order; folded indexes are rebuilt on open.
+- A hex literal an IF or CASE chooses is its number as the right operand
+  of AND/OR, in IS [NOT] TRUE/FALSE, XOR and WHERE, as MySQL reads it
+  (NULL OR IF(0, 'x', 0x41) is 1, IF(0, 'x', 0x41) IS TRUE 1); it was
+  read as the string 'A', which is false.
 - SHOW CREATE VIEW and VIEWS.VIEW_DEFINITION write GROUP_CONCAT as MySQL
   does: its expressions as a list, ORDER BY items with ASC or DESC and
   the separator (group_concat(`t`.`a`,`t`.`b` order by `t`.`a` ASC

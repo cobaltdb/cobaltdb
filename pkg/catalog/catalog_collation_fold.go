@@ -36,6 +36,13 @@ import (
 // letter. LIKE compares character by character, so its fold
 // (foldLikeString) turns each such pair into one private-use rune and
 // keeps expanding characters ('ß') as they are.
+//
+// Punctuation is placed as the collation orders it: general_ci weighs a
+// letter as its capital, so [ \ ] ^ _ ` come after the letters ('abc' <
+// '_'; weighASCII), and the UCA collations weigh punctuation, symbols
+// and spaces before the digits and letters ('_' < '-' < '0' < 'a', '“'
+// before 'a'), which their folds spell with MySQL's weights
+// (ucaFoldTable; ignorable characters fold to nothing).
 type foldKind uint8
 
 const (
@@ -51,6 +58,19 @@ const (
 )
 
 const foldMarker = '\U0010FFFF'
+
+// supplementaryMarker is the fold of every character past the BMP in the
+// collations that weigh them alike (oneSupplementaryWeight) other than
+// general_ci: above the BMP's characters, below foldMarker, so 'o😀'
+// stays apart from 'ø' ("o" + foldMarker).
+const supplementaryMarker = '\U0010FFFE'
+
+// oneSupplementaryWeight reports a collation that gives every character
+// past the BMP one weight, as MySQL's general_ci and UCA 4.0.0 collations
+// do.
+func (k foldKind) oneSupplementaryWeight() bool {
+	return k == foldGeneral || k == foldUnicode || k == foldTurkish
+}
 
 // collationFoldKind is the fold of a collation name.
 func collationFoldKind(name string) foldKind {
@@ -157,7 +177,10 @@ func init() {
 	for r, s := range expansions {
 		turkish[r] = s
 	}
-	ucaOwnLetters(turkish, own)
+	// turkish_ci puts its own letters right after the base letter (ö
+	// 0F83 after o 0F82) and UCA's further on (ø 0F8D): two markers keep
+	// ø after ö and ħ after ı.
+	ucaOwnLetters(turkish, func(b rune) string { return own(b) + string(foldMarker) })
 	turkishLetters(turkish)
 	foldTables[foldTurkish] = turkish
 
@@ -185,6 +208,12 @@ func init() {
 
 	foldTables[foldCase] = map[rune]string{}
 
+	var generalWeights [128]string
+	for _, c := range "[\\]^_`{|}~\x7f" {
+		generalWeights[c] = "\x7f" + string(c) // after 'z', in this order
+	}
+	asciiWeights[foldGeneral] = &generalWeights
+
 	for k := foldGeneral; k < foldKinds; k++ {
 		lt := make(map[rune]rune, len(foldTables[k]))
 		for r, s := range foldTables[k] {
@@ -200,6 +229,41 @@ func init() {
 		}
 		likeTables[k] = lt
 	}
+}
+
+// asciiWeights are the replacements weighASCII makes per kind ("" keeps
+// the byte).
+var asciiWeights [foldKinds]*[128]string
+
+// weighASCII is a folded s with its ASCII bytes replaced so the key's
+// byte order is the collation's: general_ci's punctuation after 'z' is
+// 0x7f and the character. Letters and digits, folded to lowercase, keep
+// their bytes.
+func (k foldKind) weighASCII(s string) string {
+	w := asciiWeights[k]
+	if w == nil {
+		return s
+	}
+	i := 0
+	for ; i < len(s); i++ {
+		if c := s[i]; c < utf8.RuneSelf && w[c] != "" {
+			break
+		}
+	}
+	if i == len(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	b.WriteString(s[:i])
+	for ; i < len(s); i++ {
+		if c := s[i]; c < utf8.RuneSelf && w[c] != "" {
+			b.WriteString(w[c])
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // padSpace reports whether the collation ignores trailing spaces.
@@ -219,35 +283,111 @@ func (k foldKind) foldString(s string) string {
 	if k.padSpace() {
 		s = strings.TrimRight(s, " ")
 	}
-	ascii, upper := true, false
+	ascii, upper, punct := true, false, false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c >= utf8.RuneSelf {
 			ascii = false
 			break
 		}
-		if 'A' <= c && c <= 'Z' {
+		switch {
+		case 'A' <= c && c <= 'Z':
 			upper = true
+		case !('a' <= c && c <= 'z' || '0' <= c && c <= '9'):
+			punct = true
 		}
 	}
+	var uca map[rune]string
+	if !ascii || punct {
+		uca = ucaFoldTable(k)
+	}
 	turkish := k == foldTurkish || k == foldTurkish0900
-	if ascii && !(turkish && strings.IndexByte(s, 'I') >= 0) {
+	if ascii && uca != nil && ucaASCIIFolds(k) != nil && !(turkish && strings.IndexByte(s, 'I') >= 0) {
+		return k.foldASCIIPunctuation(s)
+	}
+	if ascii && uca == nil && !(turkish && strings.IndexByte(s, 'I') >= 0) {
 		if upper {
-			return strings.ToLower(s)
+			return k.weighASCII(strings.ToLower(s))
 		}
-		return s
+		return k.weighASCII(s)
 	}
 	table := foldTables[k]
 	var b strings.Builder
-	b.Grow(len(s) + 4)
+	b.Grow(len(s) + 8)
 	for _, r := range s {
-		if m, ok := table[r]; ok {
+		if r > 0xFFFF && k.oneSupplementaryWeight() {
+			// general_ci weighs every character past the BMP as U+FFFD,
+			// unicode_ci (UCA 4.0.0) and its locales as one weight above
+			// the BMP's: '😀' = '😁'.
+			if k == foldGeneral {
+				b.WriteRune(0xFFFD)
+			} else {
+				b.WriteRune(supplementaryMarker)
+			}
+		} else if m, ok := uca[r]; ok {
 			b.WriteString(m)
+		} else if m, ok := table[r]; ok {
+			if uca == nil {
+				b.WriteString(m)
+				continue
+			}
+			for _, mr := range m { // 'ŀ' is 'l' and a middle dot
+				if w, ok := uca[mr]; ok {
+					b.WriteString(w)
+				} else {
+					b.WriteRune(mr)
+				}
+			}
+		} else if k == foldGeneral && r >= utf8.RuneSelf {
+			// general_ci weighs a letter as its capital: 'Æ' before '×'.
+			if u := unicode.ToUpper(r); u < utf8.RuneSelf {
+				b.WriteRune(unicode.ToLower(u)) // 'ſ' is 's'
+			} else {
+				b.WriteRune(u)
+			}
 		} else {
 			b.WriteRune(unicode.ToLower(r))
 		}
 	}
-	return b.String()
+	out := b.String()
+	if uca != nil && k.padSpace() {
+		// Trailing characters weighed as a space ('\u00a0') are padding too.
+		if sp := uca[' ']; sp != "" {
+			for strings.HasSuffix(out, sp) {
+				out = out[:len(out)-len(sp)]
+			}
+		}
+	}
+	return k.weighASCII(out)
+}
+
+// foldASCIIPunctuation is foldString of an ASCII s with punctuation,
+// spaces or controls under a UCA kind: letters lowercased, digits kept,
+// the rest spelled by ucaASCIIFolds (a character it lacks kept as is).
+func (k foldKind) foldASCIIPunctuation(s string) string {
+	folds := ucaASCIIFolds(k)
+	var b strings.Builder
+	b.Grow(len(s) + 16)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch f := folds[c]; {
+		case 'A' <= c && c <= 'Z':
+			b.WriteByte(c + 'a' - 'A')
+		case f.held:
+			b.WriteString(f.fold) // "" for an ignorable character
+		default:
+			b.WriteByte(c)
+		}
+	}
+	out := b.String()
+	if k.padSpace() {
+		if sp := folds[' '].fold; sp != "" {
+			for strings.HasSuffix(out, sp) {
+				out = out[:len(out)-len(sp)]
+			}
+		}
+	}
+	return out
 }
 
 // foldLikeString is s folded for LIKE: one rune per character, so '_'
@@ -315,8 +455,11 @@ func (k foldKind) orFold(o foldKind) foldKind {
 // keys are built with (IndexDef.FoldVersion). Version 1 folds per
 // collation kind (foldKind); indexes from before it folded every
 // collation alike ('ı' as 'i', 'ß' kept) and are rebuilt on open.
-// Version 2 drops trailing spaces for the PAD SPACE collations.
-const CurrentFoldVersion = 2
+// Version 2 drops trailing spaces for the PAD SPACE collations. Version
+// 3 places ASCII punctuation as the collation orders it (weighASCII).
+// Version 4 spells the UCA collations' punctuation, symbols and spaces
+// with MySQL's weights (ucaFoldTable).
+const CurrentFoldVersion = 4
 
 func foldVersionFor(folded bool) int {
 	if folded {

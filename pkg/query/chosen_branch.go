@@ -24,13 +24,25 @@ var chosenBranchDateArgs = map[string][]int{
 	"SECOND": {0}, "MICROSECOND": {0},
 }
 
+// hexConditionFunctions read their arguments as conditions, where a hex
+// literal an IF or CASE chooses is its number (IF(0, 'x', 0x41) IS TRUE
+// is 1, as is IF(0, 'x', 0x41) XOR 0).
+var hexConditionFunctions = map[string]bool{"IS_TRUE": true, "IS_FALSE": true, "XOR": true}
+
+// ChosenHexCondition is a WHERE condition that is an IF or CASE choosing
+// a hex literal replaced by the literal (hexBranchOperand), which the
+// condition reads as its number; changed is false for other conditions.
+func ChosenHexCondition(ev Evaluator, e Expression) (Expression, bool, error) {
+	return hexBranchOperand(ev, e)
+}
+
 // withChosenBranches is e with its date arguments that are IF or CASE
 // expressions replaced by the branch they choose (their conditions
 // evaluated here, once); changed is false when there is none.
 func (e *FunctionCall) withChosenBranches(ev Evaluator) (*FunctionCall, bool, error) {
 	up := strings.ToUpper(e.Name)
 	var args []Expression
-	if hexNumberFunctions[up] {
+	if hexNumberFunctions[up] || hexConditionFunctions[up] {
 		// ABS(IF(1, 0x41, 2)) is 65: the chosen hex literal's number.
 		for i, a := range e.Args {
 			x, changed, err := hexBranchOperand(ev, a)

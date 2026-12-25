@@ -4018,6 +4018,11 @@ func evaluateWhere(c *Catalog, row []interface{}, columns []ColumnDef, where que
 
 	// Evaluate the expression
 	ctx := NewEvalContext(c, row, columns, args)
+	if x, changed, err := query.ChosenHexCondition(ctx, where); err != nil {
+		return false, err
+	} else if changed {
+		where = x // WHERE IF(0, 'x', 0x41): the chosen literal's number
+	}
 	result, err := ctx.evaluate(where)
 	if err != nil {
 		return false, err
