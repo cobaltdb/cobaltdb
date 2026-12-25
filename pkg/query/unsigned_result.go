@@ -67,8 +67,8 @@ func unsignedTyped(ev Evaluator, e Expression, depth int) bool {
 			// 0 - (0x41 DIV 2) is 1690.
 			return unsignedTyped(ev, x.Args[0], depth+1) || unsignedTyped(ev, x.Args[1], depth+1)
 		}
-		if (strings.EqualFold(x.Name, "MIN") || strings.EqualFold(x.Name, "MAX")) && len(x.Args) == 1 {
-			return unsignedTyped(ev, x.Args[0], depth+1) // MIN/MAX keep their argument's type
+		if (strings.EqualFold(x.Name, "MIN") || strings.EqualFold(x.Name, "MAX") || strings.EqualFold(x.Name, "ANY_VALUE")) && len(x.Args) == 1 {
+			return unsignedTyped(ev, x.Args[0], depth+1) // MIN/MAX/ANY_VALUE keep their argument's type
 		}
 		if strings.EqualFold(x.Name, "YEAR") {
 			// YEAR(d) is a YEAR, unsigned in MySQL: YEAR(d) - 2025 is 1690.

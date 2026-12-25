@@ -1277,9 +1277,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (MySQL aggregates their collations); LOCATE/INSTR/POSITION follow the
   string searched instead: a binary substring is converted to its
   character set and found under its collation (`foldedLocate`;
-  LOCATE(0x62, 'ABC') is 2, no UTF-8 is 3854, `binarySubstringError`),
-  a binary string searched compares bytes; UPPER/LOWER leave binary
-  strings alone (`binaryCaseConversion`). A collation-keeping string
+  LOCATE(0x62, 'ABC') is 2, no UTF-8 is 3854, `binarySubstringError`,
+  which also covers REPLACE, SUBSTRING_INDEX, LPAD/RPAD, INSERT, TRIM and
+  QUOTE), a binary string searched compares bytes; UPPER/LOWER leave binary
+  strings alone (`binaryCaseConversion`) and ORD reads a binary string's
+  first byte (`binaryOrd`). A `_binary` literal is no literal operand
+  for the connection collation (`isLiteralOperand`), and a binary
+  literal pattern loses to a folding column in LIKE
+  (`columnBeatsBinaryLiteral`). A collation-keeping string
   function of numbers (LOWER(ORD(s)), CONCAT(1 + n)) has the
   connection's collation (`query.NumberResultExpr` in
   `ExprCollationName`).
@@ -1493,7 +1498,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     are no UTF-8 is NULL in a strict session and the text before them
     otherwise, with warning 1300 either way (`checkCharsetCast`,
     `query.CharsetCastEvaluator`, `SQLModeFlags.NotStrict`, bound for
-    queries too). Date and time functions returning NULL for an argument they
+    queries too). CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET
+    cs) are a CastExpr with `Charset` (and `Using`): cs's default
+    collation (`castCharsetCollation`), characters cs lacks become '?'
+    and a binary string's bytes are read in cs (`charsetRoundTrip`,
+    `pkg/charset`); storage stays UTF-8, so HEX of a latin1 or ucs2
+    result shows UTF-8 bytes. Date and time functions returning NULL for an argument they
     cannot read go through it too (`noteTemporalArgument`,
     `temporalArgFunctions`, called after the scalar handlers), and a
     comparison with a NULL left operand does not evaluate its right one

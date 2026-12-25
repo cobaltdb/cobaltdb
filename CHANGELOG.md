@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET cs) have cs's
+  default collation (CONVERT(s USING utf8mb4) = 'AB' compares under
+  utf8mb4_0900_ai_ci, not the column's), turn the characters cs lacks
+  into '?' (CONVERT('çğü' USING latin1) is 'ç?ü') and read a binary
+  string's bytes in cs; views print them as MySQL does
+  (convert(`t`.`s` using utf8mb4)).
+- BINARY before a keyword-named function or CASE (BINARY RIGHT(s, 1),
+  BINARY IF(...)) parses; it was a syntax error.
+- REPLACE, SUBSTRING_INDEX, LPAD/RPAD, INSERT, TRIM and QUOTE fail with
+  MySQL's 3854 when a binary argument next to text is not valid UTF-8,
+  and ORD of a binary string is its first byte (ORD(0xC3A7) is 195).
+- A _binary literal is a binary string in comparisons: 'ab' = _binary
+  'Ab' is false under a case-insensitive connection collation, while a
+  case-insensitive column still wins over a binary literal in LIKE.
 - CAST(x AS CHAR) of bytes that are no UTF-8 (CAST(0xFF AS CHAR), a
   VARBINARY or BLOB column) is NULL in a strict session and the text
   before the bad byte otherwise, with MySQL's warning 1300 ("Invalid

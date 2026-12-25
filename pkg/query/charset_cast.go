@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/cobaltdb/cobaltdb/pkg/charset"
 )
 
 // InvalidCharacterStringError is MySQL's 1300 for bytes that are no
@@ -46,17 +48,39 @@ func (e *CastExpr) checkCharsetCast(ev Evaluator, out interface{}) interface{} {
 	default:
 		return out
 	}
-	if !utf8Charset(e.Charset) {
-		return out
-	}
 	var s string
 	switch x := out.(type) {
 	case string:
 		s = x
 	case []byte:
 		s = string(x)
+	case fmt.Stringer: // scanned text
+		s = x.String()
 	default:
 		return out
+	}
+	if !utf8Charset(e.Charset) {
+		// A binary string's bytes are read in the named set:
+		// CONVERT(0xC3A7 USING latin1) of a binary column is 'Ã§'.
+		if be, ok := ev.(BinaryStringEvaluator); ok && be.IsBinaryString(e.Expr) {
+			if c := charset.Lookup(e.Charset); c != nil && charset.ClientAllowed(e.Charset) {
+				return c.Decode(s)
+			}
+		}
+	}
+	if !utf8Charset(e.Charset) || e.Charset == "utf8mb3" || e.Charset == "utf8" {
+		if utf8.ValidString(s) {
+			// CONVERT('çğü' USING latin1) is 'ç?ü': a character the set
+			// lacks becomes '?', as MySQL converts it (the text stays
+			// stored as UTF-8).
+			if t, changed := charsetRoundTrip(e.Charset, s); changed {
+				return t
+			}
+			return out
+		}
+		if !utf8Charset(e.Charset) {
+			return out
+		}
 	}
 	if utf8.ValidString(s) {
 		return out
@@ -85,4 +109,30 @@ func (e *CastExpr) checkCharsetCast(ev Evaluator, out interface{}) interface{} {
 		return nil
 	}
 	return s[:bad]
+}
+
+// charsetRoundTrip is s converted to the character set cs and back: the
+// characters cs lacks become '?' (utf8mb3 and ucs2 lack those past the
+// BMP). changed is false when s survives whole or cs is unknown.
+func charsetRoundTrip(cs, s string) (string, bool) {
+	switch cs {
+	case "utf8mb3", "utf8", "ucs2":
+		changed := false
+		t := strings.Map(func(r rune) rune {
+			if r > 0xFFFF {
+				changed = true
+				return '?'
+			}
+			return r
+		}, s)
+		return t, changed
+	case "utf16", "utf16le", "utf32", "binary":
+		return s, false
+	}
+	c := charset.Lookup(cs)
+	if c == nil {
+		return s, false
+	}
+	t := c.Decode(c.Encode(s))
+	return t, t != s
 }

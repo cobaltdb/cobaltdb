@@ -206,11 +206,13 @@ func BindConnectionCollation(name string) func() {
 func (ctx *EvalContext) isLiteralOperand(e query.Expression) bool {
 	switch x := e.(type) {
 	case *query.StringLiteral:
-		return !x.Hex
+		// _binary 'Ab' is a binary string: 'ab' = _binary 'Ab' compares
+		// bytes.
+		return !x.Hex && !strings.EqualFold(x.Introducer, "_binary")
 	case *query.PlaceholderExpr:
 		return true
 	case *query.CastExpr:
-		return query.IsCharCast(x)
+		return query.IsCharCast(x) && x.Charset == "" // CONVERT(x USING cs) has cs's collation
 	case *query.FunctionCall:
 		if query.ConnectionCharsetFunction(x) {
 			return true
@@ -346,6 +348,11 @@ func (ctx *EvalContext) operandCollation(e query.Expression) (explicit bool, fol
 			// A binary string compares byte-wise, whatever the other
 			// operand's collation (s = CAST('abc' AS BINARY)).
 			return true, foldNone
+		}
+		if query.IsCharCast(x) && x.Charset != "" {
+			// CONVERT(x USING utf8mb4) compares under utf8mb4_0900_ai_ci,
+			// like a column of that collation.
+			return false, collationFoldKind(castCharsetCollation(x.Charset))
 		}
 	case *query.Identifier:
 		if ctx.Catalog != nil && ctx.Catalog.foldingCollations.Load() {
@@ -1078,6 +1085,9 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 		}
 	case *query.CastExpr:
 		if query.IsCharCast(x) {
+			if x.Charset != "" {
+				return castCharsetCollation(x.Charset), true
+			}
 			return ctx.Catalog.literalCollation(), true
 		}
 	case *query.StringLiteral:
@@ -1165,4 +1175,11 @@ func (ctx *EvalContext) IsBinaryStringColumn(e query.Expression) bool {
 	}
 	d, ok := mysqlDeclaredColumnType(col.SQLType)
 	return ok && binaryDataType(d.dataType)
+}
+
+// castCharsetCollation is the collation of CAST(x AS CHAR CHARACTER SET
+// cs) and CONVERT(x USING cs): cs's default (utf8mb4_0900_ai_ci), as the
+// engine names it.
+func castCharsetCollation(cs string) string {
+	return normalizeCollation(query.CharsetDefaultCollation(cs))
 }

@@ -35,6 +35,15 @@ func TestBinarySubstringSearchesTextCollation(t *testing.T) {
 		"SELECT LOCATE(0xE9, 'xé')":        `\xE9`,
 		"SELECT LOCATE(0x61E9, c) FROM lc": `a\xE9`,
 		"SELECT INSTR('x', 0x0AE9)":        `\x0A\xE9`,
+		// A binary argument of these functions is converted to their
+		// text subject's character set too.
+		"SELECT REPLACE('abc', 'b', 0xFF)":         `\xFF`,
+		"SELECT SUBSTRING_INDEX('a,b', 0x61FF, 1)": `a\xFF`,
+		"SELECT LPAD('a', 3, 0xFF)":                `\xFF`,
+		"SELECT INSERT('abc', 1, 1, X'E282')":      `\xE2\x82`,
+		"SELECT TRIM(LEADING 0xFF FROM 'abc')":     `\xFF`,
+		"SELECT REPLACE('12', 0x61FF62, NULL)":     `a\xFFb`,
+		"SELECT QUOTE(0x61FF62)":                   `a\xFFb`,
 	} {
 		rows, err := db.Query(ctx, q)
 		if err == nil {
@@ -62,5 +71,13 @@ func TestBinarySubstringSearchesTextCollation(t *testing.T) {
 		if !errors.As(err, &mismatch) {
 			t.Errorf("%s: err = %v, want 3995", q, err)
 		}
+	}
+	// A binary subject keeps a binary result, a valid substring converts.
+	if got, want := queryRowsText(t, db, ctx, "SELECT REPLACE('abc', 0x62, 'x'), HEX(REPLACE(0x61FF, 'a', 'b')), REPLACE('a', NULL, 0xFF) IS NULL"), "axc,62FF,true"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// ORD of a binary string is its first byte.
+	if got, want := queryRowsText(t, db, ctx, "SELECT ORD(0xC3A7), ORD(_binary 'ç'), ORD('ç'), ORD(UNHEX('FF'))"), "195,195,50087,255"; got != want {
+		t.Errorf("ORD: got %q, want %q", got, want)
 	}
 }

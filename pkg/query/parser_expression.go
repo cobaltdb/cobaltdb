@@ -801,8 +801,13 @@ func (p *Parser) parseUnary() (Expression, error) {
 	// MySQL BINARY x and x COLLATE name set the collation the operand is
 	// compared under (CollateFunction); BINARY is the binary collation.
 	if isKeywordIdentifier(p.current(), "BINARY") {
-		switch p.peek().Type {
-		case TokenString, TokenNumber, TokenIdentifier, TokenLParen, TokenQuestion, TokenNull, TokenTrue, TokenFalse, TokenMinus, TokenBang:
+		next := p.peek().Type
+		if p.pos+2 < len(p.tokens) && p.tokens[p.pos+2].Type == TokenLParen && next != TokenLParen && next != TokenEOF {
+			// A keyword-named function: BINARY RIGHT(s, 1), BINARY IF(...).
+			next = TokenIdentifier
+		}
+		switch next {
+		case TokenString, TokenNumber, TokenIdentifier, TokenLParen, TokenQuestion, TokenNull, TokenTrue, TokenFalse, TokenMinus, TokenBang, TokenCase:
 			p.advance()
 			expr, err := p.parseUnary()
 			if err != nil {
@@ -1309,15 +1314,23 @@ func (p *Parser) parseConvert() (Expression, error) {
 		// CONVERT(0xC3A7 USING utf8mb4) is the text 'ç', as the
 		// introduced literal _utf8mb4 0xC3A7 is; other operands are
 		// stored as UTF-8 already.
-		if lit, ok := expr.(*StringLiteral); ok && lit.Hex {
+		lit, isLit := expr.(*StringLiteral)
+		switch {
+		case isLit && lit.Hex:
 			if text, ok := introducedHexText(cs, lit.Value); ok {
 				result = &StringLiteral{Value: text}
 				if utf8Charset(cs) && !utf8.ValidString(text) {
 					// CONVERT(0xFF USING utf8mb4) is NULL in strict mode,
 					// with warning 1300, as CAST(0xFF AS CHAR) is.
-					result = &CastExpr{Expr: expr, DataType: TokenText, TypeName: "CHAR", Length: -1, Scale: -1, Charset: strings.ToLower(cs)}
+					result = &CastExpr{Expr: expr, DataType: TokenText, TypeName: "CHAR", Length: -1, Scale: -1, Charset: strings.ToLower(cs), Using: true}
 				}
 			}
+		case !strings.EqualFold(cs, "binary"):
+			// CONVERT(x USING cs) is text of cs's default collation, a
+			// binary x's bytes checked as CAST AS CHAR checks them:
+			// CONVERT(varbinary_col USING utf8mb4) = 'OK' compares under
+			// utf8mb4_0900_ai_ci.
+			result = &CastExpr{Expr: expr, DataType: TokenText, TypeName: "CHAR", Length: -1, Scale: -1, Charset: strings.ToLower(cs), Using: true}
 		}
 	default:
 		return nil, fmt.Errorf("expected , or USING in CONVERT, got %s", p.current().Literal)

@@ -2708,6 +2708,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if err := binarySubstringError(e.Name, e.Args, args, ev); err != nil && !e.BinaryCollation {
 		return nil, err
 	}
+	if v, ok := binaryOrd(e.Name, e.Args, args, ev); ok {
+		return v, nil
+	}
 	if v, ok := foldedLocate(e.Name, e.Args, args, ev); ok && !e.BinaryCollation {
 		return v, nil
 	}
@@ -3990,7 +3993,7 @@ func (e *LikeExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	// A DECIMAL matches as its text with the scale (amt LIKE '%.50').
 	val = StringContextText(e.Expr, val, ev)
-	if be, ok := ev.(BinaryStringEvaluator); ok && (be.IsBinaryString(e.Expr) || be.IsBinaryString(e.Pattern)) {
+	if be, ok := ev.(BinaryStringEvaluator); ok && (be.IsBinaryString(e.Expr) || be.IsBinaryString(e.Pattern) && !columnBeatsBinaryLiteral(ev, e.Expr, e.Pattern)) {
 		// A binary operand matches bytes: BINARY 'ß' LIKE '_' is 0 (two
 		// bytes), as MySQL compares under the binary collation.
 		val, pattern = byteRunes(val), byteRunes(pattern)
@@ -4042,8 +4045,11 @@ type CastExpr struct {
 	// text as JSON input would turn into doubles. Never parsed.
 	KeepJSON bool
 	// Charset is the character set CAST AS CHAR names (CHARACTER SET cs,
-	// CHARSET cs, ASCII, UNICODE), lower case; "" when none.
+	// CHARSET cs, ASCII, UNICODE), lower case; "" when none. The value
+	// then has the set's default collation (utf8mb4_0900_ai_ci), not the
+	// connection's. Using: written CONVERT(x USING cs).
 	Charset string
+	Using   bool
 }
 
 func (e *CastExpr) nodeType() string { return "CastExpr" }
@@ -5275,4 +5281,17 @@ func timeForDateInterval(ev Evaluator, e Expression, v, interval interface{}) in
 		}
 	}
 	return v
+}
+
+// columnBeatsBinaryLiteral reports a binary pattern that is a literal
+// (0x6162, _binary 'ab') matched against an operand of a case-insensitive
+// column collation: the column's collation decides, as in MySQL (a
+// coercible binary literal loses to an implicit collation), so t LIKE
+// _binary 'ab' of t = 'Ab' is true.
+func columnBeatsBinaryLiteral(ev Evaluator, operand, pattern Expression) bool {
+	lit, ok := pattern.(*StringLiteral)
+	if !ok || !(lit.Hex || strings.EqualFold(lit.Introducer, "_binary")) {
+		return false
+	}
+	return comparisonFold(ev, operand, pattern) != nil
 }

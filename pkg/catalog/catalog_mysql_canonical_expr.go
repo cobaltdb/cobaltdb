@@ -268,6 +268,14 @@ func writeCanonicalExprCtx(b *strings.Builder, ctx *viewWriter, expr query.Expre
 		if t == "" {
 			return false
 		}
+		if e.Using {
+			b.WriteString("convert(")
+			if !writeCanonicalExprCtx(b, ctx, e.Expr) {
+				return false
+			}
+			b.WriteString(" using " + e.Charset + ")")
+			break
+		}
 		b.WriteString("cast(")
 		if !writeCanonicalExprCtx(b, ctx, e.Expr) {
 			return false
@@ -281,7 +289,12 @@ func writeCanonicalExprCtx(b *strings.Builder, ctx *viewWriter, expr query.Expre
 			b.WriteByte(')')
 		}
 		if t == "char" {
-			b.WriteString(" charset utf8mb4")
+			cs := e.Charset
+			switch cs {
+			case "", "utf8":
+				cs = "utf8mb4"
+			}
+			b.WriteString(" charset " + cs)
 		}
 		if e.Array {
 			b.WriteString(" array")

@@ -4690,6 +4690,12 @@ func exprToSQL(expr query.Expression) string {
 			case e.Length >= 0:
 				typ += fmt.Sprintf("(%d)", e.Length)
 			}
+			if e.Using {
+				return fmt.Sprintf("CONVERT(%s USING %s)", exprToSQL(e.Expr), e.Charset)
+			}
+			if e.Charset != "" {
+				typ += " CHARACTER SET " + e.Charset
+			}
 			if e.Array {
 				typ += " ARRAY"
 			}

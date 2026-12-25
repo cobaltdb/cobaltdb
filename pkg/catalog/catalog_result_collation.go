@@ -359,6 +359,9 @@ func exprCollation(e query.Expression, sources []collationSource, def string) st
 	case *query.CastExpr:
 		switch strings.ToUpper(x.TypeName) {
 		case "CHAR", "VARCHAR", "NCHAR", "TEXT":
+			if x.Charset != "" {
+				return castCharsetCollation(x.Charset)
+			}
 			return def
 		}
 	case *query.CaseExpr:

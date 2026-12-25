@@ -21,7 +21,7 @@ func TestUnsignedAggregateArithmetic(t *testing.T) {
 	if got, want := queryRowsText(t, db, ctx, "SELECT MAX(u) + 0, MAX(u) * 1, MAX(b) + 0, MIN(u) + 1 FROM ua"), "18446744073709551615,18446744073709551615,18446744073709551615,1"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	for _, q := range []string{"SELECT MIN(u) - 1 FROM ua", "SELECT MIN(b) - 1 FROM ua"} {
+	for _, q := range []string{"SELECT MIN(u) - 1 FROM ua", "SELECT MIN(b) - 1 FROM ua", "SELECT ANY_VALUE(u) - 1 FROM ua WHERE id = 2"} {
 		rows, err := db.Query(ctx, q)
 		if err == nil {
 			for rows.Next() {
@@ -29,7 +29,7 @@ func TestUnsignedAggregateArithmetic(t *testing.T) {
 			err = rows.Err()
 			rows.Close()
 		}
-		if err == nil || !strings.Contains(err.Error(), "BIGINT UNSIGNED value is out of range in '(min(") {
+		if err == nil || !strings.Contains(err.Error(), "BIGINT UNSIGNED value is out of range in '(") {
 			t.Errorf("%s: err = %v, want 1690 naming min()", q, err)
 		}
 	}
