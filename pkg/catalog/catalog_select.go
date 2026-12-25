@@ -1581,10 +1581,20 @@ func (c *Catalog) executeJoinPassTracked(intermediateRows [][]interface{}, right
 			// Rows are bucketed by a 64-bit hash of the key (a 1M-row
 			// table's text keys doubled its hash table); every pair is
 			// confirmed by its values below.
+			// A text column joined with a DATE/DATETIME/TIMESTAMP column
+			// compares as a date ('2024-1-2' joins 2024-01-02): its text
+			// keys and confirms in the column's canonical form.
+			var asDate *declaredLimits
+			if leftExpr == nil && rightExpr == nil {
+				asDate = textJoinedWithDate(combinedColumns, leftColIdx, joinTableCols, rightColIdx)
+			}
 			keyOf := func(v interface{}) uint64 {
 				v = fold.fold(v)
 				if numeric {
 					v = quietArithmeticOperand(v)
+				}
+				if asDate != nil {
+					v = joinDateText(v, asDate)
 				}
 				return maphash.String(joinHashSeed, hashJoinKey(v))
 			}
@@ -1655,6 +1665,9 @@ func (c *Catalog) executeJoinPassTracked(intermediateRows [][]interface{}, right
 							l, r := fold.fold(leftVal), fold.fold(rightVal(ri))
 							if numeric {
 								l, r = quietArithmeticOperand(l), quietArithmeticOperand(r)
+							}
+							if asDate != nil {
+								l, r = joinDateText(l, asDate), joinDateText(r, asDate)
 							}
 							if compareValues(l, r) != 0 {
 								continue
@@ -3783,6 +3796,54 @@ func (k *joinValueKinds) addAll(vs []interface{}) {
 			return
 		}
 	}
+}
+
+// textJoinedWithDate is the limits of the DATE, DATETIME or TIMESTAMP
+// column of a join of it with a text column, else nil.
+func textJoinedWithDate(left []ColumnDef, li int, right []ColumnDef, ri int) *declaredLimits {
+	if li < 0 || li >= len(left) || ri < 0 || ri >= len(right) {
+		return nil
+	}
+	l, r := &left[li], &right[ri]
+	switch {
+	case temporalColumnBase(l) != "" && columnTakesCollation(r):
+		return declaredLimitsFor(l.SQLType)
+	case temporalColumnBase(r) != "" && columnTakesCollation(l):
+		return declaredLimitsFor(r.SQLType)
+	}
+	return nil
+}
+
+// joinDateText is a joined text value read as the date column's type
+// (canonicalTemporalText), or v when it is no date.
+func joinDateText(v interface{}, l *declaredLimits) interface{} {
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case StringBox:
+		s = x.String()
+	default:
+		return v
+	}
+	if out, ok := textDateOperand(s, l); ok {
+		return out
+	}
+	return v
+}
+
+// textDateOperand is s compared with a value of a DATE, DATETIME or
+// TIMESTAMP column (limits l) that is no constant, as MySQL reads it: in
+// the column's canonical form, and against a DATE by its date only
+// ('2024-01-02 10:11:12' and '20240102101112' equal 2024-01-02).
+func textDateOperand(s string, l *declaredLimits) (string, bool) {
+	if l.temporal == temporalDate {
+		if out, ok := canonicalTemporalText(s, declaredLimitsFor("DATETIME(6)")); ok && len(out) >= 10 {
+			return out[:10], true
+		}
+		return "", false
+	}
+	return canonicalTemporalText(s, l)
 }
 
 // numberAgainstText reports a join of a number with text, which MySQL

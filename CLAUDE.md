@@ -1554,7 +1554,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     trailing spaces in their fold ('a' = 'a ', one UNIQUE value), while LIKE
     and the 0900 collations count them, as in MySQL; byte-wise comparisons
     (utf8mb4_bin, PAD SPACE in MySQL) stay NO PAD. A comparison folds when an
-    operand is a folding column or says `COLLATE x_ci`; `BINARY x` and
+    operand is a folding column or says `COLLATE x_ci`, and only between
+    texts: against a number or a DATE/DATETIME/TIME value it compares by
+    that type (`query.NumberCompared`, `temporalCompared`, `foldedMixedIn`
+    for IN lists mixing them, `joinColumnsFold` for joins; a folded
+    '-2' is no number); `BINARY x` and
     `COLLATE utf8mb4_bin` force byte-wise. Both parse to the function
     `query.CollateFunction`. Folding is applied by `BinaryExpr`, `InExpr`
     (lists), `BetweenExpr` and `LikeExpr` through the optional
@@ -2309,11 +2313,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CAST AS DATE, CURDATE() - compares with a number as its number,
   `temporalExprComparand`; a string compared with a CAST AS DATE is read
   as a DATETIME once either side is a constant or the string is a
-  DATETIME column's, else as a DATE, `query.castDateAsDatetime`), hash-join keys too
+  DATETIME column's, else as a DATE, `query.castDateAsDatetime`; so is
+  one compared with a function, date arithmetic or scalar/IN subquery
+  MySQL types DATE/DATETIME, `query.temporalComparisonKind` through
+  `StaticTemporalType`, subqueries by `subqueryTemporalType`), hash-join keys too
   (`canonicalJoinString`, fractions without trailing zeros, scanned
   `StringBox` text included; a text column joined with a number column is
   keyed and confirmed by its leading number, `numberAgainstText`, as `=`
-  compares them). INT and INTEGER are 64-bit
+  compares them, and one joined with a DATE/DATETIME column by its date
+  reading, `textJoinedWithDate`, `textDateOperand`: a DATE reads another
+  column's text by its date only). INT and INTEGER are 64-bit
   (INTEGER is the engine's int64 type, as in SQLite; do not give it a
   32-bit range). information_schema nevertheless reports declared INTEGER
   as `int`, MySQL's meaning, which ORMs (Prisma) compare against.

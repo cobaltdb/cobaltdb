@@ -339,6 +339,13 @@ func (ctx *EvalContext) temporalExprBase(e query.Expression, s string) string {
 	var col *ColumnDef
 	base := ""
 	switch x := e.(type) {
+	case *query.SubqueryExpr:
+		// (SELECT d FROM t ...) has d's type: compared with a number or
+		// in arithmetic it is its number.
+		if ctx.subqueryTemporalType(x.Query) == "" {
+			return ""
+		}
+		return temporalShapeBase(s)
 	case *query.Identifier:
 		col = ctx.columnNamed("", x.Name)
 	case *query.QualifiedIdentifier:
@@ -722,7 +729,7 @@ func (ctx *EvalContext) TemporalComparandOf(col query.Expression, colVal, other 
 		def = ctx.columnNamed("", x.Name)
 	case *query.QualifiedIdentifier:
 		def = ctx.columnNamed(x.Table, x.Column)
-	case *query.CastExpr, *query.FunctionCall, *query.BinaryExpr:
+	case *query.CastExpr, *query.FunctionCall, *query.BinaryExpr, *query.SubqueryExpr:
 		return ctx.temporalExprComparand(col, colVal, other)
 	}
 	if timeOperand && def != nil && def.SQLType != "" {
@@ -738,7 +745,13 @@ func (ctx *EvalContext) TemporalComparandOf(col query.Expression, colVal, other 
 		// with a date written another way ('2024-05-06T07:08:09',
 		// '2001-2-5', '20010205', '01/04/14') in that form, as MySQL
 		// converts the string to the column's type.
-		if v, ok := canonicalTemporalText(other.(string), declaredLimitsFor(def.SQLType)); ok {
+		l := declaredLimitsFor(def.SQLType)
+		if !constant {
+			// Another column's text: a DATE reads its date only.
+			if v, ok := textDateOperand(other.(string), l); ok {
+				return colVal, v, true
+			}
+		} else if v, ok := canonicalTemporalText(other.(string), l); ok {
 			return colVal, v, true
 		}
 	}

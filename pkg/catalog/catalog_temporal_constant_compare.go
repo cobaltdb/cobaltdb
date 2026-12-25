@@ -457,6 +457,9 @@ func temporalExprColumn(e query.Expression, lookup func(qualifier, column string
 // StaticTemporalType is DATE or DATETIME for an expression that is not a
 // column MySQL types so (query.StaticTemporalEvaluator), else "".
 func (ctx *EvalContext) StaticTemporalType(e query.Expression) string {
+	if sq, ok := e.(*query.SubqueryExpr); ok {
+		return ctx.subqueryTemporalType(sq.Query)
+	}
 	col := temporalExprColumn(e, func(qualifier, name string) string {
 		if c := ctx.columnNamed(qualifier, name); c != nil {
 			return c.SQLType
@@ -467,4 +470,70 @@ func (ctx *EvalContext) StaticTemporalType(e query.Expression) string {
 		return ""
 	}
 	return col.SQLType
+}
+
+// subqueryTemporalType is DATE or DATETIME for a scalar subquery whose
+// one item MySQL types so: a column of its base tables, MIN/MAX of one,
+// or a temporal expression over them ((SELECT d FROM t ...), (SELECT
+// MAX(d) ...)); else "".
+func (ctx *EvalContext) subqueryTemporalType(q *query.SelectStmt) string {
+	if q == nil || len(q.Columns) != 1 || q.From == nil || ctx.Catalog == nil || temporalExprTyper == nil {
+		return ""
+	}
+	type source struct {
+		alias string
+		cols  []ColumnDef
+	}
+	var sources []source
+	refs := []*query.TableRef{q.From}
+	for _, j := range q.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	for _, ref := range refs {
+		if ref == nil || ref.Name == "" {
+			return ""
+		}
+		t, ok := ctx.Catalog.tables[ref.Name]
+		if !ok {
+			return ""
+		}
+		alias := ref.Alias
+		if alias == "" {
+			alias = ref.Name
+		}
+		sources = append(sources, source{alias, t.Columns})
+	}
+	lookup := func(qualifier, name string) string {
+		for _, src := range sources {
+			if qualifier != "" && !strings.EqualFold(qualifier, src.alias) {
+				continue
+			}
+			for i := range src.cols {
+				if strings.EqualFold(src.cols[i].Name, name) {
+					return src.cols[i].SQLType
+				}
+			}
+		}
+		return ""
+	}
+	item := q.Columns[0]
+	if a, ok := item.(*query.AliasExpr); ok {
+		item = a.Expr
+	}
+	if f, ok := item.(*query.FunctionCall); ok && len(f.Args) == 1 {
+		switch strings.ToUpper(f.Name) {
+		case "MIN", "MAX", "ANY_VALUE":
+			item = f.Args[0]
+		}
+	}
+	t := strings.ToUpper(temporalExprTyper(item, lookup))
+	switch {
+	case t == "DATE":
+		return "DATE"
+	case strings.HasPrefix(t, "DATETIME"), strings.HasPrefix(t, "TIMESTAMP"):
+		return "DATETIME"
+	}
+	return ""
 }

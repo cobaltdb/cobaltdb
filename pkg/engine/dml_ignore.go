@@ -80,11 +80,13 @@ func (db *DB) executeUpdateIgnore(ctx context.Context, stmt *query.UpdateStmt, a
 		return Result{}, false, err
 	}
 	var total Result
-	for _, key := range keys {
+	defer catalog.SetWarningRowOffset(0)
+	for i, key := range keys {
 		cp := *stmt
 		cp.Ignore = false
 		cp.OrderBy, cp.Limit = nil, nil
 		cp.Where = rowKeyCondition(stmt.Where, pk, key)
+		catalog.SetWarningRowOffset(i) // the row's warnings name it ("at row 3"), as one statement's do
 		res, err := db.executeUpdate(ctx, &cp, args)
 		if err != nil {
 			if ignorableRowError(err) {

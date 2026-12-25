@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A text compared with a DATE or DATETIME function, date arithmetic or
+  scalar or IN subquery is read as a date, as MySQL does: '2024-1-2' =
+  DATE('2024-01-02'), = (SELECT d FROM t ...), = STR_TO_DATE(...) and IN
+  (SELECT d ...) compared the texts. A text column joined with a DATE or
+  DATETIME column matches its dates written another way ('2024-1-2',
+  '20240102'), a DATE by the text's date only; such a subquery compared
+  with a number, or in arithmetic, is its number.
+- UPDATE IGNORE names each row in its warnings ("at row 3"); they all
+  said row 1.
 - A case-insensitive text column compared with a DATE, DATETIME or TIME
   value (a typed literal, CAST, temporal function or column) is read as
   a date again: the UCA fold of its punctuation made s = DATE

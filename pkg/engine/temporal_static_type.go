@@ -144,6 +144,15 @@ func staticTemporalType(e query.Expression, lookup func(qualifier, column string
 		return withFSP(kind, fsp)
 	}
 	switch x := e.(type) {
+	case *query.CastExpr:
+		switch strings.ToUpper(x.TypeName) {
+		case "DATE":
+			return "DATE"
+		case "DATETIME", "TIMESTAMP":
+			return withFSP("DATETIME", x.Length)
+		case "TIME":
+			return withFSP("TIME", x.Length)
+		}
 	case *query.Identifier:
 		if lookup != nil {
 			return column(lookup("", x.Name))
@@ -175,6 +184,10 @@ func staticTemporalType(e query.Expression, lookup func(qualifier, column string
 			return "DATE"
 		case "SEC_TO_TIME", "MAKETIME":
 			return "TIME"
+		case "STR_TO_DATE":
+			if f, ok := arg(1).(*query.StringLiteral); ok && len(x.Args) == 2 {
+				return column(catalog.StrToDateType(f.Value))
+			}
 		case "TIME":
 			if len(x.Args) == 1 {
 				return withFSP("TIME", argumentFSP(x.Args[0], lookup, depth))

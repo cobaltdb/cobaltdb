@@ -1738,7 +1738,7 @@ func temporalBound(tc TemporalComparisonEvaluator, col Expression, colVal, other
 // type: a CAST, a function call or arithmetic (d + INTERVAL 1 DAY).
 func isTemporalExprShape(e Expression) bool {
 	switch e.(type) {
-	case *CastExpr, *FunctionCall, *BinaryExpr:
+	case *CastExpr, *FunctionCall, *BinaryExpr, *SubqueryExpr:
 		return true
 	}
 	return false
@@ -1796,13 +1796,46 @@ func temporalComparands(tc TemporalComparisonEvaluator, le, re Expression, left,
 	// string as a value of its type, as MySQL does: '2024-3-5' = DATE
 	// '2024-03-05' is true (the texts differ).
 	if ce, ok := tc.(TemporalCastEvaluator); ok {
-		if kind, fsp, isTemporal := temporalCastKind(le); isTemporal {
+		if kind, fsp, isTemporal := temporalComparisonKind(tc, le, right); isTemporal {
 			right = castTemporalText(ce, right, kind, fsp, castDateAsDatetime(tc, le, re, right))
-		} else if kind, fsp, isTemporal := temporalCastKind(re); isTemporal {
+		} else if kind, fsp, isTemporal := temporalComparisonKind(tc, re, left); isTemporal {
 			left = castTemporalText(ce, left, kind, fsp, castDateAsDatetime(tc, re, le, left))
 		}
 	}
 	return left, right
+}
+
+// temporalComparisonKind is temporalCastKind, and for a function, date
+// arithmetic, CASE or scalar subquery MySQL types DATE or DATETIME
+// (StaticTemporalEvaluator) compared with the text other, that type:
+// '2024-1-2' = DATE('2024-01-02') and = (SELECT d ...) compare as dates
+// (they compared the texts). A DATETIME keeps every fractional digit,
+// which comparisons pad.
+func temporalComparisonKind(ev interface{}, e Expression, other interface{}) (string, int, bool) {
+	if kind, fsp, ok := temporalCastKind(e); ok {
+		return kind, fsp, true
+	}
+	switch other.(type) {
+	case string, fmt.Stringer:
+	default:
+		return "", 0, false
+	}
+	switch e.(type) {
+	case *FunctionCall, *SubqueryExpr, *BinaryExpr, *CaseExpr:
+	default:
+		return "", 0, false
+	}
+	st, ok := ev.(StaticTemporalEvaluator)
+	if !ok {
+		return "", 0, false
+	}
+	switch st.StaticTemporalType(e) {
+	case "DATE":
+		return "DATE", 0, true
+	case "DATETIME":
+		return "DATETIME", 6, true
+	}
+	return "", 0, false
 }
 
 // castDateAsDatetime reports whether a value compared with a CAST AS
@@ -3400,6 +3433,16 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return qe.EvalQuantifiedSubquery(val, e.Subquery, e.Compare, e.All)
 	}
 	if e.Subquery != nil {
+		if ce, ok := ev.(TemporalCastEvaluator); ok {
+			// '2024-1-2' IN (SELECT d ...): a text compared with DATE or
+			// DATETIME values is read as one, as in a comparison.
+			sq := &SubqueryExpr{Query: e.Subquery}
+			if kind, fsp, isTemporal := temporalComparisonKind(ev, sq, val); isTemporal {
+				if conv := castTemporalText(ce, val, kind, fsp, castDateAsDatetime(ev, sq, e.Expr, val)); conv != val {
+					return ev.EvalInSubquery(conv, e.Subquery, e.Not)
+				}
+			}
+		}
 		if fe, ok := ev.(FoldingInSubqueryEvaluator); ok {
 			if f := fe.InSubqueryFold(e.Expr, e.Subquery); f != nil {
 				return fe.EvalInSubqueryFolded(val, e.Subquery, e.Not, f)
