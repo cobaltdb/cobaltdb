@@ -1404,7 +1404,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   date is skipped); with a DOUBLE argument they compare numbers as
   doubles (`doubleExtremeArguments`).
 - **Text in arithmetic** — + - * with a text operand (string, StringBox,
-  bytes) are DOUBLE in MySQL: no exact BIGINT/UNSIGNED result and no 1690
+  bytes; typed so for a string function's result or MOD() of one too,
+  `approximateExpr` through `TextTypedExpression`) are DOUBLE in MySQL: no exact BIGINT/UNSIGNED result and no 1690
   past BIGINT (`arithmeticText` in `addValues`/`subtractValues`/
   `multiplyValues`, and % in `moduloValues`, fmod), nor DECIMAL
   rounding or exact DECIMAL results next to a DECIMAL ('0.1' + d is

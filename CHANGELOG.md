@@ -54,6 +54,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   complement"), to SIGNED for one past BIGINT, and both warn 1292 past
   64 bits; CAST(ADDTIME('10:00:00', 1) AS SIGNED) reads the string result
   (10), as MySQL's val_int does.
+- A comparison is an integer operand of unsigned arithmetic ((0 << 0) -
+  (1 >= 0) is MySQL's 1690, it was -1), and 1690 messages write
+  comparisons and ISNULL(x) as MySQL prints them ((x is null)).
+- MOD() of a string or DOUBLE argument and arithmetic over a string
+  function (LEFT('77', 1) + 0) are DOUBLE, as % over a string literal
+  was: JSON writes 1.0 and TIMEDIFF of one six fractional digits.
 - UNIX_TIMESTAMP of a DOUBLE or character value known only per row (a
   DOUBLE or VARCHAR column, SIN(x)) is a DECIMAL with six decimals.
 - CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET cs) have cs's

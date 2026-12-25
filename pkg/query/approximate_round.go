@@ -57,14 +57,19 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 		switch x.Operator {
 		case TokenPlus, TokenMinus, TokenStar, TokenSlash, TokenPercent:
 			// A string operand is read as a DOUBLE ('1' + 1).
+			// So is a string function's (LEFT('77', 1) + 0 is 7.0e0).
 			return approximateExpr(x.Left, ev, depth+1) || approximateExpr(x.Right, ev, depth+1) ||
-				textLiteral(x.Left) || textLiteral(x.Right) ||
+				TextTypedExpression(x.Left) || TextTypedExpression(x.Right) ||
 				characterColumn(x.Left, ev) || characterColumn(x.Right, ev)
 		}
 	case *FunctionCall:
 		name := strings.ToUpper(x.Name)
 		if doubleFunctions[name] {
 			return true
+		}
+		if name == "MOD" && len(x.Args) == 2 {
+			// MOD is %: a DOUBLE or string argument makes it DOUBLE.
+			return approximateExpr(&BinaryExpr{Left: x.Args[0], Operator: TokenPercent, Right: x.Args[1]}, ev, depth+1)
 		}
 		switch name {
 		case "ABS", "CEIL", "CEILING", "FLOOR", "ROUND", "TRUNCATE":
@@ -223,11 +228,6 @@ func stringTypedOperand(e Expression, ev Evaluator) bool {
 		return stringTypedBranches(append(branches, x.Else), ev)
 	}
 	return false
-}
-
-func textLiteral(e Expression) bool {
-	s, ok := e.(*StringLiteral)
-	return ok && !s.Hex
 }
 
 // roundApproximate answers ROUND(x[, d]) for an approximate x, reporting

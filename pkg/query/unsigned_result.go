@@ -98,6 +98,12 @@ func unsignedResultError(ev Evaluator, e *BinaryExpr, left, right interface{}) e
 	default:
 		return nil
 	}
+	if b, isBool := left.(bool); isBool {
+		left = boolInt(b) // a comparison is an integer: (0 << 0) - (1 >= 0)
+	}
+	if b, isBool := right.(bool); isBool {
+		right = boolInt(b)
+	}
 	if !integerValue(left) || !integerValue(right) {
 		return nil
 	}
@@ -257,4 +263,12 @@ func operandText(e Expression, v interface{}) string {
 // under which a subtraction with an UNSIGNED operand is signed.
 type UnsignedSubtractionEvaluator interface {
 	NoUnsignedSubtraction() bool
+}
+
+// boolInt is a truth value as MySQL's integer 1 or 0.
+func boolInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
 }

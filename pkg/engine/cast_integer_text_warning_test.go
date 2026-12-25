@@ -1,6 +1,9 @@
 package engine
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // CAST of a text to SIGNED/UNSIGNED gives MySQL 8.4's conditions for its
 // leading integer: 1105 for a negative one to UNSIGNED and one past
@@ -24,5 +27,37 @@ func TestCastIntegerTextConditions(t *testing.T) {
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO cu VALUES (CAST('-5' AS UNSIGNED))"); err != nil {
 		t.Errorf("strict INSERT: 1105 is a warning, got %v", err)
+	}
+}
+
+// A comparison is an integer operand of unsigned arithmetic, and the
+// 1690 writes comparisons and ISNULL as MySQL prints them.
+func TestUnsignedArithmeticWithComparisons(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	for q, want := range map[string]string{
+		"SELECT (0 << 0) - (1 >= 0)":             "((0 << 0) - (1 >= 0))",
+		"SELECT (0 << ISNULL('x')) - 1":          "((0 << ('x' is null)) - 1)",
+		"SELECT (1 <=> 2) - CAST(2 AS UNSIGNED)": "((1 <=> 2) - cast(2 as unsigned))",
+	} {
+		rows, err := db.Query(ctx, q)
+		if err == nil {
+			for rows.Next() {
+			}
+			err = rows.Err()
+			_ = rows.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "out of range in '"+want+"'") {
+			t.Errorf("%s: err = %v, want 1690 naming %s", q, err, want)
+		}
+	}
+}
+
+// MOD of a string or DOUBLE argument, and arithmetic over a string
+// function, are DOUBLE as in MySQL: JSON writes 1.0, TIMEDIFF six digits.
+func TestModAndStringFunctionArithmeticAreDouble(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT JSON_ARRAY(MOD('7', 2), MOD(7, 2), MOD(LEFT('77', 1), 2), LEFT('77', 1) + 0), TIMEDIFF('12', MOD(LEFT(-9, 2), 30))"
+	if got, want := queryRowsText(t, db, ctx, q), "[1.0, 1, 1.0, 7.0],00:00:21.000000"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
