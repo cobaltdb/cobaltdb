@@ -102,6 +102,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (TIME('20240105.5') is 838:59:59.0) and warn 1292, and numbers below
   1e10 that are no TIME (HOUR(20240105.5), EXTRACT(HOUR FROM 20240105))
   are NULL with "Truncated incorrect time value", as in MySQL 8.4.
+- MySQL protocol sessions refuse the argument types MySQL's JSON
+  functions do not take: a number, boolean or date and time value as a
+  JSON document is 3146 (JSON_LENGTH(1), JSON_CONTAINS('[1]', 1)),
+  JSON_QUOTE of anything but a string and JSON_UNQUOTE of a number or
+  date and time value are 3064, as MySQL 8.4 does; they were read as
+  JSON text.
+- An invalid JSON path array leg reports MySQL's 3143 position: a
+  character where ']' belongs is counted ('$[1.5]' is position 4), a
+  range's 'to' needs lower case and whitespace after it, and [M to N]
+  with M > N is reported right after N.
 - ALTER TABLE counts ALTER COLUMN SET/DROP DEFAULT and SET VISIBLE/
   INVISIBLE among the actions INSTANT takes, as MySQL 8.4 does: adding a
   VIRTUAL column next to them, column adds and a rename of a foreign key

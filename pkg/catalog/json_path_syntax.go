@@ -100,11 +100,9 @@ func mysqlJSONPath(path string) (string, error) {
 			}
 			if s.peek() == '*' {
 				s.pos++
-				s.skipSpace()
-				if s.done() || s.peek() != ']' {
+				if !s.closeBracket() {
 					return fail()
 				}
-				s.pos++
 				out.WriteString("[*]")
 				continue
 			}
@@ -114,25 +112,22 @@ func mysqlJSONPath(path string) (string, error) {
 			}
 			s.skipSpace()
 			index := first
-			if s.word("to") {
+			if s.toKeyword() {
 				s.skipSpace()
 				second, secondNum, ok := s.arrayIndex()
 				if !ok {
 					return fail()
 				}
-				s.skipSpace()
-				if s.done() || s.peek() != ']' {
+				if firstNum >= 0 && secondNum >= 0 && firstNum > secondNum {
+					return fail() // [1 to 0], reported before what follows
+				}
+				if !s.closeBracket() {
 					return fail()
 				}
-				if firstNum >= 0 && secondNum >= 0 && firstNum > secondNum {
-					return fail() // [1 to 0]
-				}
 				index = first + " to " + second
-			}
-			if s.done() || s.peek() != ']' {
+			} else if !s.closeBracket() {
 				return fail()
 			}
-			s.pos++
 			out.WriteString("[" + index + "]")
 		case '*':
 			// '**': MySQL takes the two characters before checking them.
@@ -161,6 +156,29 @@ func (s *jsonPathScanner) skipSpace() {
 	for !s.done() && strings.IndexByte(" \t\n\r", s.peek()) >= 0 {
 		s.pos++
 	}
+}
+
+// closeBracket consumes the ']' closing an array leg, after spaces. A
+// different character is consumed too, as MySQL's parser takes it before
+// checking it, so the error is reported after it ('$[1.5]' at 4).
+func (s *jsonPathScanner) closeBracket() bool {
+	s.skipSpace()
+	if s.done() {
+		return false
+	}
+	s.pos++
+	return s.in[s.pos-1] == ']'
+}
+
+// toKeyword consumes the "to" of a range, which MySQL takes only in
+// lower case and when whitespace follows it ('$[1 to]' fails at the 't').
+func (s *jsonPathScanner) toKeyword() bool {
+	end := s.pos + 2
+	if end >= len(s.in) || s.in[s.pos:end] != "to" || strings.IndexByte(" \t\n\r", s.in[end]) < 0 {
+		return false
+	}
+	s.pos = end
+	return true
 }
 
 // word consumes w when it is next and not followed by a name character.

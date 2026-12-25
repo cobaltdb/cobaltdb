@@ -2554,6 +2554,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		return n, nil // BIT_COUNT(CHAR(255, 1)) is 9: the string's bits
 	}
+	if jc, ok := ev.(JSONArgumentChecker); ok && len(e.Args) == len(args) && len(e.Name) > 4 {
+		if err := jc.CheckJSONArguments(strings.ToUpper(e.Name), e.Args, args); err != nil {
+			return nil, err
+		}
+	}
 	embedJSONArguments(e.Name, e.Args, args, ev)
 	jsonExtractionsAsText(e.Name, e.Args, args)
 	jsonExtractionsAsDocuments(e.Name, e.Args, args)
@@ -3122,6 +3127,14 @@ func doubleExtremeArguments(e *FunctionCall, args []interface{}, ev Evaluator) {
 // collation) by their folded values, returning the argument as given:
 // MySQL's LEAST('a', 'B') is 'a' under utf8mb4_0900_ai_ci. Other
 // argument shapes go to the function as before.
+// JSONArgumentChecker is implemented by evaluators that refuse the
+// argument types MySQL's JSON functions do not take (the catalog's
+// EvalContext: 3146, 3064, 3144), given each argument's expression and
+// value; name is upper case.
+type JSONArgumentChecker interface {
+	CheckJSONArguments(name string, exprs []Expression, args []interface{}) error
+}
+
 func foldedExtreme(name string, exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {
 	upper := strings.ToUpper(name)
 	if (upper != "GREATEST" && upper != "LEAST") || len(args) < 2 || len(exprs) != len(args) {

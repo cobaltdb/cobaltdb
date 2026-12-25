@@ -162,6 +162,8 @@ var mysqlSQLStates = map[uint16]string{
 	4028: "HY000", // ER_TABLE_MUST_HAVE_A_VISIBLE_COLUMN
 	3141: "22032", // ER_INVALID_JSON_TEXT_IN_PARAM
 	3144: "22032", // ER_INVALID_JSON_CHARSET
+	3146: "22032", // ER_INVALID_TYPE_FOR_JSON
+	3064: "HY000", // ER_INCORRECT_TYPE
 	3853: "22032", // ER_INVALID_JSON_TYPE
 	3762: "HY000", // ER_FUNCTIONAL_INDEX_ON_FIELD
 	3837: "HY000", // ER_CANNOT_DROP_COLUMN_FUNCTIONAL_INDEX
@@ -691,6 +693,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 3140
 	case has("cannot create a json value from a string with character set 'binary'"):
 		return 3144 // ER_INVALID_JSON_CHARSET
+	case strings.HasPrefix(msg, "invalid data type for json data in argument "):
+		return 3146 // ER_INVALID_TYPE_FOR_JSON
+	case strings.HasPrefix(msg, "incorrect type for argument ") && has(" in function json_"):
+		return 3064 // ER_INCORRECT_TYPE
 	// Stored program errors (pkg/engine/routine_exec.go).
 	case has("result consisted of more than one row"):
 		return 1172

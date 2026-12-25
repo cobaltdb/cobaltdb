@@ -3673,7 +3673,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `evalJSONValueClauses`; typed through `query.JSONValueReturning`), so
   walkers and stored text treat it as an ordinary call. JSON functions
   that read a document get extracted strings as JSON text
-  (`jsonDocumentArguments`).
+  (`jsonDocumentArguments`); in MySQL sessions a document argument
+  typed a number or date by its syntax is 3146 and JSON_QUOTE/UNQUOTE
+  of one 3064 (`CheckJSONArguments`, `query.JSONArgumentChecker`).
   `->`/`->>` follow any column reference, qualified ones too
   (`Parser.jsonPathAfter`). An extraction written to a DATE/DATETIME/
   TIME column is its string's text, else 3156 (`jsonTemporalColumnValue`,
