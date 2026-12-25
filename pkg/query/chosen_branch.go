@@ -446,15 +446,28 @@ func bitBranchOperand(ev Evaluator, x Expression) (Expression, bool, error) {
 func hexBranchOperand(ev Evaluator, x Expression) (Expression, bool, error) {
 	if hexNullIf(x) {
 		// NULLIF returns its first argument as it is: NULLIF(0x41, 'x')
-		// + 0 is 65, as MySQL reads args[0] by the context.
-		v, err := x.Evaluate(ev)
+		// + 0 is 65, as MySQL reads args[0] by the context, and so is
+		// NULLIF(IF(1, 0x41, 2), 12) + 0. The first argument's
+		// conditions are fixed first, so they run once.
+		c := x.(*FunctionCall)
+		first := c.Args[0]
+		if _, hex := IsHexLiteral(first); !hex {
+			op, _, err := hexBranchOperand(ev, first)
+			if err != nil {
+				return nil, false, err
+			}
+			first = op
+		}
+		fc := *c
+		fc.Args = []Expression{first, c.Args[1]}
+		v, err := fc.Evaluate(ev)
 		if err != nil {
 			return nil, false, err
 		}
 		if v == nil {
 			return &NullLiteral{}, true, nil
 		}
-		return x.(*FunctionCall).Args[0], true, nil
+		return first, true, nil
 	}
 	if !hasHexBranch(x, 0) {
 		return x, false, nil
@@ -511,14 +524,21 @@ func isHexBranch(b Expression, depth int) bool {
 }
 
 // hexNullIf reports NULLIF of a hex or bit literal, which is the
-// literal's number where its context reads one.
+// literal's number where its context reads one, or of an IF, CASE or
+// NULLIF that may give one.
 func hexNullIf(x Expression) bool {
+	return hexNullIfAt(x, 0)
+}
+
+func hexNullIfAt(x Expression, depth int) bool {
 	c, ok := x.(*FunctionCall)
-	if !ok || !strings.EqualFold(c.Name, "NULLIF") || len(c.Args) != 2 {
+	if !ok || depth > 16 || !strings.EqualFold(c.Name, "NULLIF") || len(c.Args) != 2 {
 		return false
 	}
-	_, hex := IsHexLiteral(c.Args[0])
-	return hex
+	if _, hex := IsHexLiteral(c.Args[0]); hex {
+		return true
+	}
+	return hasHexBranch(c.Args[0], depth+1) || hexNullIfAt(c.Args[0], depth+1)
 }
 
 // fixBranches is x (an IF or CASE) with the conditions on its chosen path

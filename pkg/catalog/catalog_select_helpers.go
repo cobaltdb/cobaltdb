@@ -21,6 +21,7 @@ type applySelectPostProcessParams struct {
 	windowFullRows    [][]interface{}
 	table             *TableDef
 	backwardTies      bool // reverse the key-ordered rows before a DESC sort
+	filesort          *filesortPlan
 }
 
 func (cat *Catalog) applySelectPostProcess(p applySelectPostProcessParams) ([]string, [][]interface{}) {
@@ -68,7 +69,11 @@ func (cat *Catalog) applySelectPostProcess(p applySelectPostProcessParams) ([]st
 				rows[i], rows[j] = rows[j], rows[i]
 			}
 		}
-		rows = cat.applyOrderBy(rows, p.selectCols, p.stmt.OrderBy)
+		if sorted, ok := cat.filesortRows(rows, p.selectCols, p.stmt.OrderBy, p.filesort); ok && !p.backwardTies && !p.hasWindowFuncs {
+			rows = sorted
+		} else {
+			rows = cat.applyOrderBy(rows, p.selectCols, p.stmt.OrderBy)
+		}
 	}
 
 	if p.stmt.Distinct && !cat.distinctInScan(p.stmt, p.hasWindowFuncs) { // else done by the scan

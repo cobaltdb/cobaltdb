@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MySQL sessions return rows with equal ORDER BY keys in the order MySQL
+  8.4's filesort leaves them for a single table scanned in primary key
+  order (an INTEGER key or none, or a range of it) whose sort fits the
+  sort buffer: std::sort up to 100 rows (after an nth_element pass under
+  a LIMIT), a stable sort past that, and the bounded queue for a LIMIT
+  under a third of the estimated rows; they came in table order.
 - Negating a BIGINT UNSIGNED value past BIGINT is exact for constants
   (-~1 is -18446744073709551614, it was -1.8446744073709552e19) and
   MySQL's 1690 for a column's value; ~x counts as an integer next to a
@@ -102,6 +108,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (TIME('20240105.5') is 838:59:59.0) and warn 1292, and numbers below
   1e10 that are no TIME (HOUR(20240105.5), EXTRACT(HOUR FROM 20240105))
   are NULL with "Truncated incorrect time value", as in MySQL 8.4.
+- NULLIF of an IF, CASE or NULLIF that chooses a hex literal is the
+  literal's number in conditions, arithmetic and numeric casts
+  (IF(NULLIF(IF(1, 0x41, 2), 12), 'y', 'n') is 'y'), as MySQL 8.4 reads
+  it; only NULLIF of the literal itself was.
 - MySQL protocol sessions refuse the argument types MySQL's JSON
   functions do not take: a number, boolean or date and time value as a
   JSON document is 3146 (JSON_LENGTH(1), JSON_CONTAINS('[1]', 1)),

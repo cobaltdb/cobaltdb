@@ -104,6 +104,8 @@ type sortedScan struct {
 	probeRows int   // > 0: stop past this many rows with probeFull
 	probeFull error // (a probe read, BindRowSinkProbe)
 
+	filesort *filesortPlan // ties in MySQL's filesort order (in memory only)
+
 	file *storage.ScratchFile
 	size int64
 	runs []sortRun
@@ -266,6 +268,17 @@ func (s *sortedScan) finish(emit func(row []interface{}) (bool, error)) error {
 		w := s.win
 		w.reset()
 		pass = func(row []interface{}) (bool, error) { return w.push(row, visible) }
+	}
+	if len(s.runs) == 0 && s.filesort != nil && s.win == nil {
+		less := func(a, b int) bool { return s.order.compare(s.mem[a].keys, s.mem[b].keys) < 0 }
+		if order, ok := s.filesort.order(len(s.mem), less); ok {
+			for _, i := range order {
+				if stop, err := pass(s.mem[i].row); stop || err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 	}
 	s.sortMem()
 	if len(s.runs) == 0 {

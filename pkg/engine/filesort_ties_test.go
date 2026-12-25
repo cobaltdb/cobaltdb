@@ -1,0 +1,37 @@
+package engine
+
+import "testing"
+
+// TestFilesortTiesMatchMySQL pins the order MySQL 8.4's filesort leaves
+// rows with equal sort keys in: std::sort for up to 100 rows (or a
+// nth_element pass first under a LIMIT), a stable sort past 100 rows of
+// fixed-length keys, and the bounded queue for a LIMIT under a third of
+// the estimated rows (the rows of a primary key range when the WHERE
+// bounds the key). The answers are MySQL 8.4's.
+func TestFilesortTiesMatchMySQL(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	for _, s := range []string{
+		"CREATE TABLE fst (id INT PRIMARY KEY, k INT, s VARCHAR(4) COLLATE utf8mb4_0900_ai_ci)",
+		"INSERT INTO fst WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 60) SELECT n, (n * 7) % 3, ELT(1 + n % 4, 'a', 'A', 'b', 'B') FROM r",
+		"CREATE TABLE fsb (id INT PRIMARY KEY, k INT)",
+		"INSERT INTO fsb WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 101) SELECT n, (n * 7) % 3 FROM r",
+	} {
+		if _, err := db.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	for q, want := range map[string]string{
+		"SELECT id FROM fst ORDER BY k":                       "60 30 33 27 36 24 39 21 42 18 45 15 48 12 51 3 9 54 57 6 31 49 34 58 37 55 40 43 52 46 22 13 16 10 19 7 25 4 28 1 56 5 2 8 53 11 59 50 14 47 17 44 20 41 23 38 26 35 29 32",
+		"SELECT id FROM fst ORDER BY k LIMIT 5":               "15 9 3 60 12",
+		"SELECT id FROM fst ORDER BY k DESC LIMIT 30":         "2 32 29 35 26 38 23 41 20 44 17 47 14 50 11 59 53 8 5 56 31 49 34 58 37 55 40 43 52 46",
+		"SELECT id FROM fst ORDER BY s LIMIT 4, 6":            "5 17 16 8 9 13",
+		"SELECT id FROM fst WHERE id > 40 ORDER BY k LIMIT 3": "48 42 60",
+		"SELECT id FROM fst WHERE k > 0 ORDER BY s, k":        "25 49 40 37 52 28 16 13 1 4 56 44 41 5 32 29 8 53 20 17 55 31 22 34 7 19 43 10 46 58 59 50 47 38 35 26 23 14 11 2",
+		"SELECT id FROM fsb WHERE id <= 100 ORDER BY k":       "42 84 21 81 24 78 60 27 75 45 30 72 33 69 63 36 66 39 93 51 3 99 6 96 54 9 18 48 12 90 15 87 57 55 61 58 52 76 64 67 70 73 100 79 82 85 88 91 94 97 1 19 31 16 34 13 28 37 10 40 25 43 7 46 4 49 22 11 17 83 20 86 14 89 26 92 8 95 5 98 2 35 53 47 56 44 59 41 62 38 65 80 68 32 71 29 74 50 77 23",
+		"SELECT id FROM fsb ORDER BY k":                       "3 6 9 12 15 18 21 24 27 30 33 36 39 42 45 48 51 54 57 60 63 66 69 72 75 78 81 84 87 90 93 96 99 1 4 7 10 13 16 19 22 25 28 31 34 37 40 43 46 49 52 55 58 61 64 67 70 73 76 79 82 85 88 91 94 97 100 2 5 8 11 14 17 20 23 26 29 32 35 38 41 44 47 50 53 56 59 62 65 68 71 74 77 80 83 86 89 92 95 98 101",
+	} {
+		if got := queryRowsText(t, db, ctx, q); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", q, got, want)
+		}
+	}
+}

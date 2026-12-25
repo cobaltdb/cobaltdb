@@ -733,7 +733,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (other index columns fixed by WHERE equalities) returns tied rows in
   descending key order, as MySQL's backward index scan does
   (`indexBackwardTies`, `TableSnapshot.BackwardTies`: the key-ordered rows
-  are reversed before the stable sort)
+  are reversed before the stable sort). In MySQL sessions other
+  single-table ORDER BYs over a table read in primary key order (INTEGER
+  key or none, or a range of it; no index serving the ORDER BY, WHERE or
+  the whole statement) whose sort fits MySQL's sort buffer leave ties as
+  MySQL 8.4's filesort does (`mysqlFilesortPlan`,
+  `catalog_filesort_ties.go`: ports of libstdc++'s std::sort and
+  nth_element and of the Bounded_queue heap, chosen as filesort chooses,
+  the estimate being the table's or the key range's rows,
+  `pkRangeRows`; `TestFilesortTiesMatchMySQL`; MySQL's own estimate lags
+  after bulk changes until InnoDB's statistics catch up)
   and substitutes SELECT aliases inside ORDER BY expressions. An ENUM
   column sorts by declaration position and a SET column by its bit mask
   (`selectColInfo.enum` from `orderValues`,

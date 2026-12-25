@@ -390,6 +390,9 @@ type TableSnapshot struct {
 	// windowSort: the rows go to Sink in their ranking window's order,
 	// its values counted on the way (catalog_window_stream.go).
 	windowSort []*windowStream
+	// filesort: the ORDER BY leaves tied rows in MySQL's filesort order
+	// (catalog_filesort_ties.go); nil keeps the stable sort.
+	filesort *filesortPlan
 }
 
 // MaterializedViewDef represents a materialized view definition
@@ -1488,6 +1491,7 @@ func (cat *Catalog) selectUnlocked(snap TableSnapshot, stmt *query.SelectStmt, a
 		windowFullRows:    windowFullRows,
 		table:             snap.Def,
 		backwardTies:      snap.BackwardTies,
+		filesort:          snap.filesort,
 	})
 
 	if canUnlock && postProcessUnlocked {
@@ -2099,6 +2103,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if !useIndex && !useCovering && !isMV && !cat.limitIsZero(stmt, args) {
 		cat.selectScans.Add(1)
 	}
+	if !tableSnapshot.BackwardTies {
+		tableSnapshot.filesort = cat.mysqlFilesortPlan(table, stmt, args, selectCols, hasWindowFuncs, useCovering, isMV)
+	}
 	canUnlock := canReleaseLock && !hasSubqueries(stmt)
 	// A statement whose rows need only OFFSET and LIMIT after the scan
 	// may pass them to a bound sink (catalog_row_stream.go). The scan runs
@@ -2177,7 +2184,7 @@ func (cat *Catalog) selectNeedsFullRowsForRLS(tableName string) bool {
 // capture all needed metadata while holding the lock, then release the lock
 // before scanning.
 func (cat *Catalog) scanTableRowsWithSnapshot(snap TableSnapshot, stmt *query.SelectStmt, args []interface{}, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int) ([][]interface{}, [][]interface{}, error) {
-	return cat.scanTableRows(snap.Def, stmt, args, snap.Columns, hasWindowFuncs, queryTime, trees, snap.IndexMatches, snap.UseIndex, snap.CoveringRows, snap.UseCovering, mvRows, isMV, parallelWorkers, parallelThreshold, snap.BackwardTies, snap.Sink, snap.ReturnCols, snap.sortSink, snap.hiddenOrderBy, snap.windowSort)
+	return cat.scanTableRows(snap.Def, stmt, args, snap.Columns, hasWindowFuncs, queryTime, trees, snap.IndexMatches, snap.UseIndex, snap.CoveringRows, snap.UseCovering, mvRows, isMV, parallelWorkers, parallelThreshold, snap.BackwardTies, snap.Sink, snap.ReturnCols, snap.sortSink, snap.hiddenOrderBy, snap.windowSort, snap.filesort)
 }
 
 // limitIsZero reports a SELECT with LIMIT 0, which returns no rows
@@ -2196,12 +2203,15 @@ func (cat *Catalog) limitIsZero(stmt *query.SelectStmt, args []interface{}) bool
 }
 
 // scanTableRows reads rows from the table using index lookup, materialized view data, or full scan.
-func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, coveringRows [][]interface{}, useCovering bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int, backwardTies bool, sink RowSink, sinkColumns []string, sortSink *rowSinkBinding, hiddenOrderBy int, windowSort []*windowStream) ([][]interface{}, [][]interface{}, error) {
+func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, coveringRows [][]interface{}, useCovering bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int, backwardTies bool, sink RowSink, sinkColumns []string, sortSink *rowSinkBinding, hiddenOrderBy int, windowSort []*windowStream, fs *filesortPlan) ([][]interface{}, [][]interface{}, error) {
 	cc := cat.newCancelCheck()
 	var rows [][]interface{}
 	var windowFullRows [][]interface{}
 	// ORDER BY ... LIMIT keeps the page's rows only (catalog_order_topn.go).
 	top := cat.scanTopN(stmt, args, selectCols, hasWindowFuncs, backwardTies, hiddenOrderBy)
+	if fs != nil {
+		top = nil // filesort's order needs every row (catalog_filesort_ties.go)
+	}
 	// A streamed ORDER BY whose page is too large for top-N sorts its
 	// rows on the way to the sink (catalog_order_spill.go).
 	var sorted *sortedScan
@@ -2227,6 +2237,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 		top = nil
 		sorted = cat.newSortedScan(sortSink, stmt, selectCols, hiddenOrderBy, backwardTies)
 		if sorted != nil {
+			sorted.filesort = fs
 			defer sorted.close()
 		}
 	}
