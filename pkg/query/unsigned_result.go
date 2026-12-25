@@ -62,6 +62,10 @@ func unsignedTyped(ev Evaluator, e Expression, depth int) bool {
 			// 0 - (0x41 DIV 2) is 1690.
 			return unsignedTyped(ev, x.Args[0], depth+1) || unsignedTyped(ev, x.Args[1], depth+1)
 		}
+		if strings.EqualFold(x.Name, "YEAR") {
+			// YEAR(d) is a YEAR, unsigned in MySQL: YEAR(d) - 2025 is 1690.
+			return len(x.Args) == 1
+		}
 		return unsignedFunctions[strings.ToUpper(x.Name)]
 	}
 	return false

@@ -1059,6 +1059,13 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 			if ctx.isLiteralOperand(x) {
 				return ctx.Catalog.literalCollation(), true // CONCAT(3)
 			}
+			numbers := len(x.Args) > 0
+			for _, arg := range collationArgs(x) {
+				numbers = numbers && query.NumberResultExpr(unaliased(arg), ctx)
+			}
+			if numbers {
+				return ctx.Catalog.literalCollation(), true // LOWER(ORD(s)), CONCAT(1 + n)
+			}
 			allNull := len(x.Args) > 0
 			for _, arg := range collationArgs(x) {
 				if _, null := arg.(*query.NullLiteral); !null {

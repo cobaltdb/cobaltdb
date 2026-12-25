@@ -411,6 +411,10 @@ func unsignedIntegerExpr(e query.Expression, lookup func(qualifier, column strin
 					return true
 				}
 			}
+		case "YEAR":
+			// YEAR(d) is a YEAR, unsigned in MySQL: YEAR(d) + 0 is BIGINT
+			// UNSIGNED.
+			return len(x.Args) == 1
 		}
 	}
 	return false

@@ -743,3 +743,27 @@ func widestBranchScale(e Expression, ev Evaluator) int {
 	}
 	return best
 }
+
+// NumberResultExpr reports an expression whose value MySQL types as a
+// number by its syntax alone: a number literal, TRUE/FALSE, arithmetic,
+// a comparison or a function returning an integer or a DOUBLE (ORD,
+// LENGTH, SQRT). A string function of one has the connection's
+// collation: LOWER(ORD('a')) REGEXP 0x61 is 3995, as LOWER(5) is.
+func NumberResultExpr(e Expression, ev Evaluator) bool {
+	switch x := e.(type) {
+	case *NumberLiteral:
+		return x.Raw == "" || !strings.HasPrefix(strings.ToLower(x.Raw), "0x")
+	case *BooleanLiteral:
+		return true
+	case *BinaryExpr:
+		switch x.Operator {
+		case TokenPlus, TokenMinus, TokenStar, TokenSlash, TokenPercent,
+			TokenEq, TokenNeq, TokenLt, TokenGt, TokenLte, TokenGte, TokenNullSafeEq:
+			return true
+		}
+	case *FunctionCall:
+		up := strings.ToUpper(x.Name)
+		return integerFunctions[up] || doubleFunctions[up]
+	}
+	return false
+}

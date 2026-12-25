@@ -1274,9 +1274,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   becomes a rune below 256 for the handler and the result goes back,
   `bytesOfRunes`; binary by syntax, `query.BinaryStringEvaluator`,
   BLOB columns included), unless a text column is the stronger argument
-  or, for LOCATE/INSTR/POSITION, a text value goes beyond ASCII, as
-  MySQL aggregates their collations; UPPER/LOWER leave binary strings
-  alone (`binaryCaseConversion`).
+  (MySQL aggregates their collations); LOCATE/INSTR/POSITION follow the
+  string searched instead: a binary substring is converted to its
+  character set and found under its collation (`foldedLocate`;
+  LOCATE(0x62, 'ABC') is 2, no UTF-8 is 3854, `binarySubstringError`),
+  a binary string searched compares bytes; UPPER/LOWER leave binary
+  strings alone (`binaryCaseConversion`). A collation-keeping string
+  function of numbers (LOWER(ORD(s)), CONCAT(1 + n)) has the
+  connection's collation (`query.NumberResultExpr` in
+  `ExprCollationName`).
   The MySQL version string is `catalog.MySQLServerVersion` (8.4.x: the
   engine follows MySQL 8.4). SHOW VARIABLES writes switches as ON/OFF
   (`catalog.ShowVariableValue`, `mysqlBooleanVariables`).
@@ -2123,8 +2129,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`unsignedArithmetic`, `compareUnsigned`; DIV and % too,
   `exactIntegerDiv`); integer + - * with an UNSIGNED-typed operand (YEAR
   and BIT columns count as unsigned, as in MySQL) that
-  goes negative is 1690 (bit operators and `unsignedFunctions` such as
-  CRC32 count as unsigned too; `query.UnsignedColumnEvaluator`,
+  goes negative is 1690 (bit operators, YEAR(d) and `unsignedFunctions`
+  such as CRC32 count as unsigned too; `query.UnsignedColumnEvaluator`,
   `unsignedResultError`; a DOUBLE operand, even a whole one like 1e3, makes
   it DOUBLE, `bigIntegerOperand`; ABS/FLOOR/CEIL/ROUND/TRUNCATE of such a
   value are exact, `unsignedMath`); BIGINT UNSIGNED columns

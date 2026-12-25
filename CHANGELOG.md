@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- YEAR(d) is unsigned, as in MySQL 8.4: YEAR(d) - 2025 fails with 1690,
+  and YEAR(d) + 0 is a BIGINT UNSIGNED.
+- A string function of numbers (LOWER(ORD(s)), UPPER(LENGTH(s) + 1)) has
+  the connection's collation, so a binary REGEXP pattern against it
+  fails with MySQL's 3995, as LOWER(5) does.
 - INSTR, LOCATE and POSITION convert a binary substring to the searched
   text's character set and search under its collation, as MySQL 8.4
   does: LOCATE(0x62, 'ABC') is 2 (it was 0). A binary string searched

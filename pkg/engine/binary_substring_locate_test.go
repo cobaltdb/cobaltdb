@@ -48,4 +48,19 @@ func TestBinarySubstringSearchesTextCollation(t *testing.T) {
 			t.Errorf("%s: err = %v, want 3854 for '%s'", q, err, want)
 		}
 	}
+	// A string function of a number has the connection's collation, so
+	// matching it with a binary pattern is 3995, as LOWER(5) is.
+	for _, q := range []string{"SELECT LOWER(ORD('a')) REGEXP 0x61", "SELECT UPPER(LENGTH('ab') + 1) REGEXP 0x61"} {
+		rows, err := db.Query(ctx, q)
+		if err == nil {
+			for rows.Next() {
+			}
+			err = rows.Err()
+			rows.Close()
+		}
+		var mismatch *query.CharsetMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Errorf("%s: err = %v, want 3995", q, err)
+		}
+	}
 }
