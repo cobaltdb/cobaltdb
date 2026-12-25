@@ -890,7 +890,7 @@ func (db *DB) createNew() error {
 		}
 	}
 	db.catalog.SetSecureFilePriv(priv)
-	if db.path != "" && db.path != ":memory:" {
+	if !db.options.CoreStorage.InMemory && db.path != "" && db.path != ":memory:" {
 		if uuid, err := catalog.LoadOrCreateServerUUID(filepath.Dir(db.path), false); err == nil {
 			db.catalog.SetServerUUID(uuid)
 		}
@@ -1214,7 +1214,7 @@ func (db *DB) loadExisting() error {
 		}
 	}
 	db.catalog.SetSecureFilePriv(priv)
-	if db.path != "" && db.path != ":memory:" {
+	if !db.options.CoreStorage.InMemory && db.path != "" && db.path != ":memory:" {
 		if uuid, err := catalog.LoadOrCreateServerUUID(filepath.Dir(db.path), db.options.CoreStorage.ReadOnly); err == nil {
 			db.catalog.SetServerUUID(uuid)
 		}
