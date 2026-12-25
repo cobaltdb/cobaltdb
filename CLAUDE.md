@@ -1995,13 +1995,26 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   defaults into the composed WHERE, UPDATE by probing for a matched row
   that fails it after SET (`checkViewInsert`, `checkViewUpdate`; 1369;
   with IGNORE the INSERT drops such rows and the UPDATE ANDs the
-  condition into its WHERE).
+  condition into its WHERE). The condition follows MySQL's modes through
+  a chain of views (`viewCheckCondition`, `Catalog.ViewCheckOption`):
+  CASCADED checks its WHERE and every view's below, LOCAL its own, a view
+  without one only what a CASCADED view above asks; the error names the
+  view written, and a literal its column refuses in a strict statement
+  is left to the write's own error, which MySQL reports first
+  (`refusedValue`). A REPLACE through a view that would replace a row the
+  view's WHERE hides is 3059 (`checkViewReplace`, after the check option),
+  and the check reads values as their columns store them (`storedValues`).
+  ON DUPLICATE KEY UPDATE through such a view checks the proposed row and,
+  when it meets a key, the updated row (`rowKeyMatch`); a multi-table
+  UPDATE may write a view over inner joins, whose tables are joined in its
+  place (`spliceJoinViewTarget`).
   A multi-table UPDATE/DELETE writing a view (a SET or DELETE target)
   replaces that view by its base table named by the view's name or alias
   (`rewriteMultiTableViewUpdate`/`...Delete`, `view_multi_dml.go`): view
   columns become base columns or the view's expressions
   (`requalifiedViewTarget`) and its WHERE is ANDed in; views only read
-  are left to the join. WITH CHECK OPTION is not checked there. A view with an INSTEAD OF trigger for the statement's event
+  are left to the join. A view target's check option is checked over the
+  joined rows after SET (`viewAfterCheck`; IGNORE ANDs it into the WHERE). A view with an INSTEAD OF trigger for the statement's event
   keeps the trigger path (`Catalog.HasInsteadOfTrigger`).
 - **View stars** — CREATE VIEW expands `*` and `t.*` of a plain SELECT
   over base tables when the view is created, in its query and stored text

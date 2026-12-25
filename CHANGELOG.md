@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A strict UPDATE whose WHERE reads a row's text as a number with junk
+  fails with that 1292 before the row's too long new value (1406), as
+  MySQL stops at the conversion.
+- CREATE TABLE reports a bad key prefix length (1089) before a repeated
+  key name (1061), as MySQL does.
+- WITH LOCAL CHECK OPTION and views without a check option under one
+  follow MySQL: a LOCAL view checks only its own WHERE and a view without
+  one checks the WHERE of views below it only under a CASCADED view
+  (every view's WHERE was checked once any view had a check option), and
+  a value the column refuses is reported before the check option fails.
+- REPLACE through a view that would replace a row the view does not show
+  fails with MySQL's 3059; a view's check option reads the value the column
+  stores (2.5 into an INT is 3), and a multi-table UPDATE writing a WITH
+  CHECK OPTION view checks the rows it changes (UPDATE IGNORE skips them).
+- INSERT ... ON DUPLICATE KEY UPDATE through a WITH CHECK OPTION view
+  checks the updated row too, VALUES() of a renamed view column reads its
+  base column (it failed with "column not present"), and a multi-table
+  UPDATE may write a view over inner joins (it was 1288).
 - ABS, ROUND, TRUNCATE and FLOOR of TRUE or a predicate are BIGINT, as in
   MySQL 8.4; ABS(TRUE) and ROUND(1 = 1) were DOUBLE.
 - An ALTER TABLE that MySQL 8.4 runs by copying the table (a column type

@@ -553,3 +553,28 @@ func (l *declaredLimits) decimalLimit(negative bool) interface{} {
 	f, _ := strconv.ParseFloat(text, 64)
 	return f
 }
+
+// ColumnWriteValue is the value a write of v to col stores in this
+// statement: its type conversion, or the nearest value when lenient writes
+// are bound; ok is false when the write fails.
+func ColumnWriteValue(col *ColumnDef, v interface{}) (interface{}, bool) {
+	out, err := ColumnStoredValue(col, v)
+	if err == nil {
+		return out, true
+	}
+	if lenient, _ := lenientWrite(); lenient {
+		return lenientColumnValue(col, v)
+	}
+	return nil, false
+}
+
+// StrictWriteRefuses reports whether writing v to col fails its type
+// check in this statement (not when lenient writes are bound): MySQL
+// reports such an error before a view's CHECK OPTION.
+func StrictWriteRefuses(col *ColumnDef, v interface{}) bool {
+	if lenient, _ := lenientWrite(); lenient || v == nil {
+		return false
+	}
+	_, err := ColumnStoredValue(col, v)
+	return err != nil
+}

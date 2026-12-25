@@ -226,7 +226,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 		if flush != nil && ts.pendingLen() > scanStart {
 			ts.truncatePending(scanStart)
 		}
-		return 0, rowsAffected, err
+		return 0, rowsAffected, conversionFirst(err)
 	}
 	if ordered {
 		setIdx, err := updateSetColumnIndices(table, stmt)
@@ -951,7 +951,7 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 		setColumnIndices, ts, useBuffer, args,
 	)
 	if err != nil {
-		return 0, rowsAffected, err
+		return 0, rowsAffected, conversionFirst(err)
 	}
 	if ordered {
 		entries, rowsAffected, err = c.evaluateOrderedSet(table, stmt, entries, args, func(e updateEntry, ents *[]updateEntry, ra *int64) error {
@@ -2996,4 +2996,16 @@ func BindSequentialUpdateSet() func() {
 func updateSetSequential() bool {
 	_, ok := sequentialUpdateSets.Load(goroutineID())
 	return ok
+}
+
+// conversionFirst is the error an UPDATE's row scan returns: a conversion
+// strict mode refuses (s + 0 of '2024-01-01' in the WHERE) that this or an
+// earlier row met comes before err, as MySQL stops at it; the scan reads
+// rows in order. A row lock wait stays itself.
+func conversionFirst(err error) error {
+	var wait *RowLockWait
+	if cerr := StrictConversionError(); cerr != nil && !errors.As(err, &wait) {
+		return cerr
+	}
+	return err
 }

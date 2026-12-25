@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // errIncorrectPrefixKey is MySQL's 1089 for a key prefix length on a
@@ -121,6 +123,22 @@ func (c *Catalog) keysAfterChangeLocked(table *TableDef, column string) error {
 			continue
 		}
 		if err := lobKeyPartError(table, idx.Columns, idx.ColumnOptions); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CreateTableKeyPrefixError is the 1089 a CREATE TABLE's keys give for a
+// prefix length their column's type does not take, checked before key
+// names (MySQL prepares the key parts before it finds a duplicate name).
+func CreateTableKeyPrefixError(stmt *query.CreateTableStmt) error {
+	table := &TableDef{Columns: make([]ColumnDef, len(stmt.Columns))}
+	for i, col := range stmt.Columns {
+		table.Columns[i] = ColumnDef{Name: col.Name, SQLType: col.SQLType}
+	}
+	for _, idx := range stmt.Indexes {
+		if _, err := keyPartOptions(table, idx.Columns, idx.ColumnOptions); err != nil {
 			return err
 		}
 	}

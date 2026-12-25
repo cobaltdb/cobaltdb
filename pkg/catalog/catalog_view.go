@@ -307,6 +307,23 @@ func (c *Catalog) ViewHasCheckOption(name string) bool {
 	return viewCheckOptionRe.MatchString(c.viewSQL[name])
 }
 
+var viewLocalCheckOptionRe = regexp.MustCompile(`(?is)\bWITH\s+LOCAL\s+CHECK\s+OPTION\s*;?\s*$`)
+
+// ViewCheckOption is view name's check option: "CASCADED" (WITH [CASCADED]
+// CHECK OPTION), "LOCAL", or "" without one.
+func (c *Catalog) ViewCheckOption(name string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	text := c.viewSQL[name]
+	switch {
+	case !viewCheckOptionRe.MatchString(text):
+		return ""
+	case viewLocalCheckOptionRe.MatchString(text):
+		return "LOCAL"
+	}
+	return "CASCADED"
+}
+
 // ViewIsTemptable reports whether view name was created with ALGORITHM =
 // TEMPTABLE, which MySQL never writes through.
 func (c *Catalog) ViewIsTemptable(name string) bool {

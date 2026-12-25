@@ -32,6 +32,9 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	if err := createTableAutoKeyError(stmt); err != nil {
 		return Result{}, err
 	}
+	if err := catalog.CreateTableKeyPrefixError(stmt); err != nil {
+		return Result{}, err // 1089 comes before 1061, as in MySQL
+	}
 	if _, _, err := createTableKeyNames(stmt); err != nil {
 		return Result{}, err
 	}

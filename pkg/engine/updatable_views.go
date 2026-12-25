@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -49,6 +51,7 @@ func (db *DB) resolveViewTarget(name, verb string) (*viewTarget, bool, error) {
 		return nil, false, nil //nolint:nilerr // no view: the statement reports the missing table
 	}
 	var target *viewTarget
+	var checks []viewCheckPart // each view's WHERE, outermost first
 	for depth := 0; ; depth++ {
 		if depth > 32 {
 			return nil, true, viewNotUpdatable(name, verb)
@@ -61,20 +64,19 @@ func (db *DB) resolveViewTarget(name, verb string) (*viewTarget, bool, error) {
 		if err != nil {
 			return nil, true, err
 		}
-		checked := db.catalog.ViewHasCheckOption(name)
+		mode := db.catalog.ViewCheckOption(name)
 		if target == nil {
 			target = step
 			target.view = name
-			if checked {
-				target.check = &query.BooleanLiteral{Value: true}
-			}
+			checks = append(checks, viewCheckPart{where: step.where, mode: mode})
 		} else {
-			if checked && target.check == nil {
-				target.check = &query.BooleanLiteral{Value: true}
-			}
 			// The outer view's columns read this view's columns; a star
 			// of the outer view stands for the inner view's columns.
 			innerName := target.table
+			for i := range checks {
+				checks[i].where = rewriteViewColumns(checks[i].where, step, []string{innerName, target.alias})
+			}
+			checks = append(checks, viewCheckPart{where: step.where, mode: mode})
 			if len(target.order) == 1 && target.order[0] == "*" {
 				target.order, target.columns, target.exprs = step.order, step.columns, step.exprs
 			} else {
@@ -96,10 +98,7 @@ func (db *DB) resolveViewTarget(name, verb string) (*viewTarget, bool, error) {
 			target.table, target.alias = step.table, step.alias
 		}
 		if _, err := db.catalog.GetTable(target.table); err == nil {
-			if target.check != nil {
-				// CASCADED, as MySQL's default: every view's WHERE counts.
-				target.check = target.where
-			}
+			target.check = viewCheckCondition(checks)
 			if len(target.order) == 0 || (len(target.order) == 1 && target.order[0] == "*") {
 				def, _ := db.catalog.GetTable(target.table)
 				target.order = target.order[:0]
@@ -120,6 +119,42 @@ func (db *DB) resolveViewTarget(name, verb string) (*viewTarget, bool, error) {
 		}
 		name, view = target.table, next
 	}
+}
+
+// viewCheckPart is one view's WHERE (over the base table's columns) and
+// its check option ("CASCADED", "LOCAL" or "").
+type viewCheckPart struct {
+	where query.Expression
+	mode  string
+}
+
+// viewCheckCondition is the condition rows written through a chain of
+// views must meet, nil when no view has a check option: a view WITH
+// CASCADED CHECK OPTION checks its WHERE and every view below it, one WITH
+// LOCAL CHECK OPTION its own WHERE, and a view without one only what a
+// CASCADED view above it asks (MySQL's rules; every view's WHERE was
+// checked as soon as one of them had a check option).
+func viewCheckCondition(parts []viewCheckPart) query.Expression {
+	var check query.Expression
+	any, cascade := false, false
+	for _, p := range parts {
+		if p.mode != "" {
+			any = true
+		}
+		if (cascade || p.mode != "") && p.where != nil {
+			check = andExprs(check, p.where)
+		}
+		if p.mode == "CASCADED" {
+			cascade = true
+		}
+	}
+	if !any {
+		return nil
+	}
+	if check == nil {
+		return &query.BooleanLiteral{Value: true}
+	}
+	return check
 }
 
 // viewNotUpdatable is MySQL's error for a view a statement cannot write
@@ -221,16 +256,28 @@ func (db *DB) rewriteViewDML(ctx context.Context, stmt query.Statement, args []i
 			return stmt, err
 		}
 		out, err := db.viewInsert(s, t)
-		if err != nil || t.check == nil {
+		if err != nil {
 			return out, err
 		}
-		return db.checkViewInsert(ctx, out.(*query.InsertStmt), t, args)
+		// MySQL reports a value's error, then the check option, then a
+		// REPLACE of a row the view hides.
+		if t.check != nil {
+			if out, err = db.checkViewInsert(ctx, out.(*query.InsertStmt), t, args); err != nil {
+				return nil, err
+			}
+		}
+		if s.ConflictAction == query.ConflictReplace {
+			if err := db.checkViewReplace(ctx, out.(*query.InsertStmt), t, args); err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
 	case *query.UpdateStmt:
 		if s.From != nil {
 			return stmt, nil
 		}
 		if len(s.Joins) > 0 {
-			return db.rewriteMultiTableViewUpdate(s)
+			return db.rewriteMultiTableViewUpdate(ctx, s, args)
 		}
 		if db.catalog.HasInsteadOfTrigger(s.Table, "UPDATE") {
 			return stmt, nil // the view's INSTEAD OF trigger handles the write
@@ -308,12 +355,53 @@ func (db *DB) viewInsert(s *query.InsertStmt, t *viewTarget) (query.Statement, e
 			}
 			c := *set
 			c.Column = base
-			c.Value = rewriteViewColumns(set.Value, t, []string{s.Table})
+			c.Value = rewriteValuesArgs(rewriteViewColumns(set.Value, t, []string{s.Table}), t)
 			oc.DoUpdate[i] = &c
 		}
 		cp.OnConflict = &oc
 	}
 	return &cp, nil
+}
+
+// rewriteValuesArgs maps the view columns VALUES(col) names in an ON
+// DUPLICATE KEY UPDATE value to their base columns (e is a copy).
+func rewriteValuesArgs(e query.Expression, t *viewTarget) query.Expression {
+	if e == nil {
+		return nil
+	}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if v.IsNil() {
+				return
+			}
+			if fc, ok := v.Interface().(*query.FunctionCall); ok && strings.EqualFold(fc.Name, "VALUES") && len(fc.Args) == 1 {
+				if id, ok := fc.Args[0].(*query.Identifier); ok {
+					if base, ok := t.baseColumn(id.Name); ok && base != "" {
+						fc.Args[0] = &query.Identifier{Name: base}
+					}
+				}
+				return
+			}
+			if _, isSelect := v.Interface().(*query.SelectStmt); isSelect {
+				return
+			}
+			walk(v.Elem())
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	walk(reflect.ValueOf(e))
+	return e
 }
 
 func viewUpdate(s *query.UpdateStmt, t *viewTarget) (query.Statement, error) {
@@ -483,6 +571,20 @@ func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewT
 		}
 	}
 	ignore := s.ConflictAction == query.ConflictIgnore
+	odku := s.OnConflict != nil && s.OnConflict.DuplicateKey && len(s.OnConflict.DoUpdate) > 0
+	var keys [][]string
+	var colPos map[string]int
+	var alias upsertAlias
+	q := qualifierOf(t.table, t.alias)
+	from := &query.TableRef{Name: t.table, Alias: t.alias}
+	if odku {
+		keys = db.tableUniqueKeys(def)
+		colPos = map[string]int{}
+		for i, col := range s.Columns {
+			colPos[strings.ToLower(col)] = i
+		}
+		alias = newUpsertAlias(s.OnConflict)
+	}
 	var kept [][]query.Expression
 	for _, row := range s.Values {
 		known := map[string]query.Expression{}
@@ -507,15 +609,48 @@ func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewT
 			}
 			known[lc] = columnDefaultExpr(c.Default)
 		}
+		storedValues(def, known)
 		ok, err := db.conditionHolds(ctx, substituteColumns(t.check, known, t.alias, t.table), args)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
 			if !ignore {
+				if refusedValue(def, known) {
+					return s, nil // the INSERT reports the value's error first, as MySQL does
+				}
 				return nil, errCheckOption(t.view)
 			}
 			continue // INSERT IGNORE skips the row, as MySQL does
+		}
+		if odku {
+			// A row that meets a duplicate key updates it: MySQL checks
+			// the proposed row, then the updated one.
+			if match := rowKeyMatch(keys, known, q); match != nil {
+				dup, err := db.probeRows(ctx, from, match, args)
+				if err != nil {
+					return nil, err
+				}
+				if dup {
+					after := t.check
+					for i := len(s.OnConflict.DoUpdate) - 1; i >= 0; i-- {
+						set := s.OnConflict.DoUpdate[i]
+						v, err := substituteUpsertValuesExpr(set.Value, colPos, row, alias)
+						if err != nil {
+							return s, nil //nolint:nilerr // the INSERT reports it
+						}
+						after = substituteColumns(after, map[string]query.Expression{strings.ToLower(set.Column): v}, t.alias, t.table)
+					}
+					notAfter := &query.UnaryExpr{Operator: query.TokenNot, Expr: &query.FunctionCall{Name: "IFNULL", Args: []query.Expression{after, &query.NumberLiteral{Value: 0, Raw: "0"}}}}
+					failed, err := db.probeRows(ctx, from, andExprs(match, notAfter), args)
+					if err != nil {
+						return nil, err
+					}
+					if failed && !ignore {
+						return nil, errCheckOption(t.view)
+					}
+				}
+			}
 		}
 		kept = append(kept, row)
 	}
@@ -570,9 +705,192 @@ func (db *DB) checkViewUpdate(ctx context.Context, s *query.UpdateStmt, t *viewT
 	}
 	defer rows.Close()
 	if rows.Next() {
+		if def, derr := db.catalog.GetTable(t.table); derr == nil {
+			set := map[string]query.Expression{}
+			for _, a := range s.Set {
+				set[strings.ToLower(a.Column)] = a.Value
+			}
+			if refusedValue(def, set) {
+				return nil // the UPDATE reports the value's error first, as MySQL does
+			}
+		}
 		return errCheckOption(t.view)
 	}
 	return nil
+}
+
+// literalValue is the value of a string (not hex) or number literal.
+func literalValue(e query.Expression) (interface{}, bool) {
+	switch lit := e.(type) {
+	case *query.StringLiteral:
+		if !lit.Hex {
+			return lit.Value, true
+		}
+	case *query.NumberLiteral:
+		return lit.Value, true
+	}
+	return nil, false
+}
+
+// storedValues replaces the literals among values (by lower-case column
+// name) by the values their columns store, as a view's check option
+// reads the row written (2.5 into an INT column is 3).
+func storedValues(def *catalog.TableDef, values map[string]query.Expression) {
+	for i := range def.Columns {
+		col := &def.Columns[i]
+		lc := strings.ToLower(col.Name)
+		v, ok := literalValue(values[lc])
+		if !ok {
+			continue
+		}
+		if stored, ok := catalog.ColumnWriteValue(col, v); ok {
+			values[lc] = valueToLiteralExpr(stored)
+		}
+	}
+}
+
+// checkViewReplace refuses a REPLACE through a view whose rows would
+// replace a row the view does not show (MySQL's 3059, with or without a
+// check option): a row of the base table holding one of the written
+// rows' primary or unique key values and failing the view's WHERE.
+func (db *DB) checkViewReplace(ctx context.Context, s *query.InsertStmt, t *viewTarget, args []interface{}) error {
+	if t.where == nil || s.Select != nil {
+		return nil
+	}
+	def, err := db.catalog.GetTable(t.table)
+	if err != nil {
+		return nil //nolint:nilerr // the REPLACE reports the missing table
+	}
+	keys := db.tableUniqueKeys(def)
+	q := qualifierOf(t.table, t.alias)
+	var any query.Expression
+	for _, row := range s.Values {
+		known := map[string]query.Expression{}
+		for i, col := range s.Columns {
+			if i < len(row) {
+				known[strings.ToLower(col)] = row[i]
+			}
+		}
+		if refusedValue(def, known) {
+			return nil // the REPLACE reports the value's error first
+		}
+		storedValues(def, known)
+		if match := rowKeyMatch(keys, known, q); match != nil {
+			if any == nil {
+				any = match
+			} else {
+				any = &query.BinaryExpr{Left: any, Operator: query.TokenOr, Right: match}
+			}
+		}
+	}
+	if any == nil {
+		return nil
+	}
+	notShown := &query.UnaryExpr{Operator: query.TokenNot, Expr: &query.FunctionCall{Name: "IFNULL", Args: []query.Expression{t.where, &query.NumberLiteral{Value: 0, Raw: "0"}}}}
+	probe := &query.SelectStmt{
+		Columns: []query.Expression{&query.NumberLiteral{Value: 1, Raw: "1"}},
+		From:    &query.TableRef{Name: t.table, Alias: t.alias},
+		Where:   andExprs(any, notShown),
+		Limit:   &query.NumberLiteral{Value: 1, Raw: "1"},
+	}
+	rows, err := db.query(ctx, "", probe, args)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		return errors.New("REPLACE cannot be executed as it requires deleting rows that are not in the view") //nolint:staticcheck // MySQL's message (3059)
+	}
+	return nil
+}
+
+// tableUniqueKeys lists def's primary key and unique indexes' columns.
+func (db *DB) tableUniqueKeys(def *catalog.TableDef) [][]string {
+	var keys [][]string
+	if len(def.PrimaryKey) > 0 {
+		keys = append(keys, def.PrimaryKey)
+	}
+	for _, idx := range db.catalog.GetTableIndexes(def.Name) {
+		if idx.Unique {
+			keys = append(keys, idx.Columns)
+		}
+	}
+	return keys
+}
+
+// rowKeyMatch is the condition finding the rows (qualified by q) holding
+// one of keys' values among a row's literal values (by lower-case column
+// name), nil when no key is given whole and non-NULL.
+func rowKeyMatch(keys [][]string, known map[string]query.Expression, q string) query.Expression {
+	var any query.Expression
+	for _, key := range keys {
+		var match query.Expression
+		for _, col := range key {
+			e, ok := known[strings.ToLower(col)]
+			if _, isNull := e.(*query.NullLiteral); !ok || isNull {
+				match = nil
+				break
+			}
+			if _, lit := literalValue(e); !lit {
+				match = nil
+				break
+			}
+			match = andExprs(match, &query.BinaryExpr{Left: &query.QualifiedIdentifier{Table: q, Column: col}, Operator: query.TokenEq, Right: e})
+		}
+		if match == nil {
+			continue
+		}
+		if any == nil {
+			any = match
+		} else {
+			any = &query.BinaryExpr{Left: any, Operator: query.TokenOr, Right: match}
+		}
+	}
+	return any
+}
+
+// probeRows reports whether a SELECT 1 FROM table WHERE cond finds a row.
+func (db *DB) probeRows(ctx context.Context, from *query.TableRef, cond query.Expression, args []interface{}) (bool, error) {
+	probe := &query.SelectStmt{
+		Columns: []query.Expression{&query.NumberLiteral{Value: 1, Raw: "1"}},
+		From:    from,
+		Where:   cond,
+		Limit:   &query.NumberLiteral{Value: 1, Raw: "1"},
+	}
+	rows, err := db.query(ctx, "", probe, args)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	return rows.Next(), nil
+}
+
+// refusedValue reports whether a literal among values (by lower-case
+// column name) fails its column's type check in this statement.
+func refusedValue(def *catalog.TableDef, values map[string]query.Expression) bool {
+	for i := range def.Columns {
+		col := &def.Columns[i]
+		e, ok := values[strings.ToLower(col.Name)]
+		if !ok {
+			continue
+		}
+		var v interface{}
+		switch lit := e.(type) {
+		case *query.StringLiteral:
+			if lit.Hex {
+				continue
+			}
+			v = lit.Value
+		case *query.NumberLiteral:
+			v = lit.Value
+		default:
+			continue
+		}
+		if catalog.StrictWriteRefuses(col, v) {
+			return true
+		}
+	}
+	return false
 }
 
 // conditionHolds evaluates a condition without a table.

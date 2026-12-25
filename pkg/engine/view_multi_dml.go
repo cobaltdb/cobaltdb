@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -31,7 +32,7 @@ func (s viewRefSlot) qualifier() string {
 
 // rewriteMultiTableViewUpdate rewrites a multi-table UPDATE whose SET
 // targets include a view.
-func (db *DB) rewriteMultiTableViewUpdate(s *query.UpdateStmt) (query.Statement, error) {
+func (db *DB) rewriteMultiTableViewUpdate(ctx context.Context, s *query.UpdateStmt, args []interface{}) (query.Statement, error) {
 	mainQ := s.Alias
 	if mainQ == "" {
 		mainQ = s.Table
@@ -48,16 +49,29 @@ func (db *DB) rewriteMultiTableViewUpdate(s *query.UpdateStmt) (query.Statement,
 		return s, nil
 	}
 	cp := query.CloneStatement(s).(*query.UpdateStmt)
+	var checks []viewAfterCheck
 	slots := []viewRefSlot{{&cp.Table, &cp.Alias}}
+	joinOf := []*query.JoinClause{nil}
 	for _, j := range cp.Joins {
 		if j.Table != nil && j.Table.Subquery == nil && j.Table.SubqueryStmt == nil && j.Table.JoinGroup == nil {
 			slots = append(slots, viewRefSlot{&j.Table.Name, &j.Table.Alias})
+			joinOf = append(joinOf, j)
 		}
 	}
-	for _, slot := range slots {
+	for si, slot := range slots {
 		q := slot.qualifier()
 		if !targets[strings.ToLower(q)] {
 			continue
+		}
+		if !db.catalog.HasInsteadOfTrigger(*slot.name, "UPDATE") {
+			if view, verr := db.catalog.GetView(*slot.name); verr == nil && view != nil && len(view.Joins) > 0 {
+				if _, isTable := db.catalog.ColumnExists(*slot.name, ""); !isTable {
+					if err := db.spliceJoinViewTarget(cp, joinOf[si], view, *slot.name, q, mainQ); err != nil {
+						return nil, err
+					}
+					continue
+				}
+			}
 		}
 		t, isView, err := db.resolveViewTarget(*slot.name, "UPDATE")
 		if err != nil {
@@ -87,9 +101,54 @@ func (db *DB) rewriteMultiTableViewUpdate(s *query.UpdateStmt) (query.Statement,
 			j.Condition = rewriteViewColumns(j.Condition, tt, []string{q})
 		}
 		cp.Where = andExprs(tt.where, rewriteViewColumns(cp.Where, tt, []string{q}))
+		if tt.check != nil {
+			// The view's check option over its rows after SET, the
+			// assignments read in order (checked below, once every view
+			// target is rewritten).
+			after := tt.check
+			for i := len(cp.Set) - 1; i >= 0; i-- {
+				set := cp.Set[i]
+				if strings.EqualFold(set.Table, q) || (set.Table == "" && strings.EqualFold(q, mainQ)) {
+					after = substituteColumns(after, map[string]query.Expression{strings.ToLower(set.Column): set.Value}, q, q)
+				}
+			}
+			checks = append(checks, viewAfterCheck{view: *slot.name, after: after})
+		}
 		*slot.name, *slot.alias = t.table, q
 	}
+	for _, c := range checks {
+		holds := &query.FunctionCall{Name: "IFNULL", Args: []query.Expression{c.after, &query.NumberLiteral{Value: 0, Raw: "0"}}}
+		if cp.Ignore {
+			// UPDATE IGNORE leaves the rows the change would take out of
+			// the view, as MySQL does.
+			cp.Where = andExprs(cp.Where, holds)
+			continue
+		}
+		probe := &query.SelectStmt{
+			Columns: []query.Expression{&query.NumberLiteral{Value: 1, Raw: "1"}},
+			From:    &query.TableRef{Name: cp.Table, Alias: cp.Alias},
+			Joins:   cp.Joins,
+			Where:   andExprs(cp.Where, &query.UnaryExpr{Operator: query.TokenNot, Expr: holds}),
+			Limit:   &query.NumberLiteral{Value: 1, Raw: "1"},
+		}
+		rows, err := db.query(ctx, "", probe, args)
+		if err != nil {
+			return nil, err
+		}
+		failed := rows.Next()
+		_ = rows.Close()
+		if failed {
+			return nil, errCheckOption(c.view)
+		}
+	}
 	return cp, nil
+}
+
+// viewAfterCheck is a view target's check option over its rows after a
+// multi-table UPDATE's SET.
+type viewAfterCheck struct {
+	view  string
+	after query.Expression
 }
 
 // rewriteMultiTableViewDelete rewrites a multi-table DELETE whose targets
@@ -175,6 +234,7 @@ func requalifiedViewTarget(t *viewTarget, q string) *viewTarget {
 	names := []string{t.table, t.alias}
 	tt.alias = q
 	tt.where = requalifyColumns(t.where, names, q)
+	tt.check = requalifyColumns(t.check, names, q)
 	tt.exprs = make(map[string]query.Expression, len(t.exprs))
 	for k, e := range t.exprs {
 		tt.exprs[k] = requalifyColumns(e, names, q)
@@ -207,6 +267,141 @@ func requalifyColumns(e query.Expression, names []string, q string) query.Expres
 		}
 		var ref query.Expression = &query.QualifiedIdentifier{Table: q, Column: column}
 		v.Set(reflect.ValueOf(&ref).Elem())
+		return true
+	})
+	return holder.E
+}
+
+// spliceJoinViewTarget replaces a view over inner joins of base tables
+// that a multi-table UPDATE writes (qualifier q, in join, or the first
+// table when join is nil) by its tables and joins, as MySQL writes through
+// it: the statement's q.col references become the view's column
+// expressions, SET targets the base column (1348 for a computed one, 1393
+// for two base tables), the view's WHERE is ANDed in and the view's ON
+// condition of a joined view moves to the WHERE. Views with a check
+// option, grouping, outer joins or tables named like the statement's keep
+// the not-updatable error.
+func (db *DB) spliceJoinViewTarget(cp *query.UpdateStmt, join *query.JoinClause, view *query.SelectStmt, name, q, mainQ string) error {
+	notUpdatable := viewNotUpdatable(name, "UPDATE")
+	if db.catalog.ViewIsTemptable(name) || db.catalog.ViewHasCheckOption(name) ||
+		len(view.GroupBy) > 0 || view.Having != nil || view.Distinct || view.Limit != nil || view.Offset != nil ||
+		len(cp.Returning) > 0 || view.From == nil {
+		return notUpdatable
+	}
+	if every, _ := query.ViewWriteBlockers(view); every {
+		return notUpdatable
+	}
+	if join != nil && join.Type != query.TokenInner && join.Type != query.TokenCross && join.Type != query.TokenJoin {
+		return notUpdatable
+	}
+	m, err := db.mapJoinViewColumns(view, notUpdatable)
+	if err != nil {
+		return err
+	}
+	inner := map[string]bool{}
+	for _, ref := range m.refs {
+		qq := ref.Alias
+		if qq == "" {
+			qq = ref.Name
+		}
+		inner[strings.ToLower(qq)] = true
+	}
+	outer := []string{}
+	if join != nil {
+		outer = append(outer, qualifierOf(cp.Table, cp.Alias))
+	}
+	for _, j := range cp.Joins {
+		if j != join && j.Table != nil {
+			outer = append(outer, qualifierOf(j.Table.Name, j.Table.Alias))
+		}
+	}
+	for _, o := range outer {
+		if inner[strings.ToLower(o)] {
+			return notUpdatable
+		}
+	}
+	target := ""
+	for _, set := range cp.Set {
+		if !strings.EqualFold(set.Table, q) && (set.Table != "" || !strings.EqualFold(q, mainQ)) {
+			continue
+		}
+		lc := strings.ToLower(set.Column)
+		if _, ok := m.exprs[lc]; !ok {
+			return fmt.Errorf("Unknown column '%s' in 'field list'", set.Column) //nolint:staticcheck // MySQL's message (1054)
+		}
+		owner, plain := m.owners[lc]
+		if !plain {
+			return fmt.Errorf("Column '%s' is not updatable", set.Column) //nolint:staticcheck // MySQL's message (1348)
+		}
+		if target == "" {
+			target = owner
+		} else if !strings.EqualFold(target, owner) {
+			return fmt.Errorf("Can not modify more than one base table through a join view '%s'", name) //nolint:staticcheck // MySQL's message (1393)
+		}
+		set.Table, set.Column = owner, m.bases[lc]
+	}
+	for _, set := range cp.Set {
+		set.Value = substituteQualified(set.Value, m.exprs, q)
+	}
+	for _, j := range cp.Joins {
+		j.Condition = substituteQualified(j.Condition, m.exprs, q)
+	}
+	cp.Where = substituteQualified(cp.Where, m.exprs, q)
+	from := *view.From
+	viewJoins := make([]*query.JoinClause, len(view.Joins))
+	for i, j := range view.Joins {
+		c := *j
+		t := *j.Table
+		c.Table = &t
+		c.Condition = query.CloneExpression(j.Condition)
+		viewJoins[i] = &c
+	}
+	if join == nil {
+		cp.Table, cp.Alias = from.Name, from.Alias
+		cp.Joins = append(viewJoins, cp.Joins...)
+	} else {
+		joins := make([]*query.JoinClause, 0, len(cp.Joins)+len(viewJoins))
+		for _, j := range cp.Joins {
+			if j != join {
+				joins = append(joins, j)
+				continue
+			}
+			cp.Where = andExprs(j.Condition, cp.Where)
+			joins = append(joins, &query.JoinClause{Type: query.TokenCross, Table: &from})
+			joins = append(joins, viewJoins...)
+		}
+		cp.Joins = joins
+	}
+	cp.Where = andExprs(query.CloneExpression(view.Where), cp.Where)
+	return nil
+}
+
+func qualifierOf(name, alias string) string {
+	if alias != "" {
+		return alias
+	}
+	return name
+}
+
+// substituteQualified returns a copy of e with column references qualified
+// by q replaced by values (by lower-case column name).
+func substituteQualified(e query.Expression, values map[string]query.Expression, q string) query.Expression {
+	if e == nil {
+		return nil
+	}
+	holder := struct{ E query.Expression }{query.CloneExpression(e)}
+	walkUpsertColumns(reflect.ValueOf(&holder).Elem().Field(0), func(v reflect.Value) bool {
+		qualifier, column := columnRefParts(v.Interface().(query.Expression))
+		if column == "" {
+			return false
+		}
+		if !strings.EqualFold(qualifier, q) {
+			return true
+		}
+		if repl, ok := values[strings.ToLower(column)]; ok && v.CanSet() {
+			r := query.CloneExpression(repl)
+			v.Set(reflect.ValueOf(&r).Elem())
+		}
 		return true
 	})
 	return holder.E

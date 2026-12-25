@@ -89,6 +89,7 @@ var mysqlSQLStates = map[uint16]string{
 	1348: "HY000", // ER_NONUPDATEABLE_COLUMN
 	1471: "HY000", // ER_NON_INSERTABLE_TABLE
 	1393: "HY000", // ER_VIEW_MULTIUPDATE
+	3059: "HY000", // ER_REPLACE_INACCESSIBLE_ROWS
 	1394: "HY000", // ER_VIEW_NO_INSERT_FIELD_LIST
 	1830: "HY000", // ER_FK_COLUMN_NOT_NULL
 	1170: "42000", // ER_BLOB_KEY_WITHOUT_LENGTH
@@ -612,6 +613,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1393
 	case has("check option failed"):
 		return 1369
+	case strings.HasPrefix(msg, "replace cannot be executed as it requires deleting rows that are not in the view"):
+		return 3059
 	case has("of the update is not updatable", "of the delete is not updatable", "of the insert is not updatable"):
 		return 1288
 	case has("invalid use of null value"):
