@@ -70,6 +70,15 @@ func noteTemporalArgument(funcName string, args []interface{}, result interface{
 		if kind == 0 || i >= len(args) {
 			continue
 		}
+		if d, isDecimal := args[i].(query.Decimal); isDecimal {
+			// An exact DECIMAL is a date number: YEAR(1.0000 + 0) warns
+			// with its digits.
+			if _, ok := parseFlexibleTimeValue(d); !ok && kind == datetimeArg {
+				noteConversion(fmt.Errorf("Incorrect datetime value: '%s'", string(d))) //nolint:staticcheck // MySQL's message (1292)
+				return
+			}
+			continue
+		}
 		text, readable := temporalArgText(args[i])
 		if !readable {
 			continue // not a string or number (a temporal value, a bool, ...)

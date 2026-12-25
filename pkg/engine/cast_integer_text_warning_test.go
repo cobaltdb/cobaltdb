@@ -116,3 +116,25 @@ func TestTimeOfChosenDateBranch(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// An exact DECIMAL argument of a date function is a date number, not
+// date text: YEAR('1.0000') is 2001, YEAR of the DECIMAL 1.0000 NULL.
+func TestDateFunctionsReadExactDecimalsAsNumbers(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT YEAR('1.0000'), YEAR(MOD(1.0000, 18446744073709551615)), DAY(MOD(20240100.0000, 18446744073709551615))"
+	if got, want := queryRowsText(t, db, ctx, q), "2001,<nil>,0"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A string whose leading digits end at a point is read in MySQL's
+// internal format: fixed field widths, the point a delimiter unless it
+// follows the seconds.
+func TestInternalFormatDateStrings(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT DATE('0.112'), TIMESTAMP('20240105.5'), TIMESTAMP('1212121.5'), TIMESTAMP('121212123456.5'), DATE('123.0105'), DAYOFWEEK('0.112x')"
+	want := "2000-11-02,2024-01-05 05:00:00,2012-12-12 01:05:00,2012-12-12 12:34:56.5,2012-03-01,5"
+	if got := queryRowsText(t, db, ctx, q); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

@@ -1310,6 +1310,13 @@ func timestampFunc(args []interface{}) (interface{}, error) {
 		// TIMESTAMP(20240101123045.123) keeps the number's fraction digits.
 		fsp = min(len(s)-strings.IndexByte(s, '.')-1, 6)
 	}
+	if text, isText := args[0].(string); isText {
+		if p, _, _, applies := internalFormatParts(text); applies {
+			// Only a fraction of the seconds counts: TIMESTAMP('20240105.5')
+			// is 05:00:00, the point a delimiter.
+			fsp = min(len(p.frac), 6)
+		}
+	}
 	if len(args) > 1 {
 		delta, ok := parseTimeValue(args[1])
 		if !ok {

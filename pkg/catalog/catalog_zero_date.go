@@ -58,6 +58,9 @@ func parseZeroDate(v interface{}) (zeroDate, bool) {
 			return zeroDateNumber(0) // FALSE is 0, the zero date: DAY(FALSE) is 0
 		}
 		return zeroDate{}, false
+	case query.Decimal:
+		// An exact DECIMAL is a number, never date text ('1.0000').
+		return parseZeroDate(n.Float64())
 	}
 	s := strings.TrimSpace(ValueToStringKey(v))
 	if z, ok := digitTextZeroDate(s); ok {

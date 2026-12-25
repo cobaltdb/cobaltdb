@@ -74,6 +74,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the matched value already was: 1 LIKE 1.0000 is 0.
 - TIME() of an IF or CASE choosing a DATE is midnight, as MySQL reads
   the chosen branch (it read '0005-07-17' as 00:00:05).
+- An exact DECIMAL argument of a date function (a DECIMAL past 15
+  digits' result, MOD with a BIGINT UNSIGNED) is a date number, as a
+  shorter one was: YEAR of 1.0000 is NULL with warning 1292, not 2001.
+- A date string whose leading digits end at a point is read in MySQL's
+  internal format, fixed field widths with the point a delimiter:
+  DATE('0.112') is 2000-11-02 and TIMESTAMP('20240105.5') 05:00:00
+  (they were NULL and midnight with a fraction).
 - UNIX_TIMESTAMP of a DOUBLE or character value known only per row (a
   DOUBLE or VARCHAR column, SIN(x)) is a DECIMAL with six decimals.
 - CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET cs) have cs's

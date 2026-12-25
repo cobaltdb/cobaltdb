@@ -1776,7 +1776,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   TIME, `signedTimeNumber`) and never as Unix seconds, except
     with SQLite's 'unixepoch' modifier (`parseModifiedTimeValue`); year-only
     strings ('2024') are no date; text made of digits is read by
-    str_to_datetime's part widths instead (`parseFlexibleTimeValue`,
+    str_to_datetime's part widths instead (leading digits ending at a
+    point by its internal format, `internalFormatParts`; `parseFlexibleTimeValue`,
     `digitTextTime`, `catalog_digit_text_dates.go`: DATE('12121') is
     2012-12-01, '121' no date; date function sites pass the argument, not
     its text). CAST to DATE, DATETIME(fsp), TIMESTAMP and TIME(fsp) goes through

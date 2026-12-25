@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // parseFlexibleTimeValue is parseFlexibleTime of a function argument v:
@@ -19,8 +21,20 @@ func parseFlexibleTimeValue(v interface{}) (time.Time, bool) {
 		s = x.String()
 	case []byte:
 		s = string(x)
+	case query.Decimal:
+		// An exact DECIMAL is a date number, as a float one is:
+		// YEAR(1.0000 + 0) is NULL, its text '1.0000' read as a string
+		// is 2001.
+		text := ValueToStringKey(v)
+		if strings.Contains(text, ".") {
+			return fractionalDateNumber(text)
+		}
+		return mysqlDateNumber(text)
 	default:
 		return parseFlexibleTime(ValueToStringKey(v))
+	}
+	if t, ok, applies := internalFormatTime(s); applies {
+		return t, ok // '0.112' is 2000-11-02
 	}
 	if t, ok, digits := digitTextTime(s); digits {
 		return t, ok

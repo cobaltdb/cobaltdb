@@ -130,6 +130,11 @@ func unixTimestamp(v interface{}) interface{} {
 // by that part.
 func datetimeJunk(s string) (truncated, hasTime bool) {
 	t := strings.TrimSpace(s)
+	if _, fields, junk, applies := internalFormatParts(t); applies {
+		// '0.112x' is 2000-11-02 read up to the x; '2024.01.05.10.30'
+		// has no junk.
+		return junk && fields >= 3, fields > 3
+	}
 	m := truncatedDatetimeRe.FindStringSubmatchIndex(t)
 	if m == nil || m[1] >= len(t) || timeZoneOffsetRe.MatchString(t[m[1]:]) {
 		return false, false // a time zone offset is no junk (MySQL 8.0.19+)
