@@ -72,6 +72,17 @@ func (e *FunctionCall) withChosenBranches(ev Evaluator) (*FunctionCall, bool, er
 				return nil, false, err
 			}
 			branch = b
+		} else if se, ok := ev.(StaticTemporalEvaluator); ok && isChoice(branch) {
+			// A DATE branch is midnight (get_time of the chosen item):
+			// TIME(CASE WHEN 1 THEN FROM_DAYS(2024) ELSE 'x' END) is
+			// 00:00:00, not the time read from '0005-07-17'.
+			b, err := chosenBranch(ev, branch, 0)
+			if err != nil {
+				return nil, false, err
+			}
+			if se.StaticTemporalType(b) == "DATE" {
+				branch = b
+			}
 		}
 		if n, ok, err := nullifIntegerBranch(ev, branch); err != nil {
 			return nil, false, err
@@ -581,4 +592,15 @@ func fixBranches(ev Evaluator, x Expression, depth int) (Expression, bool, error
 		return &ce, false, nil
 	}
 	return x, true, nil
+}
+
+// isChoice reports an IF or CASE expression.
+func isChoice(x Expression) bool {
+	switch c := x.(type) {
+	case *CaseExpr:
+		return true
+	case *FunctionCall:
+		return strings.EqualFold(c.Name, "IF") && len(c.Args) == 3
+	}
+	return false
 }

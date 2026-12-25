@@ -107,3 +107,12 @@ func TestLikeDecimalPattern(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// TIME() of an IF or CASE choosing a DATE reads it as midnight.
+func TestTimeOfChosenDateBranch(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT TIME(CASE WHEN 1 THEN FROM_DAYS(2024) ELSE CONCAT_WS(-0.75, 0) END), TIME(IF(0, FROM_DAYS(2024), '10:30'))"
+	if got, want := queryRowsText(t, db, ctx, q), "00:00:00,10:30:00"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

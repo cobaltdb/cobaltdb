@@ -72,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number (65), as for an IF choosing it.
 - A DECIMAL pattern of LIKE (or ESCAPE) is its text with its scale, as
   the matched value already was: 1 LIKE 1.0000 is 0.
+- TIME() of an IF or CASE choosing a DATE is midnight, as MySQL reads
+  the chosen branch (it read '0005-07-17' as 00:00:05).
 - UNIX_TIMESTAMP of a DOUBLE or character value known only per row (a
   DOUBLE or VARCHAR column, SIN(x)) is a DECIMAL with six decimals.
 - CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET cs) have cs's

@@ -1813,7 +1813,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `chosenHexAsDouble`, and a bytewise bit operator, `bitOpBytewise`,
     the IF/CASE's bytes through CAST AS BINARY, `branchAsBinary`; NULLIF
     of a hex literal is the literal when it is not NULL); date functions read an IF/CASE argument through its chosen
-    branch (`chosenBranchDateArgs`, MySQL's get_date). A CTE's main query may be a set
+    branch (`chosenBranchDateArgs`, MySQL's get_date; TIME() only for a
+    DATE branch, which is midnight, `isChoice`). A CTE's main query may be a set
     operation (`WITH c AS (...) SELECT ... UNION ...`, wrapped as SELECT * FROM
     (set operation) in `parseWithCTE`). `FROM DUAL` is dropped by the parser (`isDualContinuation` keeps a
     real table named dual usable in joins); `REGEXP_SUBSTR`/`REGEXP_INSTR`
