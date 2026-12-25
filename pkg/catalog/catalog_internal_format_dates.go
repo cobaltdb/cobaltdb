@@ -135,7 +135,7 @@ func (ctx *EvalContext) NoteTemporalCast(val, out interface{}, typeName string) 
 		}
 		if out == nil {
 			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
-		} else if _, read, ok := parseTimeArgText(val); ok && isTextValue(val) && read != strings.TrimSpace(text) {
+		} else if isTextValue(val) && timeTextTruncated(val, text) {
 			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
 		}
 		return

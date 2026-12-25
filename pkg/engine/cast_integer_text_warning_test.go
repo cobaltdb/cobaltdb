@@ -176,3 +176,24 @@ func TestTimeIntervalArithmeticDigits(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// EXTRACT's time units read text as HOUR() does, TIME arguments past
+// TIME's range are clipped (with their fraction) and numbers below 1e10
+// that are no TIME are NULL, each with MySQL's 1292.
+func TestTimeArgumentsPastRange(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT EXTRACT(HOUR FROM '20240105'), EXTRACT(MINUTE FROM '2024-02-29'), EXTRACT(HOUR FROM '1:2:3abc')," +
+		" EXTRACT(HOUR FROM '0000-00-00 10:00:00'), TIME('20240105.5'), HOUR('839:00:00'), HOUR(20240105.5)"
+	if got, want := queryRowsText(t, db, ctx, q), "838,20,1,10,838:59:59.0,838,<nil>"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	want := "Warning,0,Truncated incorrect time value: '20240105'" +
+		" Warning,0,Truncated incorrect time value: '2024-02-29'" +
+		" Warning,0,Truncated incorrect time value: '1:2:3abc'" +
+		" Warning,0,Truncated incorrect time value: '20240105.5'" +
+		" Warning,0,Truncated incorrect time value: '839:00:00'" +
+		" Warning,0,Truncated incorrect time value: '20240105.5'"
+	if got := queryRowsText(t, db, ctx, "SHOW WARNINGS"); got != want {
+		t.Errorf("warnings = %q, want %q", got, want)
+	}
+}

@@ -556,16 +556,31 @@ func timeFieldFunc(unit time.Duration, modulo int64, fromDate func(t time.Time) 
 				}
 			}
 		}
-		if n, number := args[0].(int64); number {
+		if n, number := timeArgNumber(args[0]); number {
 			if n > -1e10 && n < 1e10 {
 				// A number below 1e10 that is no TIME is none, as MySQL's
-				// number_to_time reads it: SECOND(323032342) is NULL.
+				// number_to_time reads it: SECOND(323032342) and
+				// HOUR(20240105.5) are NULL.
 				return nil, nil
 			}
 			return byNumber(args)
 		}
 		return byDate(args)
 	}
+}
+
+// timeArgNumber is a number argument's value for the TIME functions'
+// range check (int64, DOUBLE or DECIMAL).
+func timeArgNumber(v interface{}) (float64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return float64(n), true
+	case float64:
+		return n, true
+	case query.Decimal:
+		return n.Float64(), true
+	}
+	return 0, false
 }
 
 func dateFieldFunc(extract func(t time.Time) int64, zeroName ...string) functionHandler {

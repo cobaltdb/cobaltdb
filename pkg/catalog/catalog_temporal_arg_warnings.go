@@ -34,7 +34,7 @@ var temporalArgFunctions = map[string][]temporalArgKind{
 	"TO_SECONDS": {datetimeArg}, "DATE_FORMAT": {datetimeArg}, "TIMESTAMP": {datetimeArg, timeArg},
 	"DATE_ADD": {datetimeArg}, "DATE_SUB": {datetimeArg}, "ADDDATE": {datetimeArg},
 	"SUBDATE": {datetimeArg}, "CONVERT_TZ": {datetimeArg}, "DATEDIFF": {datetimeArg, datetimeArg},
-	"TIMESTAMPDIFF": {0, datetimeArg, datetimeArg}, "TIME": {timeArg}, "HOUR": {timeArg},
+	"TIMESTAMPDIFF": {0, datetimeArg, datetimeArg}, "TIME": {timeArg}, "HOUR": {timeArg}, "EXTRACT_TIME": {0, timeArg},
 	"MINUTE": {timeArg}, "SECOND": {timeArg},
 	"MICROSECOND": {timeArg}, "TIME_TO_SEC": {timeArg}, "TIMEDIFF": {timeArg, timeArg},
 	"ADDTIME": {timeArg, timeArg}, "SUBTIME": {timeArg, timeArg},
@@ -69,6 +69,10 @@ func noteTemporalArgument(funcName string, args []interface{}, result interface{
 	for i, kind := range kinds {
 		if kind == 0 || i >= len(args) {
 			continue
+		}
+		if n, number := timeArgNumber(args[i]); number && kind == timeArg && n > -1e10 && n < 1e10 {
+			noteTimeNumber(args[i]) // HOUR(20240105): no TIME, though a date
+			return
 		}
 		if d, isDecimal := args[i].(query.Decimal); isDecimal {
 			// An exact DECIMAL is a date number: YEAR(1.0000 + 0) warns
@@ -131,6 +135,9 @@ func noteTruncatedTimeArguments(funcName string, args []interface{}) {
 		if funcName == "UNIX_TIMESTAMP" && i < len(args) {
 			noteUnixTimestampNumber(args[i])
 		}
+		if kind == timeArg && i < len(args) {
+			noteTimeNumber(args[i])
+		}
 		if kind == 0 || i >= len(args) || !arithmeticText(args[i]) {
 			continue
 		}
@@ -140,7 +147,7 @@ func noteTruncatedTimeArguments(funcName string, args []interface{}) {
 		case kind == timeArg && junk:
 			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", full)) //nolint:staticcheck // MySQL's message (1292)
 		case kind == timeArg:
-			if _, read, ok := parseTimeArgText(args[i]); ok && read != strings.TrimSpace(full) {
+			if timeTextTruncated(args[i], full) {
 				noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", full)) //nolint:staticcheck // MySQL's message (1292)
 			}
 		case junk && hasTime:
@@ -202,4 +209,42 @@ func noteUnixTimestampNumber(v interface{}) {
 	if !ok {
 		noteConversion(fmt.Errorf("Incorrect datetime value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
 	}
+}
+
+// timeTextTruncated reports a TIME argument text MySQL reads only in
+// part: junk after the time ('10:30x'), or hours past TIME's range,
+// clipped to 838:59:59 ('839:00:00', '20240105').
+func timeTextTruncated(v interface{}, full string) bool {
+	if _, zero := parseZeroDate(v); zero && strings.ContainsAny(full, "-/") && strings.Contains(full, ":") {
+		return false // a zero date's clock ('0000-00-00 10:00:00'), not '839:00:00'
+	}
+	d, read, ok := parseTimeArgTextUnclipped(v)
+	if !ok {
+		return false
+	}
+	if read != strings.TrimSpace(full) || d > maxTimeValue || d < -maxTimeValue {
+		return true
+	}
+	_, clipped := pastRangeTimeDigits(strings.TrimSpace(full))
+	return clipped
+}
+
+// noteTimeNumber records MySQL's 1292 for a TIME argument number below
+// 1e10 that is no TIME (HOUR(20240105) and TIME(20240105.5) are NULL
+// with "Truncated incorrect time value: '20240105.5'").
+func noteTimeNumber(v interface{}) {
+	n, number := timeArgNumber(v)
+	if !number || n <= -1e10 || n >= 1e10 || timeValueReads(v) {
+		return
+	}
+	var text string
+	switch x := v.(type) {
+	case int64:
+		text = strconv.FormatInt(x, 10)
+	case float64:
+		text = query.MySQLDoubleText(x)
+	default:
+		text = ValueToStringKey(v)
+	}
+	noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
 }

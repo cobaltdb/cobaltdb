@@ -94,6 +94,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A grouped MAX(YEAR(d)) that MySQL groups through a temporary table (a
   GROUP BY no index serves, of an expression or of a join, or ordered by
   an aggregate) is sent as MySQL's BIGINT UNSIGNED, not YEAR.
+- EXTRACT's time units (HOUR ... SECOND_MICROSECOND) read text as HOUR()
+  does: a date alone by its leading number (EXTRACT(MINUTE FROM
+  '2024-02-29') is 20), digits past TIME's range clipped (EXTRACT(HOUR
+  FROM '20240105') is 838, it was NULL), a time before junk and a zero
+  date's clock; TIME arguments past 838:59:59 lose their fraction
+  (TIME('20240105.5') is 838:59:59.0) and warn 1292, and numbers below
+  1e10 that are no TIME (HOUR(20240105.5), EXTRACT(HOUR FROM 20240105))
+  are NULL with "Truncated incorrect time value", as in MySQL 8.4.
 - CREATE TABLE refuses with 1061 a foreign key whose generated index
   would take the name of a key defined after it (FOREIGN KEY (a) ...,
   KEY a (c)) or, named after its constraint, of any key, as MySQL does;

@@ -253,6 +253,11 @@ func timeFunc(args []interface{}) (interface{}, error) {
 		out = "-" + out
 	}
 	digits := text[strings.LastIndexByte(text, '.')+1:]
+	if d == maxTimeValue || d == -maxTimeValue {
+		// Clipped to 838:59:59: no fraction left (TIME('20240105.5') is
+		// 838:59:59.0).
+		digits = strings.Repeat("0", n)
+	}
 	if len(digits) > n {
 		// More digits than TIME keeps: rounded, as MySQL does
 		// ('10:00:00.123456789' is 10:00:00.123457), from the duration
@@ -1518,6 +1523,26 @@ func mysqlInetAton(s string) (int64, bool) {
 // (EXTRACT(DAY_MICROSECOND FROM '2024-02-29 23:59:59.999') is
 // 29235959999000); a TIME value contributes its full hours and no days,
 // and a negative one makes the result negative, as in MySQL.
+// extractTimeText reads text EXTRACT's time units take as a TIME the
+// way HOUR() does: a date alone by its leading number ('2024-02-29' is
+// 00:20:24) and digits past TIME's range clipped ('20240105' is
+// 838:59:59).
+func extractTimeText(v interface{}, text string) (time.Duration, bool) {
+	if !arithmeticText(v) {
+		return 0, false
+	}
+	if dateOnlyTimeRe.MatchString(text) {
+		return parseTimeArg(v)
+	}
+	return pastRangeTimeDigits(text)
+}
+
+// timeValueReads reports a value parseTimeValue reads as a TIME.
+func timeValueReads(v interface{}) bool {
+	_, ok := parseTimeValue(v)
+	return ok
+}
+
 func extractTimeHandler(args []interface{}) (interface{}, error) {
 	if len(args) != 2 || args[1] == nil {
 		return nil, nil
@@ -1530,11 +1555,31 @@ func extractTimeHandler(args []interface{}) (interface{}, error) {
 	v := args[1]
 	var day int64
 	var dur time.Duration
-	if t, ok := parseFlexibleTimeValue(v); ok && !isTimeOnlyValue(v) {
+	text := strings.TrimSpace(ValueToStringKey(v))
+	if d, ok := extractTimeText(v, text); ok {
+		dur = d // read as HOUR() reads text: EXTRACT(MINUTE FROM '2024-02-29') is 20
+	} else if n, number := timeArgNumber(v); number && n > -1e10 && n < 1e10 && !timeValueReads(v) {
+		return nil, nil // EXTRACT(HOUR FROM 20240105) is NULL, as HOUR(20240105)
+	} else if t, ok := parseFlexibleTimeValue(v); ok && !isTimeOnlyValue(v) {
 		day = int64(t.Day())
 		dur = time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute +
 			time.Duration(t.Second())*time.Second + time.Duration(t.Nanosecond())
 	} else if d, ok := parseTimeValue(v); ok {
+		dur = d
+	} else if z, zero := parseZeroDate(v); zero {
+		// A zero date's day and clock: EXTRACT(HOUR FROM '0000-00-00
+		// 10:00:00') is 10.
+		day = int64(z.day)
+		dur = time.Duration(z.hour)*time.Hour + time.Duration(z.minute)*time.Minute + time.Duration(z.second)*time.Second
+		if z.frac != "" {
+			f, _ := strconv.ParseFloat("0."+z.frac, 64)
+			dur += time.Duration(math.Round(f*1e6)) * time.Microsecond
+		}
+	} else if arithmeticText(v) {
+		d, ok := parseTimeArg(v) // a time before junk: EXTRACT(HOUR FROM '1:2:3abc') is 1
+		if !ok {
+			return nil, nil
+		}
 		dur = d
 	} else {
 		return nil, nil
@@ -1542,6 +1587,9 @@ func extractTimeHandler(args []interface{}) (interface{}, error) {
 	neg := dur < 0
 	if neg {
 		dur = -dur
+	}
+	if day == 0 && dur > maxTimeValue {
+		dur = maxTimeValue // a TIME is clipped: EXTRACT(HOUR FROM '839:00:00') is 838
 	}
 	hasDay := parts[0] == "DAY"
 	var result int64
@@ -1689,8 +1737,17 @@ var dateOnlyTimeRe = regexp.MustCompile(`^(-?\d+)[-/]\d{1,2}[-/]\d{1,2}(?:[^\d\s
 func pastRangeTimeDigits(text string) (time.Duration, bool) {
 	neg := strings.HasPrefix(text, "-")
 	digits := strings.TrimPrefix(text, "-")
+	whole := text
+	if i := strings.IndexByte(digits, '.'); i >= 0 {
+		// A fraction of the seconds: TIME('20240105.5') is 838:59:59.0.
+		if strings.Trim(digits[i+1:], "0123456789") != "" {
+			return 0, false
+		}
+		digits = digits[:i]
+		whole = strings.SplitN(text, ".", 2)[0]
+	}
 	// From 12 characters str_to_time reads a date-time instead.
-	if len(digits) < 7 || len(text) >= 12 || strings.Trim(digits, "0123456789") != "" {
+	if len(digits) < 7 || len(whole) >= 12 || strings.Trim(digits, "0123456789") != "" {
 		return 0, false
 	}
 	h, err := strconv.ParseInt(digits[:len(digits)-4], 10, 64)

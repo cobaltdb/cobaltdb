@@ -1789,7 +1789,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     EXTRACT of a unit with time parts (HOUR ... SECOND_MICROSECOND) parses
   to `EXTRACT_TIME('unit', x)` (`query.ExtractTimeFunction`,
   `extractTimeHandler`: two digits per part, six for MICROSECOND, a TIME's
-  sign and full hours); other units map to the date functions.
+  sign and full hours; text read as HOUR() reads it, `extractTimeText`;
+  numbers below 1e10 that are no TIME are NULL with 1292, `noteTimeNumber`); other units map to the date functions.
   A function argument with junk after a delimited date-time is read up to
   the junk (`parseTruncatedDatetime`, last in `parseFlexibleTime`;
   `catalog_datetime_args.go`, also `unixTimestamp` and
