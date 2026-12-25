@@ -44,6 +44,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bigint unsigned), a signed branch next to CRC32(s) makes MySQL's
   DECIMAL(10,0), and a grouped MIN/MAX of a YEAR column is a YEAR
   ('0000' for the zero year).
+- NULLIF of a hex literal is its number in arithmetic and bit operators
+  (NULLIF(0x41, 'x') + 0 is 65), as MySQL reads NULLIF's first argument,
+  also as a branch of IF or CASE.
+- GREATEST/LEAST with a DOUBLE argument compare and return doubles
+  (GREATEST(9223372036854775807, 1e3) is 9.223372036854776e18).
+- CAST of a text to UNSIGNED warns 1105 for a negative leading integer
+  ("Cast to unsigned converted negative integer to its positive
+  complement"), to SIGNED for one past BIGINT, and both warn 1292 past
+  64 bits; CAST(ADDTIME('10:00:00', 1) AS SIGNED) reads the string result
+  (10), as MySQL's val_int does.
 - UNIX_TIMESTAMP of a DOUBLE or character value known only per row (a
   DOUBLE or VARCHAR column, SIN(x)) is a DECIMAL with six decimals.
 - CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET cs) have cs's

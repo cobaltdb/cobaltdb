@@ -1401,7 +1401,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`query.TemporalTypeEvaluator`, `EvalContext.TemporalType`) compare
   every argument converted to that type and return one
   (`temporalExtreme`, `pkg/query/temporal_extreme.go`; a value that is no
-  date is skipped).
+  date is skipped); with a DOUBLE argument they compare numbers as
+  doubles (`doubleExtremeArguments`).
 - **Text in arithmetic** — + - * with a text operand (string, StringBox,
   bytes) are DOUBLE in MySQL: no exact BIGINT/UNSIGNED result and no 1690
   past BIGINT (`arithmeticText` in `addValues`/`subtractValues`/
@@ -1807,7 +1808,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     copy whose conditions are the truth values they gave, so none runs
     twice; arithmetic reads the chosen literal as a DOUBLE,
     `chosenHexAsDouble`, and a bytewise bit operator, `bitOpBytewise`,
-    the IF/CASE's bytes through CAST AS BINARY, `branchAsBinary`); date functions read an IF/CASE argument through its chosen
+    the IF/CASE's bytes through CAST AS BINARY, `branchAsBinary`; NULLIF
+    of a hex literal is the literal when it is not NULL); date functions read an IF/CASE argument through its chosen
     branch (`chosenBranchDateArgs`, MySQL's get_date). A CTE's main query may be a set
     operation (`WITH c AS (...) SELECT ... UNION ...`, wrapped as SELECT * FROM
     (set operation) in `parseWithCTE`). `FROM DUAL` is dropped by the parser (`isDualContinuation` keeps a
@@ -2246,7 +2248,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   + - * with such an operand skip that rounding (`approximateArithmetic`):
   0.1e0 + 0.2e0 is 0.30000000000000004 as in MySQL. CAST of a string AS
   SIGNED/UNSIGNED reads its leading integer (`leadingInteger`, 1292 for
-  the rest); integers, exact DECIMALs and integer strings past BIGINT
+  the rest; 1105 for a negative one to UNSIGNED or one past BIGINT to
+  SIGNED, 1292 past 64 bits, `noteIntegerCastText`; ADDTIME/SUBTIME of a
+  literal stay text there, `untypedAddTime`); integers, exact DECIMALs and integer strings past BIGINT
   convert without a float64 and clamp as MySQL does
   (`CastExpr.Apply`, `exactDecimalToInteger`, `bigIntegerText`), and
   integer division, AVG, BIT_* aggregates, TRUNCATE and FORMAT stay exact

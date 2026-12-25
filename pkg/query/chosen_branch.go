@@ -406,6 +406,9 @@ func branchAsBinary(x Expression) (Expression, bool) {
 func bitBranchOperand(ev Evaluator, x Expression) (Expression, bool, error) {
 	switch c := x.(type) {
 	case *FunctionCall:
+		if strings.EqualFold(c.Name, "NULLIF") {
+			return hexBranchOperand(ev, x) // NULLIF(0x41, 0x42) | 0 is 65
+		}
 		if up := strings.ToUpper(c.Name); (up != "IF" && up != "IIF") || len(c.Args) != 3 {
 			return x, false, nil
 		}
@@ -430,6 +433,18 @@ func bitBranchOperand(ev Evaluator, x Expression) (Expression, bool, error) {
 // branch; changed is false for other expressions and for an x whose
 // conditions are already literals and that chooses no hex literal.
 func hexBranchOperand(ev Evaluator, x Expression) (Expression, bool, error) {
+	if hexNullIf(x) {
+		// NULLIF returns its first argument as it is: NULLIF(0x41, 'x')
+		// + 0 is 65, as MySQL reads args[0] by the context.
+		v, err := x.Evaluate(ev)
+		if err != nil {
+			return nil, false, err
+		}
+		if v == nil {
+			return &NullLiteral{}, true, nil
+		}
+		return x.(*FunctionCall).Args[0], true, nil
+	}
 	if !hasHexBranch(x, 0) {
 		return x, false, nil
 	}
@@ -440,6 +455,9 @@ func hexBranchOperand(ev Evaluator, x Expression) (Expression, bool, error) {
 	if branch, err := chosenBranch(ev, fixed, 0); err == nil {
 		if _, hex := IsHexLiteral(branch); hex {
 			return branch, true, nil
+		}
+		if hexNullIf(branch) {
+			return hexBranchOperand(ev, branch)
 		}
 	}
 	if literal {
@@ -475,7 +493,21 @@ func isHexBranch(b Expression, depth int) bool {
 	if _, ok := IsHexLiteral(b); ok {
 		return true // bit literals too: IF(1, b'101', 2) + 0 is 5
 	}
+	if hexNullIf(b) {
+		return true
+	}
 	return hasHexBranch(b, depth+1)
+}
+
+// hexNullIf reports NULLIF of a hex or bit literal, which is the
+// literal's number where its context reads one.
+func hexNullIf(x Expression) bool {
+	c, ok := x.(*FunctionCall)
+	if !ok || !strings.EqualFold(c.Name, "NULLIF") || len(c.Args) != 2 {
+		return false
+	}
+	_, hex := IsHexLiteral(c.Args[0])
+	return hex
 }
 
 // fixBranches is x (an IF or CASE) with the conditions on its chosen path

@@ -13,9 +13,11 @@ import (
 func TestChosenHexBranchArithmeticAndBits(t *testing.T) {
 	db, ctx := mysqlWriteSession(t)
 	for q, want := range map[string]string{
-		"SELECT IF(1, 0x41, 2) - 100, CASE WHEN 1 THEN 0x41 ELSE 0.1 END * -1, -IF(1, 0x41, 2), IF(1, 0x41, 2) DIV 2":       "-35,-65,-65,32",
-		"SELECT HEX(IF(1, 0x41, 2) << 1), HEX(IF(0, 0x41, 2) << 1), HEX(~IF(1, 0x41, 2)), HEX(IF(1, 0x41, 2) & 0x01)":       "82,64,BE,01",
-		"SELECT IF(1, 0x41, 'x') | 0, HEX(IF(1, 'ab', CAST('x' AS BINARY)) | CAST('zz' AS BINARY)), IF(1, -0.75, 'x') << 0": "65,7B7A,18446744073709551615",
+		"SELECT IF(1, 0x41, 2) - 100, CASE WHEN 1 THEN 0x41 ELSE 0.1 END * -1, -IF(1, 0x41, 2), IF(1, 0x41, 2) DIV 2":                                  "-35,-65,-65,32",
+		"SELECT HEX(IF(1, 0x41, 2) << 1), HEX(IF(0, 0x41, 2) << 1), HEX(~IF(1, 0x41, 2)), HEX(IF(1, 0x41, 2) & 0x01)":                                  "82,64,BE,01",
+		"SELECT NULLIF(0x41, 'x') + 0, NULLIF(0x41, 0x42) | 0, NULLIF(0x41, 0x41) + 0, NULLIF(0x41, '10:30:00') * ' 5 '":                               "65,65,<nil>,325",
+		"SELECT IF(0, 1, NULLIF(0x41, 'x')) * 2, IF(0, 1, NULLIF(0x41, 'x')) | 0, GREATEST(9223372036854775807, 1e3), GREATEST(9007199254740993, 1e0)": "130,65,9.223372036854776e+18,9.007199254740992e+15",
+		"SELECT IF(1, 0x41, 'x') | 0, HEX(IF(1, 'ab', CAST('x' AS BINARY)) | CAST('zz' AS BINARY)), IF(1, -0.75, 'x') << 0":                            "65,7B7A,18446744073709551615",
 	} {
 		if got := queryRowsText(t, db, ctx, q); got != want {
 			t.Errorf("%s = %q, want %q", q, got, want)

@@ -2611,6 +2611,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		return v, nil
 	}
 	mixedExtremeText(e.Name, e.Args, args, ev)
+	doubleExtremeArguments(e, args, ev)
 	if v, ok := foldedExtreme(e.Name, e.Args, args, ev); ok && !e.BinaryCollation {
 		return v, nil
 	}
@@ -3069,6 +3070,38 @@ func mixedExtremeText(name string, exprs []Expression, args []interface{}, ev Ev
 		}
 		if t, ok := StringContextText(exprs[i], a, ev).(string); ok {
 			args[i] = t
+		}
+	}
+}
+
+// doubleExtremeArguments reads the numbers of a GREATEST or LEAST with a
+// DOUBLE argument as doubles, as MySQL compares and returns them then:
+// GREATEST(9223372036854775807, 1e3) is 9.223372036854776e18.
+func doubleExtremeArguments(e *FunctionCall, args []interface{}, ev Evaluator) {
+	upper := strings.ToUpper(e.Name)
+	if (upper != "GREATEST" && upper != "LEAST") || len(e.Args) != len(args) || !approximateExpr(e, ev, 0) {
+		return
+	}
+	for _, a := range args {
+		if a == nil {
+			continue
+		}
+		switch a.(type) {
+		case int64, uint64, float64, Decimal:
+		default:
+			return
+		}
+	}
+	for i, a := range args {
+		switch x := a.(type) {
+		case int64:
+			args[i] = float64(x)
+		case uint64:
+			args[i] = float64(x)
+		case Decimal:
+			if f, ok := x.Rat().Float64(); ok || f != 0 {
+				args[i] = f
+			}
 		}
 	}
 }
@@ -4190,8 +4223,10 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	case "SIGNED", "UNSIGNED", "INT", "INTEGER", "BIGINT", "DECIMAL", "NUMERIC", "DOUBLE", "FLOAT", "REAL":
 		// A DATE, DATETIME or TIME value cast to a number is its number,
 		// as in arithmetic: CAST(d AS SIGNED) is 20060810, not the
-		// leading 2006 of its text.
-		if te, ok := ev.(TemporalNumberEvaluator); ok {
+		// leading 2006 of its text. ADDTIME/SUBTIME of a string or
+		// number is read as its text by SIGNED/UNSIGNED (val_int):
+		// CAST(ADDTIME('10:00:00', 1) AS SIGNED) is 10.
+		if te, ok := ev.(TemporalNumberEvaluator); ok && !(isIntegerCast(e.TypeName) && untypedAddTime(e.Expr)) {
 			if v, ok := te.TemporalNumber(e.Expr, val); ok {
 				val = v
 			}
@@ -4218,7 +4253,11 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 		}
 	}
-	return e.Apply(e.Operand(val), ev.EvalCast)
+	v, err := e.Apply(e.Operand(val), ev.EvalCast)
+	if err == nil && (e.TypeName == "UNSIGNED" || e.TypeName == "SIGNED") {
+		noteIntegerCastText(ev, e.TypeName, val)
+	}
+	return v, err
 }
 
 // TemporalCastEvaluator converts a value for CAST(x AS DATE | DATETIME[(fsp)]
@@ -5337,4 +5376,27 @@ func columnBeatsBinaryLiteral(ev Evaluator, operand, pattern Expression) bool {
 		return false
 	}
 	return comparisonFold(ev, operand, pattern) != nil
+}
+
+// isIntegerCast reports CAST AS SIGNED/UNSIGNED.
+func isIntegerCast(typeName string) bool {
+	return typeName == "SIGNED" || typeName == "UNSIGNED"
+}
+
+// untypedAddTime reports ADDTIME/SUBTIME whose first argument is a string
+// or number literal: MySQL's result is then a string.
+func untypedAddTime(e Expression) bool {
+	f, ok := e.(*FunctionCall)
+	if !ok || len(f.Args) != 2 || !(strings.EqualFold(f.Name, "ADDTIME") || strings.EqualFold(f.Name, "SUBTIME")) {
+		return false
+	}
+	a := f.Args[0]
+	if u, isUnary := a.(*UnaryExpr); isUnary && u.Operator == TokenMinus {
+		a = u.Expr
+	}
+	switch a.(type) {
+	case *NumberLiteral, *StringLiteral:
+		return true
+	}
+	return false
 }

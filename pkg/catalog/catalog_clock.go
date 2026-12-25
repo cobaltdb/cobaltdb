@@ -259,6 +259,9 @@ func noteConversion(cond error) {
 // (query.ConversionNoter).
 func (ctx *EvalContext) NoteConversion(err error) { noteConversion(err) }
 
+// NoteWarning records a plain warning (query.WarningNoter).
+func (ctx *EvalContext) NoteWarning(err error) { noteWarning(err) }
+
 // StrictCharsetCast records warning 1300 for a CAST AS CHAR of bytes that
 // are no UTF-8 and reports whether the session is strict
 // (query.CharsetCastEvaluator); unbound code is strict.

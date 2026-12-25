@@ -1,6 +1,7 @@
 package query
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -385,5 +386,63 @@ func signOf(num, den *big.Int) *big.Int {
 func noteDecimalTruncation(ev Evaluator, d Decimal) {
 	if cn, ok := ev.(ConversionNoter); ok {
 		cn.NoteConversion(fmt.Errorf("Truncated incorrect DECIMAL value: '%s'", string(d))) //nolint:staticcheck // MySQL's message (1292)
+	}
+}
+
+// WarningNoter is implemented by evaluators that record a statement's
+// plain warnings, which strict mode leaves warnings.
+type WarningNoter interface {
+	NoteWarning(err error)
+}
+
+// noteIntegerCastText records the conditions MySQL's CAST of a text to
+// SIGNED or UNSIGNED gives for its leading integer (Item_func_signed and
+// Item_func_unsigned read strings themselves): 1105 for a negative one
+// cast to UNSIGNED ('-5', '-0') and for one past BIGINT cast to SIGNED
+// ('18446744073709551615'), 1292 for one past 64 bits
+// ('99999999999999999999', '-9223372036854775809').
+func noteIntegerCastText(ev Evaluator, typeName string, v interface{}) {
+	if !isTextValue(v) {
+		return
+	}
+	var s string
+	if t, isString := v.(string); isString {
+		s = t
+	} else if st, isStringer := v.(fmt.Stringer); isStringer {
+		s = st.String()
+	}
+	t := strings.TrimLeft(s, " \t\n\r")
+	start := 0
+	if strings.HasPrefix(t, "-") || strings.HasPrefix(t, "+") {
+		start = 1
+	}
+	end := start
+	for end < len(t) && t[end] >= '0' && t[end] <= '9' {
+		end++
+	}
+	if end == start {
+		return
+	}
+	neg := t[0] == '-'
+	_, signedErr := strconv.ParseInt(t[:end], 10, 64)
+	_, unsignedErr := strconv.ParseUint(strings.TrimPrefix(t[:end], "+"), 10, 64)
+	switch {
+	case signedErr == nil && neg:
+		if typeName == "UNSIGNED" {
+			if wn, ok := ev.(WarningNoter); ok {
+				wn.NoteWarning(errors.New("Cast to unsigned converted negative integer to its positive complement")) //nolint:staticcheck // MySQL's message (1105)
+			}
+		}
+	case signedErr == nil:
+	case !neg && unsignedErr == nil:
+		if typeName == "SIGNED" {
+			if wn, ok := ev.(WarningNoter); ok {
+				wn.NoteWarning(errors.New("Cast to signed converted positive out-of-range integer to its negative complement")) //nolint:staticcheck // MySQL's message (1105)
+			}
+		}
+	case strings.TrimRight(t[end:], " \t\n\r") == "":
+		if cn, ok := ev.(ConversionNoter); ok {
+			cn.NoteConversion(fmt.Errorf("Truncated incorrect INTEGER value: '%s'", s)) //nolint:staticcheck // MySQL's message (1292)
+		}
 	}
 }
