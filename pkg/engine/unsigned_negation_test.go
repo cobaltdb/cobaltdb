@@ -88,3 +88,33 @@ func TestUnsignedBranchTypes(t *testing.T) {
 		t.Errorf("CTAS columns %q, want %q", got, want)
 	}
 }
+
+// YEAR(d) and CRC32(s) are INT UNSIGNED: MIN/MAX of them are BIGINT
+// UNSIGNED, a signed branch next to CRC32 makes DECIMAL(10,0) and next
+// to YEAR(d) int (bigint in IFNULL); MIN/MAX of a YEAR column are YEAR
+// when grouped, as MySQL 8.4 types them in CREATE TABLE ... SELECT.
+func TestYearAndCRC32ResultTypes(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	for _, q := range []string{
+		"CREATE TABLE yy (dt DATE, y YEAR, s VARCHAR(5))",
+		"INSERT INTO yy VALUES ('2024-02-29', 2001, 'a')",
+		"CREATE TABLE cz AS SELECT MIN(YEAR(dt)) h, IFNULL(YEAR(dt), 1) i, COALESCE(YEAR(dt), -1) j, CRC32(s) + 1 k, COALESCE(CRC32(s), 1) e, MIN(MONTH(dt)) b, MAX(y) g FROM yy GROUP BY dt, s",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	got := queryRowsText(t, db, ctx, "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'cz' ORDER BY ORDINAL_POSITION")
+	if want := "bigint unsigned bigint int int unsigned decimal(10,0) bigint year"; got != want {
+		t.Errorf("CTAS columns %q, want %q", got, want)
+	}
+	rows, err := db.Query(ctx, "SELECT YEAR(dt), MAX(y) FROM yy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hints := strings.Join(rows.ColumnTypeHints(), "|")
+	_ = rows.Close()
+	if !strings.HasPrefix(hints, "BIGINT UNSIGNED|") || strings.Contains(hints, "YEAR") {
+		t.Errorf("hints %s: want YEAR(dt) unsigned and an ungrouped MAX(y) no YEAR", hints)
+	}
+}

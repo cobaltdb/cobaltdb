@@ -87,3 +87,16 @@ func TestDecimalBitOperandAndPredicateText(t *testing.T) {
 		t.Errorf("predicate text: got %q, want %q", got, want)
 	}
 }
+
+// ELT and MAKE_SET evaluate only the strings their first argument
+// picks, and a DECIMAL integer parameter raises no 1292.
+func TestChoiceFunctionsReadOnlyChosenArguments(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT ELT(1, 'a', CAST(CONCAT('x', 1) AS JSON)), MAKE_SET(2, CAST(CONCAT('x', 1) AS JSON), 'b'), MAKE_SET(-1, 'a', NULL, 'c'), ELT(2, 'a', CAST('7z' AS SIGNED)), LEFT('abc', 1.6)"
+	if got, want := queryRowsText(t, db, ctx, q), "a,b,a,c,7,ab"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got, want := queryRowsText(t, db, ctx, "SHOW WARNINGS"), "Warning,0,Truncated incorrect INTEGER value: '7z'"; got != want {
+		t.Errorf("warnings = %q, want %q", got, want)
+	}
+}

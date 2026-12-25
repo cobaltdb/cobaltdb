@@ -2518,6 +2518,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	args := make([]interface{}, len(e.Args))
 	stop := nullStopCount(e.Name, len(e.Args))
 	for i, arg := range e.Args {
+		if i > 0 && choiceArgumentSkipped(e.Name, e.Args, args[0], i, ev) {
+			continue // ELT/MAKE_SET read only the strings chosen
+		}
 		v, err := arg.Evaluate(ev)
 		if err != nil {
 			return nil, err

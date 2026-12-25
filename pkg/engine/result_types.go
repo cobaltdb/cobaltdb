@@ -306,9 +306,11 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			} else if minMaxOfJSONExtraction(e) {
 				// MAX(j->'$.k') is JSON: its strings reach clients quoted.
 				out = append(out, jsonExtractDecl)
-			} else if typ, ok := minMaxColumnType(e, lookup); ok {
+			} else if typ, ok := minMaxColumnType(e, lookup); ok && (len(stmt.GroupBy) > 0 || hintBase(strings.ToUpper(typ)) != "YEAR") {
 				// MIN/MAX of a column has the column's type (a DATETIME
-				// reached clients as a string).
+				// reached clients as a string). Of a YEAR column without
+				// GROUP BY MySQL sends a YEAR without ZEROFILL (0, not
+				// 0000): a plain number here.
 				out = append(out, typ)
 			} else if typ, ok := fixedFloatAggregateType(e, lookup); ok {
 				out = append(out, typ)
@@ -1683,9 +1685,6 @@ func minMaxColumnType(fc *query.FunctionCall, lookup func(qualifier, column stri
 		typ = lookup("", a.Name)
 	case *query.QualifiedIdentifier:
 		typ = lookup(a.Table, a.Column)
-	}
-	if strings.HasPrefix(strings.ToUpper(typ), "YEAR") {
-		return "", false // MIN/MAX of a YEAR column is a plain number in MySQL
 	}
 	return typ, typ != ""
 }

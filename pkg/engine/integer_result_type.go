@@ -28,7 +28,7 @@ var integerFunctionTypes = map[string]string{
 	"OCTET_LENGTH": intDecl, "BIT_LENGTH": intDecl, "LOCATE": intDecl,
 	"INSTR": intDecl, "POSITION": intDecl, "FIELD": intDecl,
 	"FIND_IN_SET": intDecl, "ASCII": intDecl, "DATEDIFF": intDecl,
-	"TO_DAYS": intDecl, "YEAR": intDecl, "MONTH": intDecl, "DAY": intDecl, "DAYOFMONTH": intDecl,
+	"TO_DAYS": intDecl, "YEAR": intUnsignedDecl, "MONTH": intDecl, "DAY": intDecl, "DAYOFMONTH": intDecl,
 	"DAYOFWEEK": intDecl, "DAYOFYEAR": intDecl, "WEEKDAY": intDecl,
 	"WEEK": intDecl, "WEEKOFYEAR": intDecl, "YEARWEEK": intDecl,
 	"QUARTER": intDecl, "HOUR": intDecl, "MINUTE": intDecl, "SECOND": intDecl,
@@ -61,7 +61,16 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 		switch fc.Args[0].(type) {
 		case *query.Identifier, *query.QualifiedIdentifier:
 		default:
-			return integerResultType(fc.Args[0], lookup)
+			// MySQL widens an int argument to BIGINT there: CTAS of
+			// MIN(MONTH(d)) is bigint, of MAX(CRC32(s)) bigint unsigned.
+			t, ok := integerResultType(fc.Args[0], lookup)
+			switch t {
+			case intDecl:
+				t = "BIGINT"
+			case intUnsignedDecl:
+				t = "BIGINT UNSIGNED"
+			}
+			return t, ok
 		}
 	}
 	if t, ok := ifnullIntegerType(e, lookup); ok {
@@ -253,6 +262,11 @@ func integerOperandLength(e query.Expression, lookup func(qualifier, column stri
 		switch integerFunctionTypes[strings.ToUpper(x.Name)] {
 		case intDecl:
 			return 10, true
+		case intUnsignedDecl:
+			if strings.EqualFold(x.Name, "YEAR") {
+				return 4, true // YEAR(d) + 1 is int unsigned
+			}
+			return 10, true
 		case "BIGINT":
 			return 21, true
 		}
@@ -422,6 +436,8 @@ func unsignedIntegerExpr(e query.Expression, lookup func(qualifier, column strin
 			// YEAR(d) is a YEAR, unsigned in MySQL: YEAR(d) + 0 is BIGINT
 			// UNSIGNED.
 			return len(x.Args) == 1
+		case "CRC32":
+			return len(x.Args) == 1 // CRC32(s) + 1 is int unsigned
 		}
 	}
 	return false
@@ -712,26 +728,46 @@ func unsignedBranchesType(e query.Expression, lookup func(qualifier, column stri
 	if !ok {
 		return "", false
 	}
-	unsigned, signed := 0, 0
+	unsigned, signed, wide, int32 := 0, 0, false, false
 	for _, b := range branches {
 		t, ok := integerResultType(b, lookup)
 		if !ok {
 			return "", false
 		}
 		switch t {
-		case intUnsignedDecl, "BIGINT UNSIGNED":
+		case "BIGINT UNSIGNED":
 			unsigned++
+			wide = true
+		case intUnsignedDecl:
+			unsigned++
+			if fc, isCall := b.(*query.FunctionCall); !isCall || !strings.EqualFold(fc.Name, "YEAR") {
+				int32 = true // ten digits, no room for a sign in INT
+			}
 		case intDecl, "BIGINT":
 			signed++
 		default:
 			return "", false
 		}
 	}
+	ifnull := false
+	if fc, ok := e.(*query.FunctionCall); ok && strings.EqualFold(fc.Name, "IFNULL") {
+		ifnull = true // MySQL's IFNULL widens an INT UNSIGNED to BIGINT
+	}
 	switch {
 	case unsigned == 0:
 		return "", false
-	case signed == 0:
+	case signed == 0 && (wide || ifnull):
 		return "BIGINT UNSIGNED", true
+	case signed == 0:
+		return intUnsignedDecl, true
+	case !wide && int32:
+		return "DECIMAL(10,0)", true // COALESCE(CRC32(s), 1)
+	case !wide && ifnull:
+		return "BIGINT", true
+	case !wide:
+		// An INT UNSIGNED next to a signed integer fits BIGINT:
+		// COALESCE(YEAR(d), -1) is int.
+		return intDecl, true
 	}
 	return "DECIMAL(21,0)", true
 }

@@ -2,6 +2,7 @@ package query
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -374,7 +375,13 @@ func textOfDecimalArguments(name string, exprs []Expression, args []interface{},
 	if !decimalTextFunctions[strings.ToUpper(name)] {
 		return
 	}
+	positions := integerArgumentPositions[strings.ToUpper(name)]
 	for i := 0; i < len(args) && i < len(exprs); i++ {
+		if slices.Contains(positions, i) {
+			// An integer parameter already read as its integer: its
+			// DECIMAL text (LEFT('abc', 1.6)'s '2.0') warned 1292.
+			continue
+		}
 		args[i] = StringContextText(exprs[i], args[i], ev)
 	}
 }

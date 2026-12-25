@@ -1518,7 +1518,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     functions MySQL ends at a NULL argument skip the rest
     (`nullStopFunctions`, `pkg/query/null_argument_stop.go`, MySQL 8.4's
     list function by function: ROUND, REPEAT, IN lists and DIV read
-    every argument). The query package reports its conversions through
+    every argument); ELT and MAKE_SET evaluate only the strings chosen
+    (`choiceArgumentSkipped`). The query package reports its conversions through
     `query.ConversionNoter` (the catalog's EvalContext): integer
     parameters read from text (`noteIntegerTruncation`). MySQL reads
     TEXT/BLOB columns as numbers quietly, and VARCHAR values its length
@@ -3779,7 +3780,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   ABS/CEIL/FLOOR arguments a float64);
   spatial columns (POINT, GEOMETRY, ...) are binary (BLOB hint);
   YEAR columns get a YEAR hint (MYSQL_TYPE_YEAR, zero-filled to four
-  digits in text results, `formatYears`; not for MIN/MAX);
+  digits in text results, `formatYears`; MIN/MAX only with GROUP BY,
+  since MySQL's ungrouped MIN(y) has no ZEROFILL; YEAR() and CRC32 are
+  INT UNSIGNED, `unsignedBranchesType`: DECIMAL(10,0) next to a signed
+  branch for CRC32, int for YEAR(), bigint in IFNULL; MIN/MAX of an int
+  expression is bigint);
   doubles convert to text through `query.MySQLDoubleText` (exponent form
   from 1e15 up unless digits follow the point, as MySQL; JSON doubles with `MySQLJSONDoubleText`,
   also for small and whole approximate values in `JSONArgument`; row

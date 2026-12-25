@@ -36,6 +36,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   9223372036854775807; it went through a double, 2^63), and a string
   function of a predicate (RIGHT(1 > 0, -1)) has the connection's
   collation.
+- ELT and MAKE_SET evaluate only the strings their first argument picks
+  (ELT(1, 'a', x) raises nothing for x), and a DECIMAL integer parameter
+  (LEFT('abc', 1.6)) no longer warns 1292 about its rounded text.
+- YEAR(d) results carry the UNSIGNED flag, MIN/MAX of an int expression
+  are bigint in CREATE TABLE ... SELECT (MIN(MONTH(d)), MAX(CRC32(s))
+  bigint unsigned), a signed branch next to CRC32(s) makes MySQL's
+  DECIMAL(10,0), and a grouped MIN/MAX of a YEAR column is a YEAR
+  ('0000' for the zero year).
 - UNIX_TIMESTAMP of a DOUBLE or character value known only per row (a
   DOUBLE or VARCHAR column, SIN(x)) is a DECIMAL with six decimals.
 - CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET cs) have cs's
