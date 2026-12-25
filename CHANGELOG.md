@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-25
+
+### Added
+
+- Engine-level ROW-format binary log emission (`catalog.DecodeBinlogRow`,
+  `engine.DB.SetBinlogWriter`, `engine.DB.FlushCommittedBinlogRows`): decodes
+  committed row writes into `WRITE_ROWS_EVENTv2`, soft-delete tombstones
+  (`Version.DeletedAt > 0`) into full pre-image `DELETE_ROWS_EVENTv2`, and
+  pairs consecutive tombstone + write ops on the same `(tree, key)` into
+  `UPDATE_ROWS_EVENTv2`.
+
 ### Fixed
 
 - YEAR(d) is unsigned, as in MySQL 8.4: YEAR(d) - 2025 fails with 1690,
