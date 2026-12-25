@@ -1415,7 +1415,7 @@ func aggregateArgScale(expr query.Expression, lookup func(qualifier, column stri
 
 // declaredScale is the scale kind of a column's declared type.
 func declaredScale(sqlType string) (int, scaleKind) {
-	if sqlType == intDecl || sqlType == intUnsignedDecl {
+	if sqlType == intDecl || sqlType == intUnsignedDecl || sqlType == yearAggDecl {
 		// An integer literal or function: AVG over a derived column of
 		// them is a DECIMAL with scale 4 (1.6667), as in MySQL.
 		return 0, scaleInteger
@@ -2270,7 +2270,7 @@ func commonSetOpType(a, b string) string {
 // types, precision = their digits) or DECIMAL (precision, scale); "" for
 // any other type.
 func setOpTypeParts(t string) (kind string, precision, scale int) {
-	if t == intDecl || t == intUnsignedDecl {
+	if t == intDecl || t == intUnsignedDecl || t == yearAggDecl {
 		// An integer literal or function (SELECT 1 UNION SELECT 2.5 is
 		// DECIMAL: 1.0 and 2.5).
 		return "INT", 10, 0

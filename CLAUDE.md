@@ -88,7 +88,8 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   `addTimeHandler`, `padTimeFraction`; ADDTIME/SUBTIME of a string or
   number first argument are MySQL's string result instead, six digits
   with microseconds, none without, `untypedAddTimeResult`; a date-time second argument
-  is NULL, `addTimeDatetimeDelta`;
+  is NULL, `addTimeDatetimeDelta`, and so is a DATE/DATETIME zero date
+  first argument, `zeroDateAddTime`;
   TIME/TIMEDIFF/MAKETIME get DOUBLE and DECIMAL arguments as Decimals at
   their digits, `query.timeFractionArguments`, read by
   `argFractionDigits`; a string date or time read up to junk warns 1292,
@@ -3787,7 +3788,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   YEAR columns get a YEAR hint (MYSQL_TYPE_YEAR, zero-filled to four
   digits in text results, `formatYears`; MIN/MAX only with GROUP BY,
   since MySQL's ungrouped MIN(y) has no ZEROFILL; YEAR() and CRC32 are
-  INT UNSIGNED, `unsignedBranchesType`: DECIMAL(10,0) next to a signed
+  INT UNSIGNED (MIN/MAX of YEAR() a YEAR without ZEROFILL on the wire,
+  `yearAggDecl`, bigint unsigned in CTAS), `unsignedBranchesType`: DECIMAL(10,0) next to a signed
   branch for CRC32, int for YEAR(), bigint in IFNULL; MIN/MAX of an int
   expression is bigint);
   doubles convert to text through `query.MySQLDoubleText` (exponent form

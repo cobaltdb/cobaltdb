@@ -17,6 +17,9 @@ import (
 const (
 	intDecl         = "\x00INT"  // wire BIGINT, CTAS int
 	intUnsignedDecl = "\x00INTU" // wire BIGINT UNSIGNED, CTAS int unsigned
+	// yearAggDecl is MIN/MAX of YEAR(d): MySQL sends a YEAR without
+	// ZEROFILL (0 is 0, not 0000), while CTAS makes it bigint unsigned.
+	yearAggDecl = "\x00YEARU"
 )
 
 // integerFunctionTypes maps MySQL functions whose result is always an
@@ -69,6 +72,9 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 				t = "BIGINT"
 			case intUnsignedDecl:
 				t = "BIGINT UNSIGNED"
+				if yearCall(fc.Args[0]) {
+					t = yearAggDecl
+				}
 			}
 			return t, ok
 		}
@@ -164,6 +170,8 @@ func integerDeclHint(declared string) (string, bool) {
 		return "BIGINT", true
 	case intUnsignedDecl:
 		return "BIGINT UNSIGNED", true
+	case yearAggDecl:
+		return "YEAR UNSIGNED", true // no ZEROFILL, unlike a YEAR column
 	}
 	return "", false
 }
@@ -176,6 +184,8 @@ func integerDeclColumnType(declared string) (string, bool) {
 		return "INT", true
 	case intUnsignedDecl:
 		return "INT UNSIGNED", true
+	case yearAggDecl:
+		return "BIGINT UNSIGNED", true
 	}
 	return "", false
 }
@@ -269,6 +279,9 @@ func integerOperandLength(e query.Expression, lookup func(qualifier, column stri
 			return 10, true
 		case "BIGINT":
 			return 21, true
+		}
+		if (strings.EqualFold(x.Name, "MIN") || strings.EqualFold(x.Name, "MAX")) && len(x.Args) == 1 && yearCall(x.Args[0]) {
+			return 4, true // MAX(YEAR(d)) + 0 is int unsigned
 		}
 		return integerFunctionLength(x, lookup, depth+1)
 	case *query.CaseExpr:
@@ -436,6 +449,8 @@ func unsignedIntegerExpr(e query.Expression, lookup func(qualifier, column strin
 			// YEAR(d) is a YEAR, unsigned in MySQL: YEAR(d) + 0 is BIGINT
 			// UNSIGNED.
 			return len(x.Args) == 1
+		case "MIN", "MAX":
+			return len(x.Args) == 1 && yearCall(x.Args[0]) // MAX(YEAR(d)) + 0 is int unsigned
 		case "CRC32":
 			return len(x.Args) == 1 // CRC32(s) + 1 is int unsigned
 		}
@@ -770,4 +785,10 @@ func unsignedBranchesType(e query.Expression, lookup func(qualifier, column stri
 		return intDecl, true
 	}
 	return "DECIMAL(21,0)", true
+}
+
+// yearCall reports YEAR(d).
+func yearCall(e query.Expression) bool {
+	fc, ok := e.(*query.FunctionCall)
+	return ok && strings.EqualFold(fc.Name, "YEAR") && len(fc.Args) == 1
 }

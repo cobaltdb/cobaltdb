@@ -117,4 +117,22 @@ func TestYearAndCRC32ResultTypes(t *testing.T) {
 	if !strings.HasPrefix(hints, "BIGINT UNSIGNED|") || strings.Contains(hints, "YEAR") {
 		t.Errorf("hints %s: want YEAR(dt) unsigned and an ungrouped MAX(y) no YEAR", hints)
 	}
+	// MIN/MAX of YEAR(d) are sent as a YEAR without ZEROFILL, and
+	// arithmetic over one is unsigned: CTAS bigint unsigned, int unsigned.
+	rows, err = db.Query(ctx, "SELECT MAX(YEAR(dt)), MAX(YEAR(dt)) + 0 FROM yy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hints = strings.Join(rows.ColumnTypeHints(), "|")
+	_ = rows.Close()
+	if hints != "YEAR UNSIGNED|BIGINT UNSIGNED" {
+		t.Errorf("MAX(YEAR(dt)) hints %s", hints)
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE cm AS SELECT MAX(YEAR(dt)) a, MAX(YEAR(dt)) + 0 b FROM yy"); err != nil {
+		t.Fatal(err)
+	}
+	got = queryRowsText(t, db, ctx, "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'cm' ORDER BY ORDINAL_POSITION")
+	if want := "bigint unsigned int unsigned"; got != want {
+		t.Errorf("CTAS of MAX(YEAR(dt)) %q, want %q", got, want)
+	}
 }

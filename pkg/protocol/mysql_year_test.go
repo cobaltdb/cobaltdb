@@ -73,16 +73,20 @@ func TestMySQLYearColumn(t *testing.T) {
 }
 
 func TestFormatYears(t *testing.T) {
-	defs := []mysqlColumnDefinition{{typ: MySQLTypeLong}, {typ: MySQLTypeYear}}
+	defs := []mysqlColumnDefinition{{typ: MySQLTypeLong}, {typ: MySQLTypeYear, flags: mysqlColumnFlagZerofill}, {typ: MySQLTypeYear}}
 	if typ, _, _, _, flags := mysqlColumnTypeForSQL("YEAR"); typ != MySQLTypeYear || flags&mysqlColumnFlagZerofill == 0 {
 		t.Errorf("YEAR maps to type %d flags %x", typ, flags)
 	}
-	row := []interface{}{int64(0), int64(0)}
-	formatYears(row, yearColumns(defs))
-	if row[0] != int64(0) || row[1] != "0000" {
-		t.Errorf("row = %v, want [0 0000]", row)
+	// MIN/MAX of YEAR(d) is a YEAR without ZEROFILL, written as is.
+	if typ, _, _, _, flags := mysqlColumnTypeForSQL("YEAR UNSIGNED"); typ != MySQLTypeYear || flags != mysqlColumnFlagUnsigned {
+		t.Errorf("YEAR UNSIGNED maps to type %d flags %x", typ, flags)
 	}
-	row = []interface{}{int64(1), int64(2024)}
+	row := []interface{}{int64(0), int64(0), int64(0)}
+	formatYears(row, yearColumns(defs))
+	if row[0] != int64(0) || row[1] != "0000" || row[2] != int64(0) {
+		t.Errorf("row = %v, want [0 0000 0]", row)
+	}
+	row = []interface{}{int64(1), int64(2024), int64(2024)}
 	formatYears(row, yearColumns(defs))
 	if row[1] != int64(2024) {
 		t.Errorf("2024 = %v", row[1])

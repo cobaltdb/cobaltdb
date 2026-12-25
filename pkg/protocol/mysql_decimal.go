@@ -231,7 +231,7 @@ func formatDecimals(row []interface{}, scales []int) {
 func yearColumns(defs []mysqlColumnDefinition) []bool {
 	var cols []bool
 	for i, def := range defs {
-		if def.typ == MySQLTypeYear {
+		if def.typ == MySQLTypeYear && def.flags&mysqlColumnFlagZerofill != 0 {
 			if cols == nil {
 				cols = make([]bool, len(defs))
 			}

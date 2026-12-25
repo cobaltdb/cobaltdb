@@ -60,6 +60,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MOD() of a string or DOUBLE argument and arithmetic over a string
   function (LEFT('77', 1) + 0) are DOUBLE, as % over a string literal
   was: JSON writes 1.0 and TIMEDIFF of one six fractional digits.
+- ADDTIME/SUBTIME of a DATE or DATETIME zero date (a zero DATE column,
+  FROM_DAYS(0)) are NULL, as in MySQL; the text was read as a time.
+- MIN/MAX of YEAR(d) are sent as MySQL's YEAR type without ZEROFILL
+  (BIGINT UNSIGNED in CREATE TABLE ... AS SELECT), and arithmetic over
+  one is unsigned (MAX(YEAR(d)) + 0 is int unsigned).
 - UNIX_TIMESTAMP of a DOUBLE or character value known only per row (a
   DOUBLE or VARCHAR column, SIN(x)) is a DECIMAL with six decimals.
 - CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET cs) have cs's

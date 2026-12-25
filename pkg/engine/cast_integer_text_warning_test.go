@@ -61,3 +61,13 @@ func TestModAndStringFunctionArithmeticAreDouble(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// ADDTIME/SUBTIME of a DATE or DATETIME zero date are NULL, while a zero
+// date given as text is read as a time.
+func TestAddTimeOfZeroDateIsNull(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT ADDTIME(FROM_DAYS(0), 1), SUBTIME(FROM_DAYS(0), 1), ADDTIME('0000-00-00', 1), ADDTIME(FROM_DAYS(739000), 1)"
+	if got, want := queryRowsText(t, db, ctx, q), "<nil>,<nil>,00:00:01,2023-04-25 00:00:01"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

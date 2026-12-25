@@ -2531,6 +2531,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			return nullStopResult(e.Name), nil
 		}
 	}
+	if v, ok := zeroDateAddTime(e, args, ev); ok {
+		return v, nil
+	}
 	if zeroDateTextFunctions[strings.ToUpper(e.Name)] && len(args) > 0 {
 		if zr, ok := ev.(ZeroDateTextEvaluator); ok && zr.RefusedZeroDateText(e.Args[0], args[0]) {
 			return nil, nil

@@ -446,3 +446,37 @@ func noteIntegerCastText(ev Evaluator, typeName string, v interface{}) {
 		}
 	}
 }
+
+// zeroDateAddTime answers ADDTIME/SUBTIME of a DATE, DATETIME or
+// TIMESTAMP value that is the zero date: NULL, as MySQL's get_date
+// refuses it (ADDTIME(FROM_DAYS(0), 1) and ADDTIME(d, 1) of a zero DATE
+// column; it read the text as a time, 00:00:01), with no warning.
+func zeroDateAddTime(e *FunctionCall, args []interface{}, ev Evaluator) (interface{}, bool) {
+	if len(e.Args) != 2 || len(args) != 2 || args[0] == nil ||
+		!(strings.EqualFold(e.Name, "ADDTIME") || strings.EqualFold(e.Name, "SUBTIME")) {
+		return nil, false
+	}
+	var s string
+	switch x := args[0].(type) {
+	case string:
+		s = x
+	case fmt.Stringer:
+		s = x.String()
+	default:
+		return nil, false
+	}
+	t := strings.TrimSpace(s)
+	if !strings.HasPrefix(t, "0000-00-00") || strings.ContainsAny(t, "123456789") {
+		return nil, false
+	}
+	tt, ok := ev.(TemporalTypeEvaluator)
+	if !ok {
+		return nil, false
+	}
+	switch tt.TemporalType(e.Args[0], args[0]) {
+	case "DATE", "DATETIME", "TIMESTAMP":
+	default:
+		return nil, false
+	}
+	return nil, true
+}

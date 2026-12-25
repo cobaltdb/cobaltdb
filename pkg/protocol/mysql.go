@@ -2280,6 +2280,10 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		// client library).
 		return MySQLTypeNull, mysqlCharsetBinary, 0, 0, mysqlColumnFlagBinary
 	case "YEAR":
+		if unsigned != 0 {
+			// MIN/MAX of YEAR(d): a YEAR without ZEROFILL (0 is 0).
+			return MySQLTypeYear, mysqlCharsetBinary, 4, 0, mysqlColumnFlagUnsigned
+		}
 		return MySQLTypeYear, mysqlCharsetBinary, 4, 0, mysqlColumnFlagUnsigned | mysqlColumnFlagZerofill
 	case "BOOL", "BOOLEAN":
 		return MySQLTypeTiny, mysqlCharsetBinary, 1, 0, 0
