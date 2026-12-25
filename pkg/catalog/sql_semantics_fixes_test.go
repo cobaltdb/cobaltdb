@@ -301,7 +301,7 @@ func TestSumAccumulatorPrecision(t *testing.T) {
 // Fix 4: window SUM keeps int64 precision too.
 func TestWindowSumInt64Precision(t *testing.T) {
 	c := newSemanticsTestCatalog(t)
-	semExec(t, c, "CREATE TABLE big (id INTEGER, v INTEGER)")
+	semExec(t, c, "CREATE TABLE big (id INTEGER, v BIGINT)")
 	semExec(t, c, "INSERT INTO big VALUES (1, 9007199254740993)")
 	semExec(t, c, "INSERT INTO big VALUES (2, 1)")
 

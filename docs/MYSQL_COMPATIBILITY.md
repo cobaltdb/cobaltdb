@@ -124,7 +124,7 @@ These MySQL SQL forms are covered by parser and engine regression tests:
 | Area | Behavior |
 |---|---|
 | Isolation | Read committed with lost-update prevention by default; `global`, `session` and next-transaction isolation scopes are bound; `REPEATABLE READ` and `SERIALIZABLE` read consistent snapshots with gap locks (and `SERIALIZABLE` locks reads like InnoDB) |
-| `INTEGER` | 64-bit (SQLite's meaning); `INT` and the other declared integer types keep MySQL's ranges |
+| `INTEGER` | MySQL 32-bit signed (`-2147483648..2147483647`) and unsigned (`0..4294967295`) range, matching `INT`; use `BIGINT` for 64-bit integers |
 | Full-text | Matching and relevance follow InnoDB; live inverted postings are kept in memory (bounded, not persisted across restarts) and `MATCH` falls back to scanning rows past the limit |
 | `ONLY_FULL_GROUP_BY` | Reported in `sql_mode`, not enforced |
 | Replication | CobaltDB's own protocol; no binlog, GTIDs or `CHANGE REPLICATION SOURCE` |

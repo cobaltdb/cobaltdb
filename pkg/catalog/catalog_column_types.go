@@ -681,6 +681,10 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 		intRange(16)
 	case "MEDIUMINT":
 		intRange(24)
+	case "INT", "INTEGER":
+		// MySQL 8.4 32-bit signed (-2147483648..2147483647) / unsigned
+		// (0..4294967295) range (#12). Use BIGINT for 64-bit integers.
+		intRange(32)
 	case "BIT":
 		// BIT(n) holds n bits: MySQL refuses 16 for a BIT(4) (1406).
 		n, ok := argInt(0)
@@ -695,9 +699,6 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 			// (text is its bytes, DOUBLEs are truncated).
 			l.isBit, l.bitWidth = true, 64
 		}
-	// INT and INTEGER keep the full int64 range: INTEGER is this engine's
-	// 64-bit integer type (as in SQLite), and INT columns hold int64 values
-	// in existing databases.
 	case "DATETIME", "TIMESTAMP":
 		l.isDatetime = true
 		if n, ok := argInt(0); ok && n >= 0 && n <= 6 {
