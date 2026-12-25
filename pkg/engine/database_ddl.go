@@ -141,6 +141,9 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	}
 	// Foreign keys no index serves get one, as in InnoDB (after the
 	// table's own keys, which may serve them).
+	if err := foreignKeyIndexNameClash(stmt, keyNames, db.catalog.ForeignKeysWithoutIndex(stmt.Table)); err != nil {
+		return Result{}, cleanupOnError(err)
+	}
 	if _, err := db.indexForeignKeys(stmt.Table); err != nil {
 		return Result{}, cleanupOnError(err)
 	}

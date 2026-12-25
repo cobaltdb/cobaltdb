@@ -83,7 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (they were NULL and midnight with a fraction).
 - CAST(x AS DATE | DATETIME) warns 1292 for a value that is no date
   ("Incorrect datetime value") or is read up to junk ("Truncated
-  incorrect date value"), and a strict INSERT or UPDATE fails with it
+  incorrect date value"), CAST(x AS TIME) "Truncated incorrect time
+  value" for either, and a strict INSERT or UPDATE fails with it
   instead of storing NULL, as in MySQL.
 - INTERVAL arithmetic on a TIME value keeps the larger of its and the
   interval's fractional digits (TIME(3) + INTERVAL 1.5 SECOND is
@@ -93,6 +94,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A grouped MAX(YEAR(d)) that MySQL groups through a temporary table (a
   GROUP BY no index serves, of an expression or of a join, or ordered by
   an aggregate) is sent as MySQL's BIGINT UNSIGNED, not YEAR.
+- CREATE TABLE refuses with 1061 a foreign key whose generated index
+  would take the name of a key defined after it (FOREIGN KEY (a) ...,
+  KEY a (c)) or, named after its constraint, of any key, as MySQL does;
+  the table was created with the index renamed.
 - UNIX_TIMESTAMP of a DOUBLE or character value known only per row (a
   DOUBLE or VARCHAR column, SIN(x)) is a DECIMAL with six decimals.
 - CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET cs) have cs's

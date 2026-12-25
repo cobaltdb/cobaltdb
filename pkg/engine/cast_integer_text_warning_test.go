@@ -143,13 +143,15 @@ func TestInternalFormatDateStrings(t *testing.T) {
 // is read up to junk, and a strict data change fails with it.
 func TestTemporalCastWarnings(t *testing.T) {
 	db, ctx := mysqlWriteSession(t)
-	q := "SELECT CAST('x' AS DATE), CAST(1.5e0 AS DATE), CAST('2024-01-05 10:30x' AS DATETIME)"
-	if got, want := queryRowsText(t, db, ctx, q), "<nil>,<nil>,2024-01-05 10:30:00"; got != want {
+	q := "SELECT CAST('x' AS DATE), CAST(1.5e0 AS DATE), CAST('2024-01-05 10:30x' AS DATETIME), CAST('10:30x' AS TIME), CAST(9999999 AS TIME)"
+	if got, want := queryRowsText(t, db, ctx, q), "<nil>,<nil>,2024-01-05 10:30:00,10:30:00,<nil>"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	want := "Warning,0,Incorrect datetime value: 'x'" +
 		" Warning,0,Incorrect datetime value: '1.5'" +
-		" Warning,0,Truncated incorrect datetime value: '2024-01-05 10:30x'"
+		" Warning,0,Truncated incorrect datetime value: '2024-01-05 10:30x'" +
+		" Warning,0,Truncated incorrect time value: '10:30x'" +
+		" Warning,0,Truncated incorrect time value: '9999999'"
 	if got := queryRowsText(t, db, ctx, "SHOW WARNINGS"); got != want {
 		t.Errorf("warnings = %q, want %q", got, want)
 	}

@@ -4206,8 +4206,8 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 			operand := e.Operand(val)
 			out, err := te.EvalTemporalCast(operand, strings.ToUpper(e.TypeName), e.Length)
-			if n, ok := ev.(TemporalCastNoter); ok && err == nil && strings.ToUpper(e.TypeName) != "TIME" {
-				n.NoteTemporalCast(operand, out)
+			if n, ok := ev.(TemporalCastNoter); ok && err == nil {
+				n.NoteTemporalCast(operand, out, strings.ToUpper(e.TypeName))
 			}
 			return out, err
 		}
@@ -4280,10 +4280,11 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	return v, err
 }
 
-// TemporalCastNoter records the warnings of CAST(x AS DATE | DATETIME):
-// MySQL's 1292 for a value that is no date or is read up to junk.
+// TemporalCastNoter records the warnings of CAST(x AS DATE | DATETIME |
+// TIME): MySQL's 1292 for a value that is no date or time or is read up
+// to junk.
 type TemporalCastNoter interface {
-	NoteTemporalCast(val, out interface{})
+	NoteTemporalCast(val, out interface{}, typeName string)
 }
 
 // TemporalCastEvaluator converts a value for CAST(x AS DATE | DATETIME[(fsp)]

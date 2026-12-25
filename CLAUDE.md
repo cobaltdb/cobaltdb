@@ -2744,7 +2744,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   whose columns start another foreign key's, as MySQL prepares the
   generated keys; a DROP COLUMN narrowing a key drops the generated
   indexes it then covers; on
-  CREATE TABLE, ADD FOREIGN KEY, ADD COLUMN and on open; marked
+  CREATE TABLE, ADD FOREIGN KEY, ADD COLUMN and on open; a CREATE TABLE
+  name clash with a later key, or a constraint name's with any, is 1061,
+  `foreignKeyIndexNameClash`; marked
   `IndexDef.Implicit`), and DROP INDEX of one a key needs fails with 1553
   (`Catalog.IndexNeededByForeignKey`). Statement-created indexes go
   through `DB.createUserIndex`, which replaces an implicit index of the

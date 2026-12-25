@@ -114,12 +114,30 @@ func internalFormatTime(s string) (t time.Time, ok, applies bool) {
 
 func isASCIIDigit(c byte) bool { return c >= '0' && c <= '9' }
 
-// NoteTemporalCast records MySQL's 1292 for CAST(val AS DATE | DATETIME)
+// NoteTemporalCast records MySQL's 1292 for CAST(val AS DATE | DATETIME |
+// TIME)
 // (query.TemporalCastNoter): "Incorrect datetime value" when the cast is
 // NULL, "Truncated incorrect date|datetime value" when text was read up
 // to junk; the error of a strict data change, as in MySQL.
-func (ctx *EvalContext) NoteTemporalCast(val, out interface{}) {
+func (ctx *EvalContext) NoteTemporalCast(val, out interface{}, typeName string) {
 	if val == nil {
+		return
+	}
+	if typeName == "TIME" {
+		// CAST('x' AS TIME) and CAST('10:30x' AS TIME) warn "Truncated
+		// incorrect time value", as TIME() does.
+		text, readable := temporalArgText(val)
+		if d, isDecimal := val.(query.Decimal); isDecimal {
+			text, readable = string(d), true
+		}
+		if !readable {
+			return
+		}
+		if out == nil {
+			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+		} else if _, read, ok := parseTimeArgText(val); ok && isTextValue(val) && read != strings.TrimSpace(text) {
+			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+		}
 		return
 	}
 	if out == nil {

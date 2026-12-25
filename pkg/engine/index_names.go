@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -273,4 +274,63 @@ func (db *DB) implicitIndexCoveredBy(catalogName string, cols []string) bool {
 		}
 	}
 	return true
+}
+
+// foreignKeyIndexNameClash is MySQL's 1061 for the index a CREATE TABLE
+// generates for a foreign key: named after its CONSTRAINT or FOREIGN KEY
+// index name, it may not be the name of any other key; named after its
+// first column, it is made unique among the keys defined before it (a_2)
+// but may not be the name of a key defined after it (FOREIGN KEY (a) ...,
+// KEY a (c) is "Duplicate key name 'a'"). needs are the generated indexes
+// (ForeignKeysWithoutIndex: keys another key covers generate none).
+func foreignKeyIndexNameClash(stmt *query.CreateTableStmt, keyNames map[string]string, needs []catalog.ForeignKeyIndexNeed) error {
+	if len(stmt.KeyOrder) == 0 {
+		return nil
+	}
+	sameColumns := func(a, b []string) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if !strings.EqualFold(a[i], b[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, need := range needs {
+		fkAt := -1
+		for i, fk := range stmt.ForeignKeys {
+			if fk != nil && sameColumns(fk.Columns, need.Columns) {
+				fkAt = i // the last foreign key over the columns gets it
+			}
+		}
+		if fkAt < 0 {
+			continue
+		}
+		fk := stmt.ForeignKeys[fkAt]
+		explicit := fk.Name != "" || fk.IndexName != ""
+		pos := -1
+		for q, ref := range stmt.KeyOrder {
+			if ref == "f:"+strconv.Itoa(fkAt) {
+				pos = q
+				break
+			}
+		}
+		if pos < 0 {
+			continue
+		}
+		for q, ref := range stmt.KeyOrder {
+			if strings.HasPrefix(ref, "f:") || q < pos && !explicit {
+				continue
+			}
+			if strings.HasPrefix(ref, "c:") {
+				ref = "c:" + strings.ToLower(ref[2:])
+			}
+			if name := keyNames[ref]; name != "" && strings.EqualFold(name, need.Name) {
+				return fmt.Errorf("Duplicate key name '%s'", need.Name) //nolint:staticcheck // MySQL's message (1061)
+			}
+		}
+	}
+	return nil
 }
