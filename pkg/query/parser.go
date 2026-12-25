@@ -3,6 +3,7 @@ package query
 import (
 	"encoding/hex"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -620,6 +621,11 @@ func (p *Parser) parseNumber() (Expression, error) {
 
 	val, err := strconv.ParseFloat(tok.Literal, 64)
 	if err != nil {
+		if math.IsInf(val, 0) {
+			// MySQL's 1367 for a literal past DOUBLE's range (1e400); one
+			// below it is 0.
+			return nil, fmt.Errorf("Illegal double '%s' value found during parsing", tok.Literal) //nolint:staticcheck // MySQL's message (1367)
+		}
 		return nil, fmt.Errorf("invalid number: %s", tok.Literal)
 	}
 

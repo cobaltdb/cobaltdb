@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ADDTIME/SUBTIME of a string or number first argument, a string in
+  MySQL 8.4, is a DOUBLE in arithmetic (9223372036854775807 * ADDTIME(0,
+  100) is 9.223372036854776e20, not 1690) and keeps its own digits in
+  JSON (JSON_ARRAY(ADDTIME('10:00:00', '1:00')) is ["11:00:00"]).
+  18446744073709551615 DIV TRUE is the dividend (it was 1690).
+- ABS, CEIL, FLOOR, ROUND and TRUNCATE of a hex literal, and its
+  negation, are DOUBLEs as in MySQL 8.4, so ROUND(ROUND(0x41), -1) and
+  ROUND(ABS(0x41), -1) round half to even (60, not 70).
+- An out-of-range error (1690) of + - * / names the expression as MySQL
+  8.4 does, columns by name ('(`a` + 1)'), qualified by database and table
+  when the reference is qualified or comes from a join
+  ('(`db`.`t1`.`a` + `db`.`t2`.`b`)'); it named the operand values
+  ('(9223372036854775807 + 1)'). A literal past DOUBLE's range (1e400)
+  is MySQL's 1367 "Illegal double '1e400' value found during parsing",
+  not a syntax error.
+- Inside a transaction, an UPDATE moving a row onto a unique value the
+  transaction had freed (SET a = NULL or DELETE of its committed holder)
+  and given to an inserted row that the same UPDATE moves on (ORDER BY)
+  no longer fails with 1062: the value's holder is the inserted row, not
+  the committed one.
 - MySQL sessions return rows with equal ORDER BY keys in the order MySQL
   8.4's filesort leaves them for a single table scanned in primary key
   order (an INTEGER key or none, or a range of it) whose sort fits the

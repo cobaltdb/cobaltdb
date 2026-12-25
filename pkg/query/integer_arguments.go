@@ -538,7 +538,7 @@ func doubleBigintOverflow(ev Evaluator, e Expression, x float64) (repl interface
 	if !ApproximateExpr(inner, ev) {
 		return nil, nil
 	}
-	text, ok := mysqlErrorExprText(inner)
+	text, ok := errorExprText(ev, inner)
 	if !ok {
 		text = MySQLDoubleText(x)
 	}

@@ -52,6 +52,7 @@ func TestMySQLErrorCodesForTypeErrors(t *testing.T) {
 		{"Incorrect datetime value: 'x' for function str_to_date", 1411, "HY000"},
 		{"Truncated incorrect time value: 'x'", 1292, "22007"},
 		{"Incorrect DECIMAL value: '0' for column '' at row -1", 1366, "HY000"},
+		{"parse error: Illegal double '1e400' value found during parsing", 1367, "22007"},
 	} {
 		code := mysqlErrorCode(errors.New(tc.msg))
 		if code != tc.code || mysqlSQLState(code) != tc.state {

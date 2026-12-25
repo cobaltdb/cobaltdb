@@ -2297,6 +2297,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   unchecked conversion gives on x86. Interval arithmetic adds whole days
   plus the rest (`applyInterval`, `addTimeUnits`): a time.Duration
   overflows past 292 years; out of range is NULL with 1441.
+  1690 messages name the expression (`errorExprText`,
+  `mysql_error_expr_text.go`; + - * / errors are rewritten from the
+  values by `namedRangeError`); columns are qualified `db`.`t`.`c` by
+  the catalog's `EvalContext.ErrorColumnText` when the reference is
+  qualified or the row is joined (`sourceTbl`), bare otherwise
+  (single-table rows carry no table name; MySQL qualifies those too).
   Text read as a double goes through `query.ParseDouble`: past the range
   it is +-DBL_MAX ('1e400' + 0), below it 0, as MySQL reads it
   (strconv's range error made such strings non-numeric).
@@ -3295,7 +3301,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   ORDER BY stays on the statement and orders its rows before they are
   written (`orderUpdateEntries`; DELETE: `orderDeleteEntries`, so a
   self-referencing foreign key sees children deleted first); a UNIQUE value whose holder the WHERE
-  also matches is checked at write time (`uniqueHolderUpdated`), where a
+  also matches is checked at write time (`uniqueHolderUpdated`; the
+  holder is the row the transaction's own writes left there,
+  `uniqueKeyHolder`), where a
   pending delete of the key frees it. Without ORDER BY (and BEFORE UPDATE
   triggers) the scan checks unique index keys as each row's write will,
   in scan order (`updateSnapshot.scanOrder`, `statementRows`): a key an

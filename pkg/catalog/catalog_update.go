@@ -565,8 +565,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 			continue
 		}
 		if idx.tree != nil && snap.scanOrder {
-			if holder, err := idx.tree.Get([]byte(newIdxKey)); err == nil &&
-				(ts == nil || ts.pendingIndexKeyState(idx.name, newIdxKey) >= 0) {
+			if holder, ok := c.uniqueKeyHolder(ts, table, idx.def, idx.name, idx.tree, newIdxKey, pendingKeys); ok {
 				if _, updated := snap.done.rows[string(holder)]; !updated && string(holder) != string(key) {
 					return duplicateIndexRowError(table, idx.def, idx.name, newIdxKey, newRow)
 				}
@@ -577,8 +576,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 			// earlier statement updated or deleted that row): UPDATE ...
 			// SET a = 7 WHERE id = 5 then SET a = 4 WHERE id = 10 failed
 			// with 1062.
-			if holder, err := idx.tree.Get([]byte(newIdxKey)); err == nil &&
-				(ts == nil || ts.pendingIndexKeyState(idx.name, newIdxKey) >= 0) &&
+			if holder, ok := c.uniqueKeyHolder(ts, table, idx.def, idx.name, idx.tree, newIdxKey, pendingKeys); ok &&
 				!c.uniqueHolderUpdated(table, tree, holder, pendingKeys, snap.where, args) {
 				return duplicateIndexRowError(table, idx.def, idx.name, newIdxKey, newRow)
 			}
@@ -2870,6 +2868,43 @@ func (c *Catalog) storedRowMatches(table *TableDef, valueData []byte, where quer
 	}
 	matched, err := evaluateWhere(c, row, table.Columns, where, args)
 	return err != nil || matched
+}
+
+// uniqueKeyHolder returns the row holding a committed unique index key as
+// the transaction sees it: none when its buffered writes deleted the key
+// last, and the row they put there when they deleted the committed
+// holder's entry and wrote the key again (UPDATE t SET a = NULL WHERE
+// id = 5, INSERT a row with 5's old value, then an UPDATE moving it on:
+// the committed holder, no longer matching the WHERE, made it 1062).
+func (c *Catalog) uniqueKeyHolder(ts *catalogTxnState, table *TableDef, def *IndexDef, idxName string, idxTree btree.TreeStore, key string, pendingKeys *pendingTreeWrites) ([]byte, bool) {
+	holder, err := idxTree.Get([]byte(key))
+	if err != nil {
+		return nil, false
+	}
+	if ts == nil {
+		return holder, true
+	}
+	st := ts.pendingIndexKeyState(idxName, key)
+	if st < 0 {
+		return nil, false
+	}
+	if st == 0 || pendingKeys == nil {
+		return holder, true
+	}
+	for _, rk := range ts.pendingIndexRows(idxName, key) {
+		pw, ok := pendingKeys.get(rk)
+		if !ok || pw.Value == nil {
+			continue
+		}
+		row, live, err := decodeLiveRow(pw.Value, len(table.Columns))
+		if err != nil || !live {
+			continue
+		}
+		if k, ok := buildCompositeIndexKey(table, def, row); ok && k == key {
+			return []byte(rk), true
+		}
+	}
+	return holder, true
 }
 
 // uniqueHolderUpdated reports whether the row holding a unique index key

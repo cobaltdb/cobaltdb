@@ -547,8 +547,8 @@ func (ctx *EvalContext) TemporalJSONValue(e query.Expression, v interface{}) (in
 	if !temporalTimeShape.MatchString(t) && !(temporalDateShape.MatchString(t) && strings.Contains(t, " ")) {
 		return v, false
 	}
-	if ctx.temporalExprBase(e, t) == "" {
-		return v, false
+	if ctx.temporalExprBase(e, t) == "" || query.UntypedAddTime(e) {
+		return v, false // ADDTIME('10:00:00', '1:00') is a string: "11:00:00"
 	}
 	whole, frac, _ := strings.Cut(t, ".")
 	if len(frac) < 6 {

@@ -147,6 +147,7 @@ var mysqlSQLStates = map[uint16]string{
 	1317: "70100", // ER_QUERY_INTERRUPTED
 	1365: "22012", // ER_DIVISION_BY_ZERO
 	1366: "HY000", // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
+	1367: "22007", // ER_ILLEGAL_VALUE_FOR_TYPE (a literal past DOUBLE)
 	3156: "22018", // ER_INVALID_JSON_VALUE_FOR_CAST
 	1396: "HY000", // ER_CANNOT_USER
 	1044: "42000", // ER_DBACCESS_DENIED_ERROR
@@ -551,6 +552,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3769
 	case has("multiple primary key defined"): // the parser's, before 1064
 		return 1068
+	case has("illegal double '") && has("' value found during parsing"):
+		return 1367
 	case strings.HasPrefix(msg, "incorrect column specifier for column '"):
 		return 1063
 	case strings.HasPrefix(msg, "display width out of range for column '"):
@@ -1026,6 +1029,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1068:
 		return "Multiple primary key defined"
+	case 1367:
+		if i := strings.Index(msg, "Illegal double '"); i >= 0 {
+			return msg[i:] // without the parser's "parse error: " prefix
+		}
 	case 1425, 1426, 1427, 3586, 1582:
 		return strings.TrimPrefix(msg, "parse error: ") // CAST(x AS DECIMAL(m,d)) is checked by the parser
 	case 1136:

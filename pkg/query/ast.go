@@ -1624,6 +1624,9 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	if v, ok, err := approximateArithmetic(ev, e, left, right); ok {
+		if err != nil {
+			err = namedRangeError(ev, e, err)
+		}
 		return v, err
 	}
 	if v, ok := decimalIntegerOverflow(ev, e, left, right); ok {
@@ -1646,6 +1649,9 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return v, err
 	}
 	v, err := ev.EvalBinaryExpr(left, right, e.Operator)
+	if err != nil {
+		err = namedRangeError(ev, e, err)
+	}
 	if e.Operator == TokenSlash && err == nil {
 		// A Decimal quotient too: a 16-decimal dividend divided by 7 keeps
 		// do_div_mod's 27 digits, not its shown 20 rounded.
@@ -2281,12 +2287,12 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return uint64(1) << 63, nil
 	}
 	if x, ok := val.(int64); ok && x == math.MinInt64 && e.Operator == TokenMinus {
-		if text, known := mysqlErrorExprText(e.Expr); known {
+		if text, known := errorExprText(ev, e.Expr); known {
 			return nil, fmt.Errorf("BIGINT value is out of range in '-(%s)'", text) //nolint:staticcheck // MySQL's message (1690)
 		}
 	}
 	if u, ok := val.(uint64); ok && u >= 1<<63 && e.Operator == TokenMinus {
-		return negateUnsigned(e.Expr, u)
+		return negateUnsigned(ev, e.Expr, u)
 	}
 	return ev.EvalUnaryExpr(val, e.Operator)
 }
@@ -2296,7 +2302,7 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 // (-CAST(~1 AS UNSIGNED) is -18446744073709551614; the literal
 // 9223372036854775808 negates to BIGINT's least value), another operand
 // a BIGINT, which overflows (1690) past -2^63.
-func negateUnsigned(operand Expression, u uint64) (interface{}, error) {
+func negateUnsigned(ev Evaluator, operand Expression, u uint64) (interface{}, error) {
 	if u == 1<<63 {
 		if _, literal := operand.(*NumberLiteral); literal || !constantOperand(operand) {
 			return int64(math.MinInt64), nil
@@ -2305,7 +2311,7 @@ func negateUnsigned(operand Expression, u uint64) (interface{}, error) {
 	if constantOperand(operand) {
 		return Decimal("-" + strconv.FormatUint(u, 10)), nil
 	}
-	text, ok := mysqlErrorExprText(operand)
+	text, ok := errorExprText(ev, operand)
 	if !ok {
 		text = strconv.FormatUint(u, 10)
 	}
@@ -2624,7 +2630,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	enumArgsAsNumbers(e.Name, e.Args, args, ev)
 	integerArguments(e.Name, e.Args, args, ev, true)
-	if err := absOverflow(e, args); err != nil {
+	if err := absOverflow(ev, e, args); err != nil {
 		return nil, err
 	}
 	if strings.EqualFold(e.Name, "FIND_IN_SET") && len(e.Args) == 2 && len(args) == 2 {
@@ -2846,11 +2852,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	v, err := ev.EvalFunctionCall(e.Name, args, e.Distinct)
 	if err != nil && len(e.Args) == 2 && len(args) == 2 && strings.EqualFold(e.Name, "INTDIV") && err.Error() == "BIGINT value is out of range in DIV" {
 		// MySQL names the expression: '(9223372036854775807 DIV 0.5)'.
-		err = fmt.Errorf("BIGINT value is out of range in '(%s DIV %s)'", operandText(e.Args[0], args[0]), operandText(e.Args[1], args[1])) //nolint:staticcheck // MySQL's message (1690)
+		err = fmt.Errorf("BIGINT value is out of range in '(%s DIV %s)'", operandText(ev, e.Args[0], args[0]), operandText(ev, e.Args[1], args[1])) //nolint:staticcheck // MySQL's message (1690)
 	}
 	if err != nil && strings.HasPrefix(err.Error(), "DOUBLE value is out of range in '"+strings.ToLower(e.Name)+"(") {
 		// MySQL names the call as written: 'exp(1e3)', not 'exp(1000)'.
-		if text, ok := mysqlErrorExprText(e); ok {
+		if text, ok := errorExprText(ev, e); ok {
 			err = fmt.Errorf("DOUBLE value is out of range in '%s'", text) //nolint:staticcheck // MySQL's message (1690)
 		}
 	}
@@ -5466,8 +5472,11 @@ func isIntegerCast(typeName string) bool {
 	return typeName == "SIGNED" || typeName == "UNSIGNED"
 }
 
-// untypedAddTime reports ADDTIME/SUBTIME whose first argument is a string
+// UntypedAddTime reports ADDTIME/SUBTIME whose first argument is a string
 // or number literal: MySQL's result is then a string.
+func UntypedAddTime(e Expression) bool { return untypedAddTime(e) }
+
+// untypedAddTime is UntypedAddTime.
 func untypedAddTime(e Expression) bool {
 	f, ok := e.(*FunctionCall)
 	if !ok || len(f.Args) != 2 || !(strings.EqualFold(f.Name, "ADDTIME") || strings.EqualFold(f.Name, "SUBTIME")) {

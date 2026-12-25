@@ -52,6 +52,9 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 	case *CastExpr:
 		return !x.Array && isDoubleCastType(x.TypeName) // CAST(2.5 AS DOUBLE)
 	case *UnaryExpr:
+		if x.Operator == TokenMinus && hexLiteral(x.Expr) {
+			return true // -(0x41) is a DOUBLE in MySQL, as a string's negation
+		}
 		return approximateExpr(x.Expr, ev, depth+1)
 	case *BinaryExpr:
 		switch x.Operator {
@@ -64,8 +67,8 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 		}
 	case *FunctionCall:
 		name := strings.ToUpper(x.Name)
-		if doubleFunctions[name] {
-			return true
+		if doubleFunctions[name] || untypedAddTime(x) {
+			return true // ADDTIME(0, 100) is a string, read as a DOUBLE
 		}
 		if name == "MOD" && len(x.Args) == 2 {
 			// MOD is %: a DOUBLE or string argument makes it DOUBLE.
@@ -75,8 +78,10 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 		case "ABS", "CEIL", "CEILING", "FLOOR", "ROUND", "TRUNCATE":
 			// These keep a DOUBLE argument's type, and read a string as
 			// one: ROUND(ABS('2.5')) is 2, JSON_ARRAY(CEIL('1')) [1.0].
+			// A hex literal is a string there too: ROUND(ROUND(0x41), -1)
+			// is 60.
 			return len(x.Args) > 0 && (approximateExpr(x.Args[0], ev, depth+1) ||
-				TextTypedExpression(x.Args[0]) || characterColumn(x.Args[0], ev))
+				TextTypedExpression(x.Args[0]) || characterColumn(x.Args[0], ev) || hexLiteral(x.Args[0]))
 		case "SUM", "AVG", "MIN", "MAX", "NULLIF":
 			// These keep a DOUBLE argument's type.
 			return len(x.Args) > 0 && approximateExpr(x.Args[0], ev, depth+1)
@@ -214,6 +219,8 @@ func stringTypedOperand(e Expression, ev Evaluator) bool {
 			}
 			args = args[1:]
 		case "IFNULL", "COALESCE":
+		case "ADDTIME", "SUBTIME":
+			return untypedAddTime(x) // ADDTIME(0, 100) is a string: 9223372036854775807 * it is a DOUBLE
 		default:
 			return false
 		}
@@ -286,7 +293,10 @@ func roundApproximate(name string, exprs []Expression, args []interface{}, ev Ev
 	case float64:
 		f = v
 	case int64:
-		return v, true
+		if d, ok := args[len(args)-1].(int64); len(args) < 2 || !ok || d >= 0 {
+			return v, true
+		}
+		f = float64(v) // ROUND(ABS(0x41), -1) is 60, half to even
 	default:
 		return nil, false
 	}
@@ -450,4 +460,11 @@ func plainFloat(v interface{}) (float64, bool) {
 		return x.Float64(), true
 	}
 	return 0, false
+}
+
+// hexLiteral reports a hex or bit literal (0x41, b'1'): a binary string
+// that functions reading a number take as a DOUBLE.
+func hexLiteral(e Expression) bool {
+	sl, ok := e.(*StringLiteral)
+	return ok && sl.Hex
 }

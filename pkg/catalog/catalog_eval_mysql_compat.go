@@ -1130,5 +1130,12 @@ func divOperandRat(v interface{}) (*big.Rat, bool) {
 	if f, ok := v.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
 		return new(big.Rat).SetString(strconv.FormatFloat(f, 'f', -1, 64))
 	}
+	if b, ok := v.(bool); ok {
+		// TRUE is 1: 18446744073709551615 DIV TRUE is the dividend, not 1690.
+		if b {
+			return big.NewRat(1, 1), true
+		}
+		return new(big.Rat), true
+	}
 	return nil, false
 }

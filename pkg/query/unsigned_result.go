@@ -111,7 +111,7 @@ func unsignedResultError(ev Evaluator, e *BinaryExpr, left, right interface{}) e
 		return nil
 	}
 	op := map[TokenType]string{TokenPlus: "+", TokenMinus: "-", TokenStar: "*"}[e.Operator]
-	return fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %s %s)'", operandText(e.Left, left), op, operandText(e.Right, right))
+	return fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %s %s)'", operandText(ev, e.Left, left), op, operandText(ev, e.Right, right))
 }
 
 // unsignedTypedArithmetic computes integer + - * whose result passes
@@ -123,7 +123,7 @@ func unsignedTypedArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{
 	a, aok := left.(int64)
 	b, bok := right.(int64)
 	if !aok || !bok {
-		return unsignedValueOverflow(e, left, right)
+		return unsignedValueOverflow(ev, e, left, right)
 	}
 	x, y := big.NewInt(a), big.NewInt(b)
 	switch e.Operator {
@@ -146,14 +146,14 @@ func unsignedTypedArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{
 		return r.Uint64(), true, nil
 	}
 	op := map[TokenType]string{TokenPlus: "+", TokenMinus: "-", TokenStar: "*"}[e.Operator]
-	return nil, true, fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %s %s)'", operandText(e.Left, left), op, operandText(e.Right, right))
+	return nil, true, fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %s %s)'", operandText(ev, e.Left, left), op, operandText(ev, e.Right, right))
 }
 
 // unsignedValueOverflow is the 1690 of integer + - * with a BIGINT
 // UNSIGNED value past BIGINT whose result leaves 0..2^64-1, worded with
 // the operands as written (MySQL's '(~(0) + 1)'); ok is false otherwise,
 // the evaluator then computes the result.
-func unsignedValueOverflow(e *BinaryExpr, left, right interface{}) (interface{}, bool, error) {
+func unsignedValueOverflow(ev Evaluator, e *BinaryExpr, left, right interface{}) (interface{}, bool, error) {
 	toBig := func(v interface{}) (*big.Int, bool) {
 		switch x := v.(type) {
 		case int64:
@@ -188,7 +188,7 @@ func unsignedValueOverflow(e *BinaryExpr, left, right interface{}) (interface{},
 		return nil, false, nil
 	}
 	op := map[TokenType]string{TokenPlus: "+", TokenMinus: "-", TokenStar: "*"}[e.Operator]
-	return nil, true, fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %s %s)'", operandText(e.Left, left), op, operandText(e.Right, right))
+	return nil, true, fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %s %s)'", operandText(ev, e.Left, left), op, operandText(ev, e.Right, right))
 }
 
 // unsignedDivError is MySQL's 1690 for a DIV of integers whose quotient
@@ -209,7 +209,7 @@ func unsignedDivError(ev Evaluator, e *FunctionCall, args []interface{}) error {
 		if !aok || !bok || b == 0 || math.Trunc(a/b) > -1 {
 			return nil
 		}
-		return fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s DIV %s)'", operandText(e.Args[0], args[0]), operandText(e.Args[1], args[1]))
+		return fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s DIV %s)'", operandText(ev, e.Args[0], args[0]), operandText(ev, e.Args[1], args[1]))
 	}
 	a, aSigned := args[0].(int64)
 	b, bSigned := args[1].(int64)
@@ -219,7 +219,7 @@ func unsignedDivError(ev Evaluator, e *FunctionCall, args []interface{}) error {
 	if !aSigned || !bSigned || b == 0 || (a < 0) == (b < 0) || a/b == 0 {
 		return nil // a uint64 divisor is past BIGINT, so the quotient is 0; a zero quotient fits
 	}
-	return fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s DIV %s)'", operandText(e.Args[0], args[0]), operandText(e.Args[1], args[1]))
+	return fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s DIV %s)'", operandText(ev, e.Args[0], args[0]), operandText(ev, e.Args[1], args[1]))
 }
 
 // divOperandFloat reads a DIV operand as a number: text by its leading
@@ -252,8 +252,8 @@ func integerValue(v interface{}) bool {
 
 // operandText writes an operand of the 1690 message as MySQL does: a
 // column by its quoted name, anything else by its value.
-func operandText(e Expression, v interface{}) string {
-	if text, ok := mysqlErrorExprText(e); ok {
+func operandText(ev Evaluator, e Expression, v interface{}) string {
+	if text, ok := errorExprText(ev, e); ok {
 		return text // cast(0 as unsigned), not its value 0
 	}
 	return fmt.Sprint(v)

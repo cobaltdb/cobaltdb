@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -72,5 +73,57 @@ func TestUpdateUniqueValueStillTakenWithoutDelete(t *testing.T) {
 	}
 	if _, err := db.Exec(ctx, `ROLLBACK`); err != nil {
 		t.Fatalf("rollback: %v", err)
+	}
+}
+
+// TestUpdateUniqueValueRetakenByTxnInsert: the transaction frees a
+// committed unique value (SET a = NULL, or DELETE), inserts a row taking
+// it, then one UPDATE moves the inserted row on and another row onto the
+// value. The value's holder is the inserted row, which the UPDATE also
+// writes; the committed holder, which the WHERE no longer matches, made
+// it fail with 1062 where MySQL 8.4 succeeds.
+func TestUpdateUniqueValueRetakenByTxnInsert(t *testing.T) {
+	for _, free := range []string{`UPDATE r SET a = NULL WHERE id = 5`, `DELETE FROM r WHERE id = 5`} {
+		for _, order := range []string{" ORDER BY a DESC", ""} {
+			db, err := Open(":memory:", nil)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			mustExec(t, db, `CREATE TABLE r (id INTEGER PRIMARY KEY, a INTEGER, UNIQUE KEY ua (a))`)
+			mustExec(t, db, `INSERT INTO r VALUES (2, 4), (5, 7), (7, 6)`)
+			mustExec(t, db, `BEGIN`)
+			mustExec(t, db, free)
+			mustExec(t, db, `INSERT INTO r VALUES (8, 7)`)
+			_, err = db.Exec(context.Background(), `UPDATE r SET a = a + 1 WHERE a > 2`+order)
+			if order == "" {
+				// Scan order writes row 7 (a = 7) before row 8 leaves 7.
+				if err == nil {
+					t.Fatalf("%s; UPDATE in key order: want a duplicate key error", free)
+				}
+				_ = db.Close()
+				continue
+			}
+			if err != nil {
+				t.Fatalf("%s; UPDATE%s: %v", free, order, err)
+			}
+			mustExec(t, db, `COMMIT`)
+			var got []string
+			rows, err := db.Query(context.Background(), `SELECT id, a FROM r WHERE a IS NOT NULL ORDER BY id`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var id, a int64
+				if err := rows.Scan(&id, &a); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, fmt.Sprintf("%d:%d", id, a))
+			}
+			_ = rows.Close()
+			if s := strings.Join(got, " "); s != "2:5 7:7 8:8" {
+				t.Fatalf("%s: rows %s, want 2:5 7:7 8:8", free, s)
+			}
+			_ = db.Close()
+		}
 	}
 }
