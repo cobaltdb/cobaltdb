@@ -1549,6 +1549,29 @@ func (ctx *EvalContext) evalInSubquery(val interface{}, q *query.SelectStmt, not
 	if val == nil {
 		return nil, nil
 	}
+	if fold.on() && (query.NumberCompared(val) || res.vals.intsOnly) {
+		fold = foldNone // numbers compare unfolded, as numbers
+	}
+	if fold.on() && res.vals.numbers {
+		// A text compared with each number reads as a number, with each
+		// text folded ('-2' folds its '-').
+		folded, found := fold.fold(val), false
+		res.vals.each(func(item interface{}) bool {
+			if query.NumberCompared(item) {
+				found = predicateCompare(val, item) == 0
+			} else {
+				found = predicateCompare(folded, fold.fold(item)) == 0
+			}
+			return !found
+		})
+		switch {
+		case found:
+			return !not, nil
+		case res.vals.hasNull:
+			return nil, nil
+		}
+		return not, nil
+	}
 	val = fold.fold(val)
 	if cached && res.vals.n >= minInValueSetRows {
 		set := res.valueSet(fold)

@@ -1593,7 +1593,7 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && isTemporalComparison(e.Operator) {
 		left, right = temporalComparands(tc, e.Left, rightExpr, left, right)
 	}
-	if isCollatedComparison(e.Operator) {
+	if isCollatedComparison(e.Operator) && !NumberCompared(left) && !NumberCompared(right) {
 		if f := comparisonFold(ev, e.Left, rightExpr); f != nil {
 			left, right = f.Fold(left), f.Fold(right)
 		}
@@ -2663,6 +2663,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := truncateDecimalFloat(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
+	if !e.BinaryCollation {
+		foldedNumberArguments(e.Name, e.Args, args, ev)
+	}
 	if v, ok := foldedLocate(e.Name, e.Args, args, ev); ok && !e.BinaryCollation {
 		return v, nil
 	}
@@ -3020,8 +3023,48 @@ func foldCollatedArguments(name string, exprs []Expression, args []interface{}, 
 	if f == nil {
 		return
 	}
+	if strings.EqualFold(name, "FIELD") {
+		for _, a := range args {
+			if NumberCompared(a) {
+				return // mixed arguments compare as doubles, unfolded
+			}
+		}
+	}
 	for i := range args {
 		args[i] = f.Fold(args[i])
+	}
+}
+
+// foldedNumberArguments turns the number arguments of INSTR, LOCATE,
+// POSITION, STRCMP and FIND_IN_SET into their text when the strings
+// compare folded, as MySQL converts them to the string's collation:
+// folding left them numbers next to folded text (INSTR(s, 2) of '-2'
+// counted the fold's bytes, STRCMP(s, -2) was -1).
+func foldedNumberArguments(name string, exprs []Expression, args []interface{}, ev Evaluator) {
+	switch strings.ToUpper(name) {
+	case "INSTR", "LOCATE", "POSITION", "STRCMP", "FIND_IN_SET":
+	default:
+		return
+	}
+	if len(exprs) < 2 || len(exprs) != len(args) || comparisonFold(ev, exprs[0], exprs[1]) == nil {
+		return
+	}
+	for i := 0; i < 2; i++ {
+		if !NumberCompared(args[i]) {
+			continue
+		}
+		if t, ok := StringContextText(exprs[i], args[i], ev).(string); ok {
+			args[i] = t
+			continue
+		}
+		switch x := args[i].(type) {
+		case int64:
+			args[i] = strconv.FormatInt(x, 10)
+		case uint64:
+			args[i] = strconv.FormatUint(x, 10)
+		case float64:
+			args[i] = MySQLDoubleText(x)
+		}
 	}
 }
 
@@ -3422,13 +3465,70 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			return res, nil
 		}
 	}
+	if fold != nil && NumberCompared(val) {
+		fold = nil // a number compares with each item as a number
+	}
 	if fold != nil {
+		if res, ok := foldedMixedIn(ev, val, list, fold, e.Not); ok {
+			return res, nil
+		}
 		val = fold.Fold(val)
 		for i := range list {
 			list[i] = fold.Fold(list[i])
 		}
 	}
 	return ev.EvalIn(val, list, e.Not)
+}
+
+// NumberCompared reports whether v is a number a comparison reads, so a
+// text compared with it is read as a number: no collation applies, and a
+// folded text would be read wrong ('-2' folds its '-' under the UCA
+// collations).
+func NumberCompared(v interface{}) bool {
+	switch v.(type) {
+	case Decimal:
+		return true
+	}
+	return isGoNumber(v)
+}
+
+// foldedMixedIn evaluates val IN list for a folding comparison whose list
+// holds numbers: val is compared with them unfolded (as numbers) and with
+// the other items folded, as MySQL compares each pair by its own type; ok
+// is false when no item is a number.
+func foldedMixedIn(ev Evaluator, val interface{}, list []interface{}, fold Folder, not bool) (interface{}, bool) {
+	var nums, others []interface{}
+	for _, v := range list {
+		if NumberCompared(v) {
+			nums = append(nums, v)
+		} else {
+			others = append(others, fold.Fold(v))
+		}
+	}
+	if len(nums) == 0 {
+		return nil, false
+	}
+	byNumber, err := ev.EvalIn(val, nums, false)
+	if err != nil {
+		return nil, false
+	}
+	var byText interface{} = false
+	if len(others) > 0 {
+		if byText, err = ev.EvalIn(fold.Fold(val), others, false); err != nil {
+			return nil, false
+		}
+	}
+	var out bool
+	switch {
+	case byNumber == true || byText == true:
+		out = true
+	case byNumber == nil || byText == nil:
+		return nil, true
+	}
+	if not {
+		return !out, true
+	}
+	return out, true
 }
 
 // enumMixedIn evaluates e (an ENUM column IN a list holding numbers) by
@@ -3570,7 +3670,7 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if f == nil {
 		f = comparisonFold(ev, e.Expr, e.Upper)
 	}
-	if f != nil {
+	if f != nil && !NumberCompared(val) && !NumberCompared(lower) && !NumberCompared(upper) {
 		val, lower, upper = f.Fold(val), f.Fold(lower), f.Fold(upper)
 	}
 	if ne, ok := ev.(NumericOperandEvaluator); ok && (numericTyped(e.Expr, ev) || numericTyped(e.Lower, ev) || numericTyped(e.Upper, ev)) &&

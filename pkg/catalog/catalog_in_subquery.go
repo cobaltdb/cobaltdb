@@ -41,6 +41,7 @@ type inValues struct {
 	n        int  // rows
 	hasNull  bool // a row's value is NULL
 	intsOnly bool // every non-NULL value is an int64: they are in ints
+	numbers  bool // a non-NULL value is a number (compared unfolded)
 	ints     []int64
 	vals     []interface{} // !intsOnly: the non-NULL values
 }
@@ -60,11 +61,15 @@ func (b *inValues) addRow(row []interface{}, detach bool) {
 		b.hasNull = true
 		return
 	case int64:
+		b.numbers = true
 		if b.intsOnly {
 			b.ints = append(b.ints, x)
 			return
 		}
 	default:
+		if query.NumberCompared(v) {
+			b.numbers = true
+		}
 		if b.intsOnly {
 			b.intsOnly = false
 			b.vals = make([]interface{}, 0, len(b.ints)+1)
