@@ -138,3 +138,39 @@ func TestInternalFormatDateStrings(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// CAST(x AS DATE | DATETIME) warns 1292 for a value that is no date or
+// is read up to junk, and a strict data change fails with it.
+func TestTemporalCastWarnings(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT CAST('x' AS DATE), CAST(1.5e0 AS DATE), CAST('2024-01-05 10:30x' AS DATETIME)"
+	if got, want := queryRowsText(t, db, ctx, q), "<nil>,<nil>,2024-01-05 10:30:00"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	want := "Warning,0,Incorrect datetime value: 'x'" +
+		" Warning,0,Incorrect datetime value: '1.5'" +
+		" Warning,0,Truncated incorrect datetime value: '2024-01-05 10:30x'"
+	if got := queryRowsText(t, db, ctx, "SHOW WARNINGS"); got != want {
+		t.Errorf("warnings = %q, want %q", got, want)
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE tc (d DATE)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO tc VALUES (CAST('x' AS DATE))"); err == nil || !strings.Contains(err.Error(), "Incorrect datetime value: 'x'") {
+		t.Errorf("strict INSERT: err = %v", err)
+	}
+}
+
+// INTERVAL arithmetic on a TIME value keeps the larger of its and the
+// interval's fractional digits, also when the day units make it a
+// DATETIME, while a time-shaped string is read as a date-time (NULL).
+func TestTimeIntervalArithmeticDigits(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT CAST('00:01:40' AS TIME(3)) + INTERVAL 1.5 SECOND, CAST('00:01:40' AS TIME(1)) + INTERVAL 1.25 SECOND," +
+		" '00:01:40' + INTERVAL 1.5 SECOND, ADDDATE('10:00:00', INTERVAL 1 HOUR), SEC_TO_TIME(100) + INTERVAL 1 SECOND," +
+		" RIGHT(SEC_TO_TIME('100') + INTERVAL 1 DAY, 15)"
+	want := "00:01:41.500,00:01:41.25,<nil>,<nil>,00:01:41,00:01:40.000000"
+	if got := queryRowsText(t, db, ctx, q); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

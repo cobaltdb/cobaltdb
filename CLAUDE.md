@@ -1762,7 +1762,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (their leading integer, `leadingInterval`: 'abc' is 0) and fractional
     SECONDs (kept, as MICROSECONDs with `IntervalValue.FracSecond`); a
     date-time result of a fraction-less value shows six fractional digits
-    only when it has microseconds (`formatIntervalResult`), unless MySQL's
+    only when it has microseconds (`formatIntervalResult`; a TIME operand counts as typed and
+    keeps its digits, `TimeAsDatetime`, while a time-shaped string with
+    `IntervalValue.TypeKnown` is read as a date-time), unless MySQL's
     typing applies: `IntervalValue.Scale` (the interval's decimals,
     `intervalScale`) and `Typed` (a DATE/DATETIME operand, set by
     `markTypedInterval` in BinaryExpr and DATE_ADD evaluation) give a
@@ -3792,7 +3794,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   digits in text results, `formatYears`; MIN/MAX only with GROUP BY,
   since MySQL's ungrouped MIN(y) has no ZEROFILL; YEAR() and CRC32 are
   INT UNSIGNED (MIN/MAX of YEAR() a YEAR without ZEROFILL on the wire,
-  `yearAggDecl`, bigint unsigned in CTAS), `unsignedBranchesType`: DECIMAL(10,0) next to a signed
+  `yearAggDecl`, bigint unsigned in CTAS; LONGLONG when MySQL groups
+  through a temporary table, `Catalog.GroupsThroughTemporaryTable`), `unsignedBranchesType`: DECIMAL(10,0) next to a signed
   branch for CRC32, int for YEAR(), bigint in IFNULL; MIN/MAX of an int
   expression is bigint);
   doubles convert to text through `query.MySQLDoubleText` (exponent form

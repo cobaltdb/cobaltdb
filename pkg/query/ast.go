@@ -1238,6 +1238,11 @@ type IntervalValue struct {
 	Scale      int
 	ScaleKnown bool
 	Typed      bool
+	// TypeKnown reports that Typed was worked out from the operand's
+	// expression (markTypedInterval): a time-shaped string that is not
+	// TIME-typed is then read as a date-time ('10:00:00' + INTERVAL 1
+	// HOUR is NULL, as in MySQL).
+	TypeKnown bool
 }
 
 // daysInterval is the INTERVAL n DAY that ADDDATE(d, n) and SUBDATE(d, n)
@@ -1301,7 +1306,9 @@ func typedTemporalOperand(e Expression, v interface{}, ev Evaluator) bool {
 		return false
 	}
 	switch te.TemporalType(e, v) {
-	case "DATE", "DATETIME", "TIMESTAMP":
+	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+		// A TIME operand becomes a DATETIME of its digits:
+		// SEC_TO_TIME('100') + INTERVAL 1 DAY keeps six.
 		return true
 	}
 	return false
@@ -1310,8 +1317,9 @@ func typedTemporalOperand(e Expression, v interface{}, ev Evaluator) bool {
 // markTypedInterval sets Typed on an interval value applied to the date
 // operand e (value v).
 func markTypedInterval(iv interface{}, e Expression, v interface{}, ev Evaluator) interface{} {
-	if x, ok := iv.(IntervalValue); ok && x.ScaleKnown {
+	if x, ok := iv.(IntervalValue); ok {
 		x.Typed = typedTemporalOperand(e, v, ev)
+		x.TypeKnown = true
 		return x
 	}
 	return iv
@@ -4196,7 +4204,12 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 					}
 				}
 			}
-			return te.EvalTemporalCast(e.Operand(val), strings.ToUpper(e.TypeName), e.Length)
+			operand := e.Operand(val)
+			out, err := te.EvalTemporalCast(operand, strings.ToUpper(e.TypeName), e.Length)
+			if n, ok := ev.(TemporalCastNoter); ok && err == nil && strings.ToUpper(e.TypeName) != "TIME" {
+				n.NoteTemporalCast(operand, out)
+			}
+			return out, err
 		}
 	case "JSON":
 		// A DATE, DATETIME, TIMESTAMP or TIME value is a JSON temporal
@@ -4265,6 +4278,12 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		noteIntegerCastText(ev, e.TypeName, val)
 	}
 	return v, err
+}
+
+// TemporalCastNoter records the warnings of CAST(x AS DATE | DATETIME):
+// MySQL's 1292 for a value that is no date or is read up to junk.
+type TemporalCastNoter interface {
+	NoteTemporalCast(val, out interface{})
 }
 
 // TemporalCastEvaluator converts a value for CAST(x AS DATE | DATETIME[(fsp)]

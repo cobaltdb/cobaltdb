@@ -348,6 +348,9 @@ func applyIntervalToValue(dateVal interface{}, iv query.IntervalValue, op query.
 	}
 	t, ok := parseFlexibleTime(s)
 	if !ok {
+		if isTextValue(dateVal) {
+			noteConversion(fmt.Errorf("Incorrect datetime value: '%s'", s)) //nolint:staticcheck // MySQL's message (1292)
+		}
 		return nil, nil
 	}
 	sign := 1
@@ -388,8 +391,8 @@ func yearZeroDayResult(out string, iv query.IntervalValue, isInterval bool) stri
 // Day and longer units, and text that is no time, are left to the
 // date-time arithmetic (ok false).
 func applyIntervalToTime(s string, iv query.IntervalValue, op query.TokenType) (interface{}, bool) {
-	if !temporalTimeShape.MatchString(s) {
-		return nil, false
+	if !temporalTimeShape.MatchString(s) || iv.TypeKnown && !iv.Typed {
+		return nil, false // a string is read as a date-time
 	}
 	var step time.Duration
 	switch iv.Unit {
@@ -418,7 +421,12 @@ func applyIntervalToTime(s string, iv query.IntervalValue, op query.TokenType) (
 	if dot := strings.LastIndexByte(s, '.'); dot >= 0 {
 		frac = len(s) - dot - 1
 	}
-	if strings.Contains(iv.Unit, "MICROSECOND") {
+	switch {
+	case iv.ScaleKnown && iv.Typed:
+		// MySQL's result keeps the larger of the TIME's and the
+		// interval's decimals: TIME(3) + INTERVAL 1.5 SECOND is TIME(3).
+		frac = max(frac, iv.Scale)
+	case strings.Contains(iv.Unit, "MICROSECOND"):
 		frac = 6
 	}
 	const maxTime = 838*time.Hour + 59*time.Minute + 59*time.Second
@@ -2105,8 +2113,22 @@ func (ctx *EvalContext) EvalTemporalCast(val interface{}, typeName string, fsp i
 			return nil, nil
 		}
 		text = t.Format("2006-01-02 15:04:05")
+	case query.Decimal:
+		// An exact DECIMAL is a date number like a float one.
+		t, ok := parseFlexibleTimeValue(v)
+		if !ok {
+			return nil, nil
+		}
+		text = t.Format("2006-01-02 15:04:05.999999")
 	}
 	t, ok, digits := digitTextTime(text) // CAST('12121' AS DATE) is 2012-12-01
+	if isTextValue(val) {
+		if it, iok, applies := internalFormatTime(text); applies {
+			// CAST('0.112' AS DATE) is 2000-11-02, as MySQL's
+			// str_to_datetime reads it.
+			t, ok, digits = it, iok, true
+		}
+	}
 	if !digits || !isTextValue(val) {
 		t, ok = parseFlexibleTime(padLooseDatetime(text))
 	}

@@ -305,3 +305,85 @@ func isSelectItemNode(stmt *query.SelectStmt, expr query.Expression) bool {
 	}
 	return false
 }
+
+// GroupsThroughTemporaryTable reports whether MySQL groups stmt in a
+// temporary table rather than by an index read or a sort: a GROUP BY of
+// joined tables, of an expression or of columns no index of the table
+// starts with, or one ordered by more than its group columns, without a
+// sort-based aggregate or WITH ROLLUP. MySQL's temporary table turns a
+// MAX(YEAR(d)) into a LONGLONG, while an index read or a sort keeps it a
+// YEAR (the engine's result types read this).
+func (c *Catalog) GroupsThroughTemporaryTable(stmt *query.SelectStmt) bool {
+	if stmt == nil || len(stmt.GroupBy) == 0 || stmt.Rollup || sortBasedAggregates(stmt) {
+		return false
+	}
+	if stmt.From == nil || stmt.From.Name == "" || stmt.From.Subquery != nil || stmt.From.SubqueryStmt != nil || stmt.From.JoinGroup != nil || len(stmt.Joins) > 0 {
+		return true
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	table, err := c.getTableLocked(stmt.From.Name)
+	if err != nil {
+		return true
+	}
+	groupCol := func(e query.Expression) string {
+		switch x := e.(type) {
+		case *query.Identifier:
+			if table.GetColumnIndex(x.Name) >= 0 {
+				return x.Name
+			}
+		case *query.QualifiedIdentifier:
+			if table.GetColumnIndex(x.Column) >= 0 && qualifierNamesTable(x.Table, stmt, table) {
+				return x.Column
+			}
+		}
+		return ""
+	}
+	cols := make([]string, len(stmt.GroupBy))
+	for i, g := range stmt.GroupBy {
+		if cols[i] = groupCol(g); cols[i] == "" {
+			return true
+		}
+	}
+	for _, o := range stmt.OrderBy {
+		name := groupCol(o.Expr)
+		found := false
+		for _, col := range cols {
+			if name != "" && strings.EqualFold(name, col) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	for _, idx := range c.indexes {
+		if !strings.EqualFold(idx.TableName, table.Name) || len(idx.Columns) < len(cols) {
+			continue
+		}
+		leads := true
+		for i, name := range cols {
+			if !strings.EqualFold(idx.Columns[i], name) {
+				leads = false
+				break
+			}
+		}
+		if leads {
+			return false
+		}
+	}
+	if len(table.PrimaryKey) >= len(cols) {
+		leads := true
+		for i, name := range cols {
+			if !strings.EqualFold(table.PrimaryKey[i], name) {
+				leads = false
+				break
+			}
+		}
+		if leads {
+			return false
+		}
+	}
+	return true
+}

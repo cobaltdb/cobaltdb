@@ -343,6 +343,10 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
 			} else if typ, ok := integerResultType(e, lookup); ok {
+				if typ == yearAggDecl && db.catalog.GroupsThroughTemporaryTable(stmt) {
+					// MySQL's temporary table makes MAX(YEAR(d)) a LONGLONG.
+					typ = "BIGINT UNSIGNED"
+				}
 				out = append(out, typ) // LENGTH(s), JSON_LENGTH(j), ...
 			} else if typ, ok := stringLiteralType(e); ok {
 				out = append(out, typ) // IF(c, 'yes', 'no') is VARCHAR(3)

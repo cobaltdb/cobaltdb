@@ -1,8 +1,11 @@
 package catalog
 
 import (
+	"fmt"
 	"strings"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // internalFormatParts reads a string whose leading digits are followed by
@@ -110,3 +113,35 @@ func internalFormatTime(s string) (t time.Time, ok, applies bool) {
 }
 
 func isASCIIDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// NoteTemporalCast records MySQL's 1292 for CAST(val AS DATE | DATETIME)
+// (query.TemporalCastNoter): "Incorrect datetime value" when the cast is
+// NULL, "Truncated incorrect date|datetime value" when text was read up
+// to junk; the error of a strict data change, as in MySQL.
+func (ctx *EvalContext) NoteTemporalCast(val, out interface{}) {
+	if val == nil {
+		return
+	}
+	if out == nil {
+		var text string
+		switch x := val.(type) {
+		case float64:
+			text = query.MySQLDoubleText(x)
+		case query.Decimal:
+			text = string(x)
+		default:
+			text = ValueToStringKey(val)
+		}
+		noteConversion(fmt.Errorf("Incorrect datetime value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+		return
+	}
+	if !isTextValue(val) {
+		return
+	}
+	text := ValueToStringKey(val)
+	if junk, hasTime := datetimeJunk(text); junk && hasTime {
+		noteConversion(fmt.Errorf("Truncated incorrect datetime value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+	} else if junk {
+		noteConversion(fmt.Errorf("Truncated incorrect date value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+	}
+}

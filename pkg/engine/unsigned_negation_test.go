@@ -136,3 +136,42 @@ func TestYearAndCRC32ResultTypes(t *testing.T) {
 		t.Errorf("CTAS of MAX(YEAR(dt)) %q, want %q", got, want)
 	}
 }
+
+// MAX(YEAR(d)) is a YEAR unless MySQL groups through a temporary table
+// (a GROUP BY no index serves, an expression, a join or an ORDER BY of
+// an aggregate), which makes it a LONGLONG; a sort-based aggregate or
+// WITH ROLLUP keeps the YEAR.
+func TestGroupedMaxYearType(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	for _, q := range []string{
+		"CREATE TABLE gy (id INT PRIMARY KEY, g INT, h VARCHAR(5), d DATE, KEY kg (g))",
+		"INSERT INTO gy VALUES (1, 1, 'a', '2024-01-05'), (2, 2, 'b', '1999-12-31')",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	for q, want := range map[string]string{
+		"SELECT MAX(YEAR(d)) FROM gy":                                                "YEAR UNSIGNED",
+		"SELECT g, MAX(YEAR(d)) FROM gy GROUP BY g":                                  "YEAR UNSIGNED",
+		"SELECT h, MAX(YEAR(d)) FROM gy GROUP BY h":                                  "BIGINT UNSIGNED",
+		"SELECT g, MAX(YEAR(d)) FROM gy GROUP BY g ORDER BY 2":                       "BIGINT UNSIGNED",
+		"SELECT h, MAX(YEAR(d)), GROUP_CONCAT(id) FROM gy GROUP BY h":                "YEAR UNSIGNED",
+		"SELECT h, MAX(YEAR(d)) FROM gy GROUP BY h WITH ROLLUP":                      "YEAR UNSIGNED",
+		"SELECT x.h, MAX(YEAR(y.d)) FROM gy x JOIN gy y ON x.id = y.id GROUP BY x.h": "BIGINT UNSIGNED",
+	} {
+		rows, err := db.Query(ctx, q)
+		if err != nil {
+			t.Fatal(q, err)
+		}
+		hints := rows.ColumnTypeHints()
+		rows.Close()
+		col := 1 // MAX(YEAR(...)) is the second item, but alone
+		if len(hints) == 1 {
+			col = 0
+		}
+		if got := hints[col]; got != want {
+			t.Errorf("%s: hint %q, want %q", q, got, want)
+		}
+	}
+}

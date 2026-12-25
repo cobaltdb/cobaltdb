@@ -1089,6 +1089,11 @@ func (ctx *EvalContext) TimeAsDatetime(v interface{}) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	// The TIME's fractional digits stay (TIME(3) is DATETIME(3)):
+	// SEC_TO_TIME('100') + INTERVAL 1 DAY keeps six zeros.
+	if n := fractionDigits(ValueToStringKey(v)); n > 0 && t.Nanosecond()%int(math.Pow10(9-min(n, 6))) == 0 {
+		return t.Format("2006-01-02 15:04:05." + strings.Repeat("0", min(n, 6))), true
+	}
 	return t.Format("2006-01-02 15:04:05.999999"), true
 }
 
