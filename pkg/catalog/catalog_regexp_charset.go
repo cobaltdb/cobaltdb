@@ -106,6 +106,16 @@ func binaryStringExpr(e query.Expression, ctx *EvalContext, depth int, blob bool
 		if binaryResultFunctions[name] || geometryResultCall(name, len(x.Args)) {
 			return true
 		}
+		if blob {
+			// A search function's number is a string of its comparison's
+			// character set in string functions: LOCATE('x', 0xE2) next to
+			// a binary string converts nothing (INSERT(LOCATE(0xC3, 0xE2),
+			// 1, 1, 0xFF) is 0xFF, CHARSET(CONCAT(INSTR(0xC3, 'x'), 'a'))
+			// binary), while a regular expression reads it as text.
+			if i := searchedArgument(name, len(x.Args)); i >= 0 {
+				return binaryStringExpr(x.Args[i], ctx, depth+1, blob)
+			}
+		}
 		if name == query.CollateFunction && len(x.Args) == 2 {
 			// BINARY x is a binary string (CHARSET 'binary'), as CAST(x AS
 			// BINARY): LEFT(BINARY 'ß', 1) is 0xC3. The parser writes it as
@@ -139,6 +149,23 @@ func binaryStringExpr(e query.Expression, ctx *EvalContext, depth int, blob bool
 		}
 	}
 	return false
+}
+
+// searchedArgument is the position of the string a search function
+// searches, which decides its comparison's character set in MySQL 8.4
+// (FIELD's first argument), or -1.
+func searchedArgument(name string, n int) int {
+	switch name {
+	case "LOCATE", "POSITION":
+		if n >= 2 {
+			return 1
+		}
+	case "INSTR", "FIELD":
+		if n >= 2 {
+			return 0
+		}
+	}
+	return -1
 }
 
 // RegexpOperandCharset implements query.RegexpCharsetEvaluator.

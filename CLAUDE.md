@@ -1278,8 +1278,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   string searched instead: a binary substring is converted to its
   character set and found under its collation (`foldedLocate`;
   LOCATE(0x62, 'ABC') is 2, no UTF-8 is 3854, `binarySubstringError`,
-  which also covers REPLACE, SUBSTRING_INDEX, LPAD/RPAD, INSERT, TRIM and
-  QUOTE), a binary string searched compares bytes; UPPER/LOWER leave binary
+  which also covers REPLACE, SUBSTRING_INDEX, LPAD/RPAD, INSERT, TRIM,
+  QUOTE and FIELD of text, `fieldConversionError`), a binary string
+  searched compares bytes, and the search's number is then a binary
+  string in string functions (`searchedArgument` in `binaryStringExpr`:
+  INSERT(LOCATE(0xC3, 0xE2), 1, 1, 0xFF) converts nothing; FIELD by its
+  first argument); FIND_IN_SET compares folded elements with their
+  trailing spaces (`foldedFindInSet`: my_strnncoll, also under PAD
+  SPACE collations); UPPER/LOWER leave binary
   strings alone (`binaryCaseConversion`) and ORD reads a binary string's
   first byte (`binaryOrd`). A `_binary` literal is no literal operand
   for the connection collation (`isLiteralOperand`), and a binary
@@ -1798,7 +1804,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     operators, conditions and `hexNumberFunctions` (`hexBranchOperand`,
     `pkg/query/chosen_branch.go`: the operand becomes the literal, or a
     copy whose conditions are the truth values they gave, so none runs
-    twice); date functions read an IF/CASE argument through its chosen
+    twice; arithmetic reads the chosen literal as a DOUBLE,
+    `chosenHexAsDouble`, and a bytewise bit operator, `bitOpBytewise`,
+    the IF/CASE's bytes through CAST AS BINARY, `branchAsBinary`); date functions read an IF/CASE argument through its chosen
     branch (`chosenBranchDateArgs`, MySQL's get_date). A CTE's main query may be a set
     operation (`WITH c AS (...) SELECT ... UNION ...`, wrapped as SELECT * FROM
     (set operation) in `parseWithCTE`). `FROM DUAL` is dropped by the parser (`isDualContinuation` keeps a
@@ -2141,7 +2149,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   operands overflow into floats. A uint64 past BIGINT (CAST(-1 AS
   UNSIGNED), literals 2^63..2^64-1) is computed and compared exactly
   (`unsignedArithmetic`, `compareUnsigned`; DIV and % too,
-  `exactIntegerDiv`); integer + - * with an UNSIGNED-typed operand (YEAR
+  `exactIntegerDiv`; a 1690 past 0..2^64-1 is worded with the operands as
+  written, `unsignedValueOverflow`; -x of such a value is a DECIMAL for a
+  constant and 1690 for a column's, `negateUnsigned`, MySQL's
+  Item_func_neg; bit operators note 1292 for text read only in part,
+  `noteBitTextTruncation`, and read a DECIMAL rounded and clamped to
+  BIGINT, `bitIntegerOperand`); integer + - * with an UNSIGNED-typed operand (YEAR
   and BIT columns count as unsigned, as in MySQL) that
   goes negative is 1690 (bit operators, YEAR(d), MIN/MAX of an unsigned
   operand - also as an aggregate's substituted literal, through

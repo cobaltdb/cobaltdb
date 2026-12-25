@@ -2481,6 +2481,20 @@ func textBitOperand(s string) uint64 {
 	return n.Uint64()
 }
 
+// noteBitTextTruncation records MySQL's 1292 for a text a bit operator
+// reads only the start of ('3x' | 0, '2.5' | 0, the empty string); an integer
+// within 64 bits, spaces around it, is read whole.
+func noteBitTextTruncation(s string) {
+	t := strings.TrimSpace(s)
+	if _, err := strconv.ParseInt(t, 10, 64); err == nil {
+		return
+	}
+	if _, err := strconv.ParseUint(strings.TrimPrefix(t, "+"), 10, 64); err == nil {
+		return
+	}
+	noteConversion(fmt.Errorf("Truncated incorrect INTEGER value: '%s'", s)) //nolint:staticcheck // MySQL's message (1292)
+}
+
 func bitOperand(v interface{}) (uint64, bool) {
 	switch x := v.(type) {
 	case int64:
@@ -2500,8 +2514,10 @@ func bitOperand(v interface{}) (uint64, bool) {
 	// rounded ('2.5' | 0 was 3, '1e2' | 0 100).
 	switch x := v.(type) {
 	case string:
+		noteBitTextTruncation(x)
 		return textBitOperand(x), true
 	case StringBox:
+		noteBitTextTruncation(x.String())
 		return textBitOperand(x.String()), true
 	}
 	f, ok := toFloat64(v)

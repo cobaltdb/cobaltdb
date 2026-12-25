@@ -2193,12 +2193,25 @@ type UnaryExpr struct {
 func (e *UnaryExpr) nodeType() string { return "UnaryExpr" }
 func (e *UnaryExpr) expressionNode()  {}
 func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
+	if e.Operator == TokenBitNot {
+		if be, ok := ev.(BinaryStringEvaluator); ok && be.IsBinaryString(e.Expr) {
+			if x, changed := branchAsBinary(e.Expr); changed {
+				// ~IF(1, 0x41, 2) inverts the IF's bytes: 0xBE.
+				ue := *e
+				ue.Expr = x
+				return ue.Evaluate(ev)
+			}
+		}
+	}
 	if e.Operator == TokenMinus || e.Operator == TokenPlus || e.Operator == TokenBitNot || e.Operator == TokenNot {
 		if x, changed, err := hexBranchOperand(ev, e.Expr); err != nil || changed {
 			if err != nil {
 				return nil, err
 			}
 			ue := *e
+			if e.Operator == TokenMinus || e.Operator == TokenPlus {
+				x = chosenHexAsDouble(x, true) // -IF(1, 0x41, 2) is the DOUBLE -65
+			}
 			ue.Expr = x
 			return ue.Evaluate(ev)
 		}
@@ -2241,7 +2254,31 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		// a BIGINT value's negation overflows (1690).
 		return uint64(1) << 63, nil
 	}
+	if u, ok := val.(uint64); ok && u >= 1<<63 && e.Operator == TokenMinus {
+		return negateUnsigned(e.Expr, u)
+	}
 	return ev.EvalUnaryExpr(val, e.Operator)
+}
+
+// negateUnsigned is -x of a BIGINT UNSIGNED value u past BIGINT, as MySQL
+// 8.4's Item_func_neg types it: a constant is a DECIMAL
+// (-CAST(~1 AS UNSIGNED) is -18446744073709551614; the literal
+// 9223372036854775808 negates to BIGINT's least value), another operand
+// a BIGINT, which overflows (1690) past -2^63.
+func negateUnsigned(operand Expression, u uint64) (interface{}, error) {
+	if u == 1<<63 {
+		if _, literal := operand.(*NumberLiteral); literal || !constantOperand(operand) {
+			return int64(math.MinInt64), nil
+		}
+	}
+	if constantOperand(operand) {
+		return Decimal("-" + strconv.FormatUint(u, 10)), nil
+	}
+	text, ok := mysqlErrorExprText(operand)
+	if !ok {
+		text = strconv.FormatUint(u, 10)
+	}
+	return nil, fmt.Errorf("BIGINT value is out of range in '-(%s)'", text)
 }
 
 // numericLiteral reports a number literal, possibly signed.
@@ -2712,6 +2749,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		return v, nil
 	}
 	if v, ok := foldedLocate(e.Name, e.Args, args, ev); ok && !e.BinaryCollation {
+		return v, nil
+	}
+	if v, ok := foldedFindInSet(e.Name, e.Args, args, ev); ok && !e.BinaryCollation {
 		return v, nil
 	}
 	if strings.EqualFold(e.Name, "COERCIBILITY") && len(e.Args) == 1 && len(args) == 1 {

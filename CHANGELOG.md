@@ -9,6 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Negating a BIGINT UNSIGNED value past BIGINT is exact for constants
+  (-~1 is -18446744073709551614, it was -1.8446744073709552e19) and
+  MySQL's 1690 for a column's value; ~x counts as an integer next to a
+  DECIMAL (~1 * 2.0 was a BIGINT UNSIGNED 1690, ~1 + 0.5 lost its
+  digits), and the 1690 of such values names the operands as written
+  ('(~(0) + 1)').
+- COALESCE/IF/CASE/LEAST branches that are all BIGINT UNSIGNED stay
+  BIGINT UNSIGNED when the row's value is NULL (they were VARCHAR), a
+  mix of signed and unsigned integers is MySQL's DECIMAL(21,0), and bit
+  operators over NOT NULL operands are NOT NULL in CREATE TABLE ...
+  SELECT; hex literal arithmetic (0x41 - 1) is BIGINT UNSIGNED.
+- An IF or CASE choosing a hex literal is read as a DOUBLE in
+  arithmetic (IF(1, 0x41, 2) - 100 is -35; it was 1690) and by its bytes
+  in bytewise bit operators (IF(1, 0x41, 2) << 1 is 0x82).
+- Bit operators and BIT_COUNT warn 1292 "Truncated incorrect INTEGER
+  value" for text they read only the start of ('3x' | 0), an error in
+  strict data changes.
+- FIND_IN_SET keeps trailing spaces under PAD SPACE collations
+  (FIND_IN_SET('b', 'a,B ') is 0, FIND_IN_SET(' ', ' ') 1), FIELD of text
+  fails with 3854 for a binary argument that is no UTF-8, and a search
+  function's number over a binary string (LOCATE('x', 0xE2)) is a binary
+  string in string functions, so INSERT/REPLACE convert nothing.
+- A DECIMAL bit operand is rounded half away from zero and clamped to
+  BIGINT with warning 1292 (9223372036854775806.9 | 0 is
+  9223372036854775807; it went through a double, 2^63), and a string
+  function of a predicate (RIGHT(1 > 0, -1)) has the connection's
+  collation.
+- UNIX_TIMESTAMP of a DOUBLE or character value known only per row (a
+  DOUBLE or VARCHAR column, SIN(x)) is a DECIMAL with six decimals.
 - CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET cs) have cs's
   default collation (CONVERT(s USING utf8mb4) = 'AB' compares under
   utf8mb4_0900_ai_ci, not the column's), turn the characters cs lacks

@@ -182,7 +182,7 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		return exprNotNull(x.Expr, lookup, depth+1)
 	case *query.UnaryExpr:
 		switch x.Operator {
-		case query.TokenMinus, query.TokenPlus, query.TokenNot:
+		case query.TokenMinus, query.TokenPlus, query.TokenNot, query.TokenBitNot:
 			return exprNotNull(x.Expr, lookup, depth+1)
 		}
 	case *query.BinaryExpr:
@@ -190,7 +190,8 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		case query.TokenNullSafeEq:
 			return true
 		case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenEq, query.TokenNeq,
-			query.TokenLt, query.TokenGt, query.TokenLte, query.TokenGte, query.TokenAnd, query.TokenOr:
+			query.TokenLt, query.TokenGt, query.TokenLte, query.TokenGte, query.TokenAnd, query.TokenOr,
+			query.TokenBitAnd, query.TokenBitOr, query.TokenBitXor, query.TokenShiftLeft, query.TokenShiftRight:
 			return all([]query.Expression{x.Left, x.Right})
 		}
 	case *query.BetweenExpr:

@@ -439,6 +439,10 @@ func integerOperand(e Expression, ev Evaluator) bool {
 		// CAST(x AS SIGNED/UNSIGNED): IFNULL(CAST(5 AS UNSIGNED), 2.5) is 5.0.
 		t := strings.ToUpper(strings.TrimSpace(x.TypeName))
 		return !x.Array && (strings.HasPrefix(t, "SIGNED") || strings.HasPrefix(t, "UNSIGNED"))
+	case *UnaryExpr:
+		// ~x is BIGINT UNSIGNED and NOT x an integer: ~1 * 2.0 is the
+		// DECIMAL 36893488147419103228.0, no BIGINT UNSIGNED overflow.
+		return x.Operator == TokenBitNot || x.Operator == TokenNot
 	}
 	return false
 }

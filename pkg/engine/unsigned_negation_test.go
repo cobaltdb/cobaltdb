@@ -1,0 +1,90 @@
+package engine
+
+import (
+	"strings"
+	"testing"
+)
+
+// Negating a BIGINT UNSIGNED value past BIGINT follows MySQL 8.4's
+// Item_func_neg: a constant is an exact DECIMAL, a column's value
+// overflows BIGINT (1690) past -2^63; ~x is an integer next to a
+// DECIMAL; and the 1690 of such values names the operands as written.
+func TestUnsignedNegationAndBitNotArithmetic(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	for _, s := range []string{
+		"CREATE TABLE un (u BIGINT UNSIGNED)",
+		"INSERT INTO un VALUES (18446744073709551614), (5), (9223372036854775808)",
+	} {
+		if _, err := db.Exec(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for q, want := range map[string]string{
+		"SELECT -~1, -CAST(~1 AS UNSIGNED), -~1 + 0, -9223372036854775808, -CAST(9223372036854775808 AS UNSIGNED)": "-18446744073709551614,-18446744073709551614,-18446744073709551614,-9223372036854775808,-9223372036854775808",
+		"SELECT ~1 * 2.0, ~1 + 0.5, ~1 * 1.5, -~1 * 1.0":                                                           "36893488147419103228.0,18446744073709551614.5,27670116110564327421.0,-18446744073709551614",
+		"SELECT -u FROM un WHERE u < 10 OR u = 9223372036854775808 ORDER BY u":                                     "-5 -9223372036854775808",
+	} {
+		if got := queryRowsText(t, db, ctx, q); got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+	// ~0 is an integer for DECIMAL scales: COALESCE(~0, 1.5) prints
+	// 18446744073709551615.0.
+	rows, err := db.Query(ctx, "SELECT COALESCE(~0, 1.5), IFNULL(~0, 1.5)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(rows.ColumnTypeHints(), "|"); !strings.HasSuffix(got, ",1)") || strings.Count(got, ",1)") != 2 {
+		t.Errorf("COALESCE(~0, 1.5) hints %s, want DECIMAL scale 1", got)
+	}
+	_ = rows.Close()
+	// A hex literal is unsigned in arithmetic, a bit-value literal is not.
+	rows, err = db.Query(ctx, "SELECT 0x41 - 1, 0x41 * 2, b'1' + 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(rows.ColumnTypeHints(), "|"), "BIGINT UNSIGNED|BIGINT UNSIGNED|BIGINT"; got != want {
+		t.Errorf("hex arithmetic hints %s, want %s", got, want)
+	}
+	_ = rows.Close()
+	for q, want := range map[string]string{
+		"SELECT -u FROM un":       "BIGINT value is out of range in '-(`u`)'",
+		"SELECT -(u + 1) FROM un": "BIGINT value is out of range in '-((`u` + 1))'",
+		"SELECT ~0 + 1":           "BIGINT UNSIGNED value is out of range in '(~(0) + 1)'",
+		"SELECT 0 - ~0":           "BIGINT UNSIGNED value is out of range in '(0 - ~(0))'",
+	} {
+		rows, err := db.Query(ctx, q)
+		if err == nil {
+			for rows.Next() {
+			}
+			err = rows.Err()
+			_ = rows.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %s", q, err, want)
+		}
+	}
+}
+
+// Branches of COALESCE/IF/CASE/LEAST that are all BIGINT UNSIGNED keep
+// that type when the row's value is NULL, and a mix of signed and
+// unsigned integers is MySQL's DECIMAL(21,0); bit operators are NOT NULL
+// over NOT NULL operands in CREATE TABLE ... SELECT.
+func TestUnsignedBranchTypes(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	rows, err := db.Query(ctx, "SELECT IF(1, NULL, ~0), CASE WHEN 1 THEN NULL ELSE 5 | 1 END, IF(1, -1, CAST(1 AS UNSIGNED)), LEAST(-1, ~0), IF(1, NULL, 5)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(rows.ColumnTypeHints(), "|")
+	_ = rows.Close()
+	if want := "BIGINT UNSIGNED|BIGINT UNSIGNED|DECIMAL(21,0)|DECIMAL(21,0)|BIGINT"; got != want {
+		t.Errorf("hints %s, want %s", got, want)
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE ct AS SELECT ~0 a, 5 & 3 b, IF(1, -1, ~0) c"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := queryRowsText(t, db, ctx, "SELECT COLUMN_TYPE, IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'ct' ORDER BY ORDINAL_POSITION"), "bigint unsigned,NO bigint unsigned,NO decimal(21,0),NO"; got != want {
+		t.Errorf("CTAS columns %q, want %q", got, want)
+	}
+}

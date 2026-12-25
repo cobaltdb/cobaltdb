@@ -1025,8 +1025,8 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		if e.Operator == query.TokenMinus || e.Operator == query.TokenPlus {
 			return scaleOf(e.Expr, lookup, depth+1)
 		}
-		if e.Operator == query.TokenNot {
-			return 0, scaleInteger
+		if e.Operator == query.TokenNot || e.Operator == query.TokenBitNot {
+			return 0, scaleInteger // ~0 is BIGINT UNSIGNED: COALESCE(~0, 1.5) has scale 1
 		}
 	case *query.BooleanLiteral, *query.InExpr, *query.LikeExpr, *query.BetweenExpr,
 		*query.IsNullExpr, *query.ExistsExpr:
@@ -1169,6 +1169,13 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 							return a.Length, scaleDecimal
 						}
 						return 0, scaleInteger
+					case "CHAR", "DOUBLE", "FLOAT", "REAL":
+						// Of a column: known per row, six decimals (a
+						// constant is typed by its value).
+						switch a.Expr.(type) {
+						case *query.Identifier, *query.QualifiedIdentifier:
+							return 6, scaleDecimal
+						}
 					}
 				case *query.PlaceholderExpr:
 					// A parameter's fraction is unknown when the statement
@@ -1178,6 +1185,12 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 				}
 				if fsp := temporalFSP(typ); fsp > 0 {
 					return fsp, scaleDecimal
+				}
+				if unixTimestampSixDecimals(typ) || typ == "" && (query.ApproximateExpr(e.Args[0], nil) || doubleArithmetic(e.Args[0], lookup, 0) || doubleFunction(e.Args[0], lookup)) {
+					// A DOUBLE or text argument's fraction is known only per
+					// row: six decimals (UNIX_TIMESTAMP(SIN(1)) is
+					// 0.000000, of a VARCHAR column 1704103200.000000).
+					return 6, scaleDecimal
 				}
 				if typ != "" {
 					return 0, scaleInteger
@@ -2790,4 +2803,17 @@ func currentTimeFunctionType(fc *query.FunctionCall) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// unixTimestampSixDecimals reports a declared column type whose
+// UNIX_TIMESTAMP MySQL types DECIMAL with six decimals: floating-point
+// and character types.
+func unixTimestampSixDecimals(typ string) bool {
+	t := strings.ToUpper(strings.TrimSpace(typ))
+	for _, p := range []string{"DOUBLE", "FLOAT", "REAL", "CHAR", "VARCHAR", "TEXT", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "ENUM", "SET"} {
+		if t == p || strings.HasPrefix(t, p+"(") || strings.HasPrefix(t, p+" ") {
+			return true
+		}
+	}
+	return false
 }

@@ -231,6 +231,11 @@ func (ctx *EvalContext) isLiteralOperand(e query.Expression) bool {
 				continue
 			case *query.NullLiteral:
 				continue
+			case *query.BooleanLiteral, *query.BinaryExpr, *query.FunctionCall:
+				if query.NumberResultExpr(a, ctx) && !ctx.IsBinaryString(a) {
+					text = true // RIGHT(1 > 0, -1), LOWER(ORD(s)): a number's text
+					continue
+				}
 			case *query.Identifier, *query.QualifiedIdentifier:
 				if ctx.nonStringColumn(a) {
 					text = true // CONCAT(n) of an INT or DATE column

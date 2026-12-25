@@ -29,6 +29,8 @@ func binarySubstringError(name string, exprs []Expression, args []interface{}, e
 	var needles []int
 	nullStops := 0 // leading arguments whose NULL comes before the conversion
 	switch strings.ToUpper(name) {
+	case "FIELD":
+		return fieldConversionError(exprs, args, ev)
 	case "INSTR":
 		hayIdx, needles = 0, []int{1}
 	case "LOCATE", "POSITION":
@@ -89,6 +91,38 @@ func binarySubstringError(name string, exprs []Expression, args []interface{}, e
 		}
 		if !utf8.ValidString(s) {
 			return &StringConversionError{Value: conversionErrorText(s)}
+		}
+	}
+	return nil
+}
+
+// fieldConversionError is the 3854 of FIELD whose first argument is
+// text and a binary argument it is compared with, converted to the
+// text's character set, is no UTF-8: FIELD('a', 0xFF) fails while
+// FIELD('a', 'a', 0xFF) stops at its match, FIELD(0xFF, 'a') compares
+// bytes and a number argument makes FIELD compare doubles.
+func fieldConversionError(exprs []Expression, args []interface{}, ev Evaluator) error {
+	be, ok := ev.(BinaryStringEvaluator)
+	if !ok || len(exprs) != len(args) || len(args) < 2 || args[0] == nil || be.IsBinaryString(exprs[0]) {
+		return nil
+	}
+	for _, a := range args {
+		if a != nil && !isTextValue(a) && !isBytes(a) {
+			return nil
+		}
+	}
+	needle := binaryBitBytes(args[0])
+	f := comparisonFold(ev, exprs[0], exprs[1])
+	for i := 1; i < len(args); i++ {
+		if args[i] == nil {
+			continue
+		}
+		s := binaryBitBytes(args[i])
+		if be.IsBinaryString(exprs[i]) && !utf8.ValidString(s) {
+			return &StringConversionError{Value: conversionErrorText(s)}
+		}
+		if s == needle || f != nil && f.Fold(s) == f.Fold(needle) {
+			return nil
 		}
 	}
 	return nil

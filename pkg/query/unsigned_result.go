@@ -117,7 +117,7 @@ func unsignedTypedArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{
 	a, aok := left.(int64)
 	b, bok := right.(int64)
 	if !aok || !bok {
-		return nil, false, nil
+		return unsignedValueOverflow(e, left, right)
 	}
 	x, y := big.NewInt(a), big.NewInt(b)
 	switch e.Operator {
@@ -138,6 +138,48 @@ func unsignedTypedArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{
 	}
 	if r.Sign() > 0 && r.IsUint64() {
 		return r.Uint64(), true, nil
+	}
+	op := map[TokenType]string{TokenPlus: "+", TokenMinus: "-", TokenStar: "*"}[e.Operator]
+	return nil, true, fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %s %s)'", operandText(e.Left, left), op, operandText(e.Right, right))
+}
+
+// unsignedValueOverflow is the 1690 of integer + - * with a BIGINT
+// UNSIGNED value past BIGINT whose result leaves 0..2^64-1, worded with
+// the operands as written (MySQL's '(~(0) + 1)'); ok is false otherwise,
+// the evaluator then computes the result.
+func unsignedValueOverflow(e *BinaryExpr, left, right interface{}) (interface{}, bool, error) {
+	toBig := func(v interface{}) (*big.Int, bool) {
+		switch x := v.(type) {
+		case int64:
+			return big.NewInt(x), true
+		case uint64:
+			return new(big.Int).SetUint64(x), true
+		}
+		return nil, false
+	}
+	ua, aBig := left.(uint64)
+	ub, bBig := right.(uint64)
+	if !(aBig && ua > math.MaxInt64) && !(bBig && ub > math.MaxInt64) {
+		return nil, false, nil
+	}
+	x, xok := toBig(left)
+	y, yok := toBig(right)
+	if !xok || !yok {
+		return nil, false, nil
+	}
+	r := new(big.Int)
+	switch e.Operator {
+	case TokenPlus:
+		r.Add(x, y)
+	case TokenMinus:
+		r.Sub(x, y)
+	case TokenStar:
+		r.Mul(x, y)
+	default:
+		return nil, false, nil
+	}
+	if r.Sign() >= 0 && r.IsUint64() {
+		return nil, false, nil
 	}
 	op := map[TokenType]string{TokenPlus: "+", TokenMinus: "-", TokenStar: "*"}[e.Operator]
 	return nil, true, fmt.Errorf("BIGINT UNSIGNED value is out of range in '(%s %s %s)'", operandText(e.Left, left), op, operandText(e.Right, right))

@@ -330,14 +330,20 @@ var zeroDateTextFunctions = map[string]bool{
 func bitIntegerOperand(ev Evaluator, e Expression, v interface{}) (interface{}, error) {
 	switch x := v.(type) {
 	case Decimal:
+		// MySQL's val_int of a DECIMAL: rounded half away from zero,
+		// clamped to BIGINT with 1292 (9223372036854775806.9 | 0 is
+		// 9223372036854775807; through a double it was 2^63).
 		r := x.Rat()
-		if r.Cmp(new(big.Rat).SetInt64(math.MaxInt64)) > 0 {
+		n := new(big.Int).Quo(new(big.Int).Add(new(big.Int).Mul(r.Num(), big.NewInt(2)), signOf(r.Num(), r.Denom())), new(big.Int).Mul(r.Denom(), big.NewInt(2)))
+		switch {
+		case n.Cmp(big.NewInt(math.MaxInt64)) > 0:
+			noteDecimalTruncation(ev, x)
 			return int64(math.MaxInt64), nil
-		}
-		if r.Cmp(new(big.Rat).SetInt64(math.MinInt64)) < 0 {
+		case n.Cmp(big.NewInt(math.MinInt64)) < 0:
+			noteDecimalTruncation(ev, x)
 			return int64(math.MinInt64), nil
 		}
-		return v, nil
+		return n.Int64(), nil
 	case float64:
 		if math.IsNaN(x) || math.IsInf(x, 0) {
 			return v, nil
@@ -363,4 +369,21 @@ func bitIntegerOperand(ev Evaluator, e Expression, v interface{}) (interface{}, 
 		return int64(math.MinInt64), nil
 	}
 	return v, nil
+}
+
+// signOf is den with num's sign: added to 2*num before dividing by
+// 2*den, it rounds num/den half away from zero.
+func signOf(num, den *big.Int) *big.Int {
+	if num.Sign() < 0 {
+		return new(big.Int).Neg(den)
+	}
+	return den
+}
+
+// noteDecimalTruncation records MySQL's 1292 for a DECIMAL clamped to
+// BIGINT ("Truncated incorrect DECIMAL value: '9223372036854775807.6'").
+func noteDecimalTruncation(ev Evaluator, d Decimal) {
+	if cn, ok := ev.(ConversionNoter); ok {
+		cn.NoteConversion(fmt.Errorf("Truncated incorrect DECIMAL value: '%s'", string(d))) //nolint:staticcheck // MySQL's message (1292)
+	}
 }

@@ -37,6 +37,10 @@ func mysqlErrorExprText(e Expression) (string, bool) {
 	case *AliasExpr:
 		return mysqlErrorExprText(x.Expr)
 	case *UnaryExpr:
+		if x.Operator == TokenBitNot {
+			inner, ok := mysqlErrorExprText(x.Expr)
+			return "~(" + inner + ")", ok
+		}
 		if x.Operator != TokenMinus {
 			return "", false
 		}

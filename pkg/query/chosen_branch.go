@@ -301,9 +301,32 @@ func (e *BinaryExpr) withHexBranches(ev Evaluator) (*BinaryExpr, bool, error) {
 	if !lc && !rc {
 		return e, false, nil
 	}
+	if isArithmeticOperator(e.Operator) {
+		l, r = chosenHexAsDouble(l, lc), chosenHexAsDouble(r, rc)
+	}
 	be := *e
 	be.Left, be.Right = l, r
 	return &be, true, nil
+}
+
+// chosenHexAsDouble is the hex literal an IF or CASE chose (changed) as
+// the DOUBLE arithmetic reads it: the IF is a string, so IF(1, 0x41, 2)
+// - 100 is the DOUBLE -35, not BIGINT UNSIGNED's 1690.
+func chosenHexAsDouble(x Expression, changed bool) Expression {
+	h, ok := IsHexLiteral(x)
+	if !changed || !ok {
+		return x
+	}
+	var f float64
+	switch v := h.HexNumber().(type) {
+	case int64:
+		f = float64(v)
+	case float64:
+		f = v
+	default:
+		return x
+	}
+	return &NumberLiteral{Value: f, Raw: strconv.FormatFloat(f, 'e', -1, 64)}
 }
 
 // withChosenBitBranches is e with an IF or CASE operand replaced by the
@@ -311,6 +334,19 @@ func (e *BinaryExpr) withHexBranches(ev Evaluator) (*BinaryExpr, bool, error) {
 // which is the chosen branch's (IF(1, -0.75, 'x') << 0 reads -0.75 as -1,
 // 18446744073709551615, where the IF's string value '-0.75' reads 0).
 func (e *BinaryExpr) withChosenBitBranches(ev Evaluator) (*BinaryExpr, bool, error) {
+	if bitOpBytewise(ev, e) {
+		// A bytewise operator reads an IF or CASE by its string value:
+		// IF(1, 0x41, 2) << 1 is 0x82 and IF(0, 0x41, 2) << 1 0x64, the
+		// shifted '2'.
+		l, lc := branchAsBinary(e.Left)
+		r, rc := branchAsBinary(e.Right)
+		if !lc && !rc {
+			return e, false, nil
+		}
+		be := *e
+		be.Left, be.Right = l, r
+		return &be, true, nil
+	}
 	l, lc, err := bitBranchOperand(ev, e.Left)
 	if err != nil {
 		return nil, false, err
@@ -329,6 +365,40 @@ func (e *BinaryExpr) withChosenBitBranches(ev Evaluator) (*BinaryExpr, bool, err
 	be := *e
 	be.Left, be.Right = l, r
 	return &be, true, nil
+}
+
+// bitOpBytewise reports a bit operator MySQL runs on binary strings for
+// its operands' types: a shift of a binary string, & | ^ of two of which
+// one is no hex or bit literal (binaryStringBitOp then checks the values).
+func bitOpBytewise(ev Evaluator, e *BinaryExpr) bool {
+	be, ok := ev.(BinaryStringEvaluator)
+	if !ok {
+		return false
+	}
+	_, lhex := IsHexLiteral(e.Left)
+	_, rhex := IsHexLiteral(e.Right)
+	switch e.Operator {
+	case TokenShiftLeft, TokenShiftRight:
+		return !lhex && be.IsBinaryString(e.Left)
+	case TokenBitAnd, TokenBitOr, TokenBitXor:
+		return (!lhex || !rhex) && be.IsBinaryString(e.Left) && be.IsBinaryString(e.Right)
+	}
+	return false
+}
+
+// branchAsBinary is an IF or CASE x as CAST(x AS BINARY), so a number
+// it chooses is read as its text's bytes; changed is false otherwise.
+func branchAsBinary(x Expression) (Expression, bool) {
+	switch c := x.(type) {
+	case *FunctionCall:
+		if up := strings.ToUpper(c.Name); (up != "IF" && up != "IIF") || len(c.Args) != 3 {
+			return x, false
+		}
+	case *CaseExpr:
+	default:
+		return x, false
+	}
+	return &CastExpr{Expr: x, TypeName: "BINARY"}, true
 }
 
 // bitBranchOperand is the branch an IF or CASE x chooses (its conditions

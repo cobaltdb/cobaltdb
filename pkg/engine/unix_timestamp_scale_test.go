@@ -38,3 +38,28 @@ func TestUnixTimestampConstantScale(t *testing.T) {
 		t.Errorf("UNIX_TIMESTAMP(?) hint %s, want DECIMAL(17,6)", got)
 	}
 }
+
+// UNIX_TIMESTAMP of a DOUBLE or text value known only per row (a
+// DOUBLE/VARCHAR column, DOUBLE arithmetic or function, a CAST of a
+// column to CHAR) has six decimals in MySQL 8.4 (0.000000).
+func TestUnixTimestampDoubleAndTextScale(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	for _, s := range []string{
+		"CREATE TABLE ut (d DOUBLE, v VARCHAR(30), i INT)",
+		"INSERT INTO ut VALUES (20240101, '2024-01-01 10:00:00', 20240101)",
+	} {
+		if _, err := db.Exec(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := db.Query(ctx, "SELECT UNIX_TIMESTAMP(SIN(1)), UNIX_TIMESTAMP(d), UNIX_TIMESTAMP(v), "+
+		"UNIX_TIMESTAMP(d + 1), UNIX_TIMESTAMP(CAST(i AS CHAR)), UNIX_TIMESTAMP(i), UNIX_TIMESTAMP(i + 1) FROM ut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	got := strings.Join(rows.ColumnTypeHints(), "|")
+	if want := "DECIMAL(17,6)|DECIMAL(17,6)|DECIMAL(17,6)|DECIMAL(17,6)|DECIMAL(17,6)|BIGINT|BIGINT"; got != want {
+		t.Errorf("hints %s, want %s", got, want)
+	}
+}

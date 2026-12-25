@@ -76,6 +76,14 @@ func TestBinarySubstringSearchesTextCollation(t *testing.T) {
 	if got, want := queryRowsText(t, db, ctx, "SELECT REPLACE('abc', 0x62, 'x'), HEX(REPLACE(0x61FF, 'a', 'b')), REPLACE('a', NULL, 0xFF) IS NULL"), "axc,62FF,true"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
+	// A search over a binary string gives a number MySQL converts as a
+	// binary string in string functions.
+	if got, want := queryRowsText(t, db, ctx, "SELECT HEX(INSERT(LOCATE(0xC3, 0xE2), 1, 1, 0xFF)), HEX(REPLACE(INSTR(0xE2, 0xC3), 0xFF, 'a')), CHARSET(CONCAT(FIELD(0xC3, 'x'), 'a')), CHARSET(CONCAT(INSTR('x', 0xC3), 'a')), LOCATE(0xC3, 0xE2) REGEXP '0'"), "FF,30,binary,utf8mb4,true"; got != want {
+		t.Errorf("binary search numbers: got %q, want %q", got, want)
+	}
+	if _, err := db.Query(ctx, "SELECT INSERT(LOCATE(0xC3, 'x'), 1, 1, 0xFF)"); err == nil {
+		t.Errorf("INSERT(LOCATE(0xC3, 'x'), 1, 1, 0xFF): want 3854")
+	}
 	// ORD of a binary string is its first byte.
 	if got, want := queryRowsText(t, db, ctx, "SELECT ORD(0xC3A7), ORD(_binary 'ç'), ORD('ç'), ORD(UNHEX('FF'))"), "195,195,50087,255"; got != want {
 		t.Errorf("ORD: got %q, want %q", got, want)

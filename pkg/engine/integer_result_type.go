@@ -92,6 +92,9 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 			return "BIGINT UNSIGNED", true
 		}
 	}
+	if t, ok := unsignedBranchesType(e, lookup); ok {
+		return t, true
+	}
 	if n, ok := integerFunctionLength(e, lookup, 0); ok {
 		// ABS(i), a DIV b, a % b, COALESCE(i, 0), CASE of integers, ...
 		if fc, isCall := e.(*query.FunctionCall); isCall && unsignedIntegerExpr(fc, lookup, 0) {
@@ -310,7 +313,7 @@ func integerArithmeticType(e query.Expression, lookup func(qualifier, column str
 	if !ok {
 		// Integer arithmetic over an UNSIGNED column has no signed
 		// display length; it is BIGINT UNSIGNED (u + 1).
-		if integerValuedOperand(e, lookup, 0) && unsignedIntegerExpr(e, lookup, 0) {
+		if _, literal := e.(*query.StringLiteral); !literal && integerValuedOperand(e, lookup, 0) && unsignedIntegerExpr(e, lookup, 0) {
 			return "BIGINT UNSIGNED", true
 		}
 		return "", false
@@ -338,6 +341,8 @@ func integerValuedOperand(e query.Expression, lookup func(qualifier, column stri
 	switch x := e.(type) {
 	case *query.NumberLiteral:
 		return x.Raw != "" && !strings.ContainsAny(x.Raw, ".eExX")
+	case *query.StringLiteral:
+		return x.Hex // a hex or bit literal is an integer in arithmetic
 	case *query.Identifier, *query.QualifiedIdentifier:
 		var typ string
 		if id, ok := x.(*query.Identifier); ok {
@@ -374,6 +379,8 @@ func unsignedIntegerExpr(e query.Expression, lookup func(qualifier, column strin
 	switch x := e.(type) {
 	case *query.NumberLiteral:
 		return unsignedLiteral(x.Raw) // 18446744073709551615 + 0 is BIGINT UNSIGNED
+	case *query.StringLiteral:
+		return x.Hex && !x.Bit // a hex literal is an unsigned number: 0x41 - 1 is BIGINT UNSIGNED (b'1' - 2 is -1)
 	case *query.Identifier, *query.QualifiedIdentifier:
 		var typ string
 		if id, ok := x.(*query.Identifier); ok {
@@ -694,4 +701,37 @@ func yearOperand(e query.Expression, lookup func(qualifier, column string) strin
 		return false
 	}
 	return hintBase(strings.ToUpper(strings.TrimSpace(typ))) == "YEAR"
+}
+
+// unsignedBranchesType is the type of COALESCE/IF/CASE/GREATEST/... whose
+// branches are integers, one of them BIGINT UNSIGNED: BIGINT UNSIGNED
+// when all are (IF(c, NULL, ~0), also when the row's value is NULL), else
+// MySQL's DECIMAL(21,0), which holds both ranges (IF(c, -1, ~0)).
+func unsignedBranchesType(e query.Expression, lookup func(qualifier, column string) string) (string, bool) {
+	branches, ok := valueBranches(e)
+	if !ok {
+		return "", false
+	}
+	unsigned, signed := 0, 0
+	for _, b := range branches {
+		t, ok := integerResultType(b, lookup)
+		if !ok {
+			return "", false
+		}
+		switch t {
+		case intUnsignedDecl, "BIGINT UNSIGNED":
+			unsigned++
+		case intDecl, "BIGINT":
+			signed++
+		default:
+			return "", false
+		}
+	}
+	switch {
+	case unsigned == 0:
+		return "", false
+	case signed == 0:
+		return "BIGINT UNSIGNED", true
+	}
+	return "DECIMAL(21,0)", true
 }
