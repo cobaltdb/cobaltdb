@@ -37,7 +37,7 @@ var temporalArgFunctions = map[string][]temporalArgKind{
 	"TIMESTAMPDIFF": {0, datetimeArg, datetimeArg}, "TIME": {timeArg}, "HOUR": {timeArg}, "EXTRACT_TIME": {0, timeArg},
 	"MINUTE": {timeArg}, "SECOND": {timeArg},
 	"MICROSECOND": {timeArg}, "TIME_TO_SEC": {timeArg}, "TIMEDIFF": {timeArg, timeArg},
-	"ADDTIME": {timeArg, timeArg}, "SUBTIME": {timeArg, timeArg},
+	"ADDTIME": {timeArg, timeArg}, "SUBTIME": {timeArg, timeArg}, "TIME_FORMAT": {timeArg},
 	"UNIX_TIMESTAMP": {datetimeArg},
 }
 

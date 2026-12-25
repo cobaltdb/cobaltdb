@@ -197,3 +197,23 @@ func TestTimeArgumentsPastRange(t *testing.T) {
 		t.Errorf("warnings = %q, want %q", got, want)
 	}
 }
+
+// A TIME result clipped to 838:59:59 warns 1292 with the value computed,
+// and two date texts are read as times by their leading numbers.
+func TestClippedTimeResultsWarn(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT ADDTIME('500:00:00', '500:00:00'), SEC_TO_TIME(3020400), MAKETIME(839, 0, 1.25)," +
+		" TIMEDIFF('2024-01-01', '2023-01-01'), TIME_FORMAT('20240105', '%H')"
+	if got, want := queryRowsText(t, db, ctx, q), "838:59:59,838:59:59,838:59:59.00,00:00:01,838"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	want := "Warning,0,Truncated incorrect time value: '1000:00:00'" +
+		" Warning,0,Truncated incorrect time value: '3020400'" +
+		" Warning,0,Truncated incorrect time value: '839:00:01.25'" +
+		" Warning,0,Truncated incorrect time value: '2024-01-01'" +
+		" Warning,0,Truncated incorrect time value: '2023-01-01'" +
+		" Warning,0,Truncated incorrect time value: '20240105'"
+	if got := queryRowsText(t, db, ctx, "SHOW WARNINGS"); got != want {
+		t.Errorf("warnings = %q, want %q", got, want)
+	}
+}

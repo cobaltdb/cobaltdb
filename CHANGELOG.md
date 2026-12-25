@@ -102,6 +102,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (TIME('20240105.5') is 838:59:59.0) and warn 1292, and numbers below
   1e10 that are no TIME (HOUR(20240105.5), EXTRACT(HOUR FROM 20240105))
   are NULL with "Truncated incorrect time value", as in MySQL 8.4.
+- A TIME result clipped to 838:59:59 (ADDTIME, SUBTIME, TIMEDIFF,
+  SEC_TO_TIME, MAKETIME) warns 1292 "Truncated incorrect time value" with
+  the value computed, TIME_FORMAT warns for the argument it reads in part,
+  and TIMEDIFF of two date strings reads them as times by their leading
+  numbers (TIMEDIFF('2024-01-01', '2023-01-01') is 00:00:01; it was
+  00:00:00), as MySQL 8.4 does.
 - CREATE TABLE refuses with 1061 a foreign key whose generated index
   would take the name of a key defined after it (FOREIGN KEY (a) ...,
   KEY a (c)) or, named after its constraint, of any key, as MySQL does;

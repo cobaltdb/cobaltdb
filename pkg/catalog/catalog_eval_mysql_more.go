@@ -329,6 +329,25 @@ func formatTimeValue(d time.Duration) string {
 	return out
 }
 
+// noteClippedTime records MySQL's 1292 for a TIME result past
+// 838:59:59, which is clipped: the value as computed, with the result's n
+// fractional digits (ADDTIME('500:00:00', '500:00:00') warns
+// '1000:00:00').
+func noteClippedTime(d time.Duration, n int) {
+	if d <= maxTimeValue && d >= -maxTimeValue {
+		return
+	}
+	sign := ""
+	if d < 0 {
+		sign, d = "-", -d
+	}
+	text := fmt.Sprintf("%s%02d:%02d:%02d", sign, int64(d/time.Hour), int64(d/time.Minute)%60, int64(d/time.Second)%60)
+	if n > 0 {
+		text += "." + fmt.Sprintf("%06d", int64(d%time.Second)/1000)[:min(n, 6)]
+	}
+	noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+}
+
 // toDays is MySQL's day number (TO_DAYS, calc_daynr): days since year
 // 0, where 1970-01-01 is day 719528 and year 0 is no leap year.
 func toDays(t time.Time) int64 {
@@ -804,7 +823,19 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if h < 0 {
 			sign, h = -1, -h
 		}
-		out := formatTimeValue(sign * (time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(math.Round(s*1e6))*time.Microsecond))
+		made := sign * (time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(math.Round(s*1e6))*time.Microsecond)
+		out := formatTimeValue(made)
+		if made > maxTimeValue || made < -maxTimeValue {
+			// MAKETIME(839, 0, 1.25) warns '839:00:01.25' (the seconds as given).
+			sec := strings.TrimSpace(ValueToStringKey(args[2]))
+			if f, isFloat := args[2].(float64); isFloat {
+				sec = query.MySQLDoubleText(f)
+			}
+			if !strings.Contains(sec, ".") && len(sec) < 2 || strings.Index(sec, ".") == 1 {
+				sec = "0" + sec
+			}
+			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s%d:%02d:%s'", map[bool]string{true: "-"}[sign < 0], h, m, sec)) //nolint:staticcheck // MySQL's message (1292)
+		}
 		if text {
 			out = padTimeFraction(out, 6) // a string second: six digits, as in MySQL
 		} else if d, isDec := args[2].(query.Decimal); isDec {
@@ -831,10 +862,15 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		// TIME's range ends at 838:59:59: past it the value is clamped
 		// (SEC_TO_TIME(9223372036854775807) wrapped around to 00:00:00).
-		if s > 3020399 {
-			s = 3020399
-		} else if s < -3020399 {
-			s = -3020399
+		if s > 3020399 || s < -3020399 {
+			// Warned with the argument as written: 1292 "Truncated
+			// incorrect time value: '3020400'".
+			raw := strings.TrimSpace(ValueToStringKey(args[0]))
+			if f, isFloat := args[0].(float64); isFloat {
+				raw = query.MySQLDoubleText(f)
+			}
+			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", raw)) //nolint:staticcheck // MySQL's message (1292)
+			s = math.Max(math.Min(s, 3020399), -3020399)
 		}
 		out := formatTimeValue(time.Duration(math.Round(s*1e6)) * time.Microsecond)
 		if text {
@@ -864,15 +900,18 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		a, b := ValueToStringKey(args[0]), ValueToStringKey(args[1])
 		// Both arguments must be of one kind, as in MySQL: date-times
-		// subtract, two dates are 00:00:00 (their times), and a date-time
-		// with a date or a time is NULL; a date with a time is read as a
-		// time by its leading number (TIMEDIFF('2024-02-29', '00:00:00')
-		// is 00:20:24).
+		// subtract, and a date-time with a date or a time is NULL; a date
+		// is read as a time by its leading number (TIMEDIFF('2024-02-29',
+		// '00:00:00') is 00:20:24, TIMEDIFF('2024-01-01', '2023-01-01')
+		// 00:00:01).
 		ka, kb := timediffKind(a), timediffKind(b)
 		if ka != kb && (ka != 0 || kb != 0) {
 			if ka+kb != 1 {
 				return nil, nil
 			}
+			ka = 0
+		}
+		if ka == 1 {
 			ka = 0
 		}
 		// The result has the wider argument's fractional digits:
@@ -882,9 +921,8 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		case 2:
 			ta, _ := parseFlexibleTime(a)
 			tb, _ := parseFlexibleTime(b)
+			noteClippedTime(ta.Sub(tb), frac)
 			return padTimeFraction(formatTimeValue(ta.Sub(tb)), frac), nil
-		case 1:
-			return "00:00:00", nil
 		}
 		// Times are read up to junk, as the other TIME functions read
 		// them: TIMEDIFF('10:30:00', '12x') is 10:29:48.
@@ -893,6 +931,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if !ok1 || !ok2 {
 			return nil, nil
 		}
+		noteClippedTime(da-db, frac)
 		return padTimeFraction(formatTimeValue(da-db), frac), nil
 	},
 	"TIMESTAMP": timestampFunc,
@@ -1428,6 +1467,7 @@ func addTimeHandler(sign time.Duration) functionHandler {
 		if !ok {
 			return nil, nil
 		}
+		noteClippedTime(base+sign*delta, 0) // MySQL's warning drops the fraction here
 		return padTimeFraction(formatTimeValue(base+sign*delta), frac), nil
 	}
 }
