@@ -1594,7 +1594,7 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		left, right = temporalComparands(tc, e.Left, rightExpr, left, right)
 	}
 	if isCollatedComparison(e.Operator) && !NumberCompared(left) && !NumberCompared(right) {
-		if f := comparisonFold(ev, e.Left, rightExpr); f != nil {
+		if f := comparisonFold(ev, e.Left, rightExpr); f != nil && !temporalCompared(ev, e.Left, left) && !temporalCompared(ev, rightExpr, right) {
 			left, right = f.Fold(left), f.Fold(right)
 		}
 	}
@@ -3465,8 +3465,8 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			return res, nil
 		}
 	}
-	if fold != nil && NumberCompared(val) {
-		fold = nil // a number compares with each item as a number
+	if fold != nil && (NumberCompared(val) || temporalCompared(ev, e.Expr, val)) {
+		fold = nil // a number or date compares with each item by its type
 	}
 	if fold != nil {
 		if res, ok := foldedMixedIn(ev, val, list, fold, e.Not); ok {
@@ -3490,6 +3490,20 @@ func NumberCompared(v interface{}) bool {
 		return true
 	}
 	return isGoNumber(v)
+}
+
+// temporalCompared reports an operand of a DATE, DATETIME, TIMESTAMP or
+// TIME type (column, cast, typed literal or temporal expression): a text
+// compared with it is read as a value of that type, so no collation
+// applies (a folded '2024-01-02' is no date).
+func temporalCompared(ev Evaluator, e Expression, v interface{}) bool {
+	if _, _, ok := temporalCastKind(e); ok {
+		return true
+	}
+	if tt, ok := ev.(TemporalTypeEvaluator); ok && e != nil {
+		return tt.TemporalType(e, v) != ""
+	}
+	return false
 }
 
 // foldedMixedIn evaluates val IN list for a folding comparison whose list
@@ -3670,7 +3684,8 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if f == nil {
 		f = comparisonFold(ev, e.Expr, e.Upper)
 	}
-	if f != nil && !NumberCompared(val) && !NumberCompared(lower) && !NumberCompared(upper) {
+	if f != nil && !NumberCompared(val) && !NumberCompared(lower) && !NumberCompared(upper) &&
+		!temporalCompared(ev, e.Expr, val) && !temporalCompared(ev, e.Lower, lower) && !temporalCompared(ev, e.Upper, upper) {
 		val, lower, upper = f.Fold(val), f.Fold(lower), f.Fold(upper)
 	}
 	if ne, ok := ev.(NumericOperandEvaluator); ok && (numericTyped(e.Expr, ev) || numericTyped(e.Lower, ev) || numericTyped(e.Upper, ev)) &&

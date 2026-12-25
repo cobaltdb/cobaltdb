@@ -5,7 +5,8 @@ import "testing"
 // A case-insensitive text column compared with a number compares as
 // numbers, unfolded: the UCA collations fold punctuation ('-2' to a
 // weight and 2), which a strict UPDATE read as "Truncated incorrect
-// DOUBLE value". Results are MySQL 8.4's.
+// DOUBLE value"; a date compared with it reads it as a date. Results
+// are MySQL 8.4's.
 func TestFoldedColumnComparedWithNumber(t *testing.T) {
 	db, ctx := mysqlWriteSession(t)
 	for _, q := range []string{
@@ -14,6 +15,8 @@ func TestFoldedColumnComparedWithNumber(t *testing.T) {
 		"UPDATE sc SET y = s + 1 WHERE s < 12 AND id < 7",
 		"CREATE TABLE jn (id INT PRIMARY KEY, n INT, d DECIMAL(5,1))",
 		"INSERT INTO jn VALUES (1, -2, 3.5), (2, 8, -2.0)",
+		"CREATE TABLE sd (id INT PRIMARY KEY, s VARCHAR(30) COLLATE utf8mb4_0900_ai_ci)",
+		"INSERT INTO sd VALUES (1, '2024-01-02'), (2, '2024-1-2'), (3, '20240102'), (4, '2024-01-02 00:00:00'), (5, 'x')",
 	} {
 		if _, err := db.Exec(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -32,6 +35,10 @@ func TestFoldedColumnComparedWithNumber(t *testing.T) {
 		"SELECT s IN (SELECT 'X9' UNION SELECT -2), LOCATE(3.5, s) FROM sc WHERE id = 4":                                   "false,1",
 		"SELECT GROUP_CONCAT(sc.id, ':', jn.id ORDER BY sc.id, jn.id) FROM sc JOIN jn ON sc.s = jn.n":                      "2:1,5:2,6:1",
 		"SELECT GROUP_CONCAT(sc.id, ':', jn.id ORDER BY sc.id, jn.id) FROM sc JOIN jn ON sc.s = jn.d":                      "2:2,4:1,6:2",
+		// A date compares a folding text as a date, unfolded.
+		"SELECT GROUP_CONCAT(id ORDER BY id) FROM sd WHERE s = DATE '2024-01-02'":                             "1,2,3,4",
+		"SELECT GROUP_CONCAT(id ORDER BY id) FROM sd WHERE s = CAST('2024-01-02' AS DATE)":                    "1,2,3,4",
+		"SELECT GROUP_CONCAT(id ORDER BY id) FROM sd WHERE s BETWEEN DATE '2024-01-01' AND DATE '2024-01-03'": "1,2,3,4",
 	} {
 		if got := queryRowsText(t, db, ctx, q); got != want {
 			t.Errorf("%s = %q, want %q", q, got, want)

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A case-insensitive text column compared with a DATE, DATETIME or TIME
+  value (a typed literal, CAST, temporal function or column) is read as
+  a date again: the UCA fold of its punctuation made s = DATE
+  '2024-01-02' and s BETWEEN two dates match no row.
 - A case-insensitive text column compared with a number compares as a
   number again under the UCA collations: comparisons, BETWEEN, IN lists
   and IN subqueries read the folded text ('-2' = -2 was false, and a
