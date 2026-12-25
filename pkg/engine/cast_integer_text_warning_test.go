@@ -71,3 +71,39 @@ func TestAddTimeOfZeroDateIsNull(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// GREATEST/LEAST of TIME values are a TIME: its number in arithmetic and
+// conditions, TIME in result metadata.
+func TestGreatestOfTimesIsTime(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	for _, q := range []string{
+		"CREATE TABLE tt (a TIME, b TIME)",
+		"INSERT INTO tt VALUES ('00:00:59', '00:01:00')",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	q := "SELECT GREATEST(a, b) + 0, IF(LEAST(a, b), 1, 2), GREATEST(TIME('00:00:59'), TIME('00:01:00')) + 0, GREATEST(a, '1:00') FROM tt"
+	if got, want := queryRowsText(t, db, ctx, q), "100,1,100,1:00"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	rows, err := db.Query(ctx, "SELECT LEAST(TIME('00:00:59'), TIME('00:01:00')), GREATEST(NOW(), CURDATE())")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hints := strings.Join(rows.ColumnTypeHints(), "|")
+	_ = rows.Close()
+	if hints != "TIME|DATETIME" {
+		t.Errorf("hints %s, want TIME|DATETIME", hints)
+	}
+}
+
+// A DECIMAL pattern of LIKE is its text with its scale: 1 LIKE 1.0000 is 0.
+func TestLikeDecimalPattern(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT 1 LIKE 1.0000, '1.5000' LIKE (3/2), 10 LIKE 1e1"
+	if got, want := queryRowsText(t, db, ctx, q), "false,true,true"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

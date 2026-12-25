@@ -173,7 +173,7 @@ func (e *CastExpr) castBranchOperand(ev Evaluator) (Expression, bool, error) {
 	}
 	switch strings.ToUpper(e.TypeName) {
 	case "DECIMAL", "NUMERIC", "DOUBLE", "FLOAT", "REAL":
-		if !hasHexBranch(e.Expr, 0) {
+		if !hasHexBranch(e.Expr, 0) && !hexNullIf(e.Expr) { // CAST(NULLIF(0x41, 'x') AS DOUBLE) is 65
 			return nil, false, nil
 		}
 		return hexBranchOperand(ev, e.Expr)

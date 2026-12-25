@@ -65,6 +65,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MIN/MAX of YEAR(d) are sent as MySQL's YEAR type without ZEROFILL
   (BIGINT UNSIGNED in CREATE TABLE ... AS SELECT), and arithmetic over
   one is unsigned (MAX(YEAR(d)) + 0 is int unsigned).
+- GREATEST/LEAST of TIME values are a TIME (GREATEST(a, b) + 0 is 100
+  for '00:01:00', and TIME in result metadata and CREATE TABLE ... AS
+  SELECT), and of DATE/DATETIME expressions their temporal type.
+- CAST of NULLIF(0x41, ...) AS DOUBLE or DECIMAL is the hex literal's
+  number (65), as for an IF choosing it.
+- A DECIMAL pattern of LIKE (or ESCAPE) is its text with its scale, as
+  the matched value already was: 1 LIKE 1.0000 is 0.
 - UNIX_TIMESTAMP of a DOUBLE or character value known only per row (a
   DOUBLE or VARCHAR column, SIN(x)) is a DECIMAL with six decimals.
 - CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET cs) have cs's

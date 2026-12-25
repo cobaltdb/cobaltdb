@@ -1402,7 +1402,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`query.TemporalTypeEvaluator`, `EvalContext.TemporalType`) compare
   every argument converted to that type and return one
   (`temporalExtreme`, `pkg/query/temporal_extreme.go`; a value that is no
-  date is skipped); with a DOUBLE argument they compare numbers as
+  date is skipped); of TIME values only they are a TIME
+  (`temporalExprBase`, `temporalExpr`); with a DOUBLE argument they compare numbers as
   doubles (`doubleExtremeArguments`).
 - **Text in arithmetic** — + - * with a text operand (string, StringBox,
   bytes; typed so for a string function's result or MOD() of one too,

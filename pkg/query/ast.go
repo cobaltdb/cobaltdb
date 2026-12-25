@@ -4072,6 +4072,10 @@ func (e *LikeExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	// A DECIMAL matches as its text with the scale (amt LIKE '%.50').
 	val = StringContextText(e.Expr, val, ev)
+	pattern = StringContextText(e.Pattern, pattern, ev) // 1 LIKE 1.0000 is 0
+	if escape != nil {
+		escape = StringContextText(e.Escape, escape, ev)
+	}
 	if be, ok := ev.(BinaryStringEvaluator); ok && (be.IsBinaryString(e.Expr) || be.IsBinaryString(e.Pattern) && !columnBeatsBinaryLiteral(ev, e.Expr, e.Pattern)) {
 		// A binary operand matches bytes: BINARY 'ß' LIKE '_' is 0 (two
 		// bytes), as MySQL compares under the binary collation.

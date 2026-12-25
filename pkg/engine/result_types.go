@@ -1841,7 +1841,9 @@ func temporalExpr(e query.Expression, lookup func(qualifier, column string) stri
 			return true
 		}
 		switch name {
-		case "COALESCE", "IFNULL":
+		case "COALESCE", "IFNULL", "GREATEST", "LEAST":
+			// GREATEST(t1, t2) of TIME values is a TIME (and of NOW() and
+			// CURDATE() a DATETIME), as MySQL types it.
 			return allTemporal(x.Args, lookup)
 		case "IF":
 			return len(x.Args) == 3 && allTemporal(x.Args[1:], lookup)

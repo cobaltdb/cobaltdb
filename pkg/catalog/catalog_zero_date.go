@@ -388,11 +388,24 @@ func (ctx *EvalContext) temporalExprBase(e query.Expression, s string) string {
 				// With a DATE/DATETIME argument they return that type
 				// (query.temporalExtreme): GREATEST(d, 20250101) + 0 is
 				// 20250101.
+				times := 0
 				for _, a := range y.Args {
+					if _, null := a.(*query.NullLiteral); null {
+						continue
+					}
 					switch ctx.temporalExprBase(a, s) {
 					case "DATE", "DATETIME", "TIMESTAMP":
 						return temporalShapeBase(s)
+					case "TIME":
+						times++
+						continue
 					}
+					times = -len(y.Args) // another argument: compared as strings
+				}
+				if times > 0 {
+					// Of TIME values only they return a TIME: GREATEST(a,
+					// b) + 0 is 100 for '00:01:00'.
+					return "TIME"
 				}
 				return ""
 			}
