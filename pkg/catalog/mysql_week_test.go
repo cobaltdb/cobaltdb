@@ -49,7 +49,7 @@ func TestMySQLWeek(t *testing.T) {
 		// ---- NULL / invalid handling ----
 		{"SELECT WEEK(NULL)", nil},
 		{"SELECT WEEK('not-a-date')", nil},
-		{"SELECT WEEK('2024-01-01', 9)", nil}, // mode outside 0..7
+		{"SELECT WEEK('2024-01-01', 9)", int64(1)}, // mode 9 is mode 1 (its three low bits)
 		{"SELECT WEEK('2024-01-01', NULL)", nil},
 
 		// ---- controls: prior-round fixes must not regress ----

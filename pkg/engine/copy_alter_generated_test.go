@@ -27,6 +27,10 @@ func TestCopyAlterGeneratedColumns(t *testing.T) {
 		{"MODIFY gs INT, RENAME COLUMN d TO x", true},
 		{"DROP COLUMN gv, RENAME COLUMN d TO x", true},
 		{"ADD COLUMN g INT, RENAME COLUMN d TO x", false},
+		{"ADD COLUMN f INT AS (id * 2), ADD COLUMN g INT, RENAME COLUMN d TO x, ALTER COLUMN a SET INVISIBLE", false},
+		{"ADD COLUMN f INT AS (id * 2), ADD COLUMN g INT, RENAME COLUMN d TO x, ALTER COLUMN a SET DEFAULT 4", false},
+		{"ADD COLUMN f INT AS (id * 2), RENAME COLUMN d TO x, ALTER COLUMN a SET DEFAULT 4", true},
+		{"ADD COLUMN f INT AS (id * 2), ADD COLUMN g INT, RENAME COLUMN d TO x, COMMENT 'c'", true},
 	} {
 		exec("DROP TABLE IF EXISTS t")
 		exec("CREATE TABLE t (id INT PRIMARY KEY, a INT, d INT, gv INT AS (id + 1), gs INT AS (id + 2) STORED, FOREIGN KEY (d) REFERENCES p (u))")

@@ -3145,7 +3145,9 @@ func foldedExtreme(name string, exprs []Expression, args []interface{}, ev Evalu
 	best, bestKey := args[0], fmt.Sprint(f.Fold(args[0]))
 	for _, a := range args[1:] {
 		key := fmt.Sprint(f.Fold(a))
-		if (upper == "GREATEST" && key > bestKey) || (upper == "LEAST" && key < bestKey) {
+		// Equal values: GREATEST returns the last, LEAST the first, as
+		// MySQL does (GREATEST('abc', 'ABC') is 'ABC' under a _ci collation).
+		if (upper == "GREATEST" && key >= bestKey) || (upper == "LEAST" && key < bestKey) {
 			best, bestKey = a, key
 		}
 	}

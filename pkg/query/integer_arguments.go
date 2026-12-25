@@ -24,6 +24,9 @@ var integerArgumentPositions = map[string][]int{
 	// FROM_DAYS(730000.6) is 1998-09-04 and FROM_DAYS(TIME('10:29:59'))
 	// reads 102959, as MySQL's val_int does.
 	"FROM_DAYS": {0},
+	// MAKEDATE(2024.5, 1.5) is 2025-01-02, MAKETIME('1x', 2, 3) 01:02:03.
+	"MAKEDATE": {0, 1}, "MAKETIME": {0, 1}, "WEEK": {1}, "YEARWEEK": {1},
+	"EXPORT_SET": {0, 4}, "FORMAT": {1},
 }
 
 // NumericResultFunction reports a builtin that returns a number (or

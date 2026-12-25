@@ -102,6 +102,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (TIME('20240105.5') is 838:59:59.0) and warn 1292, and numbers below
   1e10 that are no TIME (HOUR(20240105.5), EXTRACT(HOUR FROM 20240105))
   are NULL with "Truncated incorrect time value", as in MySQL 8.4.
+- ALTER TABLE counts ALTER COLUMN SET/DROP DEFAULT and SET VISIBLE/
+  INVISIBLE among the actions INSTANT takes, as MySQL 8.4 does: adding a
+  VIRTUAL column next to them, column adds and a rename of a foreign key
+  column no longer fails with 1846.
+- TIMESTAMPADD reads a text amount as MySQL does: a DECIMAL for SECOND,
+  else its leading integer, with warning 1292 for the rest
+  (TIMESTAMPADD(MONTH, '2x', d) adds two months; it was NULL), and
+  FORMAT rounds its decimals parameter (FORMAT(1234.5678, 1.5) is
+  1,234.57) and reads text by its leading integer.
+- MAKEDATE, MAKETIME (hour and minute), WEEK/YEARWEEK (mode) and
+  EXPORT_SET (bits and count) read their integer parameters as MySQL's
+  val_int does: rounded (MAKEDATE(2024.5, 1.5) is 2025-01-02), text by
+  its leading integer with warning 1292 (MAKEDATE('2024x', 1)), and
+  DOUBLEs past BIGINT saturated (MAKETIME(1e20, 0, 0) is 838:59:59 with
+  MySQL's warning). WEEK keeps a mode's three low bits (WEEK(d, 8) is
+  mode 0; it was NULL), and MAKEDATE past 9999-12-31 is NULL.
+- GREATEST of strings that compare equal under a case-insensitive
+  collation returns the last of them (GREATEST('abc', 'ABC') is 'ABC'),
+  LEAST the first, as MySQL does; GREATEST returned the first.
 - A TIME result clipped to 838:59:59 (ADDTIME, SUBTIME, TIMEDIFF,
   SEC_TO_TIME, MAKETIME) warns 1292 "Truncated incorrect time value" with
   the value computed, TIME_FORMAT warns for the argument it reads in part,

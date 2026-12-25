@@ -217,3 +217,40 @@ func TestClippedTimeResultsWarn(t *testing.T) {
 		t.Errorf("warnings = %q, want %q", got, want)
 	}
 }
+
+// MAKEDATE, MAKETIME, WEEK and EXPORT_SET read integer parameters as
+// MySQL's val_int does (rounded, text by its leading integer, saturated),
+// WEEK keeps a mode's three low bits and MAKEDATE ends at 9999.
+func TestDateFunctionIntegerParameters(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT MAKEDATE(2024.5, 1.5), MAKEDATE('2024x', 1), MAKEDATE(9999, 366), MAKETIME(1.5, 2.5, 3)," +
+		" MAKETIME(1e20, 0, 0), WEEK('2024-01-07', 8), WEEK('2024-01-07', -1), EXPORT_SET(5.5, 'Y', 'N', ',', 4.5)"
+	want := "2025-01-02,2024-01-01,<nil>,02:03:03,838:59:59,1,1,N,Y,Y,N,N"
+	if got := queryRowsText(t, db, ctx, q); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	wantWarnings := "Warning,0,Truncated incorrect INTEGER value: '2024x'" +
+		" Warning,0,Truncated incorrect time value: '9223372036854775807:00:00'"
+	if got := queryRowsText(t, db, ctx, "SHOW WARNINGS"); got != wantWarnings {
+		t.Errorf("warnings = %q, want %q", got, wantWarnings)
+	}
+}
+
+// TIMESTAMPADD reads a text amount as MySQL does (a DECIMAL for SECOND,
+// else its leading integer) and FORMAT rounds its decimals parameter.
+func TestTimestampAddTextAmountAndFormatDecimals(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT TIMESTAMPADD(MONTH, '2x', '2024-01-31'), TIMESTAMPADD(SECOND, '2x', '2024-01-01')," +
+		" TIMESTAMPADD(MINUTE, '1.5', '2024-01-01'), FORMAT(1234.5678, 1.5), FORMAT(1, '2x')"
+	want := "2024-03-31,2024-01-01 00:00:02,2024-01-01 00:01:00,1,234.57,1.00"
+	if got := queryRowsText(t, db, ctx, q); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	wantWarnings := "Warning,0,Truncated incorrect INTEGER value: '2x'" +
+		" Warning,0,Truncated incorrect DECIMAL value: '2x'" +
+		" Warning,0,Truncated incorrect INTEGER value: '1.5'" +
+		" Warning,0,Truncated incorrect INTEGER value: '2x'"
+	if got := queryRowsText(t, db, ctx, "SHOW WARNINGS"); got != wantWarnings {
+		t.Errorf("warnings = %q, want %q", got, wantWarnings)
+	}
+}

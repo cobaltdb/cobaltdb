@@ -61,7 +61,7 @@ func TestMySQLYearWeek(t *testing.T) {
 		// ---- NULL / invalid handling ----
 		{"SELECT YEARWEEK(NULL)", nil},
 		{"SELECT YEARWEEK('not-a-date')", nil},
-		{"SELECT YEARWEEK('2024-01-01', 9)", nil}, // mode outside 0..7
+		{"SELECT YEARWEEK('2024-01-01', 9)", int64(202401)}, // mode 9 is mode 1
 		{"SELECT YEARWEEK('2024-01-01', NULL)", nil},
 
 		// ---- controls: prior-round fixes must not regress ----

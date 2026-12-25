@@ -218,8 +218,8 @@ func (db *DB) checkCopyAlgorithm(table string, actions []*query.AlterTableStmt) 
 				copies = true
 			}
 			others++
-		case a.Action == "RENAME_COLUMN":
-			renames++
+		case a.Action == "RENAME_COLUMN" || a.Action == "SET_VISIBILITY" || a.Action == "SET_DEFAULT" || a.Action == "DROP_DEFAULT":
+			renames++ // INSTANT takes them as it takes a rename
 		default:
 			others++
 		}
@@ -237,10 +237,10 @@ func (db *DB) checkCopyAlgorithm(table string, actions []*query.AlterTableStmt) 
 		}
 	}
 	// Adding or dropping a VIRTUAL column with other actions is a copy,
-	// unless INSTANT takes them all: columns added or dropped, and
-	// renames. (InnoDB's choice also depends on whether the table has
-	// rows and VIRTUAL columns already; this is its answer for a table
-	// with rows and none.)
+	// unless INSTANT takes them all: columns added or dropped, renames,
+	// and column visibility and default changes. (InnoDB's choice also
+	// depends on whether the table has rows and VIRTUAL columns already;
+	// this is its answer for a table with rows and none.)
 	if virtual > 0 && (others > 0 || renames > 0 && plainAdds == 0) {
 		copies = true
 	}

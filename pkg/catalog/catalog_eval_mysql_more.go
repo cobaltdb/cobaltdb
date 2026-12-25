@@ -84,6 +84,14 @@ func argInt(args []interface{}, i int) (int64, bool) {
 		return n, true
 	}
 	if f, ok := toFloat64(args[i]); ok {
+		// Saturated past BIGINT, as MySQL's val_int reads a DOUBLE
+		// (int64(1e20) is the smallest int64 on amd64).
+		switch {
+		case f >= math.MaxInt64:
+			return math.MaxInt64, true
+		case f <= math.MinInt64:
+			return math.MinInt64, true
+		}
 		return int64(f), true
 	}
 	return 0, false
@@ -791,7 +799,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 	"MAKEDATE": func(args []interface{}) (interface{}, error) {
 		year, ok1 := argInt(args, 0)
 		day, ok2 := argInt(args, 1)
-		if !ok1 || !ok2 || day <= 0 {
+		if !ok1 || !ok2 || day <= 0 || year < 0 || year > 9999 || day > 3652425 {
 			return nil, nil
 		}
 		if year < 70 {
@@ -799,13 +807,48 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		} else if year < 100 {
 			year += 1900
 		}
-		return time.Date(int(year), 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, int(day-1)).Format("2006-01-02"), nil
+		out := time.Date(int(year), 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, int(day-1))
+		if out.Year() > 9999 {
+			return nil, nil // past MySQL's last date: MAKEDATE(9999, 366) is NULL
+		}
+		return out.Format("2006-01-02"), nil
 	},
 	"MAKETIME": func(args []interface{}) (interface{}, error) {
 		h, ok1 := argInt(args, 0)
 		m, ok2 := argInt(args, 1)
 		if !ok1 || !ok2 || len(args) < 3 || args[2] == nil || m < 0 || m > 59 {
 			return nil, nil
+		}
+		hourText := strconv.FormatInt(h, 10)
+		if u, big := args[0].(uint64); big && u > math.MaxInt64 {
+			h, hourText = math.MaxInt64, strconv.FormatUint(u, 10) // MAKETIME(18446744073709551615, 0, 0) is 838:59:59
+		}
+		if h > 838 || h < -838 {
+			// Past TIME's range (an hour multiplied out overflowed):
+			// 838:59:59 with MySQL's warning, the hour as read.
+			if s, ok := toFloat64(quietArithmeticOperand(args[2])); !ok || s < 0 || s >= 60 {
+				return nil, nil
+			}
+			sec := strings.TrimSpace(ValueToStringKey(args[2]))
+			if f, isFloat := args[2].(float64); isFloat {
+				sec = query.MySQLDoubleText(f)
+			}
+			if i := strings.IndexByte(sec, '.'); i == 1 || i < 0 && len(sec) < 2 {
+				sec = "0" + sec
+			}
+			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s:%02d:%s'", hourText, m, sec)) //nolint:staticcheck // MySQL's message (1292)
+			out := "838:59:59"
+			if h < 0 {
+				out = "-838:59:59"
+			}
+			if d, isDec := args[2].(query.Decimal); isDec {
+				if _, frac, found := strings.Cut(string(d), "."); found {
+					out = padTimeFraction(out, min(len(frac), 6))
+				}
+			} else if arithmeticText(args[2]) {
+				out = padTimeFraction(out, 6)
+			}
+			return out, nil
 		}
 		text := arithmeticText(args[2])
 		if text {

@@ -38,6 +38,7 @@ func TestEnumAggregatesAndCollatedLeast(t *testing.T) {
 		"SELECT g FROM e GROUP BY g HAVING SUM(c) > 3":                                    "1",
 		"SELECT LEAST('a', 'B'), GREATEST('a', 'B'), LEAST(n, 'b') FROM e ORDER BY id":    "a B A|a B b|a B b|a B b",
 		"SELECT GREATEST('abc', 'ABD'), LEAST(BINARY 'a', 'B'), GREATEST(1, 2.5)":         "ABD B 2.5",
+		"SELECT GREATEST('abc', 'ABC'), LEAST('ABC', 'abc'), GREATEST('A', 'b', 'B')":     "ABC ABC B",
 	} {
 		rows, err := db.Query(ctx, q)
 		if err != nil {

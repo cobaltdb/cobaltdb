@@ -422,13 +422,32 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if args[0] == nil || args[1] == nil || args[2] == nil {
 			return nil, nil
 		}
-		n, ok := toFloat64(args[1])
-		if !ok {
-			return nil, nil
-		}
 		unit := strings.ToUpper(ValueToStringKey(args[0]))
 		if !mysqlIntervalUnits[unit] {
 			return nil, fmt.Errorf("TIMESTAMPADD: unknown unit %s", unit)
+		}
+		n, ok := toFloat64(args[1])
+		if arithmeticText(args[1]) {
+			// Text is read as MySQL reads the amount: a DECIMAL for
+			// SECOND, else its leading integer, warning 1292 for the rest
+			// (TIMESTAMPADD(MONTH, '2x', d) adds 2 months; it was NULL).
+			text := strings.TrimSpace(ValueToStringKey(args[1]))
+			if unit == "SECOND" {
+				prefix := numericPrefixRe.FindString(text)
+				if prefix != text {
+					noteConversion(fmt.Errorf("Truncated incorrect DECIMAL value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+				}
+				n, _ = strconv.ParseFloat(prefix, 64)
+			} else {
+				if _, err := strconv.ParseInt(text, 10, 64); err != nil {
+					noteConversion(fmt.Errorf("Truncated incorrect INTEGER value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+				}
+				n = float64(query.LeadingInteger(text))
+			}
+			ok = true
+		}
+		if !ok {
+			return nil, nil
 		}
 		// The amount rounds, or keeps a fraction of seconds, as INTERVAL
 		// does (TIMESTAMPADD(SECOND, 1.5, d) adds 1.5 s).
@@ -542,8 +561,8 @@ var mysqlCompatHandlers = map[string]functionHandler{
 	// WEEK returns the week number for a date under WEEK()'s 0..7 mode table
 	// (default mode 0). Unlike YEARWEEK it does not roll the year: modes
 	// 0/1/4/5 report week 00 for days before week 1, and modes 2/3/6/7 use
-	// week-year numbering (range 1-53). NULL dates and NULL or out-of-range
-	// modes yield NULL.
+	// week-year numbering (range 1-53). NULL dates and NULL modes yield
+	// NULL; other modes keep their three low bits.
 	"WEEK": func(args []interface{}) (interface{}, error) {
 		t, mode, ok := mysqlDateAndMode(args)
 		if !ok {
@@ -558,8 +577,8 @@ var mysqlCompatHandlers = map[string]functionHandler{
 	// YEARWEEK returns year*100 + week with week-year semantics: the result
 	// year may differ from the date's year for the first and last week of
 	// the year, so WEEK()'s week 00 never appears. The optional mode uses
-	// WEEK()'s 0..7 table (rounded like MySQL's numeric cast); modes outside
-	// that range yield NULL.
+	// WEEK()'s 0..7 table (rounded like MySQL's numeric cast; other modes
+	// keep their three low bits).
 	"YEARWEEK": func(args []interface{}) (interface{}, error) {
 		t, mode, ok := mysqlDateAndMode(args)
 		if !ok {
@@ -871,10 +890,9 @@ func mysqlDateAndMode(args []interface{}) (time.Time, int, bool) {
 		if !ok {
 			return time.Time{}, 0, false
 		}
-		mode = int(math.Round(f))
-	}
-	if mode < 0 || mode > 7 {
-		return time.Time{}, 0, false
+		// MySQL's week_mode keeps the mode's three low bits: WEEK(d, 8)
+		// is mode 0 and WEEK(d, -1) mode 7 (they were NULL).
+		mode = int(int64(math.Round(f)) & 7)
 	}
 	return t, mode, true
 }
