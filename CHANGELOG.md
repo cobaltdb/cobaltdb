@@ -14,7 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order (an INTEGER key or none, or a range of it) whose sort fits the
   sort buffer: std::sort up to 100 rows (after an nth_element pass under
   a LIMIT), a stable sort past that, and the bounded queue for a LIMIT
-  under a third of the estimated rows; they came in table order.
+  under a third of the estimated rows; they came in table order. A
+  sort-based GROUP BY (GROUP_CONCAT, JSON_ARRAYAGG, DISTINCT aggregates)
+  meets each group's rows in that sort's order too, which decides a
+  case-insensitive group's spelling and GROUP_CONCAT's order.
+- GROUP BY with only MIN/MAX(DISTINCT ...) aggregates returns its groups
+  in first-appearance order, as MySQL 8.4 aggregates them in a temporary
+  table; they were sorted by key.
 - Negating a BIGINT UNSIGNED value past BIGINT is exact for constants
   (-~1 is -18446744073709551614, it was -1.8446744073709552e19) and
   MySQL's 1690 for a column's value; ~x counts as an integer next to a

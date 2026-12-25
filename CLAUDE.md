@@ -735,9 +735,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`indexBackwardTies`, `TableSnapshot.BackwardTies`: the key-ordered rows
   are reversed before the stable sort). In MySQL sessions other
   single-table ORDER BYs over a table read in primary key order (INTEGER
-  key or none, or a range of it; no index serving the ORDER BY, WHERE or
-  the whole statement) whose sort fits MySQL's sort buffer leave ties as
-  MySQL 8.4's filesort does (`mysqlFilesortPlan`,
+  key or none, or a range of it; no index whose leading columns are the
+  sort keys, none on a WHERE column, none covering the statement) whose
+  sort fits MySQL's sort buffer leave ties as MySQL 8.4's filesort does (`mysqlFilesortPlan`,
   `catalog_filesort_ties.go`: ports of libstdc++'s std::sort and
   nth_element and of the Bounded_queue heap, chosen as filesort chooses,
   the estimate being the table's or the key range's rows,
@@ -822,8 +822,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   in first-appearance order (the parallel path too,
   `parallel.ParallelGroupByOrdered`), or sorted by key when MySQL's plan
   sorts them (`sortedGroupOrder`, `catalog_group_order.go`: sort-based
-  aggregates, or GROUP BY columns leading an index with a WHERE on that
-  index's columns only; GROUP BY t.col counts as the column). With ORDER
+  aggregates, `sortBasedAggregates`, MIN/MAX(DISTINCT) not among them, or
+  GROUP BY columns leading an index with a WHERE on that index's columns
+  only; GROUP BY t.col counts as the column). In MySQL sessions a
+  sort-based grouping MySQL reads by a table scan feeds its rows in the
+  order its filesort by the group key leaves them (`groupFilesortPlan`,
+  `filesortGroupInput`, `catalog_filesort_ties.go`; the full pass, not
+  streamed), which decides a case-insensitive group's spelling and
+  GROUP_CONCAT's order without ORDER BY. With ORDER
   BY the GROUP BY columns all DESC (aliases too) and such an index, MySQL
   scans it backward, also filtering a WHERE on other columns unless it
   names another key's first column (`whereLeadsOtherKey`): each group's

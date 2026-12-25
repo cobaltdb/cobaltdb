@@ -189,7 +189,14 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 		}
 		groupStmt := stmt
 		streamed := coveringUsed
-		if err == nil && !indexed && c.groupByStreamable(table, stmt, selectCols, groupBySpecs) {
+		// MySQL sorts the rows of a sort-based grouping first; the rows
+		// passing the WHERE are put in that sort's order
+		// (catalog_filesort_ties.go).
+		var sortPlan *filesortPlan
+		if err == nil && !coveringUsed && c.wherePrefilterSafe(stmt.Where) {
+			sortPlan = c.groupFilesortPlan(table, stmt, groupBySpecs)
+		}
+		if err == nil && !indexed && sortPlan == nil && c.groupByStreamable(table, stmt, selectCols, groupBySpecs) {
 			c.selectScans.Add(1)
 			groupOrder, states, folder, err = c.streamGroups(table, stmt, args, groupBySpecs, selectCols)
 			if err != nil {
@@ -226,6 +233,15 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 			sort.Strings(effectiveKeys)
 			for _, k := range effectiveKeys {
 				allValues = append(allValues, effectiveData[k])
+			}
+			if sortPlan != nil {
+				var sorted bool
+				if allValues, sorted = c.filesortGroupInput(table, groupStmt.Where, args, groupBySpecs, sortPlan, allValues); sorted && groupStmt.Where != nil {
+					// Filtered: the WHERE's warnings are raised once.
+					noWhere := *groupStmt
+					noWhere.Where = nil
+					groupStmt = &noWhere
+				}
 			}
 			groups, groupOrder, err = c.buildGroupByGroups(table, groupStmt, args, groupBySpecs, allValues)
 			if err != nil {

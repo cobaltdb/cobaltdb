@@ -240,8 +240,8 @@ func (c *Catalog) whereLeadsOtherKey(table *TableDef, where query.Expression, sk
 }
 
 // sortBasedAggregates reports an aggregate MySQL computes by sorting the
-// rows (GROUP_CONCAT, JSON_ARRAYAGG, JSON_OBJECTAGG, DISTINCT ones), so
-// its groups come out in key order.
+// rows (GROUP_CONCAT, JSON_ARRAYAGG, JSON_OBJECTAGG, DISTINCT ones but
+// MIN/MAX), so its groups come out in key order.
 func sortBasedAggregates(stmt *query.SelectStmt) bool {
 	var aggs []*query.FunctionCall
 	for _, col := range stmt.Columns {
@@ -251,12 +251,16 @@ func sortBasedAggregates(stmt *query.SelectStmt) bool {
 		collectAggregatesFromExpr(stmt.Having, &aggs)
 	}
 	for _, fc := range aggs {
-		if fc.Distinct {
-			return true
-		}
 		switch strings.ToUpper(fc.Name) {
 		case "GROUP_CONCAT", "JSON_ARRAYAGG", "JSON_OBJECTAGG":
 			return true
+		case "MIN", "MAX":
+			// MIN/MAX(DISTINCT x) is MIN/MAX(x): MySQL aggregates it in a
+			// temporary table.
+		default:
+			if fc.Distinct {
+				return true
+			}
 		}
 	}
 	return false
