@@ -535,6 +535,11 @@ func joinColumnsFold(left []ColumnDef, li int, right []ColumnDef, ri int) foldKi
 	if binary(l) || binary(r) {
 		return foldNone // a declared binary collation wins (ComparisonFold)
 	}
+	if l != nil && r != nil && (!columnTakesCollation(l) || !columnTakesCollation(r)) {
+		// Text against a number, date or byte column compares by that
+		// type: a folded '-2' no longer equals -2.
+		return foldNone
+	}
 	return columnFoldKind(l).orFold(columnFoldKind(r))
 }
 

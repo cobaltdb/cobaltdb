@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and IN subqueries read the folded text ('-2' = -2 was false, and a
   strict UPDATE failed with 1292 naming the fold), FIELD with a number
   argument compares as doubles, and INSTR, LOCATE, STRCMP and FIND_IN_SET
-  read a number argument as its text (INSTR(s, 2) of '-2' was 4).
+  read a number argument as its text (INSTR(s, 2) of '-2' was 4). Joins
+  of such a column with a number column match by number too.
 - Case-insensitive collations order punctuation as MySQL 8.4 does:
   utf8mb4_general_ci after the letters ('abc' < '_', as it weighs letters
   as capitals, also 'Æ' < '×'), the UCA collations (unicode_ci,
