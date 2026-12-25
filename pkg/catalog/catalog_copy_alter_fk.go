@@ -52,6 +52,13 @@ func foreignKeyColumnDataChanged(table *TableDef, old, newCol *ColumnDef) bool {
 	if !old.NotNull && !old.PrimaryKey && (newCol.NotNull || newCol.PrimaryKey) {
 		return true
 	}
+	return columnTypeCopied(table, old, newCol)
+}
+
+// columnTypeCopied reports a declared type change InnoDB makes by copying
+// the table: any change but widening a VARCHAR/VARBINARY within its
+// length byte.
+func columnTypeCopied(table *TableDef, old, newCol *ColumnDef) bool {
 	ot, nt := comparableDeclaredType(old.SQLType), comparableDeclaredType(newCol.SQLType)
 	if ot == "" || nt == "" || ot == nt {
 		return false

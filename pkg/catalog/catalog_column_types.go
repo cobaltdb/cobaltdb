@@ -72,6 +72,12 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 				err = fmt.Errorf("value %s is out of range for %s", b.text, col.SQLType)
 				break
 			}
+			if negativeFraction(row[i]) && col.SQLType != "" && declaredLimitsFor(col.SQLType).isYear {
+				// A negative number is out of range for YEAR before it is
+				// rounded (-0.3 is 1264 in MySQL, not the year 0000).
+				err = fmt.Errorf("value %v is out of range for YEAR", row[i])
+				break
+			}
 			v, err = coerceIntegerColumnValue(row[i])
 			if err != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
 				// A binary string written to a BIT column is its bytes,
@@ -161,6 +167,12 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 					// value (PDO and other drivers send numbers as text).
 					if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n >= 1 && n <= len(values) {
 						v = values[n-1]
+					} else if enumZeroText(s) {
+						// '0' is the index of the error value '', which
+						// MySQL stores without a warning
+						// (catalog_enum_zero.go).
+						v = ""
+						noteEnumZero(&row[i])
 					}
 				} else if s, ok := toString(v); ok {
 					// The member is stored as declared, as in MySQL: 'A'
@@ -1215,6 +1227,9 @@ func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, v
 	if col.SQLType != "" && declaredLimitsFor(col.SQLType).isYear && query.JSONOperandKind(expr) != 0 {
 		return val // a JSON number rounds (jsonYearColumnValue)
 	}
+	if f < 0 && col.SQLType != "" && declaredLimitsFor(col.SQLType).isYear {
+		return val // out of range (-0.3e0 is 1264, not the year 0000)
+	}
 	bit := col.SQLType != "" && (declaredLimitsFor(col.SQLType).isBit || declaredLimitsFor(col.SQLType).isYear)
 	if !bit && math.Abs(f-math.Trunc(f)) != 0.5 {
 		return val
@@ -1339,6 +1354,12 @@ func roundTemporalToSecond(val interface{}, typ string) interface{} {
 // the literal 1.50 '1.50' (they stored '1.5'); an AVG keeps its internal
 // nine-digit fraction ('-0.375000000'), as in MySQL.
 func (c *Catalog) decimalTextColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) interface{} {
+	if expr != nil && query.JSONOperandKind(expr) == 2 {
+		// An extracted JSON value is written as its JSON text
+		// (hexForColumn): made text here first, an extracted 1 was
+		// stored as '"1"'.
+		return val
+	}
 	if text, ok := doubleCharColumnText(expr, col, val, ctx); ok {
 		return text
 	}
@@ -1577,4 +1598,16 @@ func temporalToTemporalColumn(expr query.Expression, col *ColumnDef, val interfa
 		return t.Format("2006-01-02 15:04:05.999999"), true
 	}
 	return nil, false
+}
+
+// negativeFraction reports a number below zero that rounds to zero or
+// above it as an integer would: a negative DOUBLE or DECIMAL.
+func negativeFraction(v interface{}) bool {
+	switch x := v.(type) {
+	case float64:
+		return x < 0
+	case query.Decimal:
+		return strings.HasPrefix(string(x), "-") && strings.Trim(string(x), "-0.") != ""
+	}
+	return false
 }

@@ -297,6 +297,13 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 	if err := lobKeyPartError(tableDef, tableDef.PrimaryKey, tableDef.PrimaryKeyOptions); err != nil {
 		return err // PRIMARY KEY (t) of a TEXT column (1170)
 	}
+	for _, idx := range stmt.Indexes {
+		// MySQL prepares the keys before the foreign keys: a bad prefix
+		// length (1089) is reported before a type mismatch (3780).
+		if _, err := keyPartOptions(tableDef, idx.Columns, idx.ColumnOptions); err != nil {
+			return err
+		}
+	}
 	if err := c.createdTableForeignKeyTypesLocked(tableDef); err != nil {
 		return err
 	}

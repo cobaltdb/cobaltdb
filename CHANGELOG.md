@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ABS, ROUND, TRUNCATE and FLOOR of TRUE or a predicate are BIGINT, as in
+  MySQL 8.4; ABS(TRUE) and ROUND(1 = 1) were DOUBLE.
+- An ALTER TABLE that MySQL 8.4 runs by copying the table (a column type
+  change) refuses zero dates stored in other columns under a strict
+  session's NO_ZERO_DATE / NO_ZERO_IN_DATE (1292 naming the column and
+  row), and without strict mode keeps them with warning 1264, a zero
+  month or day becoming the zero date; it copied them silently.
+- CREATE TABLE reports a bad key prefix length (1089) before a foreign
+  key column type mismatch (3780), as MySQL 8.4 prepares keys first.
+- The text '0' (a short digit string of zeros) written to an ENUM column
+  stores the error value '' without an error, as MySQL 8.4 reads it as
+  the index 0, and ALTER TABLE ... MODIFY of a number column holding 0 to
+  ENUM does the same; both failed with 1265.
+- An extracted JSON number (JSON_EXTRACT, ->) written to a CHAR, VARCHAR
+  or TEXT column is its JSON text, as in MySQL 8.4: 1 was stored as '"1"'
+  and 2.5 refused as too long for CHAR(4).
+- A negative number written to a YEAR column is out of range (1264) as in
+  MySQL 8.4 even when it rounds or truncates to zero (-0.3, -0.3e0); it
+  stored the year 0000.
+- ALTER TABLE ... MODIFY of a text column to DECIMAL words its
+  conversions as MySQL 8.4's copy does: text without a leading number is
+  1366 "Incorrect DECIMAL value: '0' for column '' at row -1", one with
+  junk after a number 1292 "Truncated incorrect DECIMAL value" in strict
+  mode and quiet otherwise.
 - ADDTIME/SUBTIME of a string or number first argument, a string in
   MySQL 8.4, is a DOUBLE in arithmetic (9223372036854775807 * ADDTIME(0,
   100) is 9.223372036854776e20, not 1690) and keeps its own digits in

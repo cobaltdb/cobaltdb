@@ -3628,6 +3628,9 @@ func (c *Catalog) checkRowConstraintsFrom(table *TableDef, rowValues, oldRow []i
 			return fmt.Errorf("CHECK constraint failed: %w", err)
 		}
 		if result != nil && !toBool(result) {
+			if takeEnumZero(&rowValues[i]) && c.onlyImpliedCheckFails(table, rowValues, col, args) {
+				continue // '0' stores the error value '' (catalog_enum_zero.go)
+			}
 			if lenientImpliedCheck(table, rowValues, col) {
 				continue
 			}

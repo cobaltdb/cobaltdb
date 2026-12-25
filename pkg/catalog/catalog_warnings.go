@@ -127,6 +127,42 @@ func ResetWarnings() {
 	}
 }
 
+// warningMark is the number of conditions recorded so far on the calling
+// goroutine, for rewriteWarningsSince.
+func warningMark() int {
+	if v, ok := warningSinks.Load(goroutineID()); ok {
+		s := v.(*warningSink)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.count
+	}
+	return 0
+}
+
+// rewriteWarningsSince passes each condition recorded after mark through
+// fn, which returns its replacement or false to drop it.
+func rewriteWarningsSince(mark int, fn func(Condition) (Condition, bool)) {
+	v, ok := warningSinks.Load(goroutineID())
+	if !ok {
+		return
+	}
+	s := v.(*warningSink)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mark >= len(s.conds) {
+		return
+	}
+	kept := s.conds[:mark]
+	for _, c := range s.conds[mark:] {
+		if r, keep := fn(c); keep {
+			kept = append(kept, r)
+		} else {
+			s.count--
+		}
+	}
+	s.conds = kept
+}
+
 // setWarningRow sets the INSERT row warnings name (0 after the rows).
 func setWarningRow(n int) {
 	if v, ok := warningSinks.Load(goroutineID()); ok {

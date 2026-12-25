@@ -756,7 +756,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   stores the value at that position (`enumValueForNumber`; a numeric
   DEFAULT must name a member and stores the member at its position,
   `numericListDefault`; a whole-number
-  string that is no member too, as MySQL reads it); A SET
+  string that is no member too, as MySQL reads it; '0' stores the error
+  value '' with no error, `catalog_enum_zero.go`, its slot marked for
+  the implied check, `noteEnumZero`/`takeEnumZero`); A SET
   value in the same contexts is its bit mask (`setBitmask`), and a number
   written to a SET names members by bits (`setValueForNumber`;
   FIND_IN_SET of a constant in a SET column is the member's position in
@@ -1167,7 +1169,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`timeOnStatementDay`); a DECIMAL/FLOAT(M,D) going to text keeps its
   scale (`scaledNumberText`), an ENUM/SET going to a number is its
   position/bit mask, and a value becoming the zero date is marked
-  `markRefusedZeroDate`. Every
+  `markRefusedZeroDate`. A MODIFY that copies the table (a type change,
+  `columnTypeCopied`, or `CopyAlgorithm`) checks the row's other date
+  columns as MySQL's copy stores them (`copiedZeroDateError`,
+  `catalog_alter_copy_zero_dates.go`: 1292 when strict, else 1264 and a
+  zero month or day zeroed, undone through `savedColumnValues`). Every
   ALTER TABLE runs in an implicit transaction, on `:memory:` databases
   too (`execute`), so a failing action undoes the earlier ones. ALTER INDEX i
   VISIBLE/INVISIBLE (action INDEX_VISIBILITY) sets `IndexDef.Invisible`

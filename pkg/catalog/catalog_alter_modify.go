@@ -1,7 +1,9 @@
 package catalog
 
 import (
+	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -228,6 +230,11 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	toNumber := numericBaseTypes[hintBaseType(strings.ToUpper(strings.TrimSpace(newCol.SQLType)))]
 	dependents := generatedDependents(&newTable, idx)
 	saved.positions = append([]int{idx}, dependents...)
+	// A copying ALTER may zero other date columns (copiedZeroDateError).
+	copies := stmt.CopyAlgorithm || columnTypeCopied(table, &old, &newCol)
+	if copies {
+		saved.positions = append(saved.positions, temporalColumnPositions(table, idx)...)
+	}
 	if tree, ok := c.tableTrees[stmt.Table]; ok && stmt.Action == "MODIFY" {
 		newlyUnique := newCol.Unique && !old.Unique
 		seen := map[string]bool{}
@@ -254,6 +261,15 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				continue
 			}
 			rowNum++
+			var copyZeroed []int
+			if copies {
+				// The copy stores the columns before this one first.
+				zeroed, err := copiedZeroDateError(table, values, 0, idx, idx, rowNum)
+				if err != nil {
+					return err
+				}
+				copyZeroed = zeroed
+			}
 			v := values[idx]
 			if newCol.generatedExpr != nil {
 				// A generated column is computed again from its new
@@ -334,8 +350,25 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				v = markRefusedZeroDate(&newCol, v)
 			}
 			setWarningRow(rowNum) // MODIFY's warnings name the row, as MySQL's do
+			orig := v
+			enumZero := false
+			if enumValues(newCol.SQLType) != nil && enumValues(old.SQLType) == nil {
+				// MySQL copies values into an ENUM as text, so a number 0
+				// or the text '0' is the index of the error value '',
+				// stored without an error (catalog_enum_zero.go).
+				if n, isNum := v.(int64); isNum && n == 0 {
+					v = "0"
+				}
+				if t, isText := toString(v); isText && enumZeroText(t) {
+					enumZero = true
+				}
+			}
+			mark := warningMark()
 			v, err = ColumnStoredValue(&newCol, v)
 			setWarningRow(0)
+			if err == nil {
+				copyDecimalWarnings(&newCol, orig, mark)
+			}
 			if err != nil {
 				if strings.Contains(err.Error(), "too long") &&
 					hintBaseType(strings.ToUpper(old.SQLType)) == hintBaseType(strings.ToUpper(newCol.SQLType)) {
@@ -346,6 +379,15 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				}
 				if _, spatial := spatialColumnKind(newCol.SQLType); spatial {
 					return err // 1416 and 3643 name no row
+				}
+				if text, ok := toString(orig); ok && strings.Contains(err.Error(), "invalid decimal value \"") {
+					// MySQL's copy converts text to DECIMAL with its own
+					// messages: a leading number with junk is 1292, text
+					// without one is 1366 naming no column.
+					if decimalTextPrefix.MatchString(text) {
+						return fmt.Errorf("Truncated incorrect DECIMAL value: '%s'", text) //nolint:staticcheck // MySQL's message (1292)
+					}
+					return errors.New("Incorrect DECIMAL value: '0' for column '' at row -1") //nolint:staticcheck // MySQL's message (1366)
 				}
 				if strings.Contains(err.Error(), " at row ") {
 					return err // the conversion named it
@@ -379,6 +421,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				ok, err := evaluateWhere(c, row, newTable.Columns, newCol.Check, nil)
 				if err != nil {
 					return fmt.Errorf("column '%s': CHECK: %w", newCol.Name, err)
+				}
+				if !ok && enumZero && DeclaredCheck(newCol) == "" && v == "" {
+					ok = true
 				}
 				if !ok && !checkIsUnknown(c, row, newTable.Columns, newCol.Check) {
 					if DeclaredCheck(newCol) != "" || newCol.CheckStr == "" {
@@ -429,6 +474,16 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				}
 				if !valuesIdentical(gv, values[j]) {
 					values[j] = gv
+					changed = true
+				}
+			}
+			if copies {
+				zeroed, err := copiedZeroDateError(table, values, idx+1, len(values), idx, rowNum)
+				if err != nil {
+					return err
+				}
+				if zeroed = append(copyZeroed, zeroed...); len(zeroed) > 0 {
+					zeroDates(values, zeroed) // kept by saved (temporalColumnPositions)
 					changed = true
 				}
 			}
@@ -696,4 +751,32 @@ func scaledNumberText(col *ColumnDef, v interface{}) (string, bool) {
 		f = float64(float32(f))
 	}
 	return strconv.FormatFloat(f, 'f', l.floatScale, 64), true
+}
+
+// decimalTextPrefix matches text starting with a number (after spaces).
+var decimalTextPrefix = regexp.MustCompile(`^[ \t\n]*[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?`)
+
+// copyDecimalWarnings rewrites the warnings a non-strict MODIFY to DECIMAL
+// recorded for a text value as MySQL's copy words them: text without a
+// leading number is 1366 naming no column, and a leading number with junk
+// passes quietly.
+func copyDecimalWarnings(col *ColumnDef, orig interface{}, mark int) {
+	text, ok := toString(orig)
+	if !ok {
+		return
+	}
+	junk := strings.TrimSpace(text[len(decimalTextPrefix.FindString(text)):]) != ""
+	if d := declaredLimitsFor(col.SQLType); d == nil || !d.isDecimal {
+		return
+	}
+	rewriteWarningsSince(mark, func(c Condition) (Condition, bool) {
+		msg := strings.ToLower(c.Err.Error())
+		switch {
+		case strings.Contains(msg, "decimal value"):
+			return Condition{Level: "Warning", Err: errors.New("Incorrect DECIMAL value: '0' for column '' at row -1")}, true //nolint:staticcheck // MySQL's message (1366)
+		case strings.Contains(msg, "data truncated") && junk:
+			return c, false // '12x': a rounded '1.25' keeps its note
+		}
+		return c, true
+	})
 }

@@ -2889,6 +2889,14 @@ func evaluateMathFunction(funcName string, evalArgs []interface{}) (interface{},
 	if funcName == "ATAN" && len(evalArgs) == 2 {
 		funcName = "ATAN2" // ATAN(y, x) is MySQL's two-argument arctangent
 	}
+	for i, a := range evalArgs {
+		if b, isBool := a.(bool); isBool {
+			// TRUE and a predicate's value are the integers 1/0, as in
+			// MySQL: ABS(TRUE) and ROUND(1 = 1) are BIGINT 1, not DOUBLE.
+			evalArgs = append([]interface{}(nil), evalArgs...)
+			evalArgs[i] = boolInt(b)
+		}
+	}
 	if stringNumberMathFunctions[funcName] {
 		// A string argument is its leading number, as in MySQL
 		// (ASIN('foo') is 0, SQRT('16x') is 4).
