@@ -243,6 +243,7 @@ func dateAddDays(sign int) functionHandler {
 			res = t.AddDate(0, 0, sign*int(days))
 		}
 		if dateOutOfRange(res) {
+			noteWarning(errDatetimeFieldOverflow)
 			return nil, nil
 		}
 		iv, isInterval := args[1].(query.IntervalValue)
@@ -271,35 +272,86 @@ func allDigitsString(s string) bool {
 }
 
 // applyInterval offsets t by an INTERVAL value; sign is +1 for ADD, -1 for SUB.
+// An amount no date can take gives a time past year 9999 (dateOutOfRange):
+// INTERVAL 9000000000 MINUTE overflowed a time.Duration and gave a date in
+// 2183.
 func applyInterval(t time.Time, iv query.IntervalValue, sign int) time.Time {
-	n := int(int64(sign) * iv.N)
+	if iv.N == math.MinInt64 {
+		return intervalOverflow
+	}
+	n := int64(sign) * iv.N
 	switch iv.Unit {
 	case "MICROSECOND":
-		return t.Add(time.Duration(int64(sign)*iv.N) * time.Microsecond)
+		return addTimeUnits(t, n, 86400e6, time.Microsecond)
 	case "SECOND":
-		return t.Add(time.Duration(n) * time.Second)
+		return addTimeUnits(t, n, 86400, time.Second)
 	case "MINUTE":
-		return t.Add(time.Duration(n) * time.Minute)
+		return addTimeUnits(t, n, 1440, time.Minute)
 	case "HOUR":
-		return t.Add(time.Duration(n) * time.Hour)
+		return addTimeUnits(t, n, 24, time.Hour)
 	case "DAY":
-		return t.AddDate(0, 0, n)
+		return addIntervalDays(t, n)
 	case "WEEK":
-		return t.AddDate(0, 0, 7*n)
+		if n > maxIntervalDays/7 || n < -maxIntervalDays/7 {
+			return intervalOverflow
+		}
+		return addIntervalDays(t, 7*n)
 	case "MONTH":
-		return addMonthsClamped(t, n)
+		return addIntervalMonths(t, n)
 	case "QUARTER":
-		return addMonthsClamped(t, 3*n)
+		if n > maxIntervalMonths/3 || n < -maxIntervalMonths/3 {
+			return intervalOverflow
+		}
+		return addIntervalMonths(t, 3*n)
 	case "YEAR":
-		return addMonthsClamped(t, 12*n)
+		if n > maxIntervalMonths/12 || n < -maxIntervalMonths/12 {
+			return intervalOverflow
+		}
+		return addIntervalMonths(t, 12*n)
 	}
 	if query.IsCompoundIntervalUnit(iv.Unit) {
 		if iv.Months != 0 {
-			t = addMonthsClamped(t, sign*int(iv.Months))
+			t = addIntervalMonths(t, int64(sign)*iv.Months)
 		}
-		return t.Add(time.Duration(int64(sign)*iv.Micros) * time.Microsecond)
+		return addTimeUnits(t, int64(sign)*iv.Micros, 86400e6, time.Microsecond)
 	}
 	return t
+}
+
+// Interval amounts past these leave every date's range (10,000 years).
+const (
+	maxIntervalDays   = 3700000
+	maxIntervalMonths = 130000
+)
+
+// intervalOverflow is a time dateOutOfRange refuses.
+var intervalOverflow = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// addIntervalDays adds n days to t, out of range past maxIntervalDays.
+func addIntervalDays(t time.Time, n int64) time.Time {
+	if n > maxIntervalDays || n < -maxIntervalDays || dateOutOfRange(t) {
+		return intervalOverflow
+	}
+	return t.AddDate(0, 0, int(n))
+}
+
+// addIntervalMonths adds n months to t, out of range past
+// maxIntervalMonths.
+func addIntervalMonths(t time.Time, n int64) time.Time {
+	if n > maxIntervalMonths || n < -maxIntervalMonths || dateOutOfRange(t) {
+		return intervalOverflow
+	}
+	return addMonthsClamped(t, int(n))
+}
+
+// addTimeUnits adds n units of length unit (perDay of them in a day) as
+// whole days plus the rest, so no time.Duration overflows.
+func addTimeUnits(t time.Time, n, perDay int64, unit time.Duration) time.Time {
+	t = addIntervalDays(t, n/perDay)
+	if dateOutOfRange(t) {
+		return t
+	}
+	return t.Add(time.Duration(n%perDay) * unit)
 }
 
 // dateOutOfRange reports a result MySQL cannot hold (year past 9999 or
@@ -359,6 +411,7 @@ func applyIntervalToValue(dateVal interface{}, iv query.IntervalValue, op query.
 	}
 	res := applyInterval(t, iv, sign)
 	if dateOutOfRange(res) {
+		noteWarning(errDatetimeFieldOverflow)
 		return nil, nil
 	}
 	if len(s) <= 10 && !intervalUnitHasTime(iv.Unit) {
@@ -437,6 +490,10 @@ func applyIntervalToTime(s string, iv query.IntervalValue, op query.TokenType) (
 	}
 	return formatTimeFrac(d+step, frac), true
 }
+
+// errDatetimeFieldOverflow is MySQL's warning 1441 for a date-time result
+// past year 9999 or before year 0.
+var errDatetimeFieldOverflow = errors.New("Datetime function: datetime field overflow") //nolint:staticcheck // MySQL's message (1441)
 
 // errTimeFieldOverflow is MySQL's warning 1441.
 var errTimeFieldOverflow = errors.New("Datetime function: time field overflow") //nolint:staticcheck // MySQL's message (1441)
@@ -3242,7 +3299,13 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		case "ATAN":
 			return preciseAtan(f), true, nil
 		case "COT":
-			return 1.0 / preciseTan(f), true, nil
+			c := 1.0 / preciseTan(f)
+			if math.IsInf(c, 0) || math.IsNaN(c) {
+				// COT(0) is 1690, as MySQL's check_float_overflow; the
+				// call names its argument as written.
+				return nil, true, fmt.Errorf("DOUBLE value is out of range in 'cot(%s)'", query.MySQLDoubleText(f)) //nolint:staticcheck // MySQL's message (1690)
+			}
+			return c, true, nil
 		case "SINH":
 			return math.Sinh(f), true, nil
 		case "COSH":

@@ -2286,7 +2286,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`CastExpr.Apply`, `exactDecimalToInteger`, `bigIntegerText`), and
   integer division, AVG, BIT_* aggregates, TRUNCATE and FORMAT stay exact
   past 2^53 (`bigIntegerQuotient`, `sumAccumulator.average`,
-  `mysqlFormatExact`); EXP/POW overflow is 1690 (`doubleRangeError`).
+  `mysqlFormatExact`); EXP/POW overflow is 1690 (`doubleRangeError`; COT(0)
+  too), its message naming the call as written (`FunctionCall.Evaluate`).
+  A DOUBLE read as an integer past BIGINT (bit operators, CAST AS
+  SIGNED/UNSIGNED, integer parameters, CHAR, INTERVAL amounts but SECOND)
+  goes through `doubleBigintOverflow`: a computed DOUBLE is 1690 naming
+  the expression, a DOUBLE column (or a grouped MIN/MAX, read from its
+  temporary table) saturates with 1292, a literal quietly, and a FLOAT
+  column or a scalar subquery is BIGINT's least value, as MySQL's
+  unchecked conversion gives on x86. Interval arithmetic adds whole days
+  plus the rest (`applyInterval`, `addTimeUnits`): a time.Duration
+  overflows past 292 years; out of range is NULL with 1441.
   Text read as a double goes through `query.ParseDouble`: past the range
   it is +-DBL_MAX ('1e400' + 0), below it 0, as MySQL reads it
   (strconv's range error made such strings non-numeric).

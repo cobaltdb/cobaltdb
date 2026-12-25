@@ -355,17 +355,8 @@ func bitIntegerOperand(ev Evaluator, e Expression, v interface{}) (interface{}, 
 		if r := math.Round(x); r < 1<<63 && r >= -(1<<63) {
 			return v, nil
 		}
-		inner := e
-		if a, ok := inner.(*AliasExpr); ok {
-			inner = a.Expr
-		}
-		// A negative literal is a negation in MySQL: -1e19 | 0 is 1690.
-		if lit, literal := inner.(*NumberLiteral); (!literal || strings.HasPrefix(lit.Raw, "-")) && ApproximateExpr(inner, ev) {
-			text, ok := mysqlErrorExprText(inner)
-			if !ok {
-				text = MySQLDoubleText(x)
-			}
-			return nil, fmt.Errorf("BIGINT value is out of range in '%s'", text) //nolint:staticcheck // MySQL's message (1690)
+		if repl, err := doubleBigintOverflow(ev, e, x); err != nil || repl != nil {
+			return repl, err
 		}
 		if x > 0 {
 			return int64(math.MaxInt64), nil
@@ -482,4 +473,106 @@ func zeroDateAddTime(e *FunctionCall, args []interface{}, ev Evaluator) (interfa
 		return nil, false
 	}
 	return nil, true
+}
+
+// doubleBigintOverflow is MySQL's val_int of a DOUBLE x, read from e, that
+// rounds past BIGINT: a computed DOUBLE (an operation, a function, a
+// negated literal, a SUM or AVG) fails with 1690 naming e
+// (Item_real_func::val_int: CAST(POW(10, 20) AS SIGNED), LEFT(s, 1e20 + 0),
+// (1e19 + 0) >> 1), a DOUBLE column saturates with 1292
+// (Field_double::val_int) and a literal saturates quietly; both return
+// nil, nil for the caller to saturate (a grouped MIN/MAX too, read from a
+// temporary table's DOUBLE field). A FLOAT column and a scalar subquery
+// convert unchecked (Field_float::val_int,
+// Item_cache_real::val_int: (longlong) of the double), which x86 makes
+// BIGINT's least value for either sign: repl is that value.
+func doubleBigintOverflow(ev Evaluator, e Expression, x float64) (repl interface{}, err error) {
+	if math.IsNaN(x) || math.IsInf(x, 0) {
+		return nil, nil
+	}
+	if r := math.Round(x); r < 1<<63 && r >= -(1<<63) {
+		return nil, nil
+	}
+	inner := e
+	for {
+		a, ok := inner.(*AliasExpr)
+		if !ok {
+			break
+		}
+		inner = a.Expr
+	}
+	least := int64(math.MinInt64)
+	switch y := inner.(type) {
+	case *Identifier, *QualifiedIdentifier:
+		if !ApproximateExpr(inner, ev) {
+			return nil, nil
+		}
+		if single, _ := floatColumnText(inner, ev); single {
+			return least, nil
+		}
+		if cn, ok := ev.(ConversionNoter); ok {
+			cn.NoteConversion(fmt.Errorf("Truncated incorrect INTEGER value: '%s'", MySQLDoubleText(x))) //nolint:staticcheck // MySQL's message (1292)
+		}
+		return nil, nil
+	case *SubqueryExpr:
+		return least, nil
+	case *NumberLiteral:
+		if fc := y.Source; fc != nil && (strings.EqualFold(fc.Name, "MIN") || strings.EqualFold(fc.Name, "MAX")) {
+			// A grouped MIN/MAX is read from its temporary table's field,
+			// of its argument's type (an ungrouped one is the cached
+			// value, BIGINT's least, which is not followed).
+			if len(fc.Args) == 1 {
+				if single, _ := floatColumnText(fc.Args[0], ev); single {
+					return least, nil
+				}
+			}
+			if cn, ok := ev.(ConversionNoter); ok {
+				cn.NoteConversion(fmt.Errorf("Truncated incorrect INTEGER value: '%s'", MySQLDoubleText(x))) //nolint:staticcheck // MySQL's message (1292)
+			}
+			return nil, nil
+		}
+		if y.Source == nil && !strings.HasPrefix(y.Raw, "-") {
+			return nil, nil
+		}
+	}
+	if !ApproximateExpr(inner, ev) {
+		return nil, nil
+	}
+	text, ok := mysqlErrorExprText(inner)
+	if !ok {
+		text = MySQLDoubleText(x)
+	}
+	return nil, fmt.Errorf("BIGINT value is out of range in '%s'", text) //nolint:staticcheck // MySQL's message (1690)
+}
+
+// integerArgumentOverflow is doubleBigintOverflow for fn's integer
+// parameters (REPEAT('a', POW(10, 20)) is 1690, REPEAT(NULL, POW(10, 20))
+// too: functions that stop at a NULL argument returned before this).
+func integerArgumentOverflow(fn string, exprs []Expression, args []interface{}, ev Evaluator) error {
+	positions, ok := integerArgumentPositions[strings.ToUpper(fn)]
+	if strings.EqualFold(fn, "CHAR") {
+		// CHAR reads every argument as an integer: CHAR(POW(10, 20)).
+		positions, ok = make([]int, len(args)), true
+		for i := range positions {
+			positions[i] = i
+		}
+	}
+	if !ok {
+		return nil
+	}
+	for _, i := range positions {
+		if i >= len(args) || i >= len(exprs) {
+			continue
+		}
+		if f, ok := args[i].(float64); ok {
+			repl, err := doubleBigintOverflow(ev, exprs[i], f)
+			if err != nil {
+				return err
+			}
+			if repl != nil {
+				args[i] = repl
+			}
+		}
+	}
+	return nil
 }

@@ -18,6 +18,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sort-based GROUP BY (GROUP_CONCAT, JSON_ARRAYAGG, DISTINCT aggregates)
   meets each group's rows in that sort's order too, which decides a
   case-insensitive group's spelling and GROUP_CONCAT's order.
+- A DOUBLE read as an integer past BIGINT follows MySQL 8.4: CAST(POW(10,
+  20) AS SIGNED), LEFT(s, 1e20 + 0), CHAR(POW(10, 20)) and INTERVAL POW(10,
+  20) DAY fail with 1690 naming the expression (they saturated or were
+  ignored), a DOUBLE column saturates with warning 1292 (bit operators
+  failed with 1690), and a FLOAT column or scalar subquery gives BIGINT's
+  least value. -x of a constant BIGINT's least value is a DECIMAL, and a
+  column's names the column in its 1690. DOUBLE overflow messages name the
+  call as written ('exp(1e3)', not 'exp(1000)'), and COT(0) is 1690.
+- DATE_ADD and interval arithmetic of a large SECOND, MINUTE, HOUR or
+  MICROSECOND amount no longer overflow a time.Duration (INTERVAL
+  10000000000 SECOND gave a date in 1756), and a result past a date's
+  range is NULL with warning 1441.
 - MySQL sessions sort grouped rows by ORDER BY as MySQL 8.4 does: groups
   enter the sort in key order when MySQL's plan sorts them, an ORDER BY of
   the leading GROUP BY columns sorts by all of them, and the sort leaves

@@ -1378,6 +1378,23 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			return IntervalValue{N: micros, Unit: "MICROSECOND", FracSecond: true, Scale: scale, ScaleKnown: known}, nil
 		}
 	}
+	if f, isFloat := v.(float64); isFloat && unit != "SECOND" {
+		// An amount read as an integer past BIGINT: INTERVAL POW(10, 20)
+		// DAY is 1690, as its val_int, and INTERVAL 1e20 DAY BIGINT's
+		// largest value (SECOND reads a DECIMAL).
+		repl, err := doubleBigintOverflow(ev, e.Value, f)
+		if err != nil {
+			return nil, err
+		}
+		switch r := math.Round(f); {
+		case repl != nil:
+			v = repl
+		case r >= 1<<63:
+			v = int64(math.MaxInt64)
+		case r < -(1 << 63):
+			v = int64(math.MinInt64)
+		}
+	}
 	if f, isFloat := v.(float64); isFloat {
 		// A fractional number of other units rounds half away from
 		// zero, as in MySQL (INTERVAL 1.5 DAY is 2 days), a DOUBLE half
@@ -2257,10 +2274,16 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 		}
 	}
-	if x, ok := val.(int64); ok && x == math.MinInt64 && e.Operator == TokenMinus && numericLiteral(e.Expr) {
-		// -(-9223372036854775808) of literals is a DECIMAL in MySQL; only
-		// a BIGINT value's negation overflows (1690).
+	if x, ok := val.(int64); ok && x == math.MinInt64 && e.Operator == TokenMinus && (numericLiteral(e.Expr) || constantOperand(e.Expr)) {
+		// -(-9223372036854775808) of a constant is a DECIMAL in MySQL
+		// (Item_func_neg::resolve_type: -(-9223372036854775807 - 1) is
+		// 9223372036854775808); only a column's negation overflows (1690).
 		return uint64(1) << 63, nil
+	}
+	if x, ok := val.(int64); ok && x == math.MinInt64 && e.Operator == TokenMinus {
+		if text, known := mysqlErrorExprText(e.Expr); known {
+			return nil, fmt.Errorf("BIGINT value is out of range in '-(%s)'", text) //nolint:staticcheck // MySQL's message (1690)
+		}
 	}
 	if u, ok := val.(uint64); ok && u >= 1<<63 && e.Operator == TokenMinus {
 		return negateUnsigned(e.Expr, u)
@@ -2564,6 +2587,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	jsonExtractionsAsDocuments(e.Name, e.Args, args)
 	// Integer parameters first: a DECIMAL length must not become its
 	// text ('1.5', read as 1) before it is rounded.
+	if err := integerArgumentOverflow(e.Name, e.Args, args, ev); err != nil {
+		return nil, err
+	}
 	integerArguments(e.Name, e.Args, args, ev, false)
 	hexNumberArguments(e.Name, e.Args, args)
 	textOfDecimalArguments(e.Name, e.Args, args, ev)
@@ -2821,6 +2847,12 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil && len(e.Args) == 2 && len(args) == 2 && strings.EqualFold(e.Name, "INTDIV") && err.Error() == "BIGINT value is out of range in DIV" {
 		// MySQL names the expression: '(9223372036854775807 DIV 0.5)'.
 		err = fmt.Errorf("BIGINT value is out of range in '(%s DIV %s)'", operandText(e.Args[0], args[0]), operandText(e.Args[1], args[1])) //nolint:staticcheck // MySQL's message (1690)
+	}
+	if err != nil && strings.HasPrefix(err.Error(), "DOUBLE value is out of range in '"+strings.ToLower(e.Name)+"(") {
+		// MySQL names the call as written: 'exp(1e3)', not 'exp(1000)'.
+		if text, ok := mysqlErrorExprText(e); ok {
+			err = fmt.Errorf("DOUBLE value is out of range in '%s'", text) //nolint:staticcheck // MySQL's message (1690)
+		}
 	}
 	if err == nil && precise != nil {
 		v = preciseTimeResult(ev, e, precise, v)
@@ -4286,6 +4318,15 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 					val = math.RoundToEven(f)
 				}
 			}
+		}
+	}
+	if f, ok := val.(float64); ok && (e.TypeName == "UNSIGNED" || e.TypeName == "SIGNED") {
+		repl, err := doubleBigintOverflow(ev, e.Expr, f)
+		if err != nil {
+			return nil, err
+		}
+		if repl != nil {
+			val = repl
 		}
 	}
 	v, err := e.Apply(e.Operand(val), ev.EvalCast)

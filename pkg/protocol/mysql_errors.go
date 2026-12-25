@@ -557,7 +557,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1439
 	case strings.HasPrefix(msg, "invalid size for column '"):
 		return 3013
-	case msg == "datetime function: time field overflow":
+	case msg == "datetime function: time field overflow", msg == "datetime function: datetime field overflow":
 		return 1441
 	case strings.HasPrefix(msg, "unknown system variable '"):
 		return 1193

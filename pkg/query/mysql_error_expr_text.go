@@ -45,7 +45,7 @@ func mysqlErrorExprText(e Expression) (string, bool) {
 			return "", false
 		}
 		inner, ok := mysqlErrorExprText(x.Expr)
-		return "-(" + strings.TrimSuffix(strings.TrimPrefix(inner, "-("), ")") + ")", ok
+		return "-(" + inner + ")", ok
 	case *BinaryExpr:
 		op, known := map[TokenType]string{TokenPlus: "+", TokenMinus: "-", TokenStar: "*", TokenSlash: "/", TokenPercent: "%",
 			TokenBitAnd: "&", TokenBitOr: "|", TokenBitXor: "^", TokenShiftLeft: "<<", TokenShiftRight: ">>",
@@ -71,6 +71,9 @@ func mysqlErrorExprText(e Expression) (string, bool) {
 				return "", false
 			}
 			parts[i] = t
+		}
+		if (strings.EqualFold(x.Name, "ROUND") || strings.EqualFold(x.Name, "TRUNCATE")) && len(parts) == 1 {
+			parts = append(parts, "0") // round(x,0): MySQL adds the digits
 		}
 		if strings.EqualFold(x.Name, "ISNULL") && len(parts) == 1 {
 			return "(" + parts[0] + " is null)", true // MySQL rewrites ISNULL(x)
