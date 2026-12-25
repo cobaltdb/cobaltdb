@@ -236,7 +236,7 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 			}
 			if sortPlan != nil {
 				var sorted bool
-				if allValues, sorted = c.filesortGroupInput(table, groupStmt.Where, args, groupBySpecs, sortPlan, allValues); sorted && groupStmt.Where != nil {
+				if allValues, sorted = c.filesortGroupInput(table, stmt, groupStmt.Where, args, groupBySpecs, sortPlan, allValues); sorted && groupStmt.Where != nil {
 					// Filtered: the WHERE's warnings are raised once.
 					noWhere := *groupStmt
 					noWhere.Where = nil
@@ -300,7 +300,11 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 	if stmt.Distinct {
 		c.markResultColumnFolds(stmt, selectCols, table.Columns)
 	}
-	resultRows = c.applyGroupByPostProcessing(resultRows, stmt, selectCols, args, len(returnColumns))
+	var sortPlan *filesortPlan
+	if folder == nil || !folder.spilled() {
+		sortPlan = c.groupOrderPlan(table, stmt, groupBySpecs, selectCols, len(resultRows), args)
+	}
+	resultRows = c.applyGroupByPostProcessingPlan(resultRows, stmt, selectCols, args, len(returnColumns), sortPlan)
 
 	return returnColumns, resultRows, nil
 }
@@ -601,8 +605,18 @@ func collectGroupByCoveringCols(table *TableDef, stmt *query.SelectStmt, specs [
 }
 
 func (c *Catalog) applyGroupByPostProcessing(resultRows [][]interface{}, stmt *query.SelectStmt, selectCols []selectColInfo, args []interface{}, visible int) [][]interface{} {
+	return c.applyGroupByPostProcessingPlan(resultRows, stmt, selectCols, args, visible, nil)
+}
+
+// applyGroupByPostProcessingPlan is applyGroupByPostProcessing with the
+// ORDER BY's ties left as plan's filesort leaves them (groupOrderPlan).
+func (c *Catalog) applyGroupByPostProcessingPlan(resultRows [][]interface{}, stmt *query.SelectStmt, selectCols []selectColInfo, args []interface{}, visible int, plan *filesortPlan) [][]interface{} {
 	if len(stmt.OrderBy) > 0 {
-		resultRows = c.applyGroupByOrderBy(resultRows, selectCols, stmt.OrderBy)
+		orderBy := stmt.OrderBy
+		if plan != nil {
+			orderBy = groupPrefixOrderBy(stmt)
+		}
+		resultRows = c.applyGroupByOrderByPlan(resultRows, selectCols, orderBy, plan)
 	}
 	if stmt.Distinct {
 		if visible <= 0 || visible > len(selectCols) {
@@ -1583,6 +1597,10 @@ func (c *Catalog) evaluateExprWithGroupAggregatesJoin(expr query.Expression, gro
 }
 
 func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectColInfo, orderBy []*query.OrderByExpr) [][]interface{} {
+	return c.applyGroupByOrderByPlan(rows, selectCols, orderBy, nil)
+}
+
+func (c *Catalog) applyGroupByOrderByPlan(rows [][]interface{}, selectCols []selectColInfo, orderBy []*query.OrderByExpr, plan *filesortPlan) [][]interface{} {
 	if len(rows) == 0 || len(orderBy) == 0 {
 		return rows
 	}
@@ -1597,6 +1615,18 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 	missing := make([]bool, len(rows)*n)
 	for r, row := range sorted {
 		o.keysOf(row, keys[r*n:(r+1)*n], missing[r*n:(r+1)*n])
+	}
+	if plan != nil {
+		less := func(a, b int) bool {
+			return o.compare(keys[a*n:(a+1)*n], missing[a*n:(a+1)*n], keys[b*n:(b+1)*n], missing[b*n:(b+1)*n]) < 0
+		}
+		if idx, ok := plan.order(len(rows), less); ok {
+			out := make([][]interface{}, len(idx))
+			for i, j := range idx {
+				out[i] = rows[j]
+			}
+			return out
+		}
 	}
 	order := make([]int, len(sorted))
 	for i := range order {

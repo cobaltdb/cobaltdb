@@ -34,7 +34,15 @@ func TestFilesortTiesMatchMySQL(t *testing.T) {
 		"SELECT s, GROUP_CONCAT(id) FROM fst GROUP BY s":                                  "a,32,20,49,24,25,48,28,29,1,21,33,45,44,36,37,40,41,13,57,8,9,56,52,5,12,4,53,16,17,60 b,46,43,42,59,58,55,47,54,50,31,51,19,2,3,6,7,10,11,14,15,18,39,22,23,26,27,30,34,35,38",
 		"SELECT k, COUNT(DISTINCT s), GROUP_CONCAT(id) FROM fst WHERE id > 30 GROUP BY k": "0,2,60,33,57,36,54,39,51,42,48,45 1,2,46,58,55,52,49,31,43,40,37,34 2,2,47,44,50,41,53,38,56,35,59,32",
 		"SELECT s, MAX(DISTINCT k) FROM fst GROUP BY s":                                   "A,2 b,2",
-		"SELECT id FROM fsb ORDER BY k":                                                   "3 6 9 12 15 18 21 24 27 30 33 36 39 42 45 48 51 54 57 60 63 66 69 72 75 78 81 84 87 90 93 96 99 1 4 7 10 13 16 19 22 25 28 31 34 37 40 43 46 49 52 55 58 61 64 67 70 73 76 79 82 85 88 91 94 97 100 2 5 8 11 14 17 20 23 26 29 32 35 38 41 44 47 50 53 56 59 62 65 68 71 74 77 80 83 86 89 92 95 98 101",
+		// Grouped rows are sorted as MySQL's temporary table hands them
+		// over (a LIMIT takes the bounded queue: its estimate is
+		// unknown), and an ORDER BY of leading GROUP BY columns sorts by
+		// all of them.
+		"SELECT id % 20 AS g, COUNT(*) FROM fst GROUP BY g ORDER BY COUNT(*)":         "11,3 0,3 19,3 18,3 17,3 16,3 15,3 14,3 13,3 12,3 1,3 10,3 9,3 8,3 7,3 6,3 5,3 4,3 3,3 2,3",
+		"SELECT id % 20 AS g, COUNT(*) FROM fst GROUP BY g ORDER BY COUNT(*) LIMIT 4": "1,3 2,3 3,3 4,3",
+		"SELECT s, k, COUNT(*) FROM fst GROUP BY s, k ORDER BY s DESC":                "B,0,10 B,1,10 b,2,10 A,0,10 A,1,10 A,2,10",
+		"SELECT k, s, MAX(id) FROM fst GROUP BY k, s ORDER BY k LIMIT 3":              "0,A,60 0,B,54 1,A,52",
+		"SELECT id FROM fsb ORDER BY k":                                               "3 6 9 12 15 18 21 24 27 30 33 36 39 42 45 48 51 54 57 60 63 66 69 72 75 78 81 84 87 90 93 96 99 1 4 7 10 13 16 19 22 25 28 31 34 37 40 43 46 49 52 55 58 61 64 67 70 73 76 79 82 85 88 91 94 97 100 2 5 8 11 14 17 20 23 26 29 32 35 38 41 44 47 50 53 56 59 62 65 68 71 74 77 80 83 86 89 92 95 98 101",
 	} {
 		if got := queryRowsText(t, db, ctx, q); got != want {
 			t.Errorf("%s:\n got %s\nwant %s", q, got, want)

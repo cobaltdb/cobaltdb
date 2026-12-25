@@ -83,25 +83,11 @@ func (c *Catalog) mysqlFilesortPlan(table *TableDef, stmt *query.SelectStmt, arg
 	if plan == nil {
 		return nil
 	}
-	if stmt.Limit != nil {
-		v, err := evaluateExpression(c, nil, nil, stmt.Limit, args)
-		limit, ok := toInt(v)
-		if err != nil || !ok || limit < 0 {
-			return nil
-		}
-		offset := 0
-		if stmt.Offset != nil {
-			v, err := evaluateExpression(c, nil, nil, stmt.Offset, args)
-			o, ok := toInt(v)
-			if err != nil || !ok || o < 0 {
-				return nil
-			}
-			offset = o
-		}
-		if limit > 1<<30 || offset > 1<<30 {
-			return nil
-		}
-		plan.maxRows = limit + offset
+	maxRows, ok := c.filesortMaxRows(stmt, args)
+	if !ok {
+		return nil
+	}
+	if plan.maxRows = maxRows; maxRows >= 0 {
 		if pkWhere {
 			// MySQL reads the primary key ranges the WHERE allows and
 			// estimates their rows (exactly, in a small table).
@@ -708,7 +694,8 @@ func (c *Catalog) groupFilesortPlan(table *TableDef, stmt *query.SelectStmt, spe
 // evaluate twice: wherePrefilterSafe) in the order plan's sort by the
 // group key leaves them; dead rows and the others are dropped. It returns
 // values unchanged, and false, when the order is not known.
-func (c *Catalog) filesortGroupInput(table *TableDef, where query.Expression, args []interface{}, specs []groupBySpec, plan *filesortPlan, values [][]byte) ([][]byte, bool) {
+func (c *Catalog) filesortGroupInput(table *TableDef, stmt *query.SelectStmt, where query.Expression, args []interface{}, specs []groupBySpec, plan *filesortPlan, values [][]byte) ([][]byte, bool) {
+	desc := groupSortDesc(stmt)
 	live := make([][]byte, 0, len(values))
 	keys := make([][]interface{}, 0, len(values))
 	for _, v := range values {
@@ -739,7 +726,7 @@ func (c *Catalog) filesortGroupInput(table *TableDef, where query.Expression, ar
 		ka, kb := keys[a], keys[b]
 		for i := 0; i < len(ka) && i < len(kb); i++ {
 			if cmp := compareValues(ka[i], kb[i]); cmp != 0 {
-				return cmp < 0
+				return (cmp < 0) != (desc != nil && desc[i])
 			}
 		}
 		return false
@@ -753,4 +740,179 @@ func (c *Catalog) filesortGroupInput(table *TableDef, where query.Expression, ar
 		out[i] = live[j]
 	}
 	return out, true
+}
+
+// filesortMaxRows is LIMIT + OFFSET, -1 without a LIMIT; false when they
+// are not constants.
+func (c *Catalog) filesortMaxRows(stmt *query.SelectStmt, args []interface{}) (int, bool) {
+	if stmt.Limit == nil {
+		return -1, true
+	}
+	v, err := evaluateExpression(c, nil, nil, stmt.Limit, args)
+	limit, ok := toInt(v)
+	if err != nil || !ok || limit < 0 {
+		return 0, false
+	}
+	offset := 0
+	if stmt.Offset != nil {
+		v, err := evaluateExpression(c, nil, nil, stmt.Offset, args)
+		o, ok := toInt(v)
+		if err != nil || !ok || o < 0 {
+			return 0, false
+		}
+		offset = o
+	}
+	if limit > 1<<30 || offset > 1<<30 {
+		return 0, false
+	}
+	return limit + offset, true
+}
+
+// groupSortTiesFollowed reports whether a grouped single-table statement's
+// ORDER BY leaves ties as MySQL's filesort of the groups does
+// (groupOrderPlan): its groups then enter that sort in MySQL's order,
+// key order when its plan sorts them (groupsSortedByKey).
+func (c *Catalog) groupSortTiesFollowed(stmt *query.SelectStmt) bool {
+	return !filesortTiesOff && len(stmt.OrderBy) > 0 && len(stmt.Joins) == 0 && !stmt.Distinct &&
+		!stmt.Rollup && !(c.enableRLS && c.rlsManager != nil) && updateSetSequential()
+}
+
+// groupOrderPlan returns the plan of MySQL's filesort of n grouped result
+// rows by stmt's ORDER BY, or nil. A temporary table's row estimate is
+// unknown, so a LIMIT always takes the bounded queue; groups that come
+// sorted (an index read or a sort-based grouping) are followed without a
+// LIMIT only.
+func (c *Catalog) groupOrderPlan(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec, selectCols []selectColInfo, n int, args []interface{}) *filesortPlan {
+	if table == nil || table.Partition != nil || !c.groupSortTiesFollowed(stmt) {
+		return nil
+	}
+	if int64(n)*int64(8+32*len(selectCols)) > filesortSortBufferBytes {
+		return nil
+	}
+	maxRows, ok := c.filesortMaxRows(stmt, args)
+	if !ok {
+		return nil
+	}
+	plan := &filesortPlan{estRows: math.MaxInt64, maxRows: maxRows, varlen: -1}
+	switch {
+	case c.groupsComeSorted(table, stmt, specs):
+		if maxRows >= 0 {
+			// MySQL estimates such groups from statistics (an index's
+			// distinct values, a root of the rows), which decide its
+			// bounded queue.
+			return nil
+		}
+		plan.estRows = int64(n)
+	case c.groupReadAmbiguous(table, stmt, specs):
+		return nil
+	}
+	return plan
+}
+
+// groupPrefixOrderBy is stmt's ORDER BY as MySQL sorts groups by it: an
+// ORDER BY naming the first GROUP BY columns, in order, is extended by
+// the other GROUP BY columns, ascending (EXPLAIN: `Sort: t.a DESC, t.b`
+// for GROUP BY a, b ORDER BY a DESC).
+func groupPrefixOrderBy(stmt *query.SelectStmt) []*query.OrderByExpr {
+	if len(stmt.OrderBy) >= len(stmt.GroupBy) {
+		return stmt.OrderBy
+	}
+	for i, ob := range stmt.OrderBy {
+		a, b := filesortColumnName(ob.Expr), filesortColumnName(stmt.GroupBy[i])
+		if a == "" || !strings.EqualFold(a, b) {
+			return stmt.OrderBy
+		}
+	}
+	out := append([]*query.OrderByExpr(nil), stmt.OrderBy...)
+	for _, gb := range stmt.GroupBy[len(stmt.OrderBy):] {
+		if filesortColumnName(gb) == "" {
+			return stmt.OrderBy
+		}
+		out = append(out, &query.OrderByExpr{Expr: gb})
+	}
+	return out
+}
+
+// filesortColumnName is the column a plain column reference names, "".
+func filesortColumnName(e query.Expression) string {
+	switch x := e.(type) {
+	case *query.Identifier:
+		return x.Name
+	case *query.QualifiedIdentifier:
+		return x.Column
+	}
+	return ""
+}
+
+// groupSortDesc is the direction of each GROUP BY column in MySQL's sort
+// of a sort-based grouping: an ORDER BY over the GROUP BY columns in their
+// order (groupPrefixOrderBy) is that sort's order; nil means ascending.
+func groupSortDesc(stmt *query.SelectStmt) []bool {
+	ob := groupPrefixOrderBy(stmt)
+	if len(ob) != len(stmt.GroupBy) {
+		return nil
+	}
+	desc := make([]bool, len(ob))
+	for i, o := range ob {
+		a, b := filesortColumnName(o.Expr), filesortColumnName(stmt.GroupBy[i])
+		if a == "" || !strings.EqualFold(a, b) || o.NullsSpecified {
+			return nil
+		}
+		desc[i] = o.Desc
+	}
+	return desc
+}
+
+// groupReadAmbiguous reports a grouping whose row order MySQL's costs
+// decide: GROUP BY columns that are the leading columns of an index MySQL
+// may group by (groupIndexRead did not settle it), or a WHERE on a
+// column leading a secondary index, whose range MySQL may read in that
+// index's order.
+func (c *Catalog) groupReadAmbiguous(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec) bool {
+	groupCols := map[string]bool{}
+	for _, spec := range specs {
+		switch {
+		case spec.index >= 0 && spec.index < len(table.Columns):
+			groupCols[strings.ToLower(table.Columns[spec.index].Name)] = true
+		case filesortColumnName(spec.expr) != "":
+			groupCols[strings.ToLower(filesortColumnName(spec.expr))] = true
+		default:
+			groupCols[""] = true // an expression
+		}
+	}
+	where := map[string]bool{}
+	if stmt.Where != nil {
+		for _, n := range unqualifiedColumnNames(stmt.Where) {
+			where[strings.ToLower(n)] = true
+		}
+	}
+	keys := [][]string{}
+	if len(table.PrimaryKey) > 0 {
+		keys = append(keys, table.PrimaryKey)
+	}
+	for _, idx := range c.indexes {
+		if idx == nil || idx.Invisible || !strings.EqualFold(idx.TableName, table.Name) || len(idx.Columns) == 0 {
+			continue
+		}
+		if where[strings.ToLower(idx.Columns[0])] {
+			return true
+		}
+		keys = append(keys, append(append([]string(nil), idx.Columns...), table.PrimaryKey...))
+	}
+	for _, k := range keys {
+		if len(k) < len(groupCols) {
+			continue
+		}
+		prefix := true
+		for _, name := range k[:len(groupCols)] {
+			if !groupCols[strings.ToLower(name)] {
+				prefix = false
+				break
+			}
+		}
+		if prefix {
+			return true
+		}
+	}
+	return false
 }

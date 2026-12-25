@@ -27,7 +27,7 @@ func (c *Catalog) sortedGroupOrder(table *TableDef, stmt *query.SelectStmt, args
 
 // groupsSortedByKey reports whether sortedGroupOrder sorts n groups.
 func (c *Catalog) groupsSortedByKey(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec, n int) bool {
-	return n >= 2 && len(stmt.OrderBy) == 0 && !stmt.Rollup && c.groupsComeSorted(table, stmt, specs)
+	return n >= 2 && (len(stmt.OrderBy) == 0 || c.groupSortTiesFollowed(stmt)) && !stmt.Rollup && c.groupsComeSorted(table, stmt, specs)
 }
 
 // sortedJoinGroupOrder is sortedGroupOrder for grouped joins, which MySQL

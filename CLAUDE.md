@@ -829,7 +829,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   order its filesort by the group key leaves them (`groupFilesortPlan`,
   `filesortGroupInput`, `catalog_filesort_ties.go`; the full pass, not
   streamed), which decides a case-insensitive group's spelling and
-  GROUP_CONCAT's order without ORDER BY. With ORDER
+  GROUP_CONCAT's order without ORDER BY; an ORDER BY of the leading GROUP
+  BY columns gives that sort its directions (`groupSortDesc`). Their
+  ORDER BY then sorts the groups (key order when MySQL's plan sorts them,
+  `groupsSortedByKey`; extended by the other GROUP BY columns when it
+  names the leading ones, `groupPrefixOrderBy`) leaving ties as filesort
+  does (`groupOrderPlan`: a temporary table's estimate is unknown, so a
+  LIMIT takes the bounded queue; sorted groups only without LIMIT, as
+  MySQL estimates them from statistics; none when costs decide how MySQL
+  reads the rows, `groupReadAmbiguous`). With ORDER
   BY the GROUP BY columns all DESC (aliases too) and such an index, MySQL
   scans it backward, also filtering a WHERE on other columns unless it
   names another key's first column (`whereLeadsOtherKey`): each group's

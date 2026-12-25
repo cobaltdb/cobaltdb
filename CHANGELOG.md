@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sort-based GROUP BY (GROUP_CONCAT, JSON_ARRAYAGG, DISTINCT aggregates)
   meets each group's rows in that sort's order too, which decides a
   case-insensitive group's spelling and GROUP_CONCAT's order.
+- MySQL sessions sort grouped rows by ORDER BY as MySQL 8.4 does: groups
+  enter the sort in key order when MySQL's plan sorts them, an ORDER BY of
+  the leading GROUP BY columns sorts by all of them, and the sort leaves
+  ties as filesort does (a LIMIT over a temporary table takes the bounded
+  queue).
 - GROUP BY with only MIN/MAX(DISTINCT ...) aggregates returns its groups
   in first-appearance order, as MySQL 8.4 aggregates them in a temporary
   table; they were sorted by key.
