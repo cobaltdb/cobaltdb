@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // parseOrderByList parses ORDER BY expressions
@@ -1257,11 +1258,17 @@ func (p *Parser) parseCastTarget(expr Expression) (*CastExpr, error) {
 	case strings.EqualFold(p.current().Literal, "CHARACTER") && strings.EqualFold(p.peek().Literal, "SET"):
 		p.advance()
 		p.advance()
+		cast.Charset = strings.ToLower(p.current().Literal)
 		p.advance() // the character set name
 	case isKeywordIdentifier(p.current(), "CHARSET"):
 		p.advance()
+		cast.Charset = strings.ToLower(p.current().Literal)
 		p.advance()
-	case isKeywordIdentifier(p.current(), "ASCII") || isKeywordIdentifier(p.current(), "UNICODE"):
+	case isKeywordIdentifier(p.current(), "ASCII"):
+		cast.Charset = "latin1"
+		p.advance()
+	case isKeywordIdentifier(p.current(), "UNICODE"):
+		cast.Charset = "ucs2"
 		p.advance()
 	}
 	// CAST(j->'$.tags' AS UNSIGNED ARRAY): a multi-valued index key part.
@@ -1305,6 +1312,11 @@ func (p *Parser) parseConvert() (Expression, error) {
 		if lit, ok := expr.(*StringLiteral); ok && lit.Hex {
 			if text, ok := introducedHexText(cs, lit.Value); ok {
 				result = &StringLiteral{Value: text}
+				if utf8Charset(cs) && !utf8.ValidString(text) {
+					// CONVERT(0xFF USING utf8mb4) is NULL in strict mode,
+					// with warning 1300, as CAST(0xFF AS CHAR) is.
+					result = &CastExpr{Expr: expr, DataType: TokenText, TypeName: "CHAR", Length: -1, Scale: -1, Charset: strings.ToLower(cs)}
+				}
 			}
 		}
 	default:

@@ -259,6 +259,14 @@ func noteConversion(cond error) {
 // (query.ConversionNoter).
 func (ctx *EvalContext) NoteConversion(err error) { noteConversion(err) }
 
+// StrictCharsetCast records warning 1300 for a CAST AS CHAR of bytes that
+// are no UTF-8 and reports whether the session is strict
+// (query.CharsetCastEvaluator); unbound code is strict.
+func (ctx *EvalContext) StrictCharsetCast(err error) bool {
+	noteWarning(err)
+	return !boundSQLModeFlags().NotStrict
+}
+
 // WarningRowNumber is the row a warning names (query.WarningRowEvaluator).
 func (ctx *EvalContext) WarningRowNumber() int { return warningRowNumber() }
 
@@ -339,6 +347,10 @@ type SQLModeFlags struct {
 	// sql_mode has it, so a stored function or trigger body is checked
 	// under the mode it was created with (bindRoutineGroupMode).
 	GroupByChecks bool
+	// NotStrict: the session's sql_mode has no strict mode, so CAST(x AS
+	// CHAR) of bytes that are no UTF-8 is the text before them, not NULL
+	// (StrictCharsetCast).
+	NotStrict bool
 }
 
 var sqlModeFlagSet sync.Map // goroutine id -> SQLModeFlags

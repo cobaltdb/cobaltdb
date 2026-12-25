@@ -16,7 +16,7 @@ func mysqlErrorExprText(e Expression) (string, bool) {
 	switch x := e.(type) {
 	case *NumberLiteral:
 		if x.Source != nil {
-			return "", false
+			return mysqlErrorExprText(x.Source) // min(`u`), not its value
 		}
 		if strings.HasPrefix(x.Raw, "-") {
 			return "-(" + x.Raw[1:] + ")", true

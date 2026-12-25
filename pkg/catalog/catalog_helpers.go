@@ -191,6 +191,9 @@ func valueToLiteral(v interface{}) query.Expression {
 		return &query.NumberLiteral{Value: float64(val), Raw: strconv.FormatInt(val, 10)}
 	case int:
 		return &query.NumberLiteral{Value: float64(val), Raw: strconv.Itoa(val)}
+	case uint64:
+		// MAX(u) of a BIGINT UNSIGNED column past BIGINT stays exact.
+		return &query.NumberLiteral{Value: float64(val), Raw: strconv.FormatUint(val, 10)}
 	case query.Decimal:
 		// Raw keeps the digits: exact past float64, and the scale for
 		// DecimalText (a DECIMAL '2.500' substituted into HAVING was 0).

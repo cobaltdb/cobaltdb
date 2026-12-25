@@ -143,6 +143,8 @@ func bitBytes(v interface{}, width int) (string, bool) {
 		u = uint64(x) // #nosec G115 -- BIT values are bit patterns
 	case int:
 		u = uint64(x) // #nosec G115 -- BIT values are bit patterns
+	case uint64:
+		u = x // BIT(64) values past BIGINT
 	case bool:
 		if x {
 			u = 1

@@ -4041,6 +4041,9 @@ type CastExpr struct {
 	// written: its numbers keep their DECIMAL scale, which parsing the
 	// text as JSON input would turn into doubles. Never parsed.
 	KeepJSON bool
+	// Charset is the character set CAST AS CHAR names (CHARACTER SET cs,
+	// CHARSET cs, ASCII, UNICODE), lower case; "" when none.
+	Charset string
 }
 
 func (e *CastExpr) nodeType() string { return "CastExpr" }
@@ -4088,6 +4091,9 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		// A JSON value is its JSON text: CAST(j->'$.a' AS CHAR) of an
 		// array is '[1, 2]' (it was the Go form [1 2]), of a string '"s"'.
 		val = JSONExtractionText(e.Expr, val)
+		if val = e.checkCharsetCast(ev, val); val == nil {
+			return nil, nil // bytes that are no UTF-8, in a strict session
+		}
 	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
 		if te, ok := ev.(TemporalCastEvaluator); ok {
 			if up := strings.ToUpper(e.TypeName); up != "TIME" && val != nil {

@@ -1489,7 +1489,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     implicit commit (`withRowLocks` rolls an explicit transaction's
     statement back to its mark); elsewhere it is a warning. A new
     conversion warning site that MySQL's strict mode refuses should call
-    it. Date and time functions returning NULL for an argument they
+    it. CAST(x AS CHAR) (and CONVERT(hex USING utf8mb4)) of bytes that
+    are no UTF-8 is NULL in a strict session and the text before them
+    otherwise, with warning 1300 either way (`checkCharsetCast`,
+    `query.CharsetCastEvaluator`, `SQLModeFlags.NotStrict`, bound for
+    queries too). Date and time functions returning NULL for an argument they
     cannot read go through it too (`noteTemporalArgument`,
     `temporalArgFunctions`, called after the scalar handlers), and a
     comparison with a NULL left operand does not evaluate its right one
@@ -2129,8 +2133,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`unsignedArithmetic`, `compareUnsigned`; DIV and % too,
   `exactIntegerDiv`); integer + - * with an UNSIGNED-typed operand (YEAR
   and BIT columns count as unsigned, as in MySQL) that
-  goes negative is 1690 (bit operators, YEAR(d) and `unsignedFunctions`
-  such as CRC32 count as unsigned too; `query.UnsignedColumnEvaluator`,
+  goes negative is 1690 (bit operators, YEAR(d), MIN/MAX of an unsigned
+  operand - also as an aggregate's substituted literal, through
+  `NumberLiteral.Source`, which error texts write as the call - and
+  `unsignedFunctions` such as CRC32 count as unsigned too; `query.UnsignedColumnEvaluator`,
   `unsignedResultError`; a DOUBLE operand, even a whole one like 1e3, makes
   it DOUBLE, `bigIntegerOperand`; ABS/FLOOR/CEIL/ROUND/TRUNCATE of such a
   value are exact, `unsignedMath`); BIGINT UNSIGNED columns

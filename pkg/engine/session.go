@@ -963,6 +963,7 @@ func (s *Session) sqlModeFlags() catalog.SQLModeFlags {
 	defer s.mu.Unlock()
 	f := s.modeFlags
 	f.GroupByChecks = s.groupByChecks
+	f.NotStrict = s.nonStrict
 	if s.groupByChecks && !s.legacyRoutineGrouping {
 		// The effective sql_mode: the session's, else MySQL 8.4's default
 		// (NewSession stores the server's when it differs). Stored modes

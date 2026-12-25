@@ -772,7 +772,7 @@ func valueFitsHint(v interface{}, hint string) bool {
 	}
 	if hint == "BIT" {
 		switch v.(type) {
-		case int64, int, bool:
+		case int64, int, bool, uint64:
 			return true
 		}
 		return false

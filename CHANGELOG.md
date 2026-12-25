@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- CAST(x AS CHAR) of bytes that are no UTF-8 (CAST(0xFF AS CHAR), a
+  VARBINARY or BLOB column) is NULL in a strict session and the text
+  before the bad byte otherwise, with MySQL's warning 1300 ("Invalid
+  utf8mb4 character string: 'FF'"); the bytes were returned as they were.
+- MIN/MAX of a BIGINT UNSIGNED or BIT column keep its type in arithmetic:
+  MAX(u) + 0 past BIGINT stays exact instead of becoming a DOUBLE, and
+  MIN(u) - 1 at 0 fails with 1690 naming min(`u`).
+- BIT(64) values past BIGINT are sent as the column's bytes, not as
+  decimal text.
+
 ## [0.10.0] - 2026-12-25
 
 ### Added

@@ -45,6 +45,11 @@ func unsignedTyped(ev Evaluator, e Expression, depth int) bool {
 			u, err := strconv.ParseUint(x.Raw, 10, 64)
 			return err == nil && u > math.MaxInt64
 		}
+		if x.Source != nil {
+			// An aggregate's result substituted into its expression keeps
+			// the aggregate's type: MIN(u) - 1 of an UNSIGNED u at 0 is 1690.
+			return unsignedTyped(ev, x.Source, depth+1)
+		}
 	case *AliasExpr:
 		return unsignedTyped(ev, x.Expr, depth+1)
 	case *UnaryExpr:
@@ -61,6 +66,9 @@ func unsignedTyped(ev Evaluator, e Expression, depth int) bool {
 			// a DIV b is unsigned when an operand is, whatever the other:
 			// 0 - (0x41 DIV 2) is 1690.
 			return unsignedTyped(ev, x.Args[0], depth+1) || unsignedTyped(ev, x.Args[1], depth+1)
+		}
+		if (strings.EqualFold(x.Name, "MIN") || strings.EqualFold(x.Name, "MAX")) && len(x.Args) == 1 {
+			return unsignedTyped(ev, x.Args[0], depth+1) // MIN/MAX keep their argument's type
 		}
 		if strings.EqualFold(x.Name, "YEAR") {
 			// YEAR(d) is a YEAR, unsigned in MySQL: YEAR(d) - 2025 is 1690.
