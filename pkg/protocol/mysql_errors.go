@@ -270,6 +270,10 @@ func mysqlErrorCode(err error) uint16 {
 	if errors.As(err, &wrongTemporal) {
 		return 1525 // ER_WRONG_VALUE: d = 'abc'
 	}
+	var conversion *query.StringConversionError
+	if errors.As(err, &conversion) {
+		return 3854 // ER_CANNOT_CONVERT_STRING: LOCATE(0xE9, 'xé')
+	}
 	var charsetMismatch *query.CharsetMismatchError
 	if errors.As(err, &charsetMismatch) {
 		return 3995 // ER_CHARACTER_SET_MISMATCH: 0x41 REGEXP 'a'

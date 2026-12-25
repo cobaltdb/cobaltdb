@@ -2534,6 +2534,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	// half to even: ROUND(CAST('... 13:45:10.5' AS DATETIME(1))) ends in 10.
 	temporalRound := strings.EqualFold(e.Name, "ROUND") && len(args) > 0 && len(e.Args) == len(args) &&
 		isTextValue(args[0]) && temporalTyped(ev, e.Args[0], args[0])
+	// So does FORMAT: FORMAT(TIME('10:00:00.5'), 0) is 100,000.
+	temporalFormat := strings.EqualFold(e.Name, "FORMAT") && len(args) > 1 && len(e.Args) == len(args) &&
+		isTextValue(args[0]) && temporalTyped(ev, e.Args[0], args[0])
 	if up := strings.ToUpper(e.Name); hexNumberFunctions[up] {
 		e.temporalArgsAsNumbers(ev, args)
 	}
@@ -2567,6 +2570,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := temporalExtreme(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
+	mixedExtremeText(e.Name, e.Args, args, ev)
 	if v, ok := foldedExtreme(e.Name, e.Args, args, ev); ok && !e.BinaryCollation {
 		return v, nil
 	}
@@ -2594,7 +2598,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 				args[1] = float64(0)
 			}
 		}
-		if v, ok := roundApproximate("ROUND", e.Args[:2], args[:2], ev); ok && v != nil {
+		if v, ok := roundTemporalFormat(temporalFormat, args[0], args[1]); ok {
+			args[0] = v
+		} else if v, ok := roundApproximate("ROUND", e.Args[:2], args[:2], ev); ok && v != nil {
 			args[0] = v
 		} else if f, isFloat := args[0].(float64); isFloat && f == 0 {
 			args[0] = float64(0)
@@ -2698,6 +2704,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if !e.BinaryCollation {
 		foldedNumberArguments(e.Name, e.Args, args, ev)
+	}
+	if err := binarySubstringError(e.Name, e.Args, args, ev); err != nil && !e.BinaryCollation {
+		return nil, err
 	}
 	if v, ok := foldedLocate(e.Name, e.Args, args, ev); ok && !e.BinaryCollation {
 		return v, nil
@@ -2951,6 +2960,73 @@ var hexNumberFunctions = map[string]bool{
 	"FORMAT": true, // FORMAT(0x616263, 0) is 6,382,179
 }
 
+// roundTemporalFormat rounds FORMAT's DATE/DATETIME/TIME argument (temporal),
+// read as its number, half to even at d decimals: MySQL reads it as a DOUBLE
+// (FORMAT(TIME('10:00:00.5'), 0) is 100,000; it was rounded half up).
+func roundTemporalFormat(temporal bool, v, d interface{}) (interface{}, bool) {
+	if !temporal {
+		return nil, false
+	}
+	var f float64
+	switch x := v.(type) {
+	case float64:
+		f = x
+	case Decimal:
+		var err error
+		if f, err = strconv.ParseFloat(string(x), 64); err != nil {
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+	var digits int64
+	switch n := d.(type) {
+	case int64:
+		digits = n
+	case float64:
+		digits = int64(n)
+	default:
+		return nil, false
+	}
+	if digits < 0 || digits > 15 {
+		return f, true
+	}
+	pow := math.Pow(10, float64(digits))
+	return math.RoundToEven(f*pow) / pow, true
+}
+
+// mixedExtremeText writes the number arguments of a GREATEST or LEAST
+// that also has a string argument as their text, as MySQL compares and
+// returns them then: a DECIMAL keeps its scale (LEAST(1.50, 0x41) is
+// '1.50', it was '1.5').
+func mixedExtremeText(name string, exprs []Expression, args []interface{}, ev Evaluator) {
+	upper := strings.ToUpper(name)
+	if (upper != "GREATEST" && upper != "LEAST") || len(exprs) != len(args) {
+		return
+	}
+	text, number := false, false
+	for _, a := range args {
+		if _, ok := textArgument(a); ok {
+			text = true
+		} else if _, ok := a.([]byte); ok {
+			text = true
+		} else if NumberCompared(a) {
+			number = true
+		}
+	}
+	if !text || !number {
+		return
+	}
+	for i, a := range args {
+		if !NumberCompared(a) {
+			continue
+		}
+		if t, ok := StringContextText(exprs[i], a, ev).(string); ok {
+			args[i] = t
+		}
+	}
+}
+
 // foldedExtreme answers GREATEST/LEAST of strings that compare
 // case-insensitively (a _ci column, or literals under a _ci default
 // collation) by their folded values, returning the argument as given:
@@ -3128,6 +3204,15 @@ func foldedLocate(name string, exprs []Expression, args []interface{}, ev Evalua
 		return nil, false
 	}
 	f := comparisonFold(ev, exprs[0], exprs[1])
+	if be, ok := ev.(BinaryStringEvaluator); ok && be.IsBinaryString(exprs[needleIdx]) {
+		// A binary substring is converted to the string's character set
+		// and found under its collation (LOCATE(0x62, 'ABC') is 2); in a
+		// binary string everything is bytes (LOCATE('b', 0x414243) is 0).
+		if be.IsBinaryString(exprs[hayIdx]) {
+			return nil, false
+		}
+		f = comparisonFold(ev, exprs[hayIdx], exprs[hayIdx])
+	}
 	if f == nil {
 		return nil, false
 	}
@@ -3135,6 +3220,8 @@ func foldedLocate(name string, exprs []Expression, args []interface{}, ev Evalua
 		switch x := v.(type) {
 		case string:
 			return x, true
+		case []byte:
+			return string(x), true
 		case fmt.Stringer: // scanned text (catalog.StringBox)
 			return x.String(), true
 		}

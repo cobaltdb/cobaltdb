@@ -2,7 +2,11 @@ package catalog
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // MySQL warns when a date or time function cannot read its argument
@@ -115,6 +119,9 @@ func noteTruncatedTimeArguments(funcName string, args []interface{}) {
 		return
 	}
 	for i, kind := range kinds {
+		if funcName == "UNIX_TIMESTAMP" && i < len(args) {
+			noteUnixTimestampNumber(args[i])
+		}
 		if kind == 0 || i >= len(args) || !arithmeticText(args[i]) {
 			continue
 		}
@@ -137,5 +144,53 @@ func noteTruncatedTimeArguments(funcName string, args []interface{}) {
 				noteConversion(fmt.Errorf("Incorrect datetime value: '%s'", full)) //nolint:staticcheck // MySQL's message (1292)
 			}
 		}
+	}
+}
+
+// noteUnixTimestampNumber records MySQL's 1292 for UNIX_TIMESTAMP of a
+// number that names no date (UNIX_TIMESTAMP(1), (20241301), (1.5) are 0
+// with "Incorrect datetime value: '1'"; 0, the zero date, is quiet), the
+// error of a strict data change.
+func noteUnixTimestampNumber(v interface{}) {
+	var text string
+	switch x := v.(type) {
+	case int64:
+		if x == 0 {
+			return
+		}
+		text = strconv.FormatInt(x, 10)
+	case uint64:
+		text = strconv.FormatUint(x, 10)
+	case float64:
+		if x == 0 {
+			return
+		}
+		text = query.MySQLDoubleText(x)
+	case query.Decimal:
+		text = string(x)
+	default:
+		return
+	}
+	whole, frac := text, ""
+	if i := strings.IndexByte(text, '.'); i > 0 && !strings.ContainsAny(text, "eE") {
+		whole, frac = text[:i], strings.TrimRight(text[i+1:], "0")
+	} else if f, isFloat := v.(float64); isFloat && f == math.Trunc(f) && math.Abs(f) < 1e18 {
+		whole = strconv.FormatInt(int64(f), 10) // 1e3 is the date number 1000
+	}
+	_, ok := mysqlDateNumber(whole) // as unixTimestamp reads it
+	if !ok {
+		if n, err := strconv.ParseInt(whole, 10, 64); err == nil {
+			_, ok = zeroDateNumber(n) // 1000 is 2000-10-00: 0, quietly
+		}
+	}
+	if ok && frac != "" {
+		if n, err := strconv.ParseInt(strings.TrimPrefix(whole, "-"), 10, 64); err == nil && n > 0 && n <= 99991231 {
+			// A date number has no time (the zero date 0.5 is quiet): 20240101.5 is the date, cut.
+			noteConversion(fmt.Errorf("Truncated incorrect date value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+		}
+		return
+	}
+	if !ok {
+		noteConversion(fmt.Errorf("Incorrect datetime value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
 	}
 }

@@ -1182,6 +1182,15 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 				if typ != "" {
 					return 0, scaleInteger
 				}
+				switch e.Args[0].(type) {
+				case *query.FunctionCall, *query.CaseExpr, *query.BinaryExpr:
+					// A DECIMAL expression's decimals, up to six:
+					// UNIX_TIMESTAMP(COALESCE(TRUE, 1.0000)) is 0.0000,
+					// an IF/CASE taking its widest branch's.
+					if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k == scaleDecimal && s > 0 {
+						return min(s, 6), scaleDecimal
+					}
+				}
 			}
 		case "INTDIV":
 			// a DIV b is an integer (AVG(a DIV b) is a DECIMAL of scale 4).
@@ -1228,6 +1237,11 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			// DECIMAL: GREATEST(1, 2.50) is 2.50, with the widest scale.
 			best, anyDecimal := 0, false
 			for _, a := range e.Args {
+				if sl, ok := a.(*query.StringLiteral); ok && sl.Hex {
+					// A hex literal makes them compare and return
+					// strings: 1 / LEAST(0.3, 0x41) is a DOUBLE.
+					return 0, scaleUnknown
+				}
 				s, k := scaleOf(a, lookup, depth+1)
 				switch k {
 				case scaleDecimal:

@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- INSTR, LOCATE and POSITION convert a binary substring to the searched
+  text's character set and search under its collation, as MySQL 8.4
+  does: LOCATE(0x62, 'ABC') is 2 (it was 0). A binary string searched
+  still compares bytes, and a substring that is not valid UTF-8 now fails
+  with MySQL's 3854 "Cannot convert string ... from binary to utf8mb4".
+- GREATEST and LEAST of numbers and a hex literal or string compare and
+  return strings, as MySQL does. A DECIMAL keeps its scale
+  (LEAST(1.50, 0x41) is '1.50'), and arithmetic on the result is a
+  DOUBLE (1 % LEAST(0.1, 0x41) is 0.09999999999999995, it was a DECIMAL
+  0.1).
+- FORMAT reads a DATE, DATETIME or TIME argument as a DOUBLE and rounds
+  it half to even, as MySQL does: FORMAT(TIME('10:00:00.5'), 0) is
+  100,000 (it was 100,001).
+- UNIX_TIMESTAMP of a number that names no date (1, 20241301, 1.5) is 0
+  with MySQL's 1292 warning, which is the error of a strict data change.
+  A date number with a fraction warns "Truncated incorrect date value".
+  An IF, CASE or COALESCE argument gives the result its DECIMAL scale:
+  UNIX_TIMESTAMP(COALESCE(TRUE, 1.0000)) is 0.0000.
 - A text compared with a DATE or DATETIME function, date arithmetic or
   scalar or IN subquery is read as a date, as MySQL does: '2024-1-2' =
   DATE('2024-01-02'), = (SELECT d FROM t ...), = STR_TO_DATE(...) and IN

@@ -1,0 +1,51 @@
+package engine
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// INSTR, LOCATE and POSITION convert a binary substring to the searched
+// text's character set and search under its collation, as MySQL 8.4
+// does (LOCATE(0x62, 'ABC') is 2), while a binary string searched
+// compares bytes; a substring that is no UTF-8 is MySQL's 3854.
+func TestBinarySubstringSearchesTextCollation(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	for _, q := range []string{
+		"SET NAMES utf8mb4 COLLATE utf8mb4_0900_ai_ci",
+		"CREATE TABLE lc (c VARCHAR(10) COLLATE utf8mb4_0900_ai_ci, b VARCHAR(10) COLLATE utf8mb4_bin, v VARBINARY(10))",
+		"INSERT INTO lc VALUES ('ABC', 'ABC', 'b')",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	for q, want := range map[string]string{
+		"SELECT LOCATE(0x62, 'ABC'), INSTR('ABC', 0x62), POSITION(0x62 IN 'ABC'), LOCATE(UNHEX('62'), 'ABC'), LOCATE(0x41, 'ÄbA')": "2,2,2,2,3",
+		"SELECT LOCATE('b', 0x414243), INSTR(0x414243, 'b'), LOCATE('é', 0x78C3A9), LOCATE('É', 0x78C3A9)":                         "0,0,2,0",
+		"SELECT LOCATE(v, c), LOCATE(v, b), INSTR(c, v), LOCATE(v, 'ABC'), LOCATE('B', v) FROM lc":                                 "2,0,2,2,0",
+	} {
+		if got := queryRowsText(t, db, ctx, q); got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+	for q, want := range map[string]string{
+		"SELECT LOCATE(0xE9, 'xé')":        `\xE9`,
+		"SELECT LOCATE(0x61E9, c) FROM lc": `a\xE9`,
+		"SELECT INSTR('x', 0x0AE9)":        `\x0A\xE9`,
+	} {
+		rows, err := db.Query(ctx, q)
+		if err == nil {
+			for rows.Next() {
+			}
+			err = rows.Err()
+			rows.Close()
+		}
+		var conv *query.StringConversionError
+		if !errors.As(err, &conv) || conv.Value != want {
+			t.Errorf("%s: err = %v, want 3854 for '%s'", q, err, want)
+		}
+	}
+}

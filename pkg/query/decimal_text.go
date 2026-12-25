@@ -105,6 +105,9 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 				if sc, ok := decimalScaleOf(x.Args[0], ev); ok && sc > 0 {
 					return min(sc, 6), true
 				}
+				if sc := widestBranchScale(x.Args[0], ev); sc > 0 {
+					return min(sc, 6), true // UNIX_TIMESTAMP(IF(c, 1, 2.5)) is 0.0
+				}
 			}
 		case "ROUND", "TRUNCATE":
 			if len(x.Args) == 2 {
@@ -121,6 +124,12 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 			// MD5(GREATEST(-0.75, 2.5)) hashes '2.50'.
 			best, any := 0, false
 			for _, a := range x.Args {
+				if sl, ok := a.(*StringLiteral); ok && sl.Hex {
+					// A hex literal is a binary string here: the
+					// arguments compare and return as strings, and 1 %
+					// LEAST(0.1, 0x41) is a DOUBLE (0.09999999999999995).
+					return 0, false
+				}
 				if sc, ok := decimalScaleOf(a, ev); ok {
 					any = true
 					best = max(best, sc)
@@ -694,4 +703,43 @@ func textTypedBranch(e Expression, depth int) bool {
 		}
 	}
 	return false
+}
+
+// widestBranchScale is the largest DECIMAL scale of an IF or CASE's
+// result branches, the decimals MySQL gives the expression as a whole
+// (each row's value keeps its own branch's scale); 0 for other
+// expressions or when a branch is neither DECIMAL, integer nor NULL.
+func widestBranchScale(e Expression, ev Evaluator) int {
+	var branches []Expression
+	switch x := e.(type) {
+	case *FunctionCall:
+		if !strings.EqualFold(x.Name, "IF") || len(x.Args) != 3 {
+			return 0
+		}
+		branches = x.Args[1:]
+	case *CaseExpr:
+		for _, w := range x.Whens {
+			branches = append(branches, w.Result)
+		}
+		if x.Else != nil {
+			branches = append(branches, x.Else)
+		}
+	default:
+		return 0
+	}
+	best := 0
+	for _, b := range branches {
+		if sc, ok := decimalScaleOf(b, ev); ok {
+			best = max(best, sc)
+			continue
+		}
+		switch b.(type) {
+		case *NullLiteral, *BooleanLiteral:
+			continue
+		}
+		if !integerOperand(b, ev) {
+			return 0
+		}
+	}
+	return best
 }

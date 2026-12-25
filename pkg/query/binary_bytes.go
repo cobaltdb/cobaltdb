@@ -68,6 +68,17 @@ func binaryByteArguments(name string, exprs []Expression, args []interface{}, ev
 	if textWins && !binaryColumn {
 		binary = false
 	}
+	if comparison && len(exprs) >= 2 {
+		// The string searched decides: a binary substring is converted to
+		// its character set (LOCATE(UNHEX('62'), 'ABC') counts characters
+		// and finds 'B' under the collation), a binary string searches
+		// bytes (LOCATE('é', 0x78C3A9) is 2).
+		hay := 1
+		if upper == "INSTR" {
+			hay = 0
+		}
+		binary = be.IsBinaryString(exprs[hay])
+	}
 	if (upper == "LPAD" || upper == "RPAD" || upper == "INSERT") && len(exprs) > 0 {
 		// The string padded or changed decides: LPAD('ß', 3, 0x61) pads
 		// characters ('aaß'), LPAD(0xC39F, 3, 'a') bytes.
