@@ -2890,10 +2890,10 @@ type insertSelectRows struct {
 	// jsonExtracted marks the JSON columns given JSON extractions
 	// (insertSelectJSONExtractions).
 	jsonExtracted []bool
-	doubles      []bool
-	temporalTo   []*ColumnDef
-	textTo       []*ColumnDef
-	temporalCtx  *EvalContext
+	doubles       []bool
+	temporalTo    []*ColumnDef
+	textTo        []*ColumnDef
+	temporalCtx   *EvalContext
 }
 
 func (r *insertSelectRows) len() int { return len(r.rows) }
