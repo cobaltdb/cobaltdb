@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SHOW CREATE TABLE and information_schema.COLUMNS show a literal
+  DEFAULT as the column stores it, as MySQL 8.4: hex and bit literals by
+  the column's type (INT DEFAULT 0x41 is '65', CHAR 'A', YEAR '2065'; it
+  was written `DEFAULT (X'41')`, an expression default once reloaded),
+  YEAR DEFAULT 0 as '0000' (it showed '2000'), DATE DEFAULT 101 as
+  '2000-01-01', TIME DEFAULT TRUE as '00:00:01', BIT defaults as b'..',
+  BINARY/VARBINARY ones in hex (COLUMN_DEFAULT), FLOAT ones at six digits
+  and quoted numbers with spaces at the column's scale. TRUE/FALSE as a
+  DATE/DATETIME/TIMESTAMP, ENUM or SET default and a numeric string as a
+  SET default are refused (1067).
 - CREATE/ALTER TABLE refuse a zero-date DEFAULT (1067 under
   NO_ZERO_DATE) only for DATE/DATETIME/TIMESTAMP columns: TIME DEFAULT
   '10:00:00' (read as the date 2010-00-00) and VARCHAR DEFAULT

@@ -2100,6 +2100,9 @@ func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 		// quirk): _utf8mb4\'x\'.
 		return MySQLEscapedExpression(mysqlGeneratedText(col.Default)), true
 	}
+	if _, value, ok := literalDefaultTexts(col); ok {
+		return value, false // INT DEFAULT 0x41 is 65, BINARY(4) DEFAULT 1.5 0x312E35
+	}
 	if text, ok := temporalDefaultText(col); ok {
 		return strings.ReplaceAll(text, "''", "'"), false // 2024-01-02 for DATE '2024-1-2'
 	}

@@ -191,8 +191,29 @@ func validateColumnDefault(col *ColumnDef) error {
 	if col.DefaultIsExpr {
 		return nil
 	}
-	switch col.defaultExpr.(type) {
-	case *query.StringLiteral, *query.NumberLiteral:
+	switch x := col.defaultExpr.(type) {
+	case *query.StringLiteral:
+		if setValues(col.SQLType) != nil && !x.Hex {
+			if _, err := strconv.Atoi(strings.TrimSpace(x.Value)); err == nil {
+				// SET DEFAULT '1': MySQL takes members only (an INSERT of
+				// '1' names them by bits).
+				return fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+			}
+		}
+	case *query.NumberLiteral:
+	case *query.BooleanLiteral:
+		// TRUE/FALSE are 1/0: no date (FALSE the zero date) and no
+		// ENUM/SET member, as MySQL refuses them.
+		if l := declaredLimitsFor(col.SQLType); l != nil && l.temporal != temporalNone {
+			if !x.Value {
+				return zeroDateDefault(col)
+			}
+			return fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+		}
+		if enumValues(col.SQLType) != nil || setValues(col.SQLType) != nil {
+			return fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+		}
+		return nil
 	default:
 		return nil
 	}

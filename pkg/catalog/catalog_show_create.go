@@ -102,6 +102,9 @@ func mysqlColumnDefaultText(col ColumnDef) string {
 	if col.DefaultIsExpr && !strings.EqualFold(col.Default, "NULL") {
 		return "(" + mysqlGeneratedText(col.Default) + ")" // DEFAULT (now()), DEFAULT (_utf8mb4'x')
 	}
+	if show, _, ok := literalDefaultTexts(&col); ok {
+		return show // INT DEFAULT 0x41 is '65', DATE DEFAULT 101 '2000-01-01'
+	}
 	// MySQL 8 takes a TEXT, BLOB or JSON default only as an expression:
 	// a literal one (`longtext NOT NULL DEFAULT ''`) made a dump that
 	// MySQL refused to load (1101).
