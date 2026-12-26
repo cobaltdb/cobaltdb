@@ -313,7 +313,7 @@ func (g *groupFolder) decodeGroupRecord(rec []interface{}) (string, *groupState,
 		a.ext = next()
 		if asBool() {
 			ci := g.folded[g.accCols[k]]
-			s := &sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg}
+			s := &sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 			s.has, s.isFloat, s.isum = asBool(), asBool(), asInt()
 			s.fsum, ok = next().(float64)
 			bad = bad || !ok

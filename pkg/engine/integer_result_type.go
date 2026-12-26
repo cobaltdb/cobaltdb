@@ -514,7 +514,7 @@ func doubleArithmetic(e query.Expression, lookup func(qualifier, column string) 
 		return false
 	}
 	switch b.Operator {
-	case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenSlash:
+	case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenSlash, query.TokenPercent:
 	default:
 		return false
 	}
@@ -526,9 +526,9 @@ func doubleOperand(e query.Expression, lookup func(qualifier, column string) str
 	case *query.NumberLiteral:
 		return strings.ContainsAny(x.Raw, "eE")
 	case *query.Identifier:
-		return doubleType(lookup("", x.Name)) || textColumnOperand(x, lookup)
+		return doubleType(lookup("", x.Name)) || stringValuedColumn(x, lookup)
 	case *query.QualifiedIdentifier:
-		return doubleType(lookup(x.Table, x.Column)) || textColumnOperand(x, lookup)
+		return doubleType(lookup(x.Table, x.Column)) || stringValuedColumn(x, lookup)
 	case *query.StringLiteral:
 		// Text in arithmetic is a DOUBLE in MySQL (d + '0.0001').
 		return !x.Hex
@@ -568,6 +568,9 @@ func stringBranchesOperand(e query.Expression, lookup func(qualifier, column str
 		if s, lit := b.(*query.StringLiteral); lit && s.Hex {
 			return true
 		}
+		if stringColumnBranch(b, lookup) {
+			return true // IF(c, tx, NULL) + 1 reads the text as a DOUBLE
+		}
 		if staticTemporalType(b, lookup, 1) != "" {
 			temporal = true
 		} else {
@@ -600,7 +603,7 @@ func doubleAggregate(e query.Expression, lookup func(qualifier, column string) s
 	case "SUM", "AVG":
 		// A DOUBLE operand, a function of one (ROUND(f, 1), IF(c, d,
 		// f)) or a string column: MySQL sums text as doubles.
-		return doubleOperand(fc.Args[0], lookup, 1) || doubleFunction(fc.Args[0], lookup) || textColumnOperand(fc.Args[0], lookup)
+		return doubleOperand(fc.Args[0], lookup, 1) || doubleFunction(fc.Args[0], lookup) || stringValuedColumn(fc.Args[0], lookup)
 	case "STD", "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "VARIANCE", "VAR_POP", "VAR_SAMP":
 		return true
 	}
@@ -609,6 +612,29 @@ func doubleAggregate(e query.Expression, lookup func(qualifier, column string) s
 
 // textColumnOperand reports a CHAR/VARCHAR/TEXT column, which SUM and
 // AVG read as DOUBLE in MySQL (SUM(name) is DOUBLE).
+// stringValuedColumn reports a column MySQL reads as a DOUBLE in
+// arithmetic and SUM/AVG: character and binary strings, BLOB and TEXT
+// types, ENUM, SET and JSON (b + 1, SUM(bl), e % 2, ABS(j)).
+func stringValuedColumn(e query.Expression, lookup func(qualifier, column string) string) bool {
+	if textColumnOperand(e, lookup) {
+		return true
+	}
+	var typ string
+	switch x := e.(type) {
+	case *query.Identifier:
+		typ = lookup("", x.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(x.Table, x.Column)
+	default:
+		return false
+	}
+	switch hintBase(strings.ToUpper(strings.TrimSpace(typ))) {
+	case "BINARY", "VARBINARY", "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB", "ENUM", "SET", "JSON":
+		return true
+	}
+	return false
+}
+
 func textColumnOperand(e query.Expression, lookup func(qualifier, column string) string) bool {
 	var typ string
 	switch x := e.(type) {

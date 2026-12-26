@@ -927,7 +927,7 @@ func (c *Catalog) computeAggregatesForExpr(expr query.Expression, groupRows [][]
 		if len(fc.Args) > 0 {
 			argScale, argScaleOK = c.aggregateArgScale(fc.Args[0], exprColumns)
 		}
-		aggResults[fc] = reduceBasicAggregateScaled(toUpperFast(fc.Name), values, len(aggregateRows), isCountStar, fc.Distinct, c.groupConcatSeparatorForRows(fc, aggregateRows, exprColumns, args), c.approxAggregateArg(fc, exprColumns), argScale, argScaleOK)
+		aggResults[fc] = reduceBasicAggregateScaled(toUpperFast(fc.Name), values, len(aggregateRows), isCountStar, fc.Distinct, c.groupConcatSeparatorForRows(fc, aggregateRows, exprColumns, args), c.approxAggregateArg(fc, exprColumns), argScale, argScaleOK, c.quietFnArg(fc, exprColumns))
 		if err := aggregateFailureErr(aggResults[fc]); err != nil {
 			return nil, err
 		}
@@ -1056,6 +1056,49 @@ type sumAccumulator struct {
 	// a window's (or a temporary table's) running sum in a field of the
 	// argument's type: AVG(0.1 / b) OVER () adds 0.1 / 949.9 as 0.00011.
 	roundArg bool
+	// quiet: the argument is a column MySQL reads as a number without a
+	// warning for some values (TEXT/BLOB, short VARCHAR/VARBINARY ones,
+	// EvalContext.QuietNumber): SUM(text_col) of 'abc' is quiet there.
+	quiet *quietArg
+}
+
+// quietArg is a SUM/AVG argument column whose values QuietNumber judges.
+type quietArg struct {
+	ctx  *EvalContext
+	e    query.Expression
+	json bool // a JSON column, read by JSONColumnNumber
+}
+
+// quietAggregateArg is expr's quietArg over columns, or nil when expr is
+// no TEXT, BLOB, VARCHAR or VARBINARY column.
+func (c *Catalog) quietAggregateArg(expr query.Expression, columns []ColumnDef) *quietArg {
+	var col *ColumnDef
+	ctx := &EvalContext{Catalog: c, Columns: columns}
+	switch x := expr.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	if col == nil {
+		return nil
+	}
+	t := strings.ToUpper(col.SQLType)
+	if strings.EqualFold(col.Type, "JSON") && !col.jsonExtracted {
+		return &quietArg{ctx: ctx, e: expr, json: true}
+	}
+	if !strings.Contains(t, "TEXT") && !strings.Contains(t, "BLOB") && !strings.HasPrefix(t, "VARCHAR") && !strings.HasPrefix(t, "VARBINARY") {
+		return nil
+	}
+	return &quietArg{ctx: ctx, e: expr}
+}
+
+// quietFnArg is quietAggregateArg of fc's first argument.
+func (c *Catalog) quietFnArg(fc *query.FunctionCall, columns []ColumnDef) *quietArg {
+	if fc == nil || len(fc.Args) == 0 {
+		return nil
+	}
+	return c.quietAggregateArg(fc.Args[0], columns)
 }
 
 // add folds one value into the sum. NULLs and non-numeric values are ignored,
@@ -1066,7 +1109,16 @@ func (a *sumAccumulator) add(v interface{}) {
 	}
 	// A string is summed as its leading number and TRUE as 1, like
 	// arithmetic (MySQL: SUM('3x') is 3); they used to be skipped.
-	v = arithmeticOperand(v)
+	if a.quiet != nil && a.quiet.json {
+		if n, ok := a.quiet.ctx.JSONColumnNumber(a.quiet.e, v, "DOUBLE"); ok {
+			v = n // SUM(j) of true adds 1
+		}
+	}
+	if a.quiet != nil && a.quiet.ctx.QuietNumber(a.quiet.e, v) {
+		v = quietArithmeticOperand(v)
+	} else {
+		v = arithmeticOperand(v)
+	}
 	if a.roundArg && a.hasDecl && !a.approx {
 		v = roundToDeclScale(v, min(a.declScale, 30)) // DECIMAL's largest scale
 	}
@@ -1207,7 +1259,7 @@ func reduceBasicAggregateApprox(funcName string, values []interface{}, groupSize
 
 // reduceBasicAggregateScaled is reduceBasicAggregateApprox whose AVG knows
 // its argument's declared DECIMAL scale (sumAccumulator.declScale).
-func reduceBasicAggregateScaled(funcName string, values []interface{}, groupSize int, isCountStar, distinct bool, separator string, approx bool, scale int, scaleOK bool) interface{} {
+func reduceBasicAggregateScaled(funcName string, values []interface{}, groupSize int, isCountStar, distinct bool, separator string, approx bool, scale int, scaleOK bool, quiet ...*quietArg) interface{} {
 	if distinct && !isCountStar {
 		values = distinctAggregateValues(values)
 	}
@@ -1224,13 +1276,13 @@ func reduceBasicAggregateScaled(funcName string, values []interface{}, groupSize
 		}
 		return count
 	case "SUM":
-		acc := sumAccumulator{approx: approx, declScale: scale, hasDecl: scaleOK}
+		acc := sumAccumulator{approx: approx, declScale: scale, hasDecl: scaleOK, quiet: firstQuiet(quiet)}
 		for _, v := range values {
 			acc.add(v)
 		}
 		return acc.result()
 	case "AVG":
-		acc := sumAccumulator{approx: approx, declScale: scale, hasDecl: scaleOK}
+		acc := sumAccumulator{approx: approx, declScale: scale, hasDecl: scaleOK, quiet: firstQuiet(quiet)}
 		var count int64
 		for _, v := range values {
 			if v == nil {
@@ -2810,6 +2862,14 @@ func minMaxFolded(fn string, values []interface{}, fold foldKind) interface{} {
 	return best
 }
 
+// firstQuiet is quiet's first element, or nil.
+func firstQuiet(quiet []*quietArg) *quietArg {
+	if len(quiet) == 0 {
+		return nil
+	}
+	return quiet[0]
+}
+
 // approxAggregateArg reports a SUM/AVG whose argument is a DOUBLE over
 // columns (sumAccumulator.approx).
 func (c *Catalog) approxAggregateArg(fc *query.FunctionCall, columns []ColumnDef) bool {
@@ -2855,6 +2915,9 @@ func (c *Catalog) withMinMaxFold(ci selectColInfo, columns []ColumnDef) selectCo
 		}
 		ci.approxArg = expr != nil && query.ApproximateExpr(expr, &EvalContext{Catalog: c, Columns: columns})
 		ci.argScale, ci.argScaleOK = c.aggregateArgScale(expr, columns)
+		if expr != nil {
+			ci.quietArg = c.quietAggregateArg(expr, columns)
+		}
 		return ci
 	}
 	groupConcatDistinct := ci.aggregateType == "GROUP_CONCAT" && ci.isDistinct

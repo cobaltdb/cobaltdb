@@ -25,6 +25,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- String results over numbers have MySQL's lengths: REPEAT of a number
+  or temporal column counts its text (REPEAT(int_col, 2) is VARCHAR(22),
+  it was LONGTEXT), IFNULL/COALESCE of a string and a number are a
+  VARCHAR of the longer (IFNULL(char5_col, 0) is VARCHAR(5), it was
+  TEXT), and an integer literal counts its sign (CONCAT(5) is VARCHAR(2),
+  CONCAT(c, 123) of a CHAR(5) VARCHAR(9); a folded -5 or -12.5 as long as
+  its text).
+- A JSON column read as a number follows MySQL's JSON rules in
+  arithmetic, numeric functions, CAST to a number and SUM/AVG: `true` is
+  1, a JSON string its number (`"5"` is 5, `"5x"` 5), and null, arrays,
+  objects and other strings 0 with warning 3156 "Invalid JSON value for
+  CAST to DOUBLE from column j at row n" (DECIMAL for DIV and CAST AS
+  DECIMAL, INTEGER for CAST AS SIGNED), the error of a strict data
+  change. The column's text was read as a string: `j + 1` of `true` was
+  1 and an UPDATE adding it failed with 1292. ENUM and SET columns are
+  refused as JSON documents (3146: JSON_TYPE(e), JSON_LENGTH(st)), while
+  JSON_QUOTE, JSON_UNQUOTE and JSON_ARRAY still take them as strings.
+- Arithmetic (also `%`) and SUM/AVG over BINARY/VARBINARY, BLOB, ENUM,
+  SET and JSON columns are DOUBLE in result metadata and CREATE TABLE
+  ... AS SELECT, as are CEIL/FLOOR of DATE/DATETIME/TIMESTAMP/TIME
+  columns and ROUND/TRUNCATE of those without fractional digits (they
+  were BIGINT); SUM/AVG of a TEXT or BLOB column, and of a short
+  VARCHAR/VARBINARY value MySQL's length check misses, read it without a
+  1292 warning, so CREATE TABLE ... AS SELECT SUM(text_col) no longer
+  fails. IF/CASE/COALESCE/IFNULL over integer columns keep the widest
+  integer type (INT, not BIGINT), over FLOAT columns FLOAT (printed with
+  six digits: 1.1, not 1.100000023841858), over JSON columns JSON and
+  over YEAR columns YEAR, over CHAR(n) columns VARCHAR(n), over
+  BINARY/VARBINARY(n) VARBINARY(n), over TEXT types LONGTEXT and over
+  BLOB types LONGBLOB (they were TEXT), and NULLIF of a DATE/DATETIME/
+  TIME column is a VARCHAR of its text's length, as MySQL's metadata and
+  CREATE TABLE ... AS SELECT give them; arithmetic over such an IF reads
+  a TEXT/BLOB column quietly, as the column itself is read.
 - GREATEST/LEAST of integers count as integers for AVG and SUM:
   AVG(GREATEST(3, 0)) is the DECIMAL 3.0000 and SUM(LEAST(n, 2)) a
   DECIMAL, as in MySQL (they were a DOUBLE 3 and a BIGINT).

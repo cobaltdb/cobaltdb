@@ -128,6 +128,7 @@ type outerItem struct {
 	fn     string
 	star   bool // COUNT(*), COUNT()
 	approx bool
+	quiet  *quietArg
 	scale  int
 	hasDec bool
 	round  bool // the argument is added rounded to scale (derivedGroupRounds)
@@ -191,6 +192,7 @@ func (cat *Catalog) newOuterFolder(stmt *query.SelectStmt, columns []ColumnDef, 
 		switch it.fn {
 		case "SUM", "AVG":
 			it.approx = cat.approxAggregateArg(it.fc, columns)
+			it.quiet = cat.quietFnArg(it.fc, columns)
 			if len(it.fc.Args) > 0 && (it.fn == "AVG" || round) {
 				it.scale, it.hasDec = cat.aggregateArgScale(it.fc.Args[0], columns)
 			}
@@ -213,7 +215,7 @@ func (f *outerFolder) group(key string) *outerGroup {
 	}
 	g = &outerGroup{accs: make([]outerAcc, len(f.items))}
 	for i, it := range f.items {
-		g.accs[i].sum = sumAccumulator{approx: it.approx, declScale: it.scale, hasDecl: it.hasDec, roundArg: it.round}
+		g.accs[i].sum = sumAccumulator{approx: it.approx, declScale: it.scale, hasDecl: it.hasDec, roundArg: it.round, quiet: it.quiet}
 	}
 	f.groups[key] = g
 	f.order = append(f.order, key)

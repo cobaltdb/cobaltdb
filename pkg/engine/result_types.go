@@ -609,6 +609,8 @@ func branchColumnType(e query.Expression, lookup func(qualifier, column string) 
 	}
 	typ := ""
 	spatial := true // IFNULL(point_col, geometry_col) is a GEOMETRY
+	integers := true
+	widest := ""
 	for _, b := range branches {
 		var t string
 		switch x := b.(type) {
@@ -620,27 +622,122 @@ func branchColumnType(e query.Expression, lookup func(qualifier, column string) 
 			return "", false
 		}
 		spatial = spatial && declaredHint(t) == "GEOMETRY"
-		if t == "" || (typ != "" && !strings.EqualFold(t, typ) && !spatial) {
+		if t == "" {
 			return "", false
 		}
-		typ = t
+		if w, ok := widerIntegerColumn(widest, t); ok && integers {
+			widest = w
+		} else {
+			integers = false
+		}
+		if typ != "" && !strings.EqualFold(t, typ) && !spatial {
+			typ = "\x00mixed"
+			continue
+		}
+		if typ == "" {
+			typ = t
+		}
 	}
 	if spatial {
 		return "GEOMETRY", true
 	}
+	if fc, ok := e.(*query.FunctionCall); ok && strings.EqualFold(fc.Name, "IFNULL") {
+		integers = false // IFNULL aggregates integer types itself (IFNULL(b, b) is a TINYINT)
+	}
+	if integers && widest != "" {
+		// IF(c, i, t) of an INT and a TINYINT is an INT, as MySQL
+		// aggregates them (it was BIGINT). Narrower ones are INT too:
+		// MySQL's metadata says TINY, but CREATE TABLE ... AS SELECT
+		// makes a function's integer column int.
+		switch hintBase(widest) {
+		case "TINYINT", "SMALLINT", "MEDIUMINT":
+			widest = strings.Replace(widest, hintBase(widest), "INT", 1)
+		}
+		return widest, true
+	}
+	if typ == "\x00mixed" {
+		return "", false
+	}
 	upper := strings.ToUpper(strings.TrimSpace(typ))
+	nullif, extreme := false, false
+	if fc, ok := e.(*query.FunctionCall); ok {
+		nullif = strings.EqualFold(fc.Name, "NULLIF")
+		extreme = strings.EqualFold(fc.Name, "GREATEST") || strings.EqualFold(fc.Name, "LEAST")
+	}
 	switch hintBase(upper) {
 	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+		if nullif {
+			// NULLIF of a temporal column is a string in MySQL, as long
+			// as the value's text.
+			kind, fsp := temporalKindFSP(upper)
+			n := map[string]int{"DATE": 10, "DATETIME": 19, "TIME": 10}[kind]
+			if fsp > 0 {
+				n += fsp + 1
+			}
+			return fmt.Sprintf("VARCHAR(%d)", n), true
+		}
 		return upper, true
 	case "ENUM", "SET":
 		hint := declaredHint(typ)
 		if open := strings.IndexByte(hint, '('); open > 0 {
+			// MySQL's metadata says CHAR, ENUM or SET, but CREATE TABLE
+			// ... AS SELECT makes the column a VARCHAR(n).
 			return "VARCHAR" + hint[open:], true
 		}
 	case "VARCHAR":
 		return upper, true // NULLIF(name, 'x') is the column's VARCHAR(n)
+	case "CHAR":
+		// IF(c, code, NULL) of a CHAR(5) is a VARCHAR(5) in CREATE TABLE
+		// ... AS SELECT (MySQL's metadata says CHAR).
+		return "VARCHAR" + strings.TrimPrefix(upper, "CHAR"), true
+	case "BINARY", "VARBINARY":
+		return "VARBINARY" + strings.TrimPrefix(strings.TrimPrefix(upper, "VAR"), "BINARY"), true
+	case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT":
+		return "LONGTEXT", true // IF(c, body, NULL) is a LONGTEXT
+	case "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB":
+		return "LONGBLOB", true
+	case "JSON":
+		if !extreme {
+			return upper, true // IF(c, j, NULL) is JSON; GREATEST(j, j) a string
+		}
+	case "FLOAT", "YEAR":
+		// IFNULL(f, f2) is a FLOAT printed with its six digits (it was a DOUBLE: 1.100000023841858), YEAR stays
+		// so. (BIT branches MySQL describes as BIT but sends as decimal
+		// text, which the BIT type's bytes would not be.)
+		return upper, true
 	}
 	return "", false
+}
+
+// widerIntegerColumn is the wider of the integer column types have and t
+// of one signedness (have "" for none), as MySQL aggregates IF/CASE/
+// COALESCE branches; ok is false when t is no integer type or the
+// signedness differs.
+func widerIntegerColumn(have, t string) (string, bool) {
+	rank := map[string]int{"TINYINT": 1, "SMALLINT": 2, "MEDIUMINT": 3, "INT": 4, "INTEGER": 4, "BIGINT": 5}
+	upper := strings.ToUpper(strings.TrimSpace(t))
+	r, ok := rank[hintBase(upper)]
+	if !ok || strings.Contains(upper, "ZEROFILL") || upper == "TINYINT(1)" {
+		return "", false
+	}
+	unsigned := strings.Contains(upper, "UNSIGNED")
+	norm := hintBase(upper)
+	if norm == "INTEGER" {
+		norm = "INT"
+	}
+	if unsigned {
+		norm += " UNSIGNED"
+	}
+	if have == "" {
+		return norm, true
+	}
+	if strings.Contains(have, "UNSIGNED") != unsigned {
+		return "", false
+	}
+	if rank[hintBase(have)] >= r {
+		return have, true
+	}
+	return norm, true
 }
 
 // declaredHint returns the type hint for a declared type that values are

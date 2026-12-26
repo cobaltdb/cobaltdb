@@ -163,6 +163,7 @@ func (c *Catalog) windowAccumulator(we *query.WindowExpr, table *TableDef) sumAc
 	acc := sumAccumulator{approx: c.windowArgApprox(we, table)}
 	if table != nil && len(we.Args) > 0 {
 		acc.declScale, acc.hasDecl = c.aggregateArgScale(we.Args[0], table.Columns)
+		acc.quiet = c.quietAggregateArg(we.Args[0], table.Columns)
 		// MySQL stores a window argument that reads columns in its
 		// window table at its scale; a constant one is evaluated as is:
 		// SUM(CAST(1/3 AS DECIMAL(30,12)) / 7) OVER () adds full quotients.

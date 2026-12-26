@@ -352,6 +352,7 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 			// A FLOAT/DOUBLE column sums in floats (sumAccumulator.approx).
 			states[i].sacc.approx = (&EvalContext{Catalog: cat, Columns: table.Columns}).ColumnIsApproximate("", table.Columns[spec.colIdx].Name)
 			states[i].sacc.declScale, states[i].sacc.hasDecl = cat.aggregateArgScale(&query.Identifier{Name: table.Columns[spec.colIdx].Name}, table.Columns)
+			states[i].sacc.quiet = cat.quietAggregateArg(&query.Identifier{Name: table.Columns[spec.colIdx].Name}, table.Columns)
 		}
 	}
 	// MAX of a case-insensitive column with an index and no WHERE reads

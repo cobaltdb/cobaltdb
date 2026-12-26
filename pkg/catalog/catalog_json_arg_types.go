@@ -45,6 +45,10 @@ func (ctx *EvalContext) CheckJSONArguments(name string, exprs []query.Expression
 		switch jsonArgumentKind(exprs[i], args[i], ctx) {
 		case jsonArgBinary:
 			return errors.New("Cannot create a JSON value from a string with CHARACTER SET 'binary'.") //nolint:staticcheck // MySQL's message (3144)
+		case jsonArgEnum:
+			if !quoting {
+				return fmt.Errorf("Invalid data type for JSON data in argument %d to function %s; a JSON string or JSON type is required.", i+1, fn) //nolint:staticcheck // MySQL's message (3146)
+			}
 		case jsonArgNumber, jsonArgTemporal:
 			if quoting {
 				return fmt.Errorf("Incorrect type for argument %d in function %s.", i+1, fn) //nolint:staticcheck // MySQL's message (3064)
@@ -65,6 +69,7 @@ const (
 	jsonArgTemporal
 	jsonArgBinary
 	jsonArgJSON
+	jsonArgEnum // an ENUM or SET column: no document, but quotable
 )
 
 // jsonArgumentKind is the type MySQL gives a JSON function's argument,
@@ -111,6 +116,9 @@ func jsonArgumentKind(e query.Expression, v interface{}, ctx *EvalContext) int {
 		}
 		if col != nil && temporalColumnType(col) != "" {
 			return jsonArgTemporal
+		}
+		if col != nil && (enumValues(col.SQLType) != nil || setValues(col.SQLType) != nil) {
+			return jsonArgEnum // JSON_TYPE(e) of an ENUM column is 3146
 		}
 	}
 	return jsonArgText

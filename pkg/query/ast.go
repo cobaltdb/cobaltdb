@@ -1591,6 +1591,7 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	case isArithmeticOperator(e.Operator) && !intervalOperand(left, right):
 		// A TEXT/BLOB column reads as a number quietly (lob_numbers.go);
 		// body + INTERVAL 1 DAY is date arithmetic.
+		left, right = jsonColumnNumber(ev, e.Left, left, "DOUBLE"), jsonColumnNumber(ev, rightExpr, right, "DOUBLE")
 		left, right = lobNumber(ev, e.Left, left), lobNumber(ev, rightExpr, right)
 	case isCollatedComparison(e.Operator) && isNumberValue(right):
 		left = lobNumber(ev, e.Left, left)
@@ -3005,10 +3006,19 @@ func enumArgsAsNumbers(name string, exprs []Expression, args []interface{}, ev E
 		return
 	}
 	up := strings.ToUpper(name)
+	target := "DOUBLE" // a JSON column argument's 3156 (jsonColumnNumber)
+	switch {
+	case up == "INTDIV":
+		target = "DECIMAL"
+	case len(enumNumberArgs[up]) > 0:
+		target = "INTEGER"
+	}
 	convert := func(i int) {
 		if i < len(args) && i < len(exprs) {
 			if v, ok := ee.EnumOrdinal(exprs[i], args[i]); ok {
 				args[i] = v
+			} else {
+				args[i] = jsonColumnNumber(ev, exprs[i], args[i], target) // ABS(j) of true is 1
 			}
 		}
 	}
@@ -4340,6 +4350,14 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 				val = v
 			}
 		}
+		target := "INTEGER"
+		switch {
+		case isDecimalCastType(e.TypeName):
+			target = "DECIMAL"
+		case isDoubleCastType(e.TypeName):
+			target = "DOUBLE"
+		}
+		val = jsonColumnNumber(ev, e.Expr, val, target) // CAST(j AS SIGNED) of true is 1
 		val = jsonCastNumber(val)
 		if _, hex := IsHexLiteral(e.Expr); !hex {
 			switch {

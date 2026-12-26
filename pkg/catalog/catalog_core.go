@@ -340,6 +340,7 @@ type selectColInfo struct {
 	aggregateCol  string           // column name for SUM, AVG, MIN, MAX
 	aggregateExpr query.Expression // full expression for SUM(expr), AVG(expr), etc.
 	approxArg     bool             // SUM/AVG of a DOUBLE: float arithmetic (sumAccumulator.approx)
+	quietArg      *quietArg        // SUM/AVG of a column read quietly (sumAccumulator.quiet)
 	argScale      int              // SUM/AVG argument's declared DECIMAL scale, when argScaleOK
 	argScaleOK    bool
 	// roundArg: the SUM/AVG argument is rounded to argScale before it is

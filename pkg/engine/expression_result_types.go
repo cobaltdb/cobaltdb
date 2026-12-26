@@ -184,13 +184,33 @@ func doubleFunction(e query.Expression, lookup func(qualifier, column string) st
 	}
 	switch strings.ToUpper(fc.Name) {
 	case "ROUND", "TRUNCATE", "ABS", "CEIL", "CEILING", "FLOOR":
-		return doubleOperand(fc.Args[0], lookup, 1)
+		if doubleOperand(fc.Args[0], lookup, 1) {
+			return true
+		}
+		// CEIL/FLOOR of a DATE, DATETIME, TIMESTAMP or TIME column and
+		// ROUND/TRUNCATE of one without fractional digits are DOUBLE in
+		// MySQL (its fractional ones are DOUBLE there too, but keep their
+		// digits, which a DECIMAL carries).
+		var typ string
+		switch x := fc.Args[0].(type) {
+		case *query.Identifier:
+			typ = lookup("", x.Name)
+		case *query.QualifiedIdentifier:
+			typ = lookup(x.Table, x.Column)
+		}
+		kind, fsp := temporalKindFSP(strings.ToUpper(strings.TrimSpace(typ)))
+		switch strings.ToUpper(fc.Name) {
+		case "CEIL", "CEILING", "FLOOR":
+			return kind != ""
+		case "ROUND", "TRUNCATE":
+			return kind != "" && fsp == 0
+		}
 	}
 	return false
 }
 
-// stringColumnBranch reports a value branch that is a character, ENUM or
-// SET column: NULLIF(name, 'x') is a string, though arithmetic reads
+// stringColumnBranch reports a value branch that is a character, binary,
+// BLOB, ENUM, SET or JSON column: NULLIF(name, 'x') is a string, though arithmetic reads
 // such columns as DOUBLE (doubleOperand).
 func stringColumnBranch(b query.Expression, lookup func(qualifier, column string) string) bool {
 	var typ string
@@ -202,11 +222,13 @@ func stringColumnBranch(b query.Expression, lookup func(qualifier, column string
 	default:
 		return false
 	}
-	switch hintBase(strings.ToUpper(strings.TrimSpace(typ))) {
-	case "ENUM", "SET":
-		return true
+	if typ == "" {
+		return false
 	}
-	return textColumnOperand(b, lookup)
+	// Binary, BLOB and JSON columns too: IF(c, bl, NULL) is a string
+	// (a BLOB in CREATE TABLE ... AS SELECT), not the DOUBLE its
+	// arithmetic gives.
+	return stringValuedColumn(b, lookup)
 }
 
 // doubleMathFunctions always return a DOUBLE in MySQL. Without them a

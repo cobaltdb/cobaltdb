@@ -2809,7 +2809,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		if ci.isDistinct {
 			values = distinctAggregateValues(values)
 		}
-		sacc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg}
+		sacc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 		for _, v := range values {
 			sacc.add(v)
 		}
@@ -2818,7 +2818,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		if ci.isDistinct {
 			values = distinctAggregateValues(values)
 		}
-		acc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg}
+		acc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 		var count int64
 		for _, v := range values {
 			if v != nil {
@@ -3631,7 +3631,7 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 		}
 		return int64(len(aggregateRows)), nil
 	case "SUM":
-		sacc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns), roundArg: round}
+		sacc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns), roundArg: round, quiet: cat.quietFnArg(fc, columns)}
 		if len(fc.Args) > 0 {
 			sacc.declScale, sacc.hasDecl = cat.aggregateArgScale(fc.Args[0], columns)
 		}
@@ -3645,7 +3645,7 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 		}
 		return sacc.result(), nil
 	case "AVG":
-		acc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns), roundArg: round}
+		acc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns), roundArg: round, quiet: cat.quietFnArg(fc, columns)}
 		if len(fc.Args) > 0 {
 			acc.declScale, acc.hasDecl = cat.aggregateArgScale(fc.Args[0], columns)
 		}

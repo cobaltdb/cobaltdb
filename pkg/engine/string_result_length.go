@@ -184,18 +184,19 @@ func operandLength(e query.Expression, lookup func(qualifier, column string) str
 		if strings.ContainsAny(x.Raw, "eE") {
 			return 0, false
 		}
+		if strings.HasPrefix(x.Raw, "-") {
+			return len(x.Raw), true // a folded -12.5 or -5: its sign is written
+		}
 		if strings.Contains(x.Raw, ".") {
 			return len(x.Raw) + 1, true // a DECIMAL: digits, point, sign
 		}
-		return len(x.Raw), true
+		if _, err := strconv.ParseInt(x.Raw, 10, 64); err == nil {
+			return len(x.Raw) + 1, true // a BIGINT's digits and sign: CONCAT(5) is VARCHAR(2)
+		}
+		return len(x.Raw), true // an unsigned past BIGINT
 	case *query.UnaryExpr:
 		if n, ok := x.Expr.(*query.NumberLiteral); ok && x.Operator == query.TokenMinus {
-			if l, ok := operandLength(n, lookup, depth); ok {
-				if strings.Contains(n.Raw, ".") {
-					return l, true
-				}
-				return l + 1, true
-			}
+			return operandLength(n, lookup, depth) // -5 is as long as 5, its sign counted
 		}
 		return 0, false
 	case *query.Identifier:
@@ -439,7 +440,9 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 				return jsonTextChars, true // REPEAT(s, -1): MySQL's LONGTEXT
 			}
 		}
-		n, ok := stringOperandLength(firstArg(args), lookup, depth)
+		// A number or temporal column counts its text's length:
+		// REPEAT(int_col, 2) is VARCHAR(22).
+		n, ok := operandLength(firstArg(args), lookup, depth)
 		if k, kok := intArg(1); ok && kok && len(args) == 2 {
 			return min(n*k, jsonTextChars), true
 		}
@@ -610,9 +613,28 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 		if len(args) == 0 {
 			return 0, false
 		}
-		longest := 0
+		longest, all := 0, true
 		for _, a := range args {
 			n, ok := stringOperandLength(a, lookup, depth)
+			if !ok {
+				all = false
+				break
+			}
+			if n > longest {
+				longest = n
+			}
+		}
+		if all {
+			return longest, true
+		}
+		if strings.EqualFold(fc.Name, "GREATEST") || strings.EqualFold(fc.Name, "LEAST") || !anyStringOperand(args, lookup, depth) {
+			return 0, false // IFNULL(i, 0) is a number
+		}
+		// A number next to a string counts its text: IFNULL(code, 0) of
+		// a CHAR(5) is VARCHAR(5).
+		longest = 0
+		for _, a := range args {
+			n, ok := operandLength(a, lookup, depth)
 			if !ok {
 				return 0, false
 			}
@@ -1235,6 +1257,23 @@ func textByteOperand(e query.Expression, lookup func(qualifier, column string) s
 		}
 		t, ok := stringFunctionType(x, lookup)
 		return ok && !strings.Contains(t, "BINARY") && !strings.Contains(t, "BLOB")
+	}
+	return false
+}
+
+// anyStringOperand reports an argument whose string length is known
+// (stringOperandLength): a string literal or a character, binary or
+// string function operand.
+func anyStringOperand(args []query.Expression, lookup func(qualifier, column string) string, depth int) bool {
+	for _, a := range args {
+		if _, null := a.(*query.NullLiteral); null {
+			continue
+		}
+		if _, ok := stringOperandLength(a, lookup, depth); ok {
+			if _, fn := a.(*query.FunctionCall); !fn {
+				return true
+			}
+		}
 	}
 	return false
 }
