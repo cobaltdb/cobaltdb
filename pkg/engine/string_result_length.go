@@ -31,18 +31,14 @@ func stringFunctionType(fc *query.FunctionCall, lookup func(qualifier, column st
 		return t, true
 	}
 	n, ok := stringResultLength(fc, lookup, 0)
-	if binaryStringFunctions[strings.ToUpper(fc.Name)] {
-		for _, a := range fc.Args {
-			if binaryOperand(a, lookup) {
-				// A binary operand makes the result a binary string, as in
-				// MySQL: CONCAT(varbinary_col) is VARBINARY, so drivers
-				// read bytes rather than decoding text.
-				if !ok || n > 65535 {
-					return "LONGBLOB", true // CONCAT(blob_col, 'x'): MySQL's CTAS longblob
-				}
-				return "VARBINARY(" + strconv.Itoa(n) + ")", true
-			}
+	if from, known := binaryStringFunctions[strings.ToUpper(fc.Name)]; known && binaryResult(fc, from, lookup) {
+		// A binary operand makes the result a binary string, as in
+		// MySQL: CONCAT(varbinary_col) is VARBINARY, so drivers read
+		// bytes rather than decoding text.
+		if !ok || n > 65535 {
+			return "LONGBLOB", true // CONCAT(blob_col, 'x'): MySQL's CTAS longblob
 		}
+		return "VARBINARY(" + strconv.Itoa(n) + ")", true
 	}
 	if !ok {
 		return "", false
@@ -57,11 +53,45 @@ func stringFunctionType(fc *query.FunctionCall, lookup func(qualifier, column st
 }
 
 // binaryStringFunctions return a binary string when an argument is one.
-var binaryStringFunctions = map[string]bool{
-	"CONCAT": true, "CONCAT_WS": true, "LEFT": true, "RIGHT": true, "SUBSTRING": true,
-	"SUBSTR": true, "MID": true, "LPAD": true, "RPAD": true, "REPLACE": true, "REVERSE": true,
-	"TRIM": true, "LTRIM": true, "RTRIM": true, "REPEAT": true, "INSERT": true,
-	"IFNULL": true, "COALESCE": true,
+var binaryStringFunctions = map[string]int{
+	// The string arguments that decide: -1 the first only (LPAD's pad
+	// and REPLACE's search are converted to it), k >= 0 every argument
+	// from k on (ELT's index and MAKE_SET's bits are numbers).
+	"CONCAT": 0, "CONCAT_WS": 0, "IFNULL": 0, "COALESCE": 0,
+	"ELT": 1, "MAKE_SET": 1, "EXPORT_SET": 1,
+	"LEFT": -1, "RIGHT": -1, "SUBSTRING": -1, "SUBSTR": -1, "MID": -1, "LPAD": -1, "RPAD": -1,
+	"REPLACE": -1, "REVERSE": -1, "TRIM": -1, "LTRIM": -1, "RTRIM": -1, "MYSQL_TRIM": -1,
+	"REPEAT": -1, "INSERT": -1, "SUBSTRING_INDEX": -1, "UPPER": -1, "LOWER": -1, "UCASE": -1, "LCASE": -1,
+}
+
+// binaryResult reports a string function MySQL types binary: one of its
+// deciding arguments (binaryStringFunctions) is binary, or they are all
+// NULL literals (NULL has the binary character set: CONCAT(NULL) and
+// UPPER(NULL) are VARBINARY).
+func binaryResult(fc *query.FunctionCall, from int, lookup func(qualifier, column string) string) bool {
+	args := fc.Args
+	switch {
+	case from < 0:
+		args = args[:min(len(args), 1)]
+	case from < len(args):
+		args = args[from:]
+	default:
+		return false
+	}
+	if len(args) == 0 {
+		return false
+	}
+	allNull := true
+	for _, a := range args {
+		if binaryOperand(a, lookup) {
+			return true
+		}
+		if _, isNull := a.(*query.NullLiteral); !isNull {
+			allNull = false
+		}
+	}
+	// IFNULL(NULL, NULL) and COALESCE(NULL) have MySQL's NULL type.
+	return allNull && !strings.EqualFold(fc.Name, "IFNULL") && !strings.EqualFold(fc.Name, "COALESCE")
 }
 
 // binaryOperand reports a binary string operand: a BLOB/BINARY/VARBINARY
@@ -78,9 +108,13 @@ func binaryOperand(e query.Expression, lookup func(qualifier, column string) str
 	case *query.StringLiteral:
 		return x.Hex
 	case *query.FunctionCall:
-		// UNHEX(...), CHAR(65), BINARY x: CONCAT(CHAR(65), 'b') is binary.
-		_, ok := binaryFunctionType(x, lookup)
-		return ok
+		// UNHEX(...), CHAR(65), BINARY x: CONCAT(CHAR(65), 'b') is binary,
+		// and so is a binary string function: MID(REVERSE(NULL), 1).
+		if _, ok := binaryFunctionType(x, lookup); ok {
+			return true
+		}
+		from, known := binaryStringFunctions[strings.ToUpper(x.Name)]
+		return known && binaryResult(x, from, lookup)
 	default:
 		return false
 	}
@@ -300,7 +334,7 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 			return 512, true // without RETURNING: VARCHAR(512)
 		}
 		return 0, false
-	case "UPPER", "LOWER", "UCASE", "LCASE", "TRIM", "LTRIM", "RTRIM", "REVERSE", "REPLACE":
+	case "UPPER", "LOWER", "UCASE", "LCASE", "TRIM", "LTRIM", "RTRIM", "REVERSE", "REPLACE", "MYSQL_TRIM":
 		if len(args) == 0 {
 			return 0, false
 		}
@@ -322,7 +356,135 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 		if len(args) != 3 {
 			return 0, false
 		}
-		return intArg(1)
+		if n, ok := intArg(1); ok {
+			return n, true
+		}
+		return jsonTextChars, true // a length known per row: LONGTEXT
+	case "SPACE":
+		if n, ok := intArg(0); ok {
+			return n, true
+		}
+		return jsonTextChars, true
+	case "REPEAT":
+		n, ok := stringOperandLength(firstArg(args), lookup, depth)
+		if k, kok := intArg(1); ok && kok && len(args) == 2 {
+			return min(n*k, jsonTextChars), true
+		}
+		return jsonTextChars, len(args) == 2
+	case "REGEXP_REPLACE":
+		return jsonTextChars, true
+	case "REGEXP_SUBSTR", "SUBSTRING_INDEX":
+		return stringOperandLength(firstArg(args), lookup, depth)
+	case "QUOTE":
+		if n, ok := stringOperandLength(firstArg(args), lookup, depth); ok && len(args) == 1 {
+			return n*2 + 2, true
+		}
+	case "INSERT":
+		if len(args) == 4 {
+			n, ok := stringOperandLength(args[0], lookup, depth)
+			m, mok := stringOperandLength(args[3], lookup, depth)
+			return n + m, ok && mok
+		}
+	case "ELT", "MAKE_SET":
+		if len(args) < 2 {
+			return 0, false
+		}
+		longest, total := 0, len(args)-2 // MAKE_SET's commas
+		for _, a := range args[1:] {
+			n, ok := stringOperandLength(a, lookup, depth)
+			if !ok {
+				return 0, false
+			}
+			longest, total = maxInt(longest, n), total+n
+		}
+		if strings.EqualFold(fc.Name, "ELT") {
+			return longest, true
+		}
+		return total, true
+	case "EXPORT_SET":
+		if len(args) < 3 {
+			return 0, false
+		}
+		on, ok := stringOperandLength(args[1], lookup, depth)
+		off, ok2 := stringOperandLength(args[2], lookup, depth)
+		sep, ok3 := 1, true
+		if len(args) > 3 {
+			sep, ok3 = stringOperandLength(args[3], lookup, depth)
+		}
+		return maxInt(on, off)*64 + sep*63, ok && ok2 && ok3
+	case "SOUNDEX":
+		if n, ok := stringOperandLength(firstArg(args), lookup, depth); ok {
+			return maxInt(n, 4), true
+		}
+	case "HEX":
+		if len(args) != 1 {
+			return 0, false
+		}
+		if n, ok := stringOperandLength(args[0], lookup, depth); ok && !numberOperand(args[0], lookup) {
+			if !binaryOperand(args[0], lookup) {
+				n *= 4 // a character's bytes
+			}
+			return n * 2, true
+		}
+		return 16, true // a number's 64 bits
+	case "TO_BASE64":
+		if n, ok := stringOperandLength(firstArg(args), lookup, depth); ok && len(args) == 1 {
+			if !binaryOperand(args[0], lookup) {
+				n *= 4
+			}
+			l := (n + 2) / 3 * 4
+			if l > 0 {
+				l += (l - 1) / 76 // a newline every 76 characters
+			}
+			return l, true
+		}
+	case "DATE_FORMAT", "TIME_FORMAT":
+		if len(args) != 2 {
+			return 0, false
+		}
+		if f, ok := args[1].(*query.StringLiteral); ok && !f.Hex {
+			return dateFormatLength(f.Value), true
+		}
+		if n, ok := stringOperandLength(args[1], lookup, depth); ok {
+			return n * 10, true // a format known per row: ten per character
+		}
+	case "MD5":
+		return 32, true
+	case "SHA", "SHA1":
+		return 40, true
+	case "SHA2":
+		switch k, _ := intArg(1); {
+		case len(args) != 2:
+			return 0, false
+		case !isNumberLiteral(args[1]):
+			return 128, true
+		case k == 224:
+			return 56, true
+		case k == 384:
+			return 96, true
+		case k == 512:
+			return 128, true
+		default:
+			return 64, true
+		}
+	case "BIN", "OCT", "CONV":
+		return 65, true
+	case "DAYNAME", "MONTHNAME":
+		return 9, true
+	case "INET_NTOA":
+		return 31, true
+	case "INET6_NTOA":
+		return 39, true
+	case "BIN_TO_UUID":
+		return 36, true
+	case "GET_FORMAT":
+		return 17, true
+	case "FORMAT":
+		// MySQL's Item_func_format: the number's characters, a separator
+		// per three, sign and point, and 30 decimals.
+		if n, ok := operandLength(firstArg(args), lookup, depth); ok && len(args) >= 2 {
+			return n + n/3 + 2 + 30, true
+		}
 	case "SUBSTRING", "SUBSTR", "MID":
 		if len(args) < 2 || len(args) > 3 {
 			return 0, false
@@ -731,4 +893,79 @@ func strToDateType(fc *query.FunctionCall) (string, bool) {
 		return "", false
 	}
 	return catalog.StrToDateType(lit.Value), true
+}
+
+// firstArg is args[0], or nil.
+func firstArg(args []query.Expression) query.Expression {
+	if len(args) == 0 {
+		return nil
+	}
+	return args[0]
+}
+
+// isNumberLiteral reports a number literal.
+func isNumberLiteral(e query.Expression) bool {
+	_, ok := e.(*query.NumberLiteral)
+	return ok
+}
+
+// numberOperand reports a number literal or a numeric column, whose HEX
+// is its 64-bit value's digits.
+func numberOperand(e query.Expression, lookup func(qualifier, column string) string) bool {
+	var typ string
+	switch x := e.(type) {
+	case *query.NumberLiteral:
+		return true
+	case *query.Identifier:
+		typ = lookup("", x.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(x.Table, x.Column)
+	default:
+		return false
+	}
+	switch hintBase(strings.ToUpper(strings.TrimSpace(typ))) {
+	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "DECIMAL", "NUMERIC",
+		"FLOAT", "DOUBLE", "REAL", "BIT", "YEAR", "BOOLEAN", "BOOL":
+		return true
+	}
+	return false
+}
+
+// dateFormatLength is MySQL's length of a DATE_FORMAT/TIME_FORMAT result
+// for a constant format (Item_func_date_format::format_length): names 64
+// (%M, %W) or 32 (%a, %b) characters, hours 7 (%H, %k: TIME values pass
+// 23), every other character one.
+func dateFormatLength(format string) int {
+	size := 0
+	rs := []byte(format) // MySQL walks the format's bytes: 'é' counts two
+	for i := 0; i < len(rs); i++ {
+		if rs[i] != '%' || i+1 == len(rs) {
+			size++
+			continue
+		}
+		i++
+		switch rs[i] {
+		case 'M', 'W':
+			size += 64
+		case 'D', 'Y', 'x', 'X':
+			size += 4
+		case 'a', 'b':
+			size += 32
+		case 'j':
+			size += 3
+		case 'U', 'u', 'V', 'v', 'y', 'm', 'd', 'h', 'I', 'i', 'l', 'p', 'S', 's', 'c', 'e':
+			size += 2
+		case 'k', 'H':
+			size += 7
+		case 'r':
+			size += 11
+		case 'T':
+			size += 8
+		case 'f':
+			size += 6
+		default:
+			size++ // %w, %%, other characters
+		}
+	}
+	return size
 }

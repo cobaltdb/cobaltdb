@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- DECIMAL results built on integer functions take MySQL 8.4's digits for
+  the function: AVG(MONTH(d)) is DECIMAL(6,4) and SUM(LENGTH(s))
+  DECIMAL(31,0) (both were DECIMAL(65,...)), and truth values count one
+  digit (AVG(s LIKE 'a%') is DECIMAL(5,4)). TIME_TO_SEC is an int, and
+  MIN/MAX/ANY_VALUE of an integer divide as a DECIMAL: MAX(n) / 2 is
+  1.5000, not 1.5.
+- A YEAR(x) select item is sent as MySQL 8.4 sends it: a YEAR without
+  ZEROFILL when no temporary table holds the rows (Connector/J reads
+  YEAR as a date), an INT UNSIGNED with DISTINCT, a GROUP BY through a
+  temporary table or a window function; it was always a BIGINT
+  UNSIGNED, which MySQL sends only next to aggregates without GROUP BY.
+- String functions with binary arguments are binary as MySQL 8.4
+  decides it: LPAD, RPAD, REPLACE, INSERT, SUBSTRING_INDEX and TRIM by
+  the string they change (LPAD(name, 4, varbinary_col) is VARCHAR, TRIM(x
+  FROM varbinary_col) VARBINARY), ELT/MAKE_SET/EXPORT_SET by their
+  strings, and a function of only NULL arguments is VARBINARY (CONCAT(NULL),
+  UPPER(NULL), also nested), so drivers read text or bytes as MySQL's
+  metadata says.
+- String functions are sized by MySQL 8.4's length rules in result
+  metadata and CREATE TABLE ... AS SELECT (they were TEXT): QUOTE 2n+2,
+  REPEAT n*k, SPACE k, INSERT n+m, ELT, MAKE_SET, EXPORT_SET, SOUNDEX,
+  SUBSTRING_INDEX, REGEXP_SUBSTR, HEX (16 of a number), TO_BASE64, MD5,
+  SHA1, SHA2, BIN/OCT/CONV, FORMAT, DAYNAME/MONTHNAME, INET_NTOA,
+  INET6_NTOA, BIN_TO_UUID, GET_FORMAT and DATE_FORMAT/TIME_FORMAT (from
+  the format: %M/%W 64, %a/%b 32, %H/%k 7; ten per character of a
+  format known per row); lengths known only per row
+  (SPACE(n), REPEAT(s, n), LPAD(s, n, ...), REGEXP_REPLACE) are
+  LONGTEXT, as MySQL types them.
 - Results read from no rows (COM_STMT_PREPARE probes, empty tables,
   CREATE TABLE ... AS SELECT) take MySQL 8.4's types: RAND() and CAST(x
   AS DOUBLE/REAL) are DOUBLE (were VARCHAR), IS_IPV4/IS_IPV6/

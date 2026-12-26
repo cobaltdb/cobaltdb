@@ -51,7 +51,7 @@ func TestUnionAllStreamsLargeResults(t *testing.T) {
 		{"SELECT id, NULL FROM big UNION ALL SELECT id, dt FROM other", true},
 		{"SELECT v, COUNT(*) FROM big GROUP BY v UNION ALL SELECT id, 1 FROM big", true}, // a branch the catalog does not stream
 		{"SELECT id FROM big WHERE id < 100 UNION ALL SELECT id FROM other WHERE id < 100", false},
-		{"SELECT ELT(1, s) FROM big UNION ALL SELECT m FROM other", false}, // an untyped side: typed by its values
+		{"SELECT COALESCE(s, id) FROM big UNION ALL SELECT m FROM other", false}, // an untyped side: typed by its values
 		{"SELECT id FROM big UNION SELECT id FROM other", true},
 		{"SELECT v, s FROM big UNION SELECT v, s FROM big", true},
 		{"SELECT id FROM big UNION ALL SELECT id FROM other UNION SELECT id FROM big WHERE id < 50", true},

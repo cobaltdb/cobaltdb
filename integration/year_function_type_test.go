@@ -20,7 +20,7 @@ func TestYearFunctionResultType(t *testing.T) {
 		mustExec(t, db, ctx, s)
 	}
 	got := rowsToStr(t, db, ctx, "SHOW CREATE TABLE yc") + rowsToStr(t, db, ctx, "SHOW CREATE TABLE ya")
-	for _, want := range []string{"`y` year DEFAULT NULL", "`m` int DEFAULT NULL", "`a` decimal(65,4) DEFAULT NULL"} {
+	for _, want := range []string{"`y` year DEFAULT NULL", "`m` int DEFAULT NULL", "`a` decimal(8,4) DEFAULT NULL"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}

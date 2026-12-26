@@ -347,6 +347,9 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 					// MySQL's temporary table makes MAX(YEAR(d)) a LONGLONG.
 					typ = "BIGINT UNSIGNED"
 				}
+				if typ == intUnsignedDecl && yearCall(e) {
+					typ = db.yearFunctionDecl(stmt)
+				}
 				out = append(out, typ) // LENGTH(s), JSON_LENGTH(j), ...
 			} else if typ, ok := stringLiteralType(e); ok {
 				out = append(out, typ) // IF(c, 'yes', 'no') is VARCHAR(3)
@@ -1127,9 +1130,10 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			if len(e.Args) == 1 {
 				if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k == scaleDecimal {
 					return s, k
-				} else if k == scaleInteger && name == "ABS" {
+				} else if k == scaleInteger {
 					// ABS(3) + d has d's scale (8.370000...), as an
-					// integer operand gives it.
+					// integer operand gives it, and MAX(n) / 2 is the
+					// DECIMAL 1.5000.
 					return 0, scaleInteger
 				}
 			}
@@ -2056,6 +2060,11 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		if e.Operator == query.TokenMinus || e.Operator == query.TokenPlus {
 			return decimalPrecision(e.Expr, lookup, depth+1)
 		}
+		if e.Operator == query.TokenNot {
+			return 1, true
+		}
+	case *query.LikeExpr, *query.InExpr, *query.BetweenExpr, *query.IsNullExpr:
+		return 1, true // truth values: AVG(s LIKE 'a') is DECIMAL(5,4)
 	case *query.BinaryExpr:
 		switch e.Operator {
 		case query.TokenEq, query.TokenNeq, query.TokenLt, query.TokenLte, query.TokenGt,
@@ -2107,6 +2116,9 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 			if len(e.Args) == 1 {
 				return floorCeilDigits(e.Args[0], lookup, depth+1)
 			}
+		}
+		if p, ok := integerFunctionPrecision(e); ok {
+			return p, true
 		}
 		if len(e.Args) != 1 || (e.Distinct && !distinctKeepsType(e.Name)) {
 			return 0, false
@@ -2870,4 +2882,58 @@ func floorCeilDigits(arg query.Expression, lookup func(qualifier, column string)
 		n = 1
 	}
 	return n, true
+}
+
+// yearFunctionDecl is the declared type of a YEAR(x) select item: MySQL
+// 8.4 sends a YEAR without ZEROFILL (Connector/J reads it as a date),
+// an INT UNSIGNED when a temporary table holds the rows (DISTINCT, a
+// grouping through one, a window), and a BIGINT UNSIGNED next to
+// aggregates without GROUP BY.
+func (db *DB) yearFunctionDecl(stmt *query.SelectStmt) string {
+	if stmt == nil {
+		return intUnsignedDecl
+	}
+	windows := false
+	for _, col := range stmt.Columns {
+		windows = windows || query.ExprContainsWindow(col)
+	}
+	switch {
+	case stmt.Distinct || windows || (len(stmt.GroupBy) > 0 && db.catalog.GroupsThroughTemporaryTable(stmt)):
+		return "INT UNSIGNED"
+	case len(stmt.GroupBy) == 0 && hasAggregates(stmt.Columns):
+		return intUnsignedDecl
+	}
+	return yearAggDecl
+}
+
+// integerFunctionDigits are the decimal digits MySQL 8.4 gives an
+// integer function's result (its display length less a signed one's
+// sign), which DECIMAL results of it build on: AVG(MONTH(d)) is
+// DECIMAL(6,4), SUM(LENGTH(s)) DECIMAL(31,0).
+var integerFunctionDigits = map[string]int{
+	"LENGTH": 9, "CHAR_LENGTH": 9, "CHARACTER_LENGTH": 9, "OCTET_LENGTH": 9, "BIT_LENGTH": 9,
+	"LOCATE": 10, "INSTR": 10, "POSITION": 10, "FIELD": 2, "FIND_IN_SET": 2, "ASCII": 2,
+	"DATEDIFF": 8, "TO_DAYS": 7, "YEAR": 4, "MONTH": 2, "DAY": 2, "DAYOFMONTH": 2,
+	"DAYOFWEEK": 1, "DAYOFYEAR": 3, "WEEKDAY": 1, "WEEK": 2, "WEEKOFYEAR": 2, "YEARWEEK": 6,
+	"QUARTER": 1, "HOUR": 3, "MINUTE": 2, "SECOND": 2, "STRCMP": 1, "ISNULL": 1,
+	"REGEXP_LIKE": 1, "INTERVAL": 2, "XOR": 1, "MEMBER_OF": 1, "CRC32": 10,
+	"JSON_SCHEMA_VALID": 1, "IS_IPV4": 1, "IS_IPV6": 1, "IS_IPV4_COMPAT": 1,
+	"IS_IPV4_MAPPED": 1, "IS_UUID": 1, "INET_ATON": 21, "TIME_TO_SEC": 9,
+}
+
+// integerFunctionPrecision is the decimal precision of an integer
+// function's result: its digits, or 20 for MySQL's BIGINT functions
+// (JSON_LENGTH, TO_SECONDS, TIMESTAMPDIFF, ...).
+func integerFunctionPrecision(fc *query.FunctionCall) (int, bool) {
+	name := strings.ToUpper(fc.Name)
+	if name == "COUNT" || strings.HasPrefix(name, "BIT_") && name != "BIT_COUNT" && name != "BIT_LENGTH" {
+		return 0, false
+	}
+	if p, ok := integerFunctionDigits[name]; ok {
+		return p, true
+	}
+	if integerFunctionTypes[name] == "BIGINT" {
+		return 20, true
+	}
+	return 0, false
 }
