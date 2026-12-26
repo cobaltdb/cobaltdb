@@ -1724,6 +1724,8 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if err != nil {
 		return nil, nil, err
 	}
+	// Errors name the scanned rows' columns by their table (`db`.`t`.`c`).
+	defer bindErrorTable(table)()
 
 	mainTableRef := stmt.From.Name
 	if stmt.From.Alias != "" {

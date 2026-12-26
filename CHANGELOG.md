@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ALTER TABLE ... ADD COLUMN of a STORED generated column (a table
+  copy) refuses the zero dates the table's other columns hold in a
+  strict session (1292), as MySQL 8.4 does.
+- A derived table, CTE or set operation reading a BIGINT/INT UNSIGNED
+  column keeps it unsigned, so `u - 1` of 0 over it is 1690 as in MySQL
+  (it returned -1); 1690 messages name a single-table statement's columns
+  by their table (`db`.`t`.`c`), as MySQL does.
+- A derived table or CTE whose columns repeat a name is 1060 and two
+  derived tables of one alias are 1066, as in MySQL; a missing table
+  inside a derived table is 1146 (was 1105).
+- INSERT ... ON DUPLICATE KEY UPDATE through a WITH CHECK OPTION view
+  reports a value the row's column refuses (1366) before the check
+  option, as MySQL does.
+- The 1411 warnings of UNHEX/INET functions carry code 1411 over the
+  MySQL protocol (were 1366/1105).
 - WITH ROLLUP subtotals and the grand total add their rows in the order
   MySQL groups them (sorted by the whole GROUP BY list, or in the key
   order of an index leading with it), so GROUP_CONCAT without ORDER BY

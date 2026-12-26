@@ -272,7 +272,7 @@ func (db *DB) checkCopyAlgorithm(table string, actions []*query.AlterTableStmt) 
 		}
 	}
 	for _, a := range actions {
-		if a.Action == "MODIFY" || a.Action == "CHANGE" {
+		if a.Action == "MODIFY" || a.Action == "CHANGE" || a.Action == "ADD" {
 			a.CopyAlgorithm = true
 		}
 	}

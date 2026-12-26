@@ -51,6 +51,7 @@ func TestMySQLErrorCodesForTypeErrors(t *testing.T) {
 		{"Expression of functional index 'k2' contains a disallowed function.", 3758, "HY000"},
 		{"Incorrect datetime value: 'x' for function str_to_date", 1411, "HY000"},
 		{"Incorrect string value: ''GG'' for function unhex", 1411, "HY000"},
+		{"error in derived table 't': table 'nosuch' not found", 1146, "42S02"},
 		{"Incorrect integer value: '-(1)' for function inet_ntoa", 1411, "HY000"},
 		{"Incorrect string value: 'unhex('0102')' for function inet6_ntoa", 1411, "HY000"},
 		{"Truncated incorrect time value: 'x'", 1292, "22007"},

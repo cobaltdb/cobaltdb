@@ -882,6 +882,7 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 	if table.Type == "foreign" {
 		return 0, 0, fmt.Errorf("cannot update foreign table '%s'", stmt.Table)
 	}
+	defer bindErrorTable(table)()
 
 	// Handle UPDATE with JOIN or target alias. The join path models the target
 	// table as a SELECT source, which lets qualified alias references resolve.

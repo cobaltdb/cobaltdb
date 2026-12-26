@@ -501,7 +501,9 @@ func mysqlErrorCode(err error) uint16 {
 	case strings.HasPrefix(msg, "unknown table '"), isUnknownStarTable(err):
 		return 1051
 	case errors.Is(err, catalog.ErrTableNotFound), has("table not found"),
-		strings.HasPrefix(msg, "table '") && strings.HasSuffix(msg, "' not found"):
+		strings.HasPrefix(msg, "table '") && strings.HasSuffix(msg, "' not found"),
+		// a table a derived table reads, under the engine's wrapper
+		strings.HasPrefix(msg, "error in derived table '") && strings.Contains(msg, "': table '") && strings.HasSuffix(msg, "' not found"):
 		return 1146
 	case errors.Is(err, catalog.ErrColumnNotFound), has("column not found", "does not exist in table"):
 		return 1054
@@ -517,7 +519,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1352
 	case strings.HasSuffix(msg, "' is not view"), strings.HasSuffix(msg, "' is not base table"):
 		return 1347
-	case strings.HasPrefix(msg, "duplicate column name '"):
+	case strings.HasPrefix(msg, "duplicate column name '"),
+		strings.HasPrefix(msg, "error in derived table '") && strings.Contains(msg, "': duplicate column name '"):
 		return 1060
 	case has("view's select contains a 'into' clause"):
 		return 1350
@@ -968,6 +971,9 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 			return msg[i:] // without the key's "creating full-text index k: " prefix
 		}
 	case 1060:
+		if i := strings.Index(msg, "Duplicate column name '"); i > 0 {
+			return msg[i:] // without the engine's "error in derived table 'd': "
+		}
 		if m := duplicateColumn.FindStringSubmatch(msg); m != nil {
 			return "Duplicate column name '" + m[1] + "'"
 		}

@@ -1187,7 +1187,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   zero month or day zeroed, undone through `savedColumnValues`; columns
   the statement's other MODIFY/CHANGE actions convert are skipped,
   `BindAlterConvertedColumns`; an enforced ADD CHECK / ALTER CHECK
-  ENFORCED copies too, `validateCheckConstraintsLocked`). Every
+  ENFORCED copies too, `validateCheckConstraintsLocked`, and so does
+  an ADD COLUMN of a STORED generated column or of a copying statement,
+  in the backfill scan). Every
   ALTER TABLE runs in an implicit transaction, on `:memory:` databases
   too (`execute`), so a failing action undoes the earlier ones. ALTER INDEX i
   VISIBLE/INVISIBLE (action INDEX_VISIBILITY) sets `IndexDef.Invisible`
@@ -2106,7 +2108,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`orderSetOpByExpressions`).
 - **Duplicate table names** — `uniqueTableNames` (`parseFromAndJoins`)
   refuses two tables/views with one alias (or name) in a FROM clause
-  (MySQL's 1066; derived tables exempt, case-sensitive).
+  (MySQL's 1066; case-sensitive), and two derived tables of one alias; a
+  derived table may share a table's alias (columns are then misread:
+  board task). A derived table or CTE repeating a column name is 1060
+  (`duplicateDerivedColumn`, `cteDuplicateColumn`; the parser's
+  `__derived_n` wrappers exempt).
 - **Parenthesized joins** — a group first in FROM is flattened by the
   parser (left-nested groups join in order). A group elsewhere
   (`JOIN (a JOIN b ON ...) ON ...`) is `TableRef.JoinGroup`; at the start
@@ -2339,7 +2345,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   values by `namedRangeError`); columns are qualified `db`.`t`.`c` by
   the catalog's `EvalContext.ErrorColumnText` when the reference is
   qualified or the row is joined (`sourceTbl`), bare otherwise
-  (single-table rows carry no table name; MySQL qualifies those too).
+  (single-table rows carry no table name: the statement binds its table,
+  `bindErrorTable`, and a row evaluated over that table's own column
+  slice is named by it, `tableOwningColumns`).
   Text read as a double goes through `query.ParseDouble`: past the range
   it is +-DBL_MAX ('1e400' + 0), below it 0, as MySQL reads it
   (strconv's range error made such strings non-numeric).
@@ -3790,7 +3798,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   JSON_EXTRACT) carries `jsonExtractMarker` instead: a JSON column whose
   values are extracted ones (`ColumnDef.jsonExtracted`; a plain
   reference to a DECIMAL column carries `decimalMarker` + its declared
-  type instead, so the derived column keeps its scale; every marker
+  type instead, so the derived column keeps its scale, and one to an
+  UNSIGNED integer column `unsignedMarker`, so it stays unsigned; every marker
   starts with "\x00", `isResultMarker`;
   `query.JSONColumnKindEvaluator` reports kind 2), so the outer query
   compares it as JSON, and ORDER BY of such columns sorts in JSON order

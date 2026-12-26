@@ -1683,6 +1683,12 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		defaultEvaluated := false
 
 		newColCount := oldColCount + 1
+		// A STORED generated column (or a statement MySQL runs as
+		// ALGORITHM=COPY) copies the table: a strict session refuses the
+		// zero dates the rows hold (copiedZeroDateError).
+		lenientCopy, _ := lenientWrite()
+		copies := (stmt.CopyAlgorithm || stmt.Column.GeneratedStored) && !lenientCopy
+		rowNum := 0
 
 		// Scan all rows and append the default value
 		iter, err := tree.Scan(nil, nil)
@@ -1701,6 +1707,12 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 				return fmt.Errorf("failed to decode row in table %s during ALTER TABLE ADD COLUMN: %w", stmt.Table, err)
 			}
 			values := vrow.Data
+			if copies && vrow.Version.DeletedAt == 0 {
+				rowNum++
+				if _, err := copiedZeroDateError(table, values, 0, len(values), -1, rowNum); err != nil {
+					return err
+				}
+			}
 			// Only update rows that are missing the new column
 			if len(values) <= oldColCount {
 				// Materialize the default on first need. Evaluation errors must

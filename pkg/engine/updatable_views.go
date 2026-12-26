@@ -656,8 +656,11 @@ func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewT
 						for _, a := range s.OnConflict.DoUpdate {
 							set[strings.ToLower(a.Column)] = a.Value
 						}
-						if refusedValue(def, set) {
-							return s, nil // the update reports the value's error first
+						if refusedValue(def, known) || refusedValue(def, set) {
+							// The proposed row's values are converted
+							// before the duplicate is met, then the
+							// update's: either error comes first.
+							return s, nil
 						}
 						return nil, errCheckOption(t.view)
 					}

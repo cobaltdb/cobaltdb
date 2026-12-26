@@ -24,12 +24,12 @@ func TestRangeErrorNamesExpression(t *testing.T) {
 	mustExec(t, db, `INSERT INTO r2 VALUES (1, 9223372036854775807)`)
 	s := catalog.DefaultSchemaName
 	cases := []struct{ sql, want string }{
-		{`SELECT a + 1 FROM r1`, "BIGINT value is out of range in '(`a` + 1)'"},
+		{`SELECT a + 1 FROM r1`, "BIGINT value is out of range in '(`" + s + "`.`r1`.`a` + 1)'"},
 		{`SELECT t.a * 2 FROM r1 t`, "BIGINT value is out of range in '(`" + s + "`.`t`.`a` * 2)'"},
 		{`SELECT r1.a + r2.b FROM r1 JOIN r2 ON r1.id = r2.id`, "BIGINT value is out of range in '(`" + s + "`.`r1`.`a` + `" + s + "`.`r2`.`b`)'"},
 		{`SELECT a + b FROM r1 JOIN r2 USING (id)`, "BIGINT value is out of range in '(`" + s + "`.`r1`.`a` + `" + s + "`.`r2`.`b`)'"},
-		{`SELECT d * 1e10 FROM r1`, "DOUBLE value is out of range in '(`d` * 1e10)'"},
-		{`SELECT -a - 2 FROM r1`, "BIGINT value is out of range in '(-(`a`) - 2)'"},
+		{`SELECT d * 1e10 FROM r1`, "DOUBLE value is out of range in '(`" + s + "`.`r1`.`d` * 1e10)'"},
+		{`SELECT -a - 2 FROM r1`, "BIGINT value is out of range in '(-(`" + s + "`.`r1`.`a`) - 2)'"},
 		{`SELECT 1e300 * 1e300`, "DOUBLE value is out of range in '(1e300 * 1e300)'"},
 		{`SELECT 9223372036854775807 + 1`, "BIGINT value is out of range in '(9223372036854775807 + 1)'"},
 		{`SELECT 1 + 1e400`, "Illegal double '1e400' value found during parsing"},
@@ -47,7 +47,7 @@ func TestRangeErrorNamesExpression(t *testing.T) {
 			t.Errorf("%s: error %v, want %q", c.sql, err, c.want)
 		}
 	}
-	if _, err := db.Exec(context.Background(), `UPDATE r1 SET a = a + 1`); err == nil || !strings.Contains(err.Error(), "'(`a` + 1)'") {
+	if _, err := db.Exec(context.Background(), `UPDATE r1 SET a = a + 1`); err == nil || !strings.Contains(err.Error(), "'(`"+s+"`.`r1`.`a` + 1)'") {
 		t.Errorf("UPDATE: error %v, want the expression named", err)
 	}
 	var z float64

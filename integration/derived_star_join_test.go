@@ -19,7 +19,8 @@ func TestDerivedTableStarInJoin(t *testing.T) {
 		{`SELECT a.v, x.w FROM a LEFT JOIN (SELECT * FROM b WHERE w <> 'b1') x ON x.aid = a.id ORDER BY a.id`, "a1|b2;a2|b3;a3|NULL"},
 		{`SELECT a.v, x.w FROM a JOIN (SELECT b.* FROM b) x ON x.aid = a.id ORDER BY x.id`, "a1|b1;a1|b2;a2|b3"},
 		{`SELECT * FROM a JOIN (SELECT * FROM b) x ON x.aid = a.id ORDER BY x.id`, "1|a1|1|1|b1;1|a1|2|1|b2;2|a2|3|2|b3"},
-		{`SELECT a.v, x.w, x.v FROM a JOIN (SELECT * FROM b JOIN a ON a.id = b.aid) x ON x.aid = a.id ORDER BY x.w`, "a1|b1|a1;a1|b2|a1;a2|b3|a2"},
+		// SELECT * over b JOIN a repeats id: MySQL's 1060 (TestDerivedTableDuplicateNames).
+		{`SELECT a.v, x.w, x.v FROM a JOIN (SELECT b.*, a.v FROM b JOIN a ON a.id = b.aid) x ON x.aid = a.id ORDER BY x.w`, "a1|b1|a1;a1|b2|a1;a2|b3|a2"},
 	} {
 		if got := rowsToStr(t, db, ctx, tc.sql); got != tc.want {
 			t.Errorf("%s = %q, want %q", tc.sql, got, tc.want)

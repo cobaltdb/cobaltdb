@@ -1076,7 +1076,17 @@ func uniqueTableNames(stmt *SelectStmt) error {
 		return nil
 	}
 	seen := make(map[string]bool, len(stmt.Joins)+1)
+	derived := map[string]bool{}
 	check := func(ref *TableRef) error {
+		if ref != nil && (ref.Subquery != nil || ref.SubqueryStmt != nil) && ref.JoinGroup == nil && ref.Alias != "" {
+			// MySQL accepts a derived table named like a table, not two
+			// derived tables of one name.
+			if derived[ref.Alias] {
+				return fmt.Errorf("Not unique table/alias: '%s'", ref.Alias) //nolint:staticcheck // MySQL's message (1066)
+			}
+			derived[ref.Alias] = true
+			return nil
+		}
 		if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil {
 			return nil // MySQL accepts a derived table named like a table
 		}

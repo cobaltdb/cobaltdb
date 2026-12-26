@@ -49,6 +49,12 @@ const jsonExtractMarker = "\x00jsonx"
 // does (the scale was lost: 10).
 const decimalMarker = "\x00decimal:"
 
+// unsignedMarker + the declared type marks a result column that reads a
+// BIGINT/INT ... UNSIGNED column: the outer query's column stays
+// unsigned, so x.u - 1 of a 0 over a derived table is 1690, as in MySQL
+// (it was -1).
+const unsignedMarker = "\x00unsigned:"
+
 // isResultMarker reports a marker that takes the place of a collation
 // (JSON or DECIMAL), which is no collation of its own.
 func isResultMarker(c string) bool { return strings.HasPrefix(c, "\x00") }
@@ -125,6 +131,8 @@ func (c *Catalog) refColumnCollations(ref *query.TableRef, depth int) []namedCol
 				out[i].collation = jsonResultMarker
 			} else if col.Collation == "" && col.SQLType != "" && declaredLimitsFor(col.SQLType).isDecimal {
 				out[i].collation = decimalMarker + col.SQLType
+			} else if col.Collation == "" && unsignedIntegerType(col.SQLType) {
+				out[i].collation = unsignedMarker + col.SQLType
 			}
 		}
 		return out
@@ -389,6 +397,9 @@ func columnsWithCollations(names, collations []string) []ColumnDef {
 			case jsonExtractMarker:
 				cols[i].Type, cols[i].Collation, cols[i].jsonExtracted = "JSON", "", true
 			default:
+				if t, ok := strings.CutPrefix(collations[i], unsignedMarker); ok {
+					cols[i].SQLType, cols[i].Collation = t, ""
+				}
 				if strings.HasPrefix(collations[i], decimalMarker) {
 					cols[i].SQLType, cols[i].Collation = strings.TrimPrefix(collations[i], decimalMarker), ""
 					if l := declaredLimitsFor(cols[i].SQLType); l.isDecimal {
@@ -576,4 +587,10 @@ func (c *Catalog) markOrderByJSON(stmt *query.SelectStmt, selectCols []selectCol
 			selectCols[idx].jsonKind = ctx.JSONColumnKind(x.Table, x.Column)
 		}
 	}
+}
+
+// unsignedIntegerType reports a declared UNSIGNED integer type.
+func unsignedIntegerType(sqlType string) bool {
+	t := strings.ToUpper(sqlType)
+	return strings.Contains(t, "UNSIGNED") && strings.Contains(t, "INT")
 }

@@ -48,8 +48,8 @@ func TestUnsignedNegationAndBitNotArithmetic(t *testing.T) {
 	}
 	_ = rows.Close()
 	for q, want := range map[string]string{
-		"SELECT -u FROM un":       "BIGINT value is out of range in '-(`u`)'",
-		"SELECT -(u + 1) FROM un": "BIGINT value is out of range in '-((`u` + 1))'",
+		"SELECT -u FROM un":       "BIGINT value is out of range in '-(`cobaltdb`.`un`.`u`)'",
+		"SELECT -(u + 1) FROM un": "BIGINT value is out of range in '-((`cobaltdb`.`un`.`u` + 1))'",
 		"SELECT ~0 + 1":           "BIGINT UNSIGNED value is out of range in '(~(0) + 1)'",
 		"SELECT 0 - ~0":           "BIGINT UNSIGNED value is out of range in '(0 - ~(0))'",
 	} {

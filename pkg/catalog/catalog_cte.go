@@ -172,6 +172,9 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 			return nil, nil, fmt.Errorf("duplicate CTE name: %s", cte.Name)
 		}
 		seenCTENames[cteName] = true
+		if err := c.cteDuplicateColumn(cte); err != nil {
+			return nil, nil, err
+		}
 
 		// Save original view if exists
 		if orig, exists := c.views[cte.Name]; exists {
@@ -272,8 +275,99 @@ func (c *Catalog) executeDerivedTable(ref *query.TableRef, args []interface{}) (
 			stmt = ref.SubqueryStmt
 		}
 		cols = derivedColumnNames(stmt, cols)
+		err = duplicateDerivedColumn(ref, cols)
 	}
 	return cols, rows, err
+}
+
+// cteDuplicateColumn is MySQL's 1060 for a CTE two of whose columns have
+// one name, as its column list or select items name them (a star over
+// base tables and joins without USING/NATURAL by their visible columns;
+// other stars are left to the read).
+func (c *Catalog) cteDuplicateColumn(cte *query.CTEDef) error {
+	names := cte.Columns
+	if len(names) == 0 {
+		sel := firstSetOpBranch(cte.Query)
+		if sel == nil {
+			return nil
+		}
+		for i, item := range sel.Columns {
+			switch x := item.(type) {
+			case *query.AliasExpr:
+				names = append(names, x.Alias)
+			case *query.Identifier:
+				names = append(names, x.Name)
+			case *query.QualifiedIdentifier:
+				names = append(names, x.Column)
+			case *query.StarExpr:
+				cols, ok := c.starColumnNames(sel, x.Table)
+				if !ok {
+					return nil
+				}
+				names = append(names, cols...)
+			default:
+				if len(sel.ColumnText) == len(sel.Columns) && sel.ColumnText[i] != "" {
+					names = append(names, sel.ColumnText[i])
+				}
+			}
+		}
+	}
+	return duplicateDerivedColumn(&query.TableRef{Alias: cte.Name}, names)
+}
+
+// starColumnNames lists the visible columns a star (qualified by
+// qualifier, or not) of sel names when every table it reads is a base
+// table joined without USING or NATURAL; ok false otherwise.
+func (c *Catalog) starColumnNames(sel *query.SelectStmt, qualifier string) ([]string, bool) {
+	if sel.From == nil {
+		return nil, false
+	}
+	refs := []*query.TableRef{sel.From}
+	for _, j := range sel.Joins {
+		if j == nil || j.Table == nil || j.Natural || len(j.Using) > 0 {
+			return nil, false
+		}
+		refs = append(refs, j.Table)
+	}
+	var names []string
+	for _, ref := range refs {
+		if ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil || ref.Lateral {
+			return nil, false
+		}
+		if qualifier != "" && refAlias(ref) != qualifier {
+			continue
+		}
+		table, err := c.getTableLocked(ref.Name)
+		if err != nil {
+			return nil, false
+		}
+		for _, col := range table.Columns {
+			if !col.Invisible && !col.Hidden {
+				names = append(names, col.Name)
+			}
+		}
+	}
+	return names, true
+}
+
+// duplicateDerivedColumn is MySQL's 1060 for a derived table two of whose
+// columns have one name (any case: SELECT * FROM (SELECT 1 a, 2 A) t,
+// a star over a join, a column list (x, x)). The parser's own wrappers of
+// parenthesized queries (__derived_n) are no derived tables of the
+// statement, nor are join groups, whose columns carry their table.
+func duplicateDerivedColumn(ref *query.TableRef, cols []string) error {
+	if len(cols) < 2 || strings.HasPrefix(ref.Alias, "__derived_") || ref.JoinGroup != nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(cols))
+	for _, col := range cols {
+		key := strings.ToLower(col)
+		if seen[key] {
+			return fmt.Errorf("Duplicate column name '%s'", col) //nolint:staticcheck // MySQL's message (1060)
+		}
+		seen[key] = true
+	}
+	return nil
 }
 
 // derivedColumnNames names the unaliased expression columns of a derived
