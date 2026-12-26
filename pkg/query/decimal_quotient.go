@@ -92,6 +92,49 @@ func internalDecimalFrac(e Expression, ev Evaluator, depth int) (int, bool) {
 			}
 			return divisionFrac(fa, fb), true
 		}
+	case *FunctionCall:
+		// ABS and the functions returning one of their arguments pass
+		// its decimal value on as it is (1/ABS(1/3) divides by
+		// 0.333333333, not by the shown 0.3333).
+		switch strings.ToUpper(x.Name) {
+		case "ABS":
+			if len(x.Args) == 1 {
+				if f, ok := internalDecimalFrac(x.Args[0], ev, depth+1); ok {
+					return f, true
+				}
+			}
+		case "IFNULL", "COALESCE", "GREATEST", "LEAST", "NULLIF":
+			args := x.Args
+			if strings.EqualFold(x.Name, "NULLIF") && len(args) > 0 {
+				args = args[:1]
+			}
+			if f, ok := maxInternalFrac(args, ev, depth); ok {
+				return f, true
+			}
+		case "IF":
+			if len(x.Args) == 3 {
+				if f, ok := maxInternalFrac(x.Args[1:], ev, depth); ok {
+					return f, true
+				}
+			}
+		}
+	case *CaseExpr:
+		branches := make([]Expression, 0, len(x.Whens)+1)
+		for _, w := range x.Whens {
+			branches = append(branches, w.Result)
+		}
+		if x.Else != nil {
+			branches = append(branches, x.Else)
+		}
+		if f, ok := maxInternalFrac(branches, ev, depth); ok {
+			return f, true
+		}
+	case *SubqueryExpr:
+		if x.Query != nil && len(x.Query.Columns) == 1 && x.Query.From == nil {
+			if f, ok := internalDecimalFrac(x.Query.Columns[0], ev, depth+1); ok {
+				return f, true
+			}
+		}
 	}
 	if s, ok := decimalScaleOf(e, ev); ok {
 		return s, true
@@ -100,6 +143,25 @@ func internalDecimalFrac(e Expression, ev Evaluator, depth int) (int, bool) {
 		return 0, true
 	}
 	return 0, false
+}
+
+// maxInternalFrac is the most internal fraction digits of the values a
+// function may return (NULL literals aside). MySQL uses the digits of
+// the value returned, known per row only; the most digits keep every
+// returned value whole (IFNULL(a / b, 0) divides by a / b's digits).
+func maxInternalFrac(args []Expression, ev Evaluator, depth int) (int, bool) {
+	frac, found := 0, false
+	for _, a := range args {
+		if _, isNull := a.(*NullLiteral); isNull {
+			continue
+		}
+		f, ok := internalDecimalFrac(a, ev, depth+1)
+		if !ok {
+			return 0, false
+		}
+		frac, found = max(frac, f), true
+	}
+	return frac, found
 }
 
 // exactOperandRat is an operand value as an exact number with frac

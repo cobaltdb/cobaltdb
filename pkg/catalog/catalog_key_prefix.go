@@ -130,17 +130,17 @@ func (c *Catalog) keysAfterChangeLocked(table *TableDef, column string) error {
 }
 
 // CreateTableKeyPrefixError is the 1089 a CREATE TABLE's keys give for a
-// prefix length their column's type does not take, checked before key
-// names (MySQL prepares the key parts before it finds a duplicate name).
-func CreateTableKeyPrefixError(stmt *query.CreateTableStmt) error {
+// prefix length their column's type does not take, with the position in
+// stmt.Indexes of the first key giving it (-1 without one).
+func CreateTableKeyPrefixError(stmt *query.CreateTableStmt) (int, error) {
 	table := &TableDef{Columns: make([]ColumnDef, len(stmt.Columns))}
 	for i, col := range stmt.Columns {
 		table.Columns[i] = ColumnDef{Name: col.Name, SQLType: col.SQLType}
 	}
-	for _, idx := range stmt.Indexes {
+	for i, idx := range stmt.Indexes {
 		if _, err := keyPartOptions(table, idx.Columns, idx.ColumnOptions); err != nil {
-			return err
+			return i, err
 		}
 	}
-	return nil
+	return -1, nil
 }

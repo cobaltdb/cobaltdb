@@ -161,7 +161,7 @@ func (db *DB) createKeyedFullTextIndex(table, name string, cols []string, parser
 // An explicit name a key before it has is MySQL's 1061 (dup), also when
 // that key was unnamed (`a INT UNIQUE, KEY a (b)`). The result is keyed like
 // KeyOrder ("c:" entries by lower-cased column), with the order itself.
-func createTableKeyNames(stmt *query.CreateTableStmt) (names map[string]string, refs []string, dup error) {
+func createTableKeyNames(stmt *query.CreateTableStmt) (names map[string]string, refs []string, dupRef string, dup error) {
 	order := stmt.KeyOrder
 	if len(order) == 0 { // a statement not from the parser
 		for _, col := range stmt.Columns {
@@ -222,6 +222,7 @@ func createTableKeyNames(stmt *query.CreateTableStmt) (names map[string]string, 
 		if k.name != "" {
 			if used[strings.ToLower(k.name)] && dup == nil {
 				dup = fmt.Errorf("Duplicate key name '%s'", k.name) //nolint:staticcheck // MySQL's message (1061)
+				dupRef = ref
 			}
 			used[strings.ToLower(k.name)] = true
 			names[ref] = k.name
@@ -244,7 +245,32 @@ func createTableKeyNames(stmt *query.CreateTableStmt) (names map[string]string, 
 		used[strings.ToLower(name)] = true
 		names[ref] = name
 	}
-	return names, refs, dup
+	return names, refs, dupRef, dup
+}
+
+// createTableKeyError is the first key error of a CREATE TABLE in
+// definition order, as MySQL prepares its keys one by one: a bad prefix
+// length (1089) or a key name used before (1061), the name first for a
+// key with both.
+func createTableKeyError(stmt *query.CreateTableStmt) error {
+	prefixAt, prefixErr := catalog.CreateTableKeyPrefixError(stmt)
+	_, refs, dupRef, dupErr := createTableKeyNames(stmt)
+	if prefixErr == nil || dupErr == nil {
+		if dupErr != nil {
+			return dupErr
+		}
+		return prefixErr
+	}
+	prefixRef := "k:" + strconv.Itoa(prefixAt)
+	for _, r := range refs {
+		switch r {
+		case dupRef:
+			return dupErr
+		case prefixRef:
+			return prefixErr
+		}
+	}
+	return dupErr
 }
 
 // declaredColumnName returns table's column named col (any case) as the

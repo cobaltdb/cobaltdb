@@ -32,10 +32,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	if err := createTableAutoKeyError(stmt); err != nil {
 		return Result{}, err
 	}
-	if err := catalog.CreateTableKeyPrefixError(stmt); err != nil {
-		return Result{}, err // 1089 comes before 1061, as in MySQL
-	}
-	if _, _, err := createTableKeyNames(stmt); err != nil {
+	if err := createTableKeyError(stmt); err != nil {
 		return Result{}, err
 	}
 	if err := createTableNullKeyError(stmt); err != nil {
@@ -64,7 +61,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	// names them (createTableKeyNames), so their order (IndexDef.Seq) and
 	// names match MySQL's. Column-level and table-level UNIQUE constraints
 	// are unique indexes, so DROP INDEX / DROP CONSTRAINT removes them.
-	keyNames, keyOrder, _ := createTableKeyNames(stmt) // dup refused before the table was made
+	keyNames, keyOrder, _, _ := createTableKeyNames(stmt) // dup refused before the table was made
 	pendingUnique := map[string]bool{}
 	for _, col := range db.catalog.UniqueColumnsWithoutIndex(stmt.Table) {
 		pendingUnique[strings.ToLower(col)] = true

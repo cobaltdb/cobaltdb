@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A DECIMAL division whose divisor is ABS, IFNULL, COALESCE, GREATEST,
+  LEAST, NULLIF, IF, CASE or a scalar subquery of a quotient divides by
+  the value passed on, as MySQL does (1/ABS(1/3) divided by the shown
+  0.3333 and gave 3.0003; it is 3.000000003000000003).
 - A string literal or parameter that is not wholly a number, compared
   with a number, warns once per statement (it warned once per row), and
   the warning says DECIMAL next to a DECIMAL-typed column expression, as
@@ -27,8 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A strict UPDATE whose WHERE reads a row's text as a number with junk
   fails with that 1292 before the row's too long new value (1406), as
   MySQL stops at the conversion.
-- CREATE TABLE reports a bad key prefix length (1089) before a repeated
-  key name (1061), as MySQL does.
+- CREATE TABLE reports a bad key prefix length (1089) and a repeated key
+  name (1061) for the first key giving one in definition order, the name
+  first for a key giving both, as MySQL prepares its keys.
 - WITH LOCAL CHECK OPTION and views without a check option under one
   follow MySQL: a LOCAL view checks only its own WHERE and a view without
   one checks the WHERE of views below it only under a CASCADED view
