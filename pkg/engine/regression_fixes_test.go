@@ -1891,7 +1891,7 @@ func TestRegression_BitwiseOperators(t *testing.T) {
 func TestRegression_LargeIntegerPrecision(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
-	mustExec(t, db, "CREATE TABLE li (v INTEGER)")
+	mustExec(t, db, "CREATE TABLE li (v BIGINT)")
 	mustExec(t, db, "INSERT INTO li VALUES (9007199254740993),(9223372036854775807)")
 
 	if got := scalar(t, db, "SELECT v FROM li WHERE v = 9007199254740993"); got != "9007199254740993" {

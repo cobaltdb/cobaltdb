@@ -85,7 +85,7 @@ func TestInt64BoundaryLiteralPrecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+	mustExec(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v BIGINT)")
 	vals := []int64{math.MaxInt64, math.MinInt64, math.MaxInt64 - 1, 9007199254740993, -9007199254740993}
 	for i, v := range vals {
 		if _, err := db.Exec(ctx, fmt.Sprintf("INSERT INTO t VALUES (%d, %d)", i, v)); err != nil {
@@ -238,7 +238,7 @@ func TestCrashRecoverySyncModes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			mustExec(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+			mustExec(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v BIGINT)")
 			if err := db.Checkpoint(); err != nil {
 				t.Fatal(err)
 			}

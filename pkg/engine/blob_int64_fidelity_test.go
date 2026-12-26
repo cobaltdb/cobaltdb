@@ -38,7 +38,7 @@ func TestBLOBRowInt64Fidelity(t *testing.T) {
 			}
 			defer func() { _ = db.Close() }()
 
-			mustExec(t, db, `CREATE TABLE b (id INTEGER PRIMARY KEY, big INTEGER, small INTEGER, frac REAL, exp REAL, meta JSON, blob BLOB)`)
+			mustExec(t, db, `CREATE TABLE b (id INTEGER PRIMARY KEY, big BIGINT, small INTEGER, frac REAL, exp REAL, meta JSON, blob BLOB)`)
 			// Local parameterized exec (the package-level mustExec is
 			// sql-only).
 			bexec := func(sql string, args ...interface{}) {

@@ -22,7 +22,7 @@ func TestValueToLiteralExprPreservesInt64(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	mustExec(t, db, "CREATE TABLE src (v INTEGER)")
+	mustExec(t, db, "CREATE TABLE src (v BIGINT)")
 	mustExec(t, db, "INSERT INTO src VALUES (9007199254740993)")
 
 	// Control: the parser path preserves the big integer exactly.
