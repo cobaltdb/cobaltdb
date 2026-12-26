@@ -30,13 +30,11 @@ import (
 // Moodle 5 refuses a server older than 8.4.
 const MySQLServerVersion = "8.4.6-CobaltDB"
 
-// DefaultCollation is the collation the engine reports for strings
-// (information_schema, SHOW CREATE TABLE, @@collation_*). String
-// comparisons, ordering, grouping and UNIQUE are binary (case- and
-// accent-sensitive) whatever COLLATE a column declares, so the engine
-// reports utf8mb4_bin, not MySQL's case-insensitive utf8mb4_general_ci it
-// used to claim; a dump loaded into MySQL then keeps the same semantics.
-const DefaultCollation = "utf8mb4_bin"
+// DefaultCollation is the collation the engine reports and uses by default
+// for strings (information_schema, SHOW CREATE TABLE, @@collation_*), matching
+// MySQL 8.4 (#13). Explicit COLLATE clauses and persisted table collations
+// continue to override this default.
+const DefaultCollation = "utf8mb4_0900_ai_ci"
 
 // mysqlQuote backquotes an identifier.
 func mysqlQuote(name string) string {
