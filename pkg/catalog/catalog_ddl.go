@@ -544,11 +544,44 @@ func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.Foreign
 			return ForeignKeyDef{}, fmt.Errorf("foreign key referenced column '%s' not found in table '%s'", col, fk.ReferencedTable)
 		}
 	}
+	if !c.hasUniqueKeyForColumnsLocked(refTable, refColumns) {
+		name := fk.Name
+		if name == "" {
+			name = nextForeignKeyName(table, 0)
+		}
+		return ForeignKeyDef{}, fmt.Errorf("Failed to add the foreign key constraint. Missing unique key for constraint '%s' in the referenced table '%s'", name, refTable.Name) //nolint:staticcheck // MySQL's message (6125)
+	}
 
 	out := queryForeignKeyToCatalog(fk)
 	out.Columns = append([]string(nil), fk.Columns...)
 	out.ReferencedColumns = refColumns
 	return out, nil
+}
+
+// hasUniqueKeyForColumnsLocked reports whether refTable has a PRIMARY KEY or
+// UNIQUE constraint whose columns match refColumns in exact order (MySQL 8.4
+// restrict_fk_on_non_standard_key = ON, error 6125).
+func (c *Catalog) hasUniqueKeyForColumnsLocked(refTable *TableDef, refColumns []string) bool {
+	if sameColumnList(refTable.PrimaryKey, refColumns) {
+		return true
+	}
+	if len(refColumns) == 1 {
+		if idx := refTable.GetColumnIndex(refColumns[0]); idx >= 0 {
+			col := refTable.Columns[idx]
+			if col.Unique || col.PrimaryKey {
+				return true
+			}
+		}
+	}
+	for _, idx := range c.indexes {
+		if idx == nil || !idx.Unique || !strings.EqualFold(idx.TableName, refTable.Name) {
+			continue
+		}
+		if sameColumnList(idx.Columns, refColumns) {
+			return true
+		}
+	}
+	return false
 }
 
 // nextForeignKeyName is MySQL's name for an unnamed foreign key added to t:

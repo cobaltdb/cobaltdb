@@ -109,6 +109,7 @@ var mysqlSQLStates = map[uint16]string{
 	1072: "42000", // ER_KEY_COLUMN_DOES_NOT_EXITS
 	1826: "HY000", // ER_FK_DUP_NAME
 	3822: "HY000", // ER_CHECK_CONSTRAINT_DUP_NAME
+	6125: "HY000", // ER_FK_NO_UNIQUE_INDEX_PARENT
 	1062: "23000", // ER_DUP_ENTRY
 	1064: "42000", // ER_PARSE_ERROR
 	1066: "42000", // ER_NONUNIQ_TABLE
@@ -513,6 +514,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1091
 	case has("select list and column names list have different column counts"):
 		return 1353
+	case strings.HasPrefix(msg, "failed to add the foreign key constraint. missing unique key for constraint '"):
+		return 6125
 	case strings.HasPrefix(msg, "incorrect table name '"):
 		return 1103
 	case has("view's select refers to a temporary table"):
