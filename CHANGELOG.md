@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- String results are sized as MySQL 8.4 sizes them: counts given by
+  constant calls are read (SPACE(HEX(1)) is VARCHAR(1), SPACE(NULL) and
+  CONVERT(SPACE(NULL) USING utf8mb4) VARCHAR(0), REPEAT(s, -1) LONGTEXT),
+  SUBSTR/MID/LEFT follow MySQL's start rules and read binary functions'
+  bytes (MID(INET6_ATON(a), 1, 2) is VARBINARY(2), not LONGBLOB), a binary
+  CONCAT/CONCAT_WS/IFNULL/COALESCE/GREATEST/LEAST counts a character
+  argument at four bytes a character (CONCAT(vb, 'x') of a VARBINARY(4) is
+  VARBINARY(8)), GREATEST/LEAST of strings are strings, CAST AS BINARY
+  and _binary literals count their bytes (UPPER(CAST('Straße' AS BINARY))
+  is VARBINARY(24), not LONGBLOB) and NULLIF of strings has its first
+  argument's type.
+- ROUND/TRUNCATE of an integer count BIGINT's digits in DECIMAL
+  arithmetic, as MySQL 8.4 types them ((a - 3) + ROUND(3, 3) of a
+  DECIMAL(32,12) column is DECIMAL(34,12); it was DECIMAL(65,12)).
 - A number DEFAULT of a character column is stored as MySQL stores it:
   a decimal keeps its scale, a double is MySQL's text of it and a negative
   zero is '0.0' (VARCHAR DEFAULT 1.5e3 showed '1.5e3' in SHOW CREATE TABLE,

@@ -437,14 +437,14 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			case "CHAR", "NCHAR", "VARCHAR":
 				// CAST(x AS CHAR[(n)]) is a VARCHAR of n characters, else of
 				// x's display length (CAST(int_col AS CHAR) is VARCHAR(11)).
-				n := e.Length
+				n, known := e.Length, e.Length > 0
 				if n <= 0 {
 					if l, ok := operandLength(e.Expr, lookup, 0); ok {
-						n = l
+						n, known = l, true // CONVERT(SPACE(NULL) USING utf8mb4) is VARCHAR(0)
 					}
 				}
 				switch {
-				case n > 0 && n <= maxVarcharChars:
+				case known && n <= maxVarcharChars:
 					out = append(out, fmt.Sprintf("VARCHAR(%d)", n))
 				case n > maxVarcharChars:
 					out = append(out, "LONGTEXT")
@@ -2178,6 +2178,14 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 			return decimalPrecision(&query.BinaryExpr{Left: e.Args[0], Operator: query.TokenPercent, Right: e.Args[1]}, lookup, depth+1)
 		}
 		switch strings.ToUpper(e.Name) {
+		case "ROUND", "TRUNCATE":
+			if len(e.Args) >= 1 {
+				if _, k := scaleOf(e.Args[0], lookup, depth+1); k == scaleInteger {
+					// A BIGINT result counts BIGINT's digits: a -
+					// ROUND(3, 3) is DECIMAL(33,12) for a DECIMAL(32,12) a.
+					return 20, true
+				}
+			}
 		case "FLOOR", "CEIL", "CEILING":
 			if len(e.Args) == 1 {
 				n, ok := floorCeilDigits(e.Args[0], lookup, depth+1)

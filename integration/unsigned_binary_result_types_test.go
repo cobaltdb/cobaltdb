@@ -27,7 +27,7 @@ func TestUnsignedAndBinaryResultTypes(t *testing.T) {
 	}
 	hints := rows.ColumnTypeHints()
 	rows.Close()
-	want := []string{"BIGINT UNSIGNED", "BIGINT UNSIGNED", "BIGINT UNSIGNED", "BIGINT UNSIGNED", "BIGINT UNSIGNED", "BIGINT", "VARBINARY(4)", "VARBINARY(5)", "VARCHAR(1)"}
+	want := []string{"BIGINT UNSIGNED", "BIGINT UNSIGNED", "BIGINT UNSIGNED", "BIGINT UNSIGNED", "BIGINT UNSIGNED", "BIGINT", "VARBINARY(4)", "VARBINARY(8)", "VARCHAR(1)"} // MySQL 8.4: CONCAT(vb, 'x') counts 'x' at four bytes
 	if len(hints) != len(want) {
 		t.Fatalf("hints = %v", hints)
 	}

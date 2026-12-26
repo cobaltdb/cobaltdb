@@ -38,6 +38,9 @@ func stringFunctionType(fc *query.FunctionCall, lookup func(qualifier, column st
 		// A binary operand makes the result a binary string, as in
 		// MySQL: CONCAT(varbinary_col) is VARBINARY, so drivers read
 		// bytes rather than decoding text.
+		if b, bok := binaryResultBytes(fc, lookup); bok {
+			n, ok = b, true
+		}
 		if !ok || n > 65535 {
 			return "LONGBLOB", true // CONCAT(blob_col, 'x'): MySQL's CTAS longblob
 		}
@@ -79,7 +82,7 @@ var binaryStringFunctions = map[string]int{
 	// The string arguments that decide: -1 the first only (LPAD's pad
 	// and REPLACE's search are converted to it), k >= 0 every argument
 	// from k on (ELT's index and MAKE_SET's bits are numbers).
-	"CONCAT": 0, "CONCAT_WS": 0, "IFNULL": 0, "COALESCE": 0,
+	"CONCAT": 0, "CONCAT_WS": 0, "IFNULL": 0, "COALESCE": 0, "GREATEST": 0, "LEAST": 0, "NULLIF": -1,
 	"ELT": 1, "MAKE_SET": 1, "EXPORT_SET": 1,
 	"LEFT": -1, "RIGHT": -1, "SUBSTRING": -1, "SUBSTR": -1, "MID": -1, "LPAD": -1, "RPAD": -1,
 	"REPLACE": -1, "REVERSE": -1, "TRIM": -1, "LTRIM": -1, "RTRIM": -1, "MYSQL_TRIM": -1,
@@ -113,8 +116,13 @@ func binaryResult(fc *query.FunctionCall, from int, lookup func(qualifier, colum
 			allNull = false
 		}
 	}
-	// IFNULL(NULL, NULL) and COALESCE(NULL) have MySQL's NULL type.
-	return allNull && !strings.EqualFold(fc.Name, "IFNULL") && !strings.EqualFold(fc.Name, "COALESCE")
+	// IFNULL(NULL, NULL), COALESCE(NULL), GREATEST(NULL, NULL) and
+	// NULLIF(NULL, x) have MySQL's NULL type.
+	switch strings.ToUpper(fc.Name) {
+	case "IFNULL", "COALESCE", "NULLIF", "GREATEST", "LEAST":
+		return false
+	}
+	return allNull
 }
 
 // binaryOperand reports a binary string operand: a BLOB/BINARY/VARBINARY
@@ -129,7 +137,7 @@ func binaryOperand(e query.Expression, lookup func(qualifier, column string) str
 	case *query.CastExpr:
 		return strings.EqualFold(x.TypeName, "BINARY")
 	case *query.StringLiteral:
-		return x.Hex
+		return x.Hex || strings.EqualFold(x.Introducer, "_binary") // UCASE(_binary 'Ab') is VARBINARY
 	case *query.FunctionCall:
 		// UNHEX(...), CHAR(65), BINARY x: CONCAT(CHAR(65), 'b') is binary,
 		// and so is a binary string function: MID(REVERSE(NULL), 1).
@@ -210,6 +218,13 @@ func operandLength(e query.Expression, lookup func(qualifier, column string) str
 		if p, ok := integerFunctionPrecision(x); ok {
 			return p + 1, true // ASCII(s) as text: three characters
 		}
+		if t, ok := binaryFunctionType(x, lookup); ok && strings.HasPrefix(t, "VARBINARY(") {
+			// UNHEX, INET6_ATON, ...: their bytes (MID(INET6_ATON(a), 1, 2)
+			// is VARBINARY(2), not LONGBLOB).
+			if n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(t, "VARBINARY("), ")")); err == nil {
+				return n, true
+			}
+		}
 		return 0, false
 	case *query.CastExpr:
 		switch strings.ToUpper(x.TypeName) {
@@ -220,6 +235,18 @@ func operandLength(e query.Expression, lookup func(qualifier, column string) str
 				return x.Length, true
 			}
 			return operandLength(x.Expr, lookup, depth+1) // CAST(j AS CHAR) of a JSON value is a LONGTEXT
+		case "BINARY":
+			// CAST(x AS BINARY[(n)]): n bytes, else x's bytes, a character
+			// string's characters at four each (UPPER(CAST('Straße' AS
+			// BINARY)) is VARBINARY(24)).
+			if x.Length > 0 {
+				return x.Length, true
+			}
+			n, ok := operandLength(x.Expr, lookup, depth+1)
+			if ok && !binaryOperand(x.Expr, lookup) && textByteOperand(x.Expr, lookup) {
+				n *= 4
+			}
+			return n, ok
 		}
 	case *query.JSONPathExpr:
 		return jsonTextChars, true // j->'$.k', j->>'$.k'
@@ -273,8 +300,8 @@ func jsonColumnType(sqlType string) bool {
 // (IFNULL/COALESCE branches: a numeric branch changes the result type).
 func stringOperandLength(e query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
 	switch x := e.(type) {
-	case *query.StringLiteral, *query.NullLiteral, *query.FunctionCall, *query.JSONPathExpr:
-		return operandLength(e, lookup, depth)
+	case *query.StringLiteral, *query.NullLiteral, *query.FunctionCall, *query.JSONPathExpr, *query.CastExpr:
+		return operandLength(e, lookup, depth) // REPEAT(CAST(s AS CHAR(2)), 2) is VARCHAR(4)
 	case *query.Identifier:
 		return declaredStringOrBinaryLength(lookup("", x.Name))
 	case *query.QualifiedIdentifier:
@@ -305,6 +332,9 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 		// A constant count read as MySQL's val_int reads it: 2.5 is 3,
 		// '3x' 3, 0x03 3, 1e0 1; a negative one counts as none.
 		v, ok := query.ConstantIntegerArgument(args[i])
+		if !ok {
+			v, ok = constantCallInteger(args[i])
+		}
 		if !ok || v > maxVarcharChars*4 {
 			return 0, false
 		}
@@ -399,8 +429,16 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 		if n, ok := intArg(0); ok {
 			return n, true
 		}
+		if len(args) == 1 && constantNull(args[0]) {
+			return 0, true // SPACE(NULL), SPACE(UNHEX('%')): MySQL's 0
+		}
 		return jsonTextChars, true
 	case "REPEAT":
+		if len(args) == 2 {
+			if k, kok := query.ConstantIntegerArgument(args[1]); kok && k < 0 {
+				return jsonTextChars, true // REPEAT(s, -1): MySQL's LONGTEXT
+			}
+		}
 		n, ok := stringOperandLength(firstArg(args), lookup, depth)
 		if k, kok := intArg(1); ok && kok && len(args) == 2 {
 			return min(n*k, jsonTextChars), true
@@ -525,13 +563,25 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 			return 0, false
 		}
 		n, ok := stringOperandLength(args[0], lookup, depth)
-		p, pok := intArg(1)
-		if !ok || !pok || p < 1 {
+		if !ok {
 			return 0, false
 		}
-		n -= p - 1
-		if n < 0 {
+		// MySQL's Item_func_substr::resolve_type: a start past 0 drops
+		// start - 1 characters, 0 leaves none, -k at most k.
+		p, pok := query.ConstantIntegerArgument(args[1])
+		if !pok {
+			p, pok = constantCallInteger(args[1])
+		}
+		if !pok {
+			return 0, false
+		}
+		switch {
+		case p < 0:
+			n = min(n, int(min(-p, int64(maxVarcharChars*4))))
+		case p == 0:
 			n = 0
+		default:
+			n -= int(min(p-1, int64(n)))
 		}
 		if len(args) == 3 {
 			l, lok := intArg(2)
@@ -543,6 +593,19 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 			}
 		}
 		return n, true
+	case "NULLIF":
+		// NULLIF(x, y) is x: NULLIF(0x61FF62, _binary 'Ab') is VARBINARY(3).
+		if len(args) == 2 && (binaryOperand(args[0], lookup) || textByteOperand(args[0], lookup)) {
+			return stringOperandLength(args[0], lookup, depth)
+		}
+		return 0, false
+	case "GREATEST", "LEAST":
+		// Of strings only (numbers make them compare as numbers): the
+		// longest argument, GREATEST('ab', 'c') is VARCHAR(2).
+		if !stringOnlyArguments(args, lookup) {
+			return 0, false
+		}
+		fallthrough
 	case "IFNULL", "COALESCE":
 		if len(args) == 0 {
 			return 0, false
@@ -1006,4 +1069,172 @@ func dateFormatLength(format string) int {
 		}
 	}
 	return size
+}
+
+// constantCallFunctions are functions whose value depends on their
+// arguments alone, so a call of them over literals is a constant MySQL
+// reads while it types an expression (SPACE(HEX(1)) is VARCHAR(1)).
+var constantCallFunctions = map[string]bool{
+	"UNHEX": true, "HEX": true, "CONCAT": true, "LENGTH": true, "CHAR_LENGTH": true,
+	"ABS": true, "CEIL": true, "CEILING": true, "FLOOR": true, "ROUND": true,
+	"LEFT": true, "RIGHT": true, "SUBSTR": true, "SUBSTRING": true, "MID": true,
+	"LOWER": true, "UPPER": true, "TRIM": true, "LTRIM": true, "RTRIM": true, "REVERSE": true, "IF": true,
+	"TO_BASE64": true, "FROM_BASE64": true, "REPEAT": true, "SPACE": true, "LPAD": true, "RPAD": true,
+	"IFNULL": true, "COALESCE": true, "NULLIF": true, "GREATEST": true, "LEAST": true,
+}
+
+// constantCallValue evaluates a call of constantCallFunctions over
+// literals (nested ones too); ok is false for anything else.
+func constantCallValue(e query.Expression) (interface{}, bool) {
+	fc, isCall := e.(*query.FunctionCall)
+	if !isCall {
+		return nil, false
+	}
+	var check func(query.Expression) bool
+	check = func(x query.Expression) bool {
+		switch y := x.(type) {
+		case *query.StringLiteral, *query.NumberLiteral, *query.NullLiteral, *query.BooleanLiteral:
+			return true
+		case *query.UnaryExpr:
+			return check(y.Expr)
+		case *query.FunctionCall:
+			if !constantCallFunctions[strings.ToUpper(y.Name)] || y.Distinct {
+				return false
+			}
+			for _, a := range y.Args {
+				if !check(a) {
+					return false
+				}
+			}
+			return true
+		}
+		return false
+	}
+	if !check(fc) {
+		return nil, false
+	}
+	v, err := catalog.EvalExpression(fc, nil)
+	if err != nil {
+		return nil, false
+	}
+	return v, true
+}
+
+// constantCallInteger is a constant call's value read as an integer
+// argument (MySQL's val_int); a NULL value is no integer.
+func constantCallInteger(e query.Expression) (int64, bool) {
+	v, ok := constantCallValue(e)
+	if !ok || v == nil {
+		return 0, false
+	}
+	switch x := v.(type) {
+	case string:
+		return query.ConstantIntegerArgument(&query.StringLiteral{Value: x})
+	case []byte:
+		return query.ConstantIntegerArgument(&query.StringLiteral{Value: string(x)})
+	case int64:
+		return x, true
+	case float64:
+		return query.ConstantIntegerArgument(&query.NumberLiteral{Value: x, Raw: strconv.FormatFloat(x, 'f', -1, 64)})
+	}
+	return 0, false
+}
+
+// constantNull reports a NULL literal or a constant call that is NULL.
+func constantNull(e query.Expression) bool {
+	if _, ok := e.(*query.NullLiteral); ok {
+		return true
+	}
+	v, ok := constantCallValue(e)
+	return ok && v == nil
+}
+
+// stringOnlyArguments reports arguments that are all strings: string
+// literals, character or binary columns, string functions and NULL.
+func stringOnlyArguments(args []query.Expression, lookup func(qualifier, column string) string) bool {
+	value := false
+	for _, a := range args {
+		switch x := a.(type) {
+		case *query.NullLiteral:
+			continue
+		case *query.StringLiteral:
+			value = true
+			continue
+		case *query.Identifier, *query.QualifiedIdentifier:
+			if !characterOperand(a, lookup) && !binaryOperand(a, lookup) {
+				return false
+			}
+		case *query.FunctionCall:
+			if _, ok := stringFunctionType(x, lookup); !ok {
+				return false
+			}
+			if _, isInt := integerFunctionTypes[strings.ToUpper(x.Name)]; isInt {
+				return false
+			}
+		default:
+			return false
+		}
+		value = true
+	}
+	return value // GREATEST(NULL, NULL) has MySQL's NULL type
+}
+
+// binaryResultBytes is the byte length of a binary CONCAT, CONCAT_WS,
+// IFNULL, COALESCE, GREATEST or LEAST: MySQL counts each character
+// argument at four bytes a character (CONCAT('ab', 0x41) is
+// VARBINARY(9), IFNULL('ab', 0x41) VARBINARY(8)).
+func binaryResultBytes(fc *query.FunctionCall, lookup func(qualifier, column string) string) (int, bool) {
+	name := strings.ToUpper(fc.Name)
+	switch name {
+	case "CONCAT", "CONCAT_WS", "IFNULL", "COALESCE", "GREATEST", "LEAST":
+	default:
+		return 0, false
+	}
+	if len(fc.Args) == 0 {
+		return 0, false
+	}
+	total, longest := 0, 0
+	for _, a := range fc.Args {
+		n, ok := operandLength(a, lookup, 1)
+		if !ok {
+			return 0, false
+		}
+		if !binaryOperand(a, lookup) && textByteOperand(a, lookup) {
+			n *= 4
+		}
+		total += n
+		longest = maxInt(longest, n)
+	}
+	switch name {
+	case "CONCAT":
+		return total, true
+	case "CONCAT_WS":
+		sep, _ := operandLength(fc.Args[0], lookup, 1)
+		if !binaryOperand(fc.Args[0], lookup) && textByteOperand(fc.Args[0], lookup) {
+			sep *= 4
+		}
+		// Each separator once less than the values: the first argument
+		// is counted once above as a value.
+		return total - sep + sep*maxInt(len(fc.Args)-2, 0), true
+	}
+	return longest, true
+}
+
+// textByteOperand reports a character string operand (a string literal,
+// a character column or a character string function), whose characters
+// count four bytes each in a binary result.
+func textByteOperand(e query.Expression, lookup func(qualifier, column string) string) bool {
+	switch x := e.(type) {
+	case *query.StringLiteral:
+		return !x.Hex
+	case *query.Identifier, *query.QualifiedIdentifier:
+		return characterOperand(e, lookup)
+	case *query.FunctionCall:
+		if _, isInt := integerFunctionTypes[strings.ToUpper(x.Name)]; isInt {
+			return false
+		}
+		t, ok := stringFunctionType(x, lookup)
+		return ok && !strings.Contains(t, "BINARY") && !strings.Contains(t, "BLOB")
+	}
+	return false
 }
