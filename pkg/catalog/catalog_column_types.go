@@ -1076,11 +1076,61 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 	if v, ok := jsonYearColumnValue(expr, col, val); ok {
 		return v
 	}
+	if col.Type == "JSON" {
+		return jsonExtractionForJSONColumn(expr, val)
+	}
 	if col.Type == "TEXT" {
 		// A JSON value written to a text column is its JSON text, as in
 		// MySQL: j->'$.k' of "v" stores '"v"', an array '[1, 2]' (the Go
 		// form [1 2] was stored).
 		return query.JSONExtractionText(expr, val)
+	}
+	return val
+}
+
+// jsonExtractionForJSONColumn is val, the value of expr, as a JSON
+// column stores it: an extracted JSON string (j->'$.k', JSON_EXTRACT,
+// also as a scalar subquery's item) is that string, so its JSON text
+// ("v") is what the column parses; the bare text v was refused (3140).
+func jsonExtractionForJSONColumn(expr query.Expression, val interface{}) interface{} {
+	if query.JSONOperandKind(scalarSubqueryItem(expr)) != 2 {
+		return val
+	}
+	return jsonStringForJSONColumn(val)
+}
+
+// scalarSubqueryItem is the item of a one-column subquery (nested ones
+// too), else expr.
+func scalarSubqueryItem(expr query.Expression) query.Expression {
+	for {
+		sub, ok := expr.(*query.SubqueryExpr)
+		if !ok || sub.Query == nil || len(sub.Query.Columns) != 1 {
+			return expr
+		}
+		expr = unaliased(sub.Query.Columns[0])
+	}
+}
+
+// jsonStringForJSONColumn is an extracted JSON string's JSON text ("v")
+// and a JSON double's ("2.0", which stays a DOUBLE); other values are
+// returned unchanged.
+func jsonStringForJSONColumn(val interface{}) interface{} {
+	var str string
+	switch x := val.(type) {
+	case string:
+		str = x
+	case StringBox:
+		str = x.String()
+	case float64:
+		if math.IsInf(x, 0) || math.IsNaN(x) {
+			return val
+		}
+		return query.MySQLJSONDoubleText(x)
+	default:
+		return val
+	}
+	if text, ok := query.MySQLJSONText(str); ok {
+		return text
 	}
 	return val
 }

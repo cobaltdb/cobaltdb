@@ -263,6 +263,29 @@ func (db *DB) executeCreateCollection(ctx context.Context, stmt *query.CreateCol
 	return Result{RowsAffected: 0}, nil
 }
 
+// jsonExtractionLiteral is a CTAS value of a JSON extraction (j->'$.k')
+// as the JSON text its JSON column stores: a string is a JSON string
+// ("v"), not JSON text to parse, and a number stays JSON (a number
+// literal would be refused, 3140).
+func jsonExtractionLiteral(v interface{}) query.Expression {
+	switch x := v.(type) {
+	case int64:
+		return &query.StringLiteral{Value: strconv.FormatInt(x, 10)}
+	case uint64:
+		return &query.StringLiteral{Value: strconv.FormatUint(x, 10)}
+	case float64:
+		return &query.StringLiteral{Value: query.MySQLJSONDoubleText(x)}
+	case bool:
+		return &query.StringLiteral{Value: strconv.FormatBool(x)}
+	case query.JSONText:
+		return &query.StringLiteral{Value: string(x)}
+	}
+	if text, ok := query.MySQLJSONText(v); ok {
+		return &query.StringLiteral{Value: text}
+	}
+	return valueToLiteralExpr(v)
+}
+
 // executeCreateTableAsSelect implements CREATE TABLE ... AS SELECT (CTAS):
 // materialize the query, infer column types, create the table, insert the rows.
 func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.CreateTableStmt) (Result, error) {
@@ -305,6 +328,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 
 	collations := db.catalog.ResultCollations(stmt.AsSelect)
 	var insertColumns []string
+	var declared map[string]*query.ColumnDef
 	{
 		// As in MySQL, declared columns the query does not return come
 		// first, then the query's columns in its order: declared ones with
@@ -314,7 +338,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		// (PRIMARY KEY (id)) CHARSET=utf8 AS SELECT ...` (osTicket's
 		// custom-data tables) lost its key, so ON DUPLICATE KEY UPDATE
 		// into it failed.
-		declared := make(map[string]*query.ColumnDef, len(stmt.Columns))
+		declared = make(map[string]*query.ColumnDef, len(stmt.Columns))
 		for _, c := range stmt.Columns {
 			if _, dup := declared[strings.ToLower(c.Name)]; dup {
 				// (a INT, a FLOAT) SELECT ...: MySQL's 1060; the map kept
@@ -360,6 +384,9 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		valExprs := make([]query.Expression, len(row))
 		for j, v := range row {
 			valExprs[j] = valueToLiteralExpr(v)
+			if v != nil && j < len(declTypes) && declTypes[j] == jsonExtractDecl && declared[strings.ToLower(cols[j])] == nil {
+				valExprs[j] = jsonExtractionLiteral(v)
+			}
 		}
 		ins := &query.InsertStmt{Table: stmt.Table, Columns: insertColumns, Values: [][]query.Expression{valExprs}}
 		if _, n, err := db.catalog.Insert(ctx, ins, nil); err != nil {

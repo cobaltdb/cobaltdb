@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A JSON extraction (j->'$.k', JSON_EXTRACT) of a string written to a JSON
+  column stores that string, as MySQL 8.4 does: INSERT ... VALUES and
+  INSERT ... SELECT (also through a scalar subquery, a derived table or a
+  UNION), UPDATE ... SET q = q->'$.k' and CREATE TABLE ... AS SELECT failed
+  with 3140 "Invalid JSON text", since the string's bare text was parsed
+  as JSON; an extracted double such as 2.0 stays a DOUBLE (INSERT ...
+  SELECT stored the integer 2).
+- COLLATION() of JSON_UNQUOTE and `->>` results is utf8mb4_bin and of
+  JSON_VALUE utf8mb4_0900_bin, as in MySQL 8.4 (they reported the
+  connection's collation).
 - Strings read from a JSON value are LONGTEXT in result metadata and CREATE
   TABLE ... AS SELECT, as MySQL 8.4 types them: JSON_UNQUOTE(j),
   j->>'$.k', CAST(j AS CHAR), CONCAT(j, 'x'), JSON_PRETTY and functions of

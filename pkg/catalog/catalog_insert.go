@@ -2856,6 +2856,7 @@ func (c *Catalog) newInsertSelectRows(stmt *query.InsertStmt, numCols int, args 
 	// JSON, not the Go form).
 	r := &insertSelectRows{c: c, stmt: stmt}
 	r.textFromJSON, r.jsonTargets = c.insertSelectJSONTextColumns(stmt, numCols)
+	r.jsonExtracted = c.insertSelectJSONExtractions(stmt, numCols)
 	r.doubles = c.insertSelectDoubleColumns(stmt, numCols, args)
 	r.temporalTo, r.textTo, r.temporalCtx = c.insertSelectTemporalTargets(stmt, numCols, args)
 	return r
@@ -2886,6 +2887,9 @@ type insertSelectRows struct {
 	base         int // rows of the query before rows (a streamed batch)
 	textFromJSON []query.Expression
 	jsonTargets  []*ColumnDef
+	// jsonExtracted marks the JSON columns given JSON extractions
+	// (insertSelectJSONExtractions).
+	jsonExtracted []bool
 	doubles      []bool
 	temporalTo   []*ColumnDef
 	textTo       []*ColumnDef
@@ -2901,6 +2905,9 @@ func (r *insertSelectRows) row(i int) []query.Expression {
 	r.rows[i] = nil
 	exprRow := make([]query.Expression, len(row))
 	for j, val := range row {
+		if r.jsonExtracted != nil && r.jsonExtracted[j] {
+			val = jsonStringForJSONColumn(val)
+		}
 		if r.textFromJSON != nil && r.textFromJSON[j] != nil {
 			if v, ok := jsonTemporalColumnValue(r.textFromJSON[j], r.jsonTargets[j], val, r.base+i+1); ok {
 				val = v // a JSON string's text into a DATE/TIME column
@@ -3140,6 +3147,59 @@ func (c *Catalog) insertSelectJSONTextColumns(stmt *query.InsertStmt, n int) ([]
 		return nil, nil
 	}
 	return out, targets
+}
+
+// insertSelectJSONExtractions marks the JSON columns an INSERT ...
+// SELECT gives JSON extractions (j->'$.k', JSON_EXTRACT; through a scalar
+// subquery, a derived table or a set operation too), whose string values
+// are JSON strings: the column stores "v", where the bare text v was
+// refused as JSON text (3140). Nil when there are none.
+func (c *Catalog) insertSelectJSONExtractions(stmt *query.InsertStmt, n int) []bool {
+	sel := stmt.Select
+	if sel == nil {
+		return nil
+	}
+	table, err := c.getTableLocked(stmt.Table)
+	if err != nil {
+		return nil
+	}
+	targets := make([]*ColumnDef, n)
+	anyJSON := false
+	for j := range targets {
+		if len(stmt.Columns) > 0 {
+			if j < len(stmt.Columns) {
+				if idx := table.GetColumnIndex(stmt.Columns[j]); idx >= 0 {
+					targets[j] = &table.Columns[idx]
+				}
+			}
+		} else if j < len(table.Columns) {
+			targets[j] = &table.Columns[j]
+		}
+		if targets[j] != nil && targets[j].Type == "JSON" {
+			anyJSON = true
+		}
+	}
+	if !anyJSON {
+		return nil
+	}
+	colls := c.resultCollations(sel)
+	var out []bool
+	for j, col := range targets {
+		if col == nil || col.Type != "JSON" {
+			continue
+		}
+		extracted := j < len(colls) && len(colls) == n && colls[j] == jsonExtractMarker
+		if !extracted && len(sel.Columns) == n {
+			extracted = query.JSONOperandKind(scalarSubqueryItem(unaliased(sel.Columns[j]))) == 2
+		}
+		if extracted {
+			if out == nil {
+				out = make([]bool, n)
+			}
+			out[j] = true
+		}
+	}
+	return out
 }
 
 // checkUniqueConstraints verifies UNIQUE constraints for a single row.

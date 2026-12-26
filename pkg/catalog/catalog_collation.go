@@ -294,6 +294,9 @@ var fixedResultCollations = map[string]string{
 	"UTC_DATE": "binary", "UTC_TIME": "binary", "UTC_TIMESTAMP": "binary", "LOCALTIME": "binary",
 	"LOCALTIMESTAMP": "binary", "SEC_TO_TIME": "binary", "MAKETIME": "binary", "MAKEDATE": "binary",
 	"FROM_DAYS": "binary", "LAST_DAY": "binary", "TIMEDIFF": "binary", "STR_TO_DATE": "binary",
+	// A JSON value's text: JSON_UNQUOTE (and ->>) is utf8mb4_bin,
+	// JSON_VALUE utf8mb4_0900_bin.
+	"JSON_UNQUOTE": "utf8mb4_bin", "JSON_VALUE": "utf8mb4_0900_bin",
 }
 
 // literalStringFunctions build a string in the connection's collation
@@ -1046,6 +1049,10 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 			return col.Collation, true
 		}
 		return ctx.Catalog.DatabaseCollation(), true
+	case *query.JSONPathExpr:
+		if x.AsText {
+			return "utf8mb4_bin", true // j->>'$.k' is JSON_UNQUOTE(JSON_EXTRACT())
+		}
 	case *query.FunctionCall:
 		if name, ok := explicitCollation(x); ok {
 			return normalizeCollation(name), true
