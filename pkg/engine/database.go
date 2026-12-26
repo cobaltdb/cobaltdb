@@ -2563,11 +2563,11 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 	collation := db.catalog.DatabaseCollation()
 	switch stmt.Kind {
 	case "DATABASE":
-		return &Rows{
+		return withShowCreateMetadata(&Rows{
 			columns: []string{"Database", "Create Database"},
 			rows: [][]interface{}{{stmt.Table, "CREATE DATABASE `" + strings.ReplaceAll(stmt.Table, "`", "``") +
 				"` /*!40100 DEFAULT CHARACTER SET " + catalog.CollationCharset(collation) + " COLLATE " + collation + " */ /*!80016 DEFAULT ENCRYPTION='N' */"}},
-		}, nil
+		}), nil
 	case "TRIGGER":
 		sql, created, ok := db.catalog.TriggerCreateInfo(stmt.Table)
 		if !ok {
@@ -2577,40 +2577,44 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 		if created != "" {
 			createdValue = created
 		}
-		return &Rows{
+		return withShowCreateMetadata(&Rows{
 			columns: []string{"Trigger", "sql_mode", "SQL Original Statement", "character_set_client",
 				"collation_connection", "Database Collation", "Created"},
 			rows: [][]interface{}{{stmt.Table, db.catalog.TriggerSQLMode(stmt.Table), sql, charset, collation, collation, createdValue}},
-		}, nil
+		}), nil
 	case "FUNCTION":
 		sql, ok := db.catalog.ProcedureCreateSQL(catalog.RoutineKey(stmt.Table, true))
 		if !ok {
 			return nil, &MissingRoutineError{Kind: "FUNCTION", Name: stmt.Table}
 		}
-		return &Rows{
+		return withShowCreateMetadata(&Rows{
 			columns: []string{"Function", "sql_mode", "Create Function", "character_set_client",
 				"collation_connection", "Database Collation"},
 			rows: [][]interface{}{{stmt.Table, db.catalog.RoutineSQLMode(catalog.RoutineKey(stmt.Table, true)), sql, charset, collation, collation}},
-		}, nil
+		}), nil
 	case "EVENT":
-		return db.showCreateEvent(stmt.Table)
+		r, err := db.showCreateEvent(stmt.Table)
+		if err != nil {
+			return nil, err
+		}
+		return withShowCreateMetadata(r), nil
 	case "PROCEDURE":
 		sql, ok := db.catalog.ProcedureCreateSQL(stmt.Table)
 		if !ok {
 			return nil, &MissingRoutineError{Kind: "PROCEDURE", Name: stmt.Table}
 		}
-		return &Rows{
+		return withShowCreateMetadata(&Rows{
 			columns: []string{"Procedure", "sql_mode", "Create Procedure", "character_set_client",
 				"collation_connection", "Database Collation"},
 			rows: [][]interface{}{{stmt.Table, db.catalog.RoutineSQLMode(stmt.Table), sql, charset, collation, collation}},
-		}, nil
+		}), nil
 	}
 	// A view, also for SHOW CREATE TABLE (as MySQL does; mysqldump relies on it).
 	if view, ok := db.catalog.MySQLCreateView(stmt.Table); ok {
-		return &Rows{
+		return withShowCreateMetadata(&Rows{
 			columns: []string{"View", "Create View", "character_set_client", "collation_connection"},
 			rows:    [][]interface{}{{stmt.Table, view, charset, collation}},
-		}, nil
+		}), nil
 	}
 	if stmt.Kind == "VIEW" {
 		return nil, catalog.ErrTableNotFound // MySQL's 1146 (nameMissingObject)
@@ -2626,10 +2630,10 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 			strings.TrimPrefix(schema, "CREATE TABLE "+quoteMySQLIdent(name))
 		name = user
 	}
-	return &Rows{
+	return withShowCreateMetadata(&Rows{
 		columns: []string{"Table", "Create Table"},
 		rows:    [][]interface{}{{name, schema}},
-	}, nil
+	}), nil
 }
 
 func quoteMySQLIdent(name string) string {
@@ -2730,7 +2734,9 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 		rows = kept
 	}
 
-	return &Rows{columns: cols, rows: rows}, nil
+	return withShowMetadata(&Rows{columns: cols, rows: rows},
+		"VARCHAR(64)!", "INT!", "VARCHAR(64)", "INT UNSIGNED!", "VARCHAR(64)", "VARCHAR(1)", "BIGINT", "BIGINT",
+		"NULL", "VARCHAR(3)!", "VARCHAR(11)!", "VARCHAR(8)!", "VARCHAR(2048)!", "VARCHAR(3)!", "TEXT"), nil
 }
 
 // executeShowDatabasesQuery returns available databases
@@ -2741,7 +2747,7 @@ func (db *DB) executeShowDatabasesQuery(ctx context.Context) (*Rows, error) {
 	for i, name := range names {
 		rows[i] = []interface{}{name}
 	}
-	return &Rows{columns: []string{"Database"}, rows: rows}, nil
+	return withShowMetadata(&Rows{columns: []string{"Database"}, rows: rows}, "VARCHAR(64)!"), nil
 }
 
 // schemaName is the name of the engine's single database as the session

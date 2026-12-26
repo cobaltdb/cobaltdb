@@ -9,6 +9,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SHOW INDEX, SHOW CREATE TABLE/VIEW/TRIGGER/PROCEDURE/FUNCTION/EVENT/
+  DATABASE, SHOW DATABASES, SHOW PLUGINS, SHOW GRANTS and SHOW
+  [FULL] PROCESSLIST send MySQL 8.4's column types and NOT NULL flags
+  (Seq_in_index was a nullable BIGINT, MySQL's INT UNSIGNED NOT NULL;
+  PROCESSLIST's Id and Time were text), and SHOW FULL COLUMNS, SHOW TABLE
+  STATUS and SHOW VARIABLES/STATUS the ones MySQL's SHOW gives where they
+  differ from information_schema's (Comment TEXT, Version INT,
+  Variable_name NOT NULL).
+- information_schema columns carry MySQL 8.4's result types and NOT NULL
+  flags whatever the rows hold (an empty result sent every column as an
+  untyped nullable VARCHAR, and integer columns were typed from their
+  values: SEQ_IN_INDEX is an INT UNSIGNED NOT NULL, SQL_PATH MySQL's NULL
+  type), and SCHEMATA, TRIGGERS, INNODB_TRX and FILES list MySQL's columns
+  (DEFAULT_ENCRYPTION, ACTION_REFERENCE_OLD_ROW/NEW_ROW, lower-case trx_
+  names, all 38 FILES columns).
+- GROUP_CONCAT is typed by group_concat_max_len as MySQL 8.4 types it:
+  VARCHAR(n) up to 512 characters, else a LONG_BLOB on the wire (it was
+  always a VAR_STRING) and a text or mediumtext CREATE TABLE ... AS SELECT
+  column; binary (VARBINARY, BLOB) when its value is.
+- String functions with a constant count are sized as MySQL 8.4 reads
+  the count (SPACE(2.5) and SPACE('3x') are VARCHAR(3), SPACE(-1) and
+  LEFT(s, -1) VARCHAR(0), REPEAT('ab', '2') VARCHAR(4); they were
+  LONGTEXT), and LEFT/RIGHT with a column count keep the string's length
+  (RIGHT(s, n) of a VARCHAR(5) was TEXT).
+- A derived table's columns keep the NOT NULL flag of what they read in
+  result metadata, as MySQL 8.4's merged derived table does (SELECT x.*
+  FROM (SELECT id FROM t) x sent id nullable, and a star over a derived
+  table beside other items lost every flag), and CREATE TABLE ... AS
+  SELECT makes such a column NOT NULL without an implicit DEFAULT 0.
+- A REPLACE with an explicit AUTO_INCREMENT key on a table with BEFORE
+  INSERT triggers keeps the counter raise when deleting the conflicting
+  row fails (a BEFORE DELETE trigger's SIGNAL), as InnoDB does: the next
+  generated id followed the old counter.
+- DECIMAL precisions follow MySQL 8.4 for decimal literals and FLOOR/CEIL:
+  a written integer zero is a digit (0.5 is DECIMAL(2,1), .5
+  DECIMAL(1,1); 0.5 * 0.5 was DECIMAL(2,2) and is DECIMAL(4,2)), and
+  FLOOR/CEIL returning a BIGINT count BIGINT's digits (c - CEIL(0.5) is
+  DECIMAL(23,2) for a DECIMAL(10,2) c, not DECIMAL(11,2)).
+- Binary strings made of literals are typed as MySQL 8.4 types them:
+  `_binary 'Ab'` is VARBINARY (it was VARCHAR), a string function of a
+  hex literal is VARBINARY of its bytes (UPPER(X'E282') was LONGBLOB),
+  SOUNDEX of a binary string is binary, and FROM_BASE64 of a number or of
+  INET6_ATON is sized from it.
+- More results are typed as MySQL 8.4 types them, also from no rows (the
+  COM_STMT_PREPARE probe): ANY_VALUE(col) keeps the column's type and NOT
+  NULL (a BIGINT when MySQL groups through a temporary table), it was
+  VARCHAR; UNIX_TIMESTAMP, PERIOD_ADD, PERIOD_DIFF and FROM_DAYS of NOT
+  NULL arguments are NOT NULL; UNIX_TIMESTAMP of an integer or YEAR column
+  is a BIGINT; and IFNULL/COALESCE of integer columns take their
+  aggregated type, NULL arguments aside (COALESCE(n, NULL) is INT,
+  IFNULL(tinyint, smallint unsigned) MEDIUMINT).
+- EXTRACT(YEAR FROM d) is a signed int, as in MySQL 8.4: it was read as
+  the unsigned YEAR(d), so EXTRACT(YEAR FROM d) - 3000 failed with 1690
+  (MySQL: -976) and CREATE TABLE ... SELECT made it a YEAR column. View
+  and CHECK texts write extract(unit from x) as MySQL does. A SELECT kept
+  in a temporary table (DISTINCT, GROUP BY through one, window functions)
+  sends small integer functions as INT (DISTINCT MONTH(d)), as MySQL
+  stores them.
+- TIMESTAMP(d, t) reads its time as ADDTIME does: a date-time is NULL
+  (it was added as a time), a time before junk counts with warning 1292,
+  and a number's decimals are digits of the result (TIMESTAMP(d, 5.5) is
+  '... 00:00:05.5'); CREATE TABLE ... SELECT makes it a DATETIME of the
+  wider argument's digits (six for a string column), not TEXT.
 - DECIMAL results built on integer functions take MySQL 8.4's digits for
   the function: AVG(MONTH(d)) is DECIMAL(6,4) and SUM(LENGTH(s))
   DECIMAL(31,0) (both were DECIMAL(65,...)), and truth values count one

@@ -864,6 +864,10 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 					break
 				}
 				if repErr := replaceConflictsAfterTriggers(ctx, table.Name, rowValues); repErr != nil {
+					// REPLACE met its conflict: InnoDB raised the counter
+					// to the explicit key before deleting the rows in the
+					// way, and keeps it when the delete fails.
+					raise.keep()
 					insertErr = repErr
 					break
 				}
@@ -2511,6 +2515,7 @@ func (c *Catalog) prepareInsertRow(
 			return nil, "", 0, false, fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
 		}
 		if repErr := replaceConflictsAfterTriggers(ctx, table.Name, rowValues); repErr != nil {
+			raise.keep() // REPLACE met its conflict: InnoDB keeps the raise
 			return nil, "", 0, false, repErr
 		}
 	}

@@ -320,6 +320,14 @@ func writeCanonicalExprCtx(b *strings.Builder, ctx *viewWriter, expr query.Expre
 			return false
 		}
 		name := strings.ToLower(e.Name)
+		if e.Extract && len(e.Args) == 1 {
+			b.WriteString("extract(" + name + " from ")
+			if !writeCanonicalExprCtx(b, ctx, e.Args[0]) {
+				return false
+			}
+			b.WriteByte(')')
+			return true
+		}
 		if name == "intdiv" && len(e.Args) == 2 {
 			b.WriteByte('(')
 			if !writeCanonicalExprCtx(b, ctx, e.Args[0]) {

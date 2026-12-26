@@ -142,6 +142,14 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			sources = append(sources, cte)
 			return
 		}
+		if isCols, ok := informationSchemaColumnsOf(ref.Name); ok {
+			names, types := make([]string, len(isCols)), make([]string, len(isCols))
+			for i, c := range isCols {
+				names[i], types[i] = c.name, c.typ
+			}
+			sources = append(sources, source{name: ref.Name, alias: ref.Alias, cols: names, types: types})
+			return
+		}
 		names, types, invisible, ok := db.catalog.DeclaredColumnTypes(ref.Name)
 		if !ok {
 			// A view is typed by its body like a derived table, so
@@ -306,11 +314,19 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			} else if minMaxOfJSONExtraction(e) {
 				// MAX(j->'$.k') is JSON: its strings reach clients quoted.
 				out = append(out, jsonExtractDecl)
-			} else if typ, ok := minMaxColumnType(e, lookup); ok && (len(stmt.GroupBy) > 0 || hintBase(strings.ToUpper(typ)) != "YEAR") {
+			} else if typ, ok := minMaxColumnType(e, lookup); ok && (len(stmt.GroupBy) > 0 || hintBase(strings.ToUpper(typ)) != "YEAR" || strings.EqualFold(e.Name, "ANY_VALUE")) {
 				// MIN/MAX of a column has the column's type (a DATETIME
 				// reached clients as a string). Of a YEAR column without
 				// GROUP BY MySQL sends a YEAR without ZEROFILL (0, not
-				// 0000): a plain number here.
+				// 0000): a plain number here. ANY_VALUE is no aggregate: a
+				// temporary table stores an integer one as a BIGINT.
+				if _, integer := integerColumnRank[hintBase(strings.ToUpper(typ))]; integer && strings.EqualFold(e.Name, "ANY_VALUE") && db.catalog.GroupsThroughTemporaryTable(stmt) {
+					if strings.Contains(strings.ToUpper(typ), "UNSIGNED") {
+						typ = "BIGINT UNSIGNED"
+					} else {
+						typ = "BIGINT"
+					}
+				}
 				out = append(out, typ)
 			} else if typ, ok := fixedFloatAggregateType(e, lookup); ok {
 				out = append(out, typ)
@@ -349,6 +365,13 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				}
 				if typ == intUnsignedDecl && yearCall(e) {
 					typ = db.yearFunctionDecl(stmt)
+				}
+				if typ == intDecl && readsColumn(e) && db.storesInTemporaryTable(stmt) {
+					if p, ok := decimalPrecision(e, lookup, 0); ok && p < 9 {
+						// A temporary table stores MONTH(d) as an INT:
+						// SELECT DISTINCT MONTH(d) sends a LONG.
+						typ = "INT"
+					}
 				}
 				out = append(out, typ) // LENGTH(s), JSON_LENGTH(j), ...
 			} else if typ, ok := stringLiteralType(e); ok {
@@ -485,6 +508,11 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
 			} else if typ, ok := integerResultType(expr, lookup); ok {
+				if typ == intDecl && readsColumn(expr) && db.storesInTemporaryTable(stmt) {
+					if p, ok := decimalPrecision(expr, lookup, 0); ok && p < 9 {
+						typ = "INT" // SELECT DISTINCT MONTH(d) + 1 sends a LONG
+					}
+				}
 				out = append(out, typ) // a = b, x IN (...), NOT x, ...
 			} else if typ, ok := stringLiteralType(expr); ok {
 				out = append(out, typ) // 'abc' is VARCHAR(3)
@@ -495,6 +523,12 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 	}
 	if len(out) != len(columns) {
 		return declaredResult{}
+	}
+	for i, typ := range out {
+		if typ == informationSchemaNullType {
+			out[i] = "" // SELECT SQL_PATH FROM information_schema.SCHEMATA
+			nullAt = append(nullAt, i)
+		}
 	}
 	var nulls []bool
 	for _, i := range nullAt {
@@ -1704,7 +1738,7 @@ func minMaxColumnType(fc *query.FunctionCall, lookup func(qualifier, column stri
 		return "", false // MIN(DISTINCT c) is MIN(c)
 	}
 	switch strings.ToUpper(fc.Name) {
-	case "MIN", "MAX":
+	case "MIN", "MAX", "ANY_VALUE":
 	default:
 		return "", false
 	}
@@ -2009,10 +2043,15 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		}
 		digits := strings.TrimLeft(strings.ReplaceAll(raw, ".", ""), "0")
 		if strings.Contains(raw, ".") {
-			// 0.5 is DECIMAL(1,1): integer part digits plus the fraction's.
+			// 0.5 is DECIMAL(2,1), .5 DECIMAL(1,1): the integer part's
+			// digits (a written zero counts once) plus the fraction's.
 			frac := len(raw) - strings.IndexByte(raw, '.') - 1
-			intPart := strings.TrimLeft(raw[:strings.IndexByte(raw, '.')], "0")
-			return capP(len(intPart) + frac), true
+			written := raw[:strings.IndexByte(raw, '.')]
+			intDigits := len(strings.TrimLeft(written, "0"))
+			if written != "" && intDigits == 0 {
+				intDigits = 1
+			}
+			return capP(intDigits + frac), true
 		}
 		if digits == "" {
 			return 1, true
@@ -2114,7 +2153,18 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		switch strings.ToUpper(e.Name) {
 		case "FLOOR", "CEIL", "CEILING":
 			if len(e.Args) == 1 {
-				return floorCeilDigits(e.Args[0], lookup, depth+1)
+				n, ok := floorCeilDigits(e.Args[0], lookup, depth+1)
+				if ok && n <= 18 {
+					// A BIGINT result counts BIGINT's digits: c -
+					// CEIL(0.5) is DECIMAL(23,2) for a DECIMAL(10,2) c.
+					return 20, true
+				}
+				if !ok {
+					if _, k := scaleOf(e.Args[0], lookup, depth+1); k == scaleInteger {
+						return 20, true // CEIL(int_col) is a BIGINT
+					}
+				}
+				return n, ok
 			}
 		}
 		if p, ok := integerFunctionPrecision(e); ok {
@@ -2893,12 +2943,8 @@ func (db *DB) yearFunctionDecl(stmt *query.SelectStmt) string {
 	if stmt == nil {
 		return intUnsignedDecl
 	}
-	windows := false
-	for _, col := range stmt.Columns {
-		windows = windows || query.ExprContainsWindow(col)
-	}
 	switch {
-	case stmt.Distinct || windows || (len(stmt.GroupBy) > 0 && db.catalog.GroupsThroughTemporaryTable(stmt)):
+	case db.storesInTemporaryTable(stmt):
 		return "INT UNSIGNED"
 	case len(stmt.GroupBy) == 0 && hasAggregates(stmt.Columns):
 		return intUnsignedDecl
@@ -2936,4 +2982,32 @@ func integerFunctionPrecision(fc *query.FunctionCall) (int, bool) {
 		return 20, true
 	}
 	return 0, false
+}
+
+// readsColumn reports an expression reading a column: a constant one
+// (1 + 1, MONTH(NOW())) is no field of MySQL's temporary table and keeps
+// its BIGINT.
+func readsColumn(e query.Expression) bool {
+	found := false
+	visitUpsertColumns(e, func(string, string) { found = true })
+	return found
+}
+
+// storesInTemporaryTable reports a SELECT whose rows MySQL 8.4 keeps in
+// a temporary table before sending them (DISTINCT, a GROUP BY grouping
+// through one, window functions), which stores small integer results as
+// INT columns.
+func (db *DB) storesInTemporaryTable(stmt *query.SelectStmt) bool {
+	if stmt == nil {
+		return false
+	}
+	if stmt.Distinct || (len(stmt.GroupBy) > 0 && db.catalog.GroupsThroughTemporaryTable(stmt)) {
+		return true
+	}
+	for _, col := range stmt.Columns {
+		if query.ExprContainsWindow(col) {
+			return true
+		}
+	}
+	return false
 }

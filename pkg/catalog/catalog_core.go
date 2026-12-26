@@ -4656,6 +4656,9 @@ func exprToSQL(expr query.Expression) string {
 			}
 			return exprToSQL(e.Args[0]) + " COLLATE " + collation
 		}
+		if e.Extract && len(e.Args) == 1 {
+			return "EXTRACT(" + strings.ToUpper(e.Name) + " FROM " + exprToSQL(e.Args[0]) + ")"
+		}
 		var args []string
 		for _, arg := range e.Args {
 			args = append(args, exprToSQL(arg))

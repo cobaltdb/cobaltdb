@@ -222,12 +222,12 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 	add := func(row ...interface{}) { rs.rows = append(rs.rows, row) }
 	switch table {
 	case "schemata":
-		rs.columns = []string{"CATALOG_NAME", "SCHEMA_NAME", "DEFAULT_CHARACTER_SET_NAME", "DEFAULT_COLLATION_NAME", "SQL_PATH"}
+		rs.columns = []string{"CATALOG_NAME", "SCHEMA_NAME", "DEFAULT_CHARACTER_SET_NAME", "DEFAULT_COLLATION_NAME", "SQL_PATH", "DEFAULT_ENCRYPTION"}
 		for _, name := range c.databaseNamesLocked(schema) {
 			if name == "information_schema" {
-				add(informationSchemaCatalog, name, "utf8mb3", "utf8mb3_general_ci", nil)
+				add(informationSchemaCatalog, name, "utf8mb3", "utf8mb3_general_ci", nil, "NO")
 			} else {
-				add(informationSchemaCatalog, name, collationCharset(c.DatabaseCollation()), c.DatabaseCollation(), nil)
+				add(informationSchemaCatalog, name, collationCharset(c.DatabaseCollation()), c.DatabaseCollation(), nil, "NO")
 			}
 		}
 	case "tables":
@@ -624,7 +624,8 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 	case "triggers":
 		rs.columns = []string{"TRIGGER_CATALOG", "TRIGGER_SCHEMA", "TRIGGER_NAME", "EVENT_MANIPULATION",
 			"EVENT_OBJECT_CATALOG", "EVENT_OBJECT_SCHEMA", "EVENT_OBJECT_TABLE", "ACTION_ORDER", "ACTION_CONDITION",
-			"ACTION_STATEMENT", "ACTION_ORIENTATION", "ACTION_TIMING", "CREATED", "SQL_MODE", "DEFINER",
+			"ACTION_STATEMENT", "ACTION_ORIENTATION", "ACTION_TIMING", "ACTION_REFERENCE_OLD_TABLE",
+			"ACTION_REFERENCE_NEW_TABLE", "ACTION_REFERENCE_OLD_ROW", "ACTION_REFERENCE_NEW_ROW", "CREATED", "SQL_MODE", "DEFINER",
 			"CHARACTER_SET_CLIENT", "COLLATION_CONNECTION", "DATABASE_COLLATION"}
 		// ACTION_ORDER counts a table's triggers of one timing and event
 		// in creation order; CREATED has MySQL's two fractional digits.
@@ -645,7 +646,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				created = time.Unix(0, tr.created).UTC().Format("2006-01-02 15:04:05.00")
 			}
 			add(informationSchemaCatalog, schema, tr.name, tr.event, informationSchemaCatalog, schema, tr.table,
-				order[key], nil, tr.body, "ROW", tr.timing, created, tr.sqlMode, "root@localhost",
+				order[key], nil, tr.body, "ROW", tr.timing, nil, nil, "OLD", "NEW", created, tr.sqlMode, "root@localhost",
 				collationCharset(dbColl), dbColl, dbColl)
 		}
 	case "innodb_tables":
@@ -718,17 +719,22 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		// No InnoDB transaction list (monitoring tools and pt-kill read
 		// it; a missing table failed them with 1146): an empty set with
 		// InnoDB's columns.
-		rs.columns = []string{"TRX_ID", "TRX_STATE", "TRX_STARTED", "TRX_REQUESTED_LOCK_ID", "TRX_WAIT_STARTED",
-			"TRX_WEIGHT", "TRX_MYSQL_THREAD_ID", "TRX_QUERY", "TRX_OPERATION_STATE", "TRX_TABLES_IN_USE",
-			"TRX_TABLES_LOCKED", "TRX_LOCK_STRUCTS", "TRX_LOCK_MEMORY_BYTES", "TRX_ROWS_LOCKED", "TRX_ROWS_MODIFIED",
-			"TRX_CONCURRENCY_TICKETS", "TRX_ISOLATION_LEVEL", "TRX_UNIQUE_CHECKS", "TRX_FOREIGN_KEY_CHECKS",
-			"TRX_LAST_FOREIGN_KEY_ERROR", "TRX_ADAPTIVE_HASH_LATCHED", "TRX_ADAPTIVE_HASH_TIMEOUT", "TRX_IS_READ_ONLY",
-			"TRX_AUTOCOMMIT_NON_LOCKING", "TRX_SCHEDULE_WEIGHT"}
+		// InnoDB names its columns in lower case (trx_id).
+		rs.columns = []string{"trx_id", "trx_state", "trx_started", "trx_requested_lock_id", "trx_wait_started",
+			"trx_weight", "trx_mysql_thread_id", "trx_query", "trx_operation_state", "trx_tables_in_use",
+			"trx_tables_locked", "trx_lock_structs", "trx_lock_memory_bytes", "trx_rows_locked", "trx_rows_modified",
+			"trx_concurrency_tickets", "trx_isolation_level", "trx_unique_checks", "trx_foreign_key_checks",
+			"trx_last_foreign_key_error", "trx_adaptive_hash_latched", "trx_adaptive_hash_timeout", "trx_is_read_only",
+			"trx_autocommit_non_locking", "trx_schedule_weight"}
 	case "files":
 		// No tablespace files: mysqldump reads it (for NDB undo logs).
 		rs.columns = []string{"FILE_ID", "FILE_NAME", "FILE_TYPE", "TABLESPACE_NAME", "TABLE_CATALOG",
 			"TABLE_SCHEMA", "TABLE_NAME", "LOGFILE_GROUP_NAME", "LOGFILE_GROUP_NUMBER", "ENGINE",
-			"TOTAL_EXTENTS", "EXTENT_SIZE", "INITIAL_SIZE", "MAXIMUM_SIZE", "AUTOEXTEND_SIZE", "STATUS", "EXTRA"}
+			"FULLTEXT_KEYS", "DELETED_ROWS", "UPDATE_COUNT", "FREE_EXTENTS", "TOTAL_EXTENTS", "EXTENT_SIZE",
+			"INITIAL_SIZE", "MAXIMUM_SIZE", "AUTOEXTEND_SIZE", "CREATION_TIME", "LAST_UPDATE_TIME",
+			"LAST_ACCESS_TIME", "RECOVER_TIME", "TRANSACTION_COUNTER", "VERSION", "ROW_FORMAT", "TABLE_ROWS",
+			"AVG_ROW_LENGTH", "DATA_LENGTH", "MAX_DATA_LENGTH", "INDEX_LENGTH", "DATA_FREE", "CREATE_TIME",
+			"UPDATE_TIME", "CHECK_TIME", "CHECKSUM", "STATUS", "EXTRA"}
 	case "column_statistics":
 		// No histograms: mysqldump reads it unless --column-statistics=0.
 		rs.columns = []string{"SCHEMA_NAME", "TABLE_NAME", "COLUMN_NAME", "HISTOGRAM"}

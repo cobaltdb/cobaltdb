@@ -197,6 +197,15 @@ func staticTemporalType(e query.Expression, lookup func(qualifier, column string
 				_, fsp := temporalKindFSP(staticTemporalType(x.Args[0], lookup, depth+1))
 				return withFSP("DATETIME", fsp)
 			}
+			if len(x.Args) == 2 {
+				// TIMESTAMP(d, t) has the wider argument's digits; an
+				// argument that is no temporal value or literal, six.
+				fsp := 0
+				for _, a := range x.Args {
+					fsp = maxInt(fsp, timestampArgumentFSP(a, lookup, depth))
+				}
+				return withFSP("DATETIME", fsp)
+			}
 		case "FROM_UNIXTIME":
 			if len(x.Args) == 1 {
 				return "DATETIME"
@@ -243,4 +252,24 @@ func maxFSP(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// timestampArgumentFSP is the fractional digits TIMESTAMP(d, t) takes
+// from an argument: a literal's or a temporal value's, else six.
+func timestampArgumentFSP(e query.Expression, lookup func(qualifier, column string) string, depth int) int {
+	switch x := e.(type) {
+	case *query.StringLiteral:
+		return argumentFSP(x, lookup, depth)
+	case *query.NullLiteral:
+		return 0
+	case *query.NumberLiteral:
+		if i := strings.IndexByte(x.Raw, '.'); i >= 0 && !strings.ContainsAny(x.Raw, "eE") {
+			return min(len(x.Raw)-i-1, 6)
+		}
+		return 0
+	}
+	if kind, fsp := temporalKindFSP(staticTemporalType(e, lookup, depth+1)); kind != "" {
+		return fsp
+	}
+	return 6
 }

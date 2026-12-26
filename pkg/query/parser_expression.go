@@ -1582,7 +1582,7 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		if parts := extractCompositeParts[field]; parts != nil {
 			return extractComposite(parts, source), nil
 		}
-		return &FunctionCall{Name: extractFieldToFunc(field), Args: []Expression{source}}, nil
+		return &FunctionCall{Name: extractFieldToFunc(field), Args: []Expression{source}, Extract: true}, nil
 	}
 
 	// GET_FORMAT({DATE | TIME | DATETIME | TIMESTAMP}, 'EUR'): the type

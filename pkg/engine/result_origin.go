@@ -21,6 +21,10 @@ type ColumnOrigin struct {
 	// Expression marks a select item that is an expression (CONCAT(t, 'x')),
 	// not a column reference: MySQL types its long text by its length.
 	Expression bool
+	// readsColumn marks a derived table's column that reads a column
+	// (SELECT x.id FROM (SELECT id FROM t) x): CTAS gives it no implicit
+	// DEFAULT 0, as it does an expression.
+	readsColumn bool
 }
 
 // ColumnOrigins returns each result column's origin (zero for columns that
@@ -52,8 +56,24 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 		if alias == "" {
 			alias = ref.Name
 		}
+		if ref.Subquery != nil && ref.SubqueryStmt == nil && ref.JoinGroup == nil && ref.JSONTable == nil {
+			if cols, ok := db.derivedColumnOrigins(ref.Subquery); ok {
+				sources = append(sources, originSource{alias: alias, cols: cols, base: true})
+				return
+			}
+		}
 		if ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil || ref.Name == "" {
 			sources = append(sources, originSource{alias: alias})
+			return
+		}
+		if isCols, ok := informationSchemaColumnsOf(ref.Name); ok {
+			cols := make([]ColumnOrigin, len(isCols))
+			for i, c := range isCols {
+				// Expression: a LONGTEXT goes out as MySQL's LONG_BLOB
+				// (DATA_TYPE), not as a table column's BLOB.
+				cols[i] = ColumnOrigin{OrgName: c.name, NotNull: c.notNull, readsColumn: true, Expression: true}
+			}
+			sources = append(sources, originSource{alias: alias, cols: cols, base: true})
 			return
 		}
 		infos, ok := db.catalog.ColumnKeyInfos(ref.Name)
@@ -114,6 +134,9 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 	}
 	var out []ColumnOrigin
 	known := false
+	// open is where the one star over a source of unknown columns (a
+	// derived table) goes; its columns are those the other items leave.
+	open := -1
 	for _, expr := range stmt.Columns {
 		if a, ok := expr.(*query.AliasExpr); ok {
 			expr = a.Expr
@@ -125,18 +148,22 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 					continue
 				}
 				if !s.base {
-					return nil // its column count is unknown
+					if open >= 0 || e.Table == "" && len(sources) > 1 {
+						return nil // its column count is unknown
+					}
+					open = len(out)
+					continue
 				}
 				out = append(out, s.cols...)
 				known = known || len(s.cols) > 0
 			}
 		case *query.Identifier:
 			o := lookup("", e.Name)
-			known = known || o.OrgTable != ""
+			known = known || o.OrgTable != "" || o.NotNull
 			out = append(out, o)
 		case *query.QualifiedIdentifier:
 			o := lookup(e.Table, e.Column)
-			known = known || o.OrgTable != ""
+			known = known || o.OrgTable != "" || o.NotNull
 			out = append(out, o)
 		default:
 			// COUNT(*), a + 1 of NOT NULL columns, literals, ...: MySQL marks
@@ -147,10 +174,66 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 			out = append(out, o)
 		}
 	}
-	if !known || len(out) != len(columns) {
+	if open >= 0 {
+		n := len(columns) - len(out)
+		if n < 0 {
+			return nil
+		}
+		out = append(out[:open], append(make([]ColumnOrigin, n), out[open:]...)...)
+	}
+	if !known || columns != nil && len(out) != len(columns) {
 		return nil
 	}
 	return out
+}
+
+// derivedColumnOrigins is a derived table's columns as an origin source:
+// each named after its select item, carrying only whether it is NOT NULL
+// (SELECT x.* FROM (SELECT id FROM t) x keeps id's NOT NULL flag, as
+// MySQL's merged derived table does). ok is false when the columns are
+// not known one by one.
+func (db *DB) derivedColumnOrigins(sub *query.SelectStmt) ([]ColumnOrigin, bool) {
+	if sub == nil || len(sub.Columns) == 0 {
+		return nil, false
+	}
+	inner := db.resultColumnOrigins(sub, nil)
+	if inner == nil {
+		return nil, false
+	}
+	var names []string
+	var reads []bool
+	for _, item := range sub.Columns {
+		expr := item
+		if a, ok := item.(*query.AliasExpr); ok {
+			expr = a.Expr
+		}
+		switch expr.(type) {
+		case *query.Identifier, *query.QualifiedIdentifier:
+			reads = append(reads, true)
+		default:
+			reads = append(reads, false)
+		}
+		switch x := item.(type) {
+		case *query.AliasExpr:
+			names = append(names, x.Alias)
+		case *query.Identifier:
+			names = append(names, x.Name)
+		case *query.QualifiedIdentifier:
+			names = append(names, x.Column)
+		case *query.StarExpr:
+			return nil, false // expanded names are not tracked here
+		default:
+			names = append(names, "")
+		}
+	}
+	if len(names) != len(inner) {
+		return nil, false
+	}
+	cols := make([]ColumnOrigin, len(inner))
+	for i, o := range inner {
+		cols[i] = ColumnOrigin{OrgName: names[i], NotNull: o.NotNull, readsColumn: reads[i]}
+	}
+	return cols, true
 }
 
 // typeAggregatingExpr reports expressions whose MySQL field type comes
@@ -255,7 +338,10 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 			"IS_IPV4", "IS_IPV6", "IS_IPV4_COMPAT", "IS_IPV4_MAPPED":
 			return true // never NULL: MySQL's CTAS makes them NOT NULL
 		case "UNIX_TIMESTAMP":
-			return len(x.Args) == 0
+			// Out of range is 0, not NULL: UNIX_TIMESTAMP(not_null) is NOT NULL.
+			return len(x.Args) == 0 || len(x.Args) == 1 && all(x.Args)
+		case "ANY_VALUE":
+			return len(x.Args) == 1 && all(x.Args)
 		case "COALESCE", "IFNULL":
 			for _, a := range x.Args {
 				if exprNotNull(a, lookup, depth+1) {
@@ -268,7 +354,7 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 			"LENGTH", "CHAR_LENGTH", "CHARACTER_LENGTH", "OCTET_LENGTH", "BIT_LENGTH", "ASCII",
 			"MEMBER_OF", "JSON_OVERLAPS", // 1 MEMBER OF (not_null_json) is NOT NULL
 			"FIND_IN_SET", "INSTR", "LOCATE", "POSITION", "STRCMP", "ORD", "CRC32", "BIT_COUNT",
-			"REGEXP_INSTR", "REGEXP_LIKE", "MAKE_SET":
+			"REGEXP_INSTR", "REGEXP_LIKE", "MAKE_SET", "PERIOD_ADD", "PERIOD_DIFF", "FROM_DAYS":
 			return len(x.Args) > 0 && all(x.Args)
 		}
 	}

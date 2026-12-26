@@ -367,6 +367,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 					declTypes = ctasWideStringType(declTypes, i)
 				}
 				declTypes = ctasYearFunctionType(declTypes, stmt.AsSelect, i)
+				declTypes = ctasGroupConcatType(declTypes, stmt.AsSelect, i)
 				def := ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i)
 				db.ctasColumnDefault(def, origins, i, selected)
 				db.ctasSourceCollation(def, stmt, collations, i)
@@ -447,11 +448,48 @@ func ctasYearFunctionType(declTypes []string, sel query.Statement, i int) []stri
 	if a, isAlias := item.(*query.AliasExpr); isAlias {
 		item = a.Expr
 	}
-	if fc, isCall := item.(*query.FunctionCall); !isCall || !strings.EqualFold(fc.Name, "YEAR") || len(fc.Args) != 1 {
+	if fc, isCall := item.(*query.FunctionCall); !isCall || !strings.EqualFold(fc.Name, "YEAR") || len(fc.Args) != 1 || fc.Extract {
 		return declTypes
 	}
 	out := append([]string(nil), declTypes...)
 	out[i] = "YEAR"
+	return out
+}
+
+// ctasGroupConcatType sizes a GROUP_CONCAT item's CTAS column by
+// group_concat_max_len characters of four bytes, as MySQL creates it
+// (text, or mediumtext past 65,535 bytes; blobs alike), where its wire
+// type is a LONG_BLOB.
+func ctasGroupConcatType(declTypes []string, sel query.Statement, i int) []string {
+	s, ok := sel.(*query.SelectStmt)
+	if !ok || i >= len(declTypes) || len(s.Columns) != len(declTypes) {
+		return declTypes
+	}
+	item := s.Columns[i]
+	if a, isAlias := item.(*query.AliasExpr); isAlias {
+		item = a.Expr
+	}
+	if fc, isCall := item.(*query.FunctionCall); !isCall || !strings.EqualFold(fc.Name, "GROUP_CONCAT") {
+		return declTypes
+	}
+	bin := strings.EqualFold(declTypes[i], "LONGBLOB")
+	if !bin && !strings.EqualFold(declTypes[i], "LONGTEXT") {
+		return declTypes
+	}
+	n := catalog.BoundGroupConcatMaxLen()
+	typ := ""
+	switch bytes := 4 * n; {
+	case n < 0 || bytes > 16777215:
+		typ = "LONG"
+	case bytes > 65535:
+		typ = "MEDIUM"
+	}
+	out := append([]string(nil), declTypes...)
+	if bin {
+		out[i] = typ + "BLOB"
+	} else {
+		out[i] = typ + "TEXT"
+	}
 	return out
 }
 
@@ -504,7 +542,7 @@ func ctasNullability(def *query.ColumnDef, sel query.Statement, origins []Column
 	}
 	def.NotNull = true
 	if _, ok := sel.(*query.SelectStmt); ok {
-		if def.Default == nil && origins[i].OrgTable == "" {
+		if def.Default == nil && origins[i].OrgTable == "" && !origins[i].readsColumn {
 			// A NOT NULL expression column defaults to 0 or '' (COUNT(*)
 			// is `bigint NOT NULL DEFAULT '0'`, 'abc' `varchar(3) NOT
 			// NULL DEFAULT ''`), as MySQL creates it.

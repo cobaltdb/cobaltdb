@@ -58,6 +58,15 @@ func BindGroupConcatMaxLen(n int) func() {
 	}
 }
 
+// BoundGroupConcatMaxLen is the group_concat_max_len bound to the calling
+// goroutine's statement (BindGroupConcatMaxLen), else MySQL's default 1024.
+func BoundGroupConcatMaxLen() int {
+	if v, ok := groupConcatMaxLens.Load(goroutineID()); ok {
+		return v.(int)
+	}
+	return 1024
+}
+
 // capGroupConcat joins a GROUP_CONCAT's parts and cuts the result to the
 // bound group_concat_max_len bytes, at a character boundary, warning as
 // MySQL does: 1260 "Row n was cut by GROUP_CONCAT()", n the row whose

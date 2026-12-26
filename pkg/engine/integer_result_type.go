@@ -134,6 +134,9 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 			}
 			return intDecl, true
 		}
+		if x.Extract {
+			return intDecl, true // EXTRACT(YEAR FROM d) is a signed int
+		}
 		t, ok := integerFunctionTypes[strings.ToUpper(x.Name)]
 		return t, ok
 	case *query.BinaryExpr:
@@ -449,8 +452,8 @@ func unsignedIntegerExpr(e query.Expression, lookup func(qualifier, column strin
 			}
 		case "YEAR":
 			// YEAR(d) is a YEAR, unsigned in MySQL: YEAR(d) + 0 is BIGINT
-			// UNSIGNED.
-			return len(x.Args) == 1
+			// UNSIGNED; EXTRACT(YEAR FROM d) is signed.
+			return len(x.Args) == 1 && !x.Extract
 		case "MIN", "MAX":
 			return len(x.Args) == 1 && yearCall(x.Args[0]) // MAX(YEAR(d)) + 0 is int unsigned
 		case "CRC32":
@@ -642,11 +645,14 @@ func unixTimestampIsInteger(fc *query.FunctionCall, lookup func(qualifier, colum
 	case *query.QualifiedIdentifier:
 		typ = lookup(a.Table, a.Column)
 	}
-	switch strings.ToUpper(strings.TrimSpace(typ)) {
-	case "DATE", "DATETIME", "TIMESTAMP", "DATETIME(0)", "TIMESTAMP(0)":
+	switch up := strings.ToUpper(strings.TrimSpace(typ)); up {
+	case "DATE", "DATETIME", "TIMESTAMP", "DATETIME(0)", "TIMESTAMP(0)", "YEAR":
 		return true
+	default:
+		// An integer column is a date number: UNIX_TIMESTAMP(n) is BIGINT.
+		_, integer := integerColumnRank[hintBase(up)]
+		return integer
 	}
-	return false
 }
 
 // integerColumnRank orders MySQL's integer column types by width.
@@ -658,25 +664,31 @@ var integerColumnRank = map[string]int{"TINYINT": 1, "SMALLINT": 2, "MEDIUMINT":
 // give the wider (IFNULL(int_col, tinyint_col) is int, IFNULL(b, b) b's).
 func ifnullIntegerType(e query.Expression, lookup func(qualifier, column string) string) (string, bool) {
 	fc, ok := e.(*query.FunctionCall)
-	if !ok || !strings.EqualFold(fc.Name, "IFNULL") || len(fc.Args) != 2 {
+	if !ok {
 		return "", false
 	}
-	best, unsigned := 0, true
+	coalesce := strings.EqualFold(fc.Name, "COALESCE")
+	if !(strings.EqualFold(fc.Name, "IFNULL") && len(fc.Args) == 2) && !(coalesce && len(fc.Args) > 0) {
+		return "", false
+	}
+	// signedRank and unsignedRank are the widest signed and unsigned
+	// arguments; a NULL argument has no type (COALESCE(n, NULL) is n's).
+	signedRank, unsignedRank := 0, 0
 	for _, a := range fc.Args {
 		var declared string
 		switch x := a.(type) {
+		case *query.NullLiteral:
+			continue
 		case *query.NumberLiteral:
 			if strings.ContainsAny(x.Raw, ".eE") || x.Raw == "" {
 				return "", false
 			}
 			declared = "BIGINT"
-			unsigned = false
 		case *query.UnaryExpr:
 			if n, isNum := x.Expr.(*query.NumberLiteral); !isNum || x.Operator != query.TokenMinus || strings.ContainsAny(n.Raw, ".eE") {
 				return "", false
 			}
 			declared = "BIGINT"
-			unsigned = false
 		case *query.Identifier:
 			declared = lookup("", x.Name)
 		case *query.QualifiedIdentifier:
@@ -688,23 +700,33 @@ func ifnullIntegerType(e query.Expression, lookup func(qualifier, column string)
 		base := hintBase(upper)
 		if base == "YEAR" {
 			base = "BIGINT" // a YEAR next to an integer: MySQL's bigint
+			upper = base
 		}
 		rank, isInt := integerColumnRank[base]
 		if !isInt || strings.HasPrefix(upper, "TINYINT(1)") {
 			return "", false
 		}
-		if !strings.Contains(upper, "UNSIGNED") {
-			unsigned = false
+		if strings.Contains(upper, "UNSIGNED") {
+			unsignedRank = maxInt(unsignedRank, rank)
+		} else {
+			signedRank = maxInt(signedRank, rank)
 		}
-		if rank > best {
-			best = rank
+	}
+	best, unsigned := maxInt(signedRank, unsignedRank), signedRank == 0
+	if signedRank > 0 && unsignedRank >= signedRank {
+		// A signed type one size wider holds both: TINYINT and SMALLINT
+		// UNSIGNED make a MEDIUMINT.
+		if unsignedRank == 5 {
+			return "", false
 		}
+		best = unsignedRank + 1
+	}
+	if best == 0 || coalesce && best < 4 {
+		// CREATE TABLE ... SELECT makes a small COALESCE an int.
+		return "", false
 	}
 	names := []string{"", "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "BIGINT"}
 	t := names[best]
-	if t == "INT" {
-		t = intDecl
-	}
 	if unsigned {
 		t += " UNSIGNED"
 	}
@@ -792,5 +814,5 @@ func unsignedBranchesType(e query.Expression, lookup func(qualifier, column stri
 // yearCall reports YEAR(d).
 func yearCall(e query.Expression) bool {
 	fc, ok := e.(*query.FunctionCall)
-	return ok && strings.EqualFold(fc.Name, "YEAR") && len(fc.Args) == 1
+	return ok && strings.EqualFold(fc.Name, "YEAR") && len(fc.Args) == 1 && !fc.Extract
 }

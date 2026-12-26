@@ -2367,6 +2367,10 @@ type FunctionCall struct {
 	// from its expressions, which MySQL's view text writes as
 	// GROUP_CONCAT's own list.
 	GroupConcatList bool
+	// Extract marks the call EXTRACT(unit FROM x) is parsed to (YEAR(x)
+	// for EXTRACT(YEAR FROM x)): EXTRACT's result is a signed BIGINT,
+	// where YEAR(x) is an unsigned YEAR, and its text is EXTRACT's.
+	Extract bool
 }
 
 // checksumCollationFunctions compare strings under their own collation,

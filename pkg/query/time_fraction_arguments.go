@@ -16,7 +16,7 @@ import (
 // timeFractionPositions lists each function's arguments read as seconds
 // with a fraction.
 var timeFractionPositions = map[string][]int{
-	"TIME": {0}, "TIMEDIFF": {0, 1}, "MAKETIME": {2},
+	"TIME": {0}, "TIMEDIFF": {0, 1}, "MAKETIME": {2}, "TIMESTAMP": {1},
 }
 
 // timeFractionArguments passes fn's DOUBLE and DECIMAL arguments on as

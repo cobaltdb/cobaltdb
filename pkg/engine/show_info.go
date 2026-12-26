@@ -146,7 +146,11 @@ func (db *DB) executeShowColumnsInfo(ctx context.Context, stmt *query.ShowColumn
 	if stmt.Full {
 		q.columns = append(q.columns, showColumn{"PRIVILEGES", "Privileges"}, showColumn{"COLUMN_COMMENT", "Comment"})
 	}
-	return db.runShowQuery(ctx, q, stmt.Like, stmt.Where, args)
+	rows, err := db.runShowQuery(ctx, q, stmt.Like, stmt.Where, args)
+	if err == nil {
+		overrideShowColumns(rows, showColumnOverrides["COLUMNS"])
+	}
+	return rows, err
 }
 
 func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt, args []interface{}) (*Rows, error) {
@@ -156,7 +160,7 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		return showDiagnostics(sessionFrom(ctx), stmt), nil
 	case "PROCESSLIST":
 		// Connections belong to the protocol servers; the engine lists none.
-		return &Rows{columns: []string{"Id", "User", "Host", "db", "Command", "Time", "State", "Info"}}, nil
+		return NewShowRows(ProcesslistColumns, nil, ProcesslistSpec(false)...), nil
 	case "VARIABLES":
 		table := "session_variables"
 		if stmt.Global {
@@ -265,17 +269,21 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		for _, pl := range catalog.ServerPlugins {
 			rows = append(rows, []interface{}{pl.Name, "ACTIVE", pl.Type, nil, "GPL"})
 		}
-		return &Rows{columns: []string{"Name", "Status", "Type", "Library", "License"}, rows: rows}, nil
+		return withShowMetadata(&Rows{columns: []string{"Name", "Status", "Type", "Library", "License"}, rows: rows},
+			"VARCHAR(64)!", "VARCHAR(10)!", "VARCHAR(80)!", "VARCHAR(64)", "VARCHAR(80)"), nil
 	case "GRANTS":
 		// Without accounts (the embedded engine) every session may do
 		// everything; servers with authentication answer SHOW GRANTS
 		// themselves.
-		return &Rows{columns: []string{"Grants for root@%"},
-			rows: [][]interface{}{{"GRANT ALL PRIVILEGES ON *.* TO `root`@`%` WITH GRANT OPTION"}}}, nil
+		return withShowMetadata(&Rows{columns: []string{"Grants for root@%"},
+			rows: [][]interface{}{{"GRANT ALL PRIVILEGES ON *.* TO `root`@`%` WITH GRANT OPTION"}}}, "VARCHAR(1024)!"), nil
 	default:
 		return nil, fmt.Errorf("unsupported SHOW %s", stmt.Kind)
 	}
 	rows, err := db.runShowQuery(ctx, q, stmt.Like, stmt.Where, args)
+	if err == nil {
+		overrideShowColumns(rows, showColumnOverrides[stmt.Kind])
+	}
 	if err != nil || stmt.Kind != "VARIABLES" || stmt.Global {
 		return rows, err
 	}

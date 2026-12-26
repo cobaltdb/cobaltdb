@@ -230,6 +230,9 @@ func stringLiteralType(e query.Expression) (string, bool) {
 		// X'41' and b'101' are binary strings: VARBINARY(bytes).
 		return "VARBINARY(" + strconv.Itoa(len(s.Value)) + ")", true
 	}
+	if s, ok := e.(*query.StringLiteral); ok && strings.EqualFold(s.Introducer, "_binary") {
+		return "VARBINARY(" + strconv.Itoa(len(s.Value)) + ")", true // _binary 'ab'
+	}
 	branches, ok := valueBranches(e)
 	if !ok {
 		branches = []query.Expression{e}
@@ -237,7 +240,7 @@ func stringLiteralType(e query.Expression) (string, bool) {
 	n := 0
 	for _, b := range branches {
 		s, ok := b.(*query.StringLiteral)
-		if !ok || s.Hex {
+		if !ok || s.Hex || strings.EqualFold(s.Introducer, "_binary") {
 			return "", false
 		}
 		n = maxInt(n, utf8.RuneCountInString(s.Value))

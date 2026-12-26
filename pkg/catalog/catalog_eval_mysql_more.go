@@ -1421,12 +1421,19 @@ func timestampFunc(args []interface{}) (interface{}, error) {
 		}
 	}
 	if len(args) > 1 {
-		delta, ok := parseTimeValue(args[1])
+		// The time is read as ADDTIME reads it: a date-time is NULL, a
+		// time before junk counts ('01:00:00x'), and a number's
+		// decimals are digits of the result (TIMESTAMP(d, 5.5) is
+		// '... 00:00:05.5').
+		if addTimeDatetimeDelta(args[1]) {
+			return nil, nil
+		}
+		delta, ok := parseTimeArg(addTimeDeltaText(args[1]))
 		if !ok {
 			return nil, nil
 		}
 		t = t.Add(delta)
-		if d := fractionDigits(ValueToStringKey(args[1])); d > fsp {
+		if d := argFractionDigits(args[1], ValueToStringKey(args[1])); d > fsp {
 			fsp = d
 		}
 	}

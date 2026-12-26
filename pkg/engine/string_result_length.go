@@ -27,6 +27,9 @@ func stringFunctionType(fc *query.FunctionCall, lookup func(qualifier, column st
 	if strings.EqualFold(fc.Name, "UUID") && len(fc.Args) == 0 {
 		return "VARCHAR(36)", true // MySQL's CTAS column type
 	}
+	if strings.EqualFold(fc.Name, "GROUP_CONCAT") && len(fc.Args) > 0 {
+		return groupConcatType(fc, lookup), true
+	}
 	if t, ok := binaryFunctionType(fc, lookup); ok {
 		return t, true
 	}
@@ -52,6 +55,25 @@ func stringFunctionType(fc *query.FunctionCall, lookup func(qualifier, column st
 	return "VARCHAR(" + strconv.Itoa(n) + ")", true
 }
 
+// groupConcatType is GROUP_CONCAT's result type, as MySQL 8.4 sizes it
+// from group_concat_max_len: VARCHAR(n) up to 512 characters, else a
+// LONG_BLOB on the wire (ctasGroupConcatType sizes the CTAS column);
+// binary when its value is.
+func groupConcatType(fc *query.FunctionCall, lookup func(qualifier, column string) string) string {
+	n := catalog.BoundGroupConcatMaxLen()
+	bin := binaryOperand(fc.Args[0], lookup)
+	if n < 0 || n > 512 {
+		if bin {
+			return "LONGBLOB"
+		}
+		return "LONGTEXT"
+	}
+	if bin {
+		return "VARBINARY(" + strconv.Itoa(n) + ")"
+	}
+	return "VARCHAR(" + strconv.Itoa(n) + ")"
+}
+
 // binaryStringFunctions return a binary string when an argument is one.
 var binaryStringFunctions = map[string]int{
 	// The string arguments that decide: -1 the first only (LPAD's pad
@@ -62,6 +84,7 @@ var binaryStringFunctions = map[string]int{
 	"LEFT": -1, "RIGHT": -1, "SUBSTRING": -1, "SUBSTR": -1, "MID": -1, "LPAD": -1, "RPAD": -1,
 	"REPLACE": -1, "REVERSE": -1, "TRIM": -1, "LTRIM": -1, "RTRIM": -1, "MYSQL_TRIM": -1,
 	"REPEAT": -1, "INSERT": -1, "SUBSTRING_INDEX": -1, "UPPER": -1, "LOWER": -1, "UCASE": -1, "LCASE": -1,
+	"SOUNDEX": -1,
 }
 
 // binaryResult reports a string function MySQL types binary: one of its
@@ -144,7 +167,7 @@ func operandLength(e query.Expression, lookup func(qualifier, column string) str
 	switch x := e.(type) {
 	case *query.StringLiteral:
 		if x.Hex {
-			return 0, false
+			return len(x.Value), true // a binary string of its bytes
 		}
 		return utf8.RuneCountInString(x.Value), true
 	case *query.NullLiteral:
@@ -181,7 +204,13 @@ func operandLength(e query.Expression, lookup func(qualifier, column string) str
 		if query.JSONTypedSyntax(x) || strings.EqualFold(x.Name, "JSON_EXTRACT") {
 			return jsonTextChars, true
 		}
-		return stringFunctionLength(x, lookup, depth+1)
+		if n, ok := stringFunctionLength(x, lookup, depth+1); ok {
+			return n, true
+		}
+		if p, ok := integerFunctionPrecision(x); ok {
+			return p + 1, true // ASCII(s) as text: three characters
+		}
+		return 0, false
 	case *query.CastExpr:
 		switch strings.ToUpper(x.TypeName) {
 		case "JSON":
@@ -273,12 +302,16 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 		if i >= len(args) {
 			return 0, false
 		}
-		n, ok := args[i].(*query.NumberLiteral)
-		if !ok {
+		// A constant count read as MySQL's val_int reads it: 2.5 is 3,
+		// '3x' 3, 0x03 3, 1e0 1; a negative one counts as none.
+		v, ok := query.ConstantIntegerArgument(args[i])
+		if !ok || v > maxVarcharChars*4 {
 			return 0, false
 		}
-		v, err := strconv.Atoi(n.Raw)
-		return v, err == nil && v >= 0
+		if v < 0 {
+			v = 0
+		}
+		return int(v), true
 	}
 	switch strings.ToUpper(fc.Name) {
 	case "CONCAT":
@@ -344,17 +377,19 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 			return 0, false
 		}
 		n, ok := stringOperandLength(args[0], lookup, depth)
-		k, kok := intArg(1)
-		if !ok || !kok {
+		if !ok {
 			return 0, false
 		}
-		if k < n {
-			n = k
+		if k, kok := intArg(1); kok && k < n {
+			n = k // RIGHT(s, n) of a column n: the string's length
 		}
 		return n, true
 	case "LPAD", "RPAD":
 		if len(args) != 3 {
 			return 0, false
+		}
+		if k, ok := query.ConstantIntegerArgument(args[1]); ok && k < 0 {
+			return jsonTextChars, true // a negative length is NULL: LONGTEXT
 		}
 		if n, ok := intArg(1); ok {
 			return n, true
@@ -697,7 +732,10 @@ func binaryFunctionType(fc *query.FunctionCall, lookup func(qualifier, column st
 		if len(fc.Args) == 0 {
 			return 0, false
 		}
-		return operandLength(fc.Args[0], lookup, 0)
+		if n, ok := operandLength(fc.Args[0], lookup, 0); ok {
+			return n, true
+		}
+		return binaryStringLength(fc.Args[0], lookup) // FROM_BASE64(INET6_ATON(s))
 	}
 	varbinary := func(n int, ok bool) (string, bool) {
 		if !ok || n > 65535 {
