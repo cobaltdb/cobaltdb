@@ -430,7 +430,7 @@ func TestV34DataIntegrityEdgeCases(t *testing.T) {
 	// === SECTION 9: BOUNDARY NUMBERS ===
 	// ============================================================
 
-	afExec(t, db, ctx, "CREATE TABLE v34_numbers (id INTEGER PRIMARY KEY, ival INTEGER, fval REAL)")
+	afExec(t, db, ctx, "CREATE TABLE v34_numbers (id INTEGER PRIMARY KEY, ival BIGINT, fval REAL)")
 
 	// Test 38: large positive integer
 	checkNoError("Insert large positive integer",
