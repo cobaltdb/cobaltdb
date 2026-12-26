@@ -1116,7 +1116,9 @@ func (a *sumAccumulator) floatSumLosesDigits(v interface{}) bool {
 		if f != math.Trunc(f) {
 			var ok bool
 			if d, ok = decimalPlaces(f); !ok {
-				return false
+				// A DECIMAL value past a float64's decimals (a product of
+				// DECIMAL(65,30) values): MySQL sums it exactly.
+				return a.hasDecl
 			}
 		}
 	case int64:
@@ -1202,7 +1204,7 @@ func reduceBasicAggregateScaled(funcName string, values []interface{}, groupSize
 		}
 		return count
 	case "SUM":
-		acc := sumAccumulator{approx: approx}
+		acc := sumAccumulator{approx: approx, declScale: scale, hasDecl: scaleOK}
 		for _, v := range values {
 			acc.add(v)
 		}

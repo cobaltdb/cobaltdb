@@ -220,3 +220,20 @@ func nameChecksInDefinitionOrder(t *TableDef, stmt *query.CreateTableStmt) {
 		}
 	}
 }
+
+// HasTableCheck reports a CHECK constraint of table known by name, as
+// SHOW CREATE TABLE names it (tableChecks), without changing the table.
+func (c *Catalog) HasTableCheck(tableName, name string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	table, err := c.getTableLocked(tableName)
+	if err != nil {
+		return false
+	}
+	for _, chk := range tableChecks(table) {
+		if strings.EqualFold(chk.name, name) {
+			return true
+		}
+	}
+	return false
+}

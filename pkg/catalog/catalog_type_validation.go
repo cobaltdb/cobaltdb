@@ -207,8 +207,12 @@ func validateColumnDefault(col *ColumnDef) error {
 		return nil
 	}
 	if s, ok := v.(string); ok {
-		if _, zero := parseZeroDate(s); zero {
-			return zeroDateDefault(col)
+		// Only a date column's zero date: VARCHAR DEFAULT '0000-00-00'
+		// and TIME DEFAULT '10:00:00' (read as 2010-00-00) are values.
+		if l := declaredLimitsFor(col.SQLType); l != nil && l.temporal != temporalNone {
+			if _, zero := parseZeroDate(s); zero {
+				return zeroDateDefault(col)
+			}
 		}
 	}
 	invalid := fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)

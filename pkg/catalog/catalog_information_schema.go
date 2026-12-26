@@ -2528,3 +2528,13 @@ func sessionValue(session SessionVariableReader, name string) (interface{}, bool
 	v, ok := session.SessionSystemVariable(name)
 	return v, ok && v != nil
 }
+
+// ForeignKeyNames are the names of t's foreign keys as SHOW CREATE TABLE
+// gives them (t_ibfk_N for unnamed ones).
+func ForeignKeyNames(t *TableDef) []string {
+	names := make([]string, len(t.ForeignKeys))
+	for i, fk := range t.ForeignKeys {
+		names[i] = foreignKeyName(t, fk, i)
+	}
+	return names
+}

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -122,77 +123,224 @@ func orderColumnActions(actions []*query.AlterTableStmt) []*query.AlterTableStmt
 			rest = append(rest, a)
 		}
 	}
-	out := make([]*query.AlterTableStmt, 0, len(actions))
+	changes = renameThroughTemporaryNames(changes)
+	out := make([]*query.AlterTableStmt, 0, len(actions)+len(changes))
 	for _, group := range [][]*query.AlterTableStmt{drops, changes, adds, rest} {
 		out = append(out, group...)
 	}
 	return out
 }
 
-// checkAlterColumnActions refuses what MySQL refuses in an ALTER TABLE's
-// column actions, which name the table's columns before the statement:
-// DROP COLUMN of a column the table lacks or one dropped twice is 1091,
-// and MODIFY/CHANGE/RENAME COLUMN/ALTER COLUMN of a column the table
-// lacks, drops or another action already changes is 1054 (`MODIFY a INT,
-// RENAME COLUMN a TO x`, `ALTER COLUMN a SET DEFAULT 1, ALTER COLUMN a SET
-// INVISIBLE`). Without it the actions ran one after the other on each other's
-// results.
+// renameThroughTemporaryNames lets renames take the names other renames
+// free (`CHANGE d a INT, CHANGE a x INT`, swaps): MySQL builds the new
+// column list at once, while the actions run one by one. When a rename's
+// new name is another rename's old one, every renaming action first
+// renames its column to a temporary name and then runs from it.
+func renameThroughTemporaryNames(changes []*query.AlterTableStmt) []*query.AlterTableStmt {
+	renameOf := func(a *query.AlterTableStmt) (string, string, bool) {
+		switch a.Action {
+		case "CHANGE":
+			return a.OldName, a.Column.Name, !strings.EqualFold(a.OldName, a.Column.Name)
+		case "RENAME_COLUMN":
+			return a.OldName, a.NewName, !strings.EqualFold(a.OldName, a.NewName)
+		}
+		return "", "", false
+	}
+	sources := map[string]bool{}
+	for _, a := range changes {
+		if old, _, ok := renameOf(a); ok {
+			sources[strings.ToLower(old)] = true
+		}
+	}
+	collide := false
+	for _, a := range changes {
+		if _, name, ok := renameOf(a); ok && sources[strings.ToLower(name)] {
+			collide = true
+		}
+	}
+	if !collide {
+		return changes
+	}
+	var first, then []*query.AlterTableStmt
+	for i, a := range changes {
+		old, _, ok := renameOf(a)
+		if !ok {
+			then = append(then, a)
+			continue
+		}
+		temp := "__cobaltdb_column_" + strconv.Itoa(i)
+		first = append(first, &query.AlterTableStmt{Table: a.Table, Action: "RENAME_COLUMN", OldName: old, NewName: temp})
+		from := *a
+		from.OldName = temp
+		then = append(then, &from)
+	}
+	return append(first, then...)
+}
+
+// checkAlterColumnActions gives an ALTER TABLE's errors about its
+// columns, keys and checks in MySQL's order (mysql_prepare_alter_table),
+// before anything runs:
+//   - a DROP CHECK or ALTER CHECK of a check the table lacks or the
+//     statement drops: 3821;
+//   - in statement order, a MODIFY/CHANGE of a column the table lacks
+//     (dropped, or changed already) and an AFTER naming no column of the
+//     new list built so far (renamed or dropped columns leave it, added
+//     ones join it in order, the column itself is not in it): 1054;
+//   - ALTER COLUMN and RENAME COLUMN of such a column (or one a
+//     MODIFY/CHANGE or an earlier one changes): 1054;
+//   - DROP COLUMN, DROP INDEX and DROP FOREIGN KEY of what the table
+//     lacks (or the statement drops twice), together in statement order:
+//     1091.
 func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableStmt) error {
 	def, err := db.catalog.GetTable(table)
 	if err != nil {
 		return nil // the actions report it
 	}
+	checkDropped := map[string]bool{}
+	for _, a := range actions {
+		if a.Action == "DROP_CONSTRAINT" && a.ConstraintType == "CHECK" {
+			checkDropped[strings.ToLower(a.ConstraintName)] = true
+		}
+	}
+	for _, a := range actions {
+		switch {
+		case a.Action == "DROP_CONSTRAINT" && a.ConstraintType == "CHECK":
+			if !db.catalog.HasTableCheck(table, a.ConstraintName) {
+				return fmt.Errorf("Check constraint '%s' is not found in the table.", a.ConstraintName) //nolint:staticcheck // MySQL's message (3821)
+			}
+		case a.Action == "ALTER_CHECK":
+			if checkDropped[strings.ToLower(a.ConstraintName)] || !db.catalog.HasTableCheck(table, a.ConstraintName) {
+				return fmt.Errorf("Check constraint '%s' is not found in the table.", a.ConstraintName) //nolint:staticcheck // MySQL's message (3821)
+			}
+		}
+	}
 	exists := map[string]bool{}
 	for _, col := range def.Columns {
 		exists[strings.ToLower(col.Name)] = true
 	}
-	// DROP COLUMN and DROP INDEX of what the table lacks (or drops twice)
-	// are 1091, the first in statement order, after the column actions'
-	// 1054 (MySQL checks its drop list once the columns are prepared).
-	dropped, keyDropped := map[string]bool{}, map[string]bool{}
-	var dropErr error
+	dropped := map[string]bool{}
+	renamed := map[string]string{} // RENAME COLUMN and CHANGE, old -> new
+	for _, a := range actions {
+		switch a.Action {
+		case "DROP":
+			name := a.Column.Name
+			if name == "" {
+				name = a.NewName
+			}
+			dropped[strings.ToLower(name)] = true
+		case "CHANGE":
+			renamed[strings.ToLower(a.OldName)] = a.Column.Name
+		case "RENAME_COLUMN":
+			renamed[strings.ToLower(a.OldName)] = a.NewName
+		}
+	}
+	unknown := func(name string) error {
+		return fmt.Errorf("Unknown column '%s' in '%s'", name, table) //nolint:staticcheck // MySQL's message (1054)
+	}
+	// The new column list: the table's columns that stay, by their new
+	// names, then the added columns as they are met.
+	list := map[string]int{}
+	for _, col := range def.Columns {
+		lower := strings.ToLower(col.Name)
+		if col.Hidden || dropped[lower] {
+			continue
+		}
+		name := col.Name
+		if n, ok := renamed[lower]; ok {
+			name = n
+		}
+		list[strings.ToLower(name)]++
+	}
+	changed := map[string]bool{}
+	for _, a := range actions {
+		var own string
+		switch a.Action {
+		case "MODIFY", "CHANGE":
+			old := a.Column.Name
+			if a.Action == "CHANGE" {
+				old = a.OldName
+			}
+			lower := strings.ToLower(old)
+			if !exists[lower] || dropped[lower] || changed[lower] {
+				return unknown(old)
+			}
+			changed[lower] = true
+			own = strings.ToLower(a.Column.Name)
+		case "ADD":
+			if a.Column.Name == "" {
+				continue
+			}
+		default:
+			continue
+		}
+		if a.After != "" {
+			after := strings.ToLower(a.After)
+			n := list[after]
+			if after == own {
+				n-- // a column is placed after another one
+			}
+			if n <= 0 {
+				return unknown(a.After)
+			}
+		}
+		if a.Action == "ADD" {
+			list[strings.ToLower(a.Column.Name)]++
+		}
+	}
+	for _, a := range actions {
+		switch a.Action {
+		case "RENAME_COLUMN", "SET_DEFAULT", "DROP_DEFAULT", "SET_VISIBILITY":
+		default:
+			continue
+		}
+		lower := strings.ToLower(a.OldName)
+		if !exists[lower] || dropped[lower] || changed[lower] {
+			return unknown(a.OldName)
+		}
+		changed[lower] = true
+	}
+	droppedSeen, keyDropped, fkDropped := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, a := range actions {
 		var name string
 		var missing bool
-		switch a.Action {
-		case "DROP":
+		switch {
+		case a.Action == "DROP":
 			name = a.Column.Name
 			if name == "" {
 				name = a.NewName
 			}
 			lower := strings.ToLower(name)
-			missing = !exists[lower] || dropped[lower]
-			dropped[lower] = true
-		case "DROP_INDEX":
+			missing = !exists[lower] || droppedSeen[lower]
+			droppedSeen[lower] = true
+		case a.Action == "DROP_INDEX":
 			name = a.ConstraintName
 			lower := strings.ToLower(name)
 			missing = keyDropped[lower] || lower != "primary" && !db.keyOnTable(table, name)
 			keyDropped[lower] = true
+		case a.Action == "DROP_CONSTRAINT" && a.ConstraintType == "FOREIGN KEY":
+			name = a.ConstraintName
+			lower := strings.ToLower(name)
+			missing = fkDropped[lower] || !db.foreignKeyOnTable(def, name)
+			fkDropped[lower] = true
 		default:
 			continue
 		}
-		if missing && dropErr == nil {
-			dropErr = fmt.Errorf("Can't DROP '%s'; check that column/key exists", name) //nolint:staticcheck // MySQL's message (1091)
+		if missing {
+			return fmt.Errorf("Can't DROP '%s'; check that column/key exists", name) //nolint:staticcheck // MySQL's message (1091)
 		}
 	}
-	changed := map[string]bool{}
-	for _, a := range actions {
-		var name string
-		switch a.Action {
-		case "MODIFY":
-			name = a.Column.Name
-		case "CHANGE", "RENAME_COLUMN", "SET_DEFAULT", "DROP_DEFAULT", "SET_VISIBILITY":
-			name = a.OldName
-		default:
-			continue
+	return nil
+}
+
+// foreignKeyOnTable reports a foreign key of def known by name (its
+// name, or the t_ibfk_N name SHOW CREATE TABLE gives an unnamed one).
+func (db *DB) foreignKeyOnTable(def *catalog.TableDef, name string) bool {
+	for _, fkName := range catalog.ForeignKeyNames(def) {
+		if strings.EqualFold(fkName, name) {
+			return true
 		}
-		lower := strings.ToLower(name)
-		if !exists[lower] || dropped[lower] || changed[lower] {
-			return fmt.Errorf("Unknown column '%s' in '%s'", name, table) //nolint:staticcheck // MySQL's message (1054)
-		}
-		changed[lower] = true
 	}
-	return dropErr
+	return false
 }
 
 // keyOnTable reports table's key (index, full-text or vector index) of

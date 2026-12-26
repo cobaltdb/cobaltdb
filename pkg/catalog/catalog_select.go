@@ -2803,7 +2803,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		if ci.isDistinct {
 			values = distinctAggregateValues(values)
 		}
-		sacc := sumAccumulator{approx: ci.approxArg}
+		sacc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK}
 		for _, v := range values {
 			sacc.add(v)
 		}
@@ -3619,6 +3619,9 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 		return int64(len(aggregateRows)), nil
 	case "SUM":
 		sacc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns)}
+		if len(fc.Args) > 0 {
+			sacc.declScale, sacc.hasDecl = cat.aggregateArgScale(fc.Args[0], columns)
+		}
 		for _, row := range aggregateRows {
 			if len(fc.Args) > 0 {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)

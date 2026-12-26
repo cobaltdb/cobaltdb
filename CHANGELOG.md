@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CREATE/ALTER TABLE refuse a zero-date DEFAULT (1067 under
+  NO_ZERO_DATE) only for DATE/DATETIME/TIMESTAMP columns: TIME DEFAULT
+  '10:00:00' (read as the date 2010-00-00) and VARCHAR DEFAULT
+  '0000-00-00' were refused.
+- ALTER TABLE renames may take names other renames of the statement free
+  (`CHANGE d a INT, CHANGE a x INT`, `RENAME COLUMN b TO c, RENAME COLUMN
+  c TO b`), as in MySQL; they failed with 1060.
+- ALTER TABLE reports a missing CHECK of DROP/ALTER CHECK (3821) before
+  anything else, an AFTER naming a column the new column list lacks
+  (renamed, dropped, added later or the column itself, 1054) with the
+  MODIFY/CHANGE errors in statement order, ALTER/RENAME COLUMN's 1054
+  after them, and DROP FOREIGN KEY's 1091 among the other drops in
+  statement order, as MySQL 8.4; single-action statements too.
+- SUM of DECIMAL values with more decimals than a float64 carries
+  (products of DECIMAL(65,30) columns) is exact on every path, as MySQL's
+  (-0.00000771000256999743, not ...97431): the SUM paths now know the
+  argument's DECIMAL scale, as AVG's did.
 - ALTER TABLE ... MODIFY c ... UNIQUE over repeated values fails with
   MySQL's 1062 naming the key the column's UNIQUE becomes (`b_3`); it was
   an unmapped 1105.

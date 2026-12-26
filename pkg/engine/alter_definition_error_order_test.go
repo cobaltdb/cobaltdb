@@ -6,16 +6,36 @@ import (
 )
 
 // An ALTER TABLE's definition errors come in MySQL 8.4's order, before
-// any row is copied: the column actions' 1054, the drop list's 1091 (DROP
-// COLUMN and DROP INDEX in statement order), 1176, the new column list's
-// 1060, then each added key's 1061 or 1072.
+// any row is copied: a missing check's 3821, MODIFY/CHANGE and AFTER's
+// 1054 in statement order, ALTER/RENAME COLUMN's 1054, the drop list's
+// 1091 (DROP COLUMN, DROP INDEX and DROP FOREIGN KEY in statement order),
+// 1176, the new column list's 1060, then each added key's 1061 or 1072.
 func TestAlterDefinitionErrorOrder(t *testing.T) {
 	db, ctx := mysqlWriteSession(t)
 	execAll(t, db, ctx,
-		"CREATE TABLE ak (id INT PRIMARY KEY, a INT, b INT, c VARCHAR(5), KEY ka (a))",
+		"CREATE TABLE ak (id INT PRIMARY KEY, a INT, b INT, c VARCHAR(5), KEY ka (a), CONSTRAINT ck CHECK (id > 0))",
 		"INSERT INTO ak VALUES (1, 1, 1, 'x')")
 	for _, tc := range []struct{ q, want string }{
 		{"DROP COLUMN zz, MODIFY yy INT", "Unknown column 'yy'"},
+		{"CHANGE c x INT AFTER c, DROP FOREIGN KEY nofk", "Unknown column 'c'"},
+		{"DROP FOREIGN KEY nofk, CHANGE c x INT AFTER c", "Unknown column 'c'"},
+		{"MODIFY zz INT, DROP CHECK nock", "Check constraint 'nock' is not found"},
+		{"DROP COLUMN zz, ALTER CHECK nock ENFORCED", "Check constraint 'nock' is not found"},
+		{"ALTER CHECK ck NOT ENFORCED, DROP CHECK ck", "Check constraint 'ck' is not found"},
+		{"DROP FOREIGN KEY nofk, MODIFY zz INT", "Unknown column 'zz'"},
+		{"DROP FOREIGN KEY nofk, DROP COLUMN zz", "Can't DROP 'nofk'"},
+		{"DROP INDEX nok, DROP FOREIGN KEY nofk", "Can't DROP 'nok'"},
+		{"DROP FOREIGN KEY nofk, ADD COLUMN a INT", "Can't DROP 'nofk'"},
+		{"ADD COLUMN e INT AFTER yy, MODIFY zz INT", "Unknown column 'yy'"},
+		{"MODIFY zz INT, ADD COLUMN e INT AFTER yy", "Unknown column 'zz'"},
+		{"ALTER COLUMN zz SET DEFAULT 1, ADD COLUMN e INT AFTER yy", "Unknown column 'yy'"},
+		{"ALTER COLUMN a SET DEFAULT 1, MODIFY a INT AFTER zz", "Unknown column 'zz'"},
+		{"ADD COLUMN e INT AFTER f, ADD COLUMN f INT", "Unknown column 'f'"},
+		{"DROP COLUMN b, ADD COLUMN e INT AFTER b", "Unknown column 'b'"},
+		{"MODIFY a INT AFTER e, ADD e INT", "Unknown column 'e'"},
+		{"ADD e INT AFTER c, RENAME COLUMN c TO x", "Unknown column 'c'"},
+		{"MODIFY a INT AFTER a", "Unknown column 'a'"},
+		{"ALTER COLUMN zz DROP DEFAULT, RENAME COLUMN qq TO y, MODIFY ww INT", "Unknown column 'ww'"},
 		{"DROP COLUMN zz, RENAME COLUMN yy TO q", "Unknown column 'yy'"},
 		{"DROP COLUMN zz, DROP INDEX nope", "Can't DROP 'zz'"},
 		{"DROP INDEX nope, DROP COLUMN zz", "Can't DROP 'nope'"},

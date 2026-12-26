@@ -411,7 +411,7 @@ func (g *groupFolder) newState(row []interface{}, key string) *groupState {
 		}
 		switch ci.aggregateType {
 		case "SUM":
-			st.accs[g.aggIdx[i]].sum = &sumAccumulator{approx: ci.approxArg}
+			st.accs[g.aggIdx[i]].sum = &sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK}
 		case "AVG":
 			st.accs[g.aggIdx[i]].sum = &sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK}
 		case "GROUP_CONCAT":
