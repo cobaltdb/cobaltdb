@@ -2010,7 +2010,7 @@ var knownSystemVariables = []string{
 	"tx_isolation", "tx_read_only", "unique_checks", "version", "version_comment",
 	"wait_timeout",
 	// serverInfoVariable
-	"basedir", "binlog_format", "datadir", "default_authentication_plugin",
+	"authentication_policy", "basedir", "binlog_format", "datadir", "default_authentication_plugin",
 	"default_storage_engine", "default_tmp_storage_engine", "default_week_format",
 	"div_precision_increment", "enforce_gtid_consistency", "event_scheduler",
 	"explicit_defaults_for_timestamp", "general_log", "group_concat_max_len", "gtid_mode",

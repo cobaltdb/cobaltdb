@@ -735,45 +735,39 @@
     {
       "id": "P01-INTEGER-RANGE",
       "task": "#12",
-      "description": "INTEGER is MySQL's 32-bit INT: 2147483648 is out of range in strict mode.",
+      "description": "INTEGER is MySQL's 32-bit INT: 2147483648 is out of range in strict mode on both servers.",
       "steps": [
         {"sql": "CREATE TABLE ints (i INTEGER)", "expect": {"affected": 0}},
         {"sql": "INSERT INTO ints VALUES (2147483648)",
-         "mysql": {"error": {"code": 1264, "sqlstate": "22003"}, "warnings": [{"level": "Error", "code": 1264}]},
-         "cobaltdb": {"affected": 1}},
+         "expect": {"error": {"code": 1264, "sqlstate": "22003"}, "warnings": [{"level": "Error", "code": 1264}]}},
         {"sql": "SELECT i FROM ints", "order": "unordered",
-         "mysql": {"rows": []},
-         "cobaltdb": {"rows": [["2147483648"]]}}
+         "expect": {"rows": []}}
       ]
     },
     {
       "id": "P01-INTEGER-RANGE-NONSTRICT",
       "task": "#12",
-      "description": "The INTEGER range difference under an empty sql_mode: MySQL clips to 2147483647 with warning 1264, CobaltDB stores the value without a warning (a live warning mismatch).",
+      "description": "INTEGER range under an empty sql_mode: both servers clip to 2147483647 with warning 1264.",
       "steps": [
         {"sql": "CREATE TABLE ints_lenient (i INTEGER)", "expect": {"affected": 0}},
         {"sql": "SET SESSION sql_mode = ''", "expect": {"affected": 0}},
         {"sql": "INSERT INTO ints_lenient VALUES (2147483648)",
-         "mysql": {"affected": 1, "warnings": [{"level": "Warning", "code": 1264}]},
-         "cobaltdb": {"affected": 1}},
+         "expect": {"affected": 1, "warnings": [{"level": "Warning", "code": 1264}]}},
         {"sql": "SELECT i FROM ints_lenient", "order": "unordered",
-         "mysql": {"rows": [["2147483647"]]},
-         "cobaltdb": {"rows": [["2147483648"]]}}
+         "expect": {"rows": [["2147483647"]]}}
       ]
     },
     {
       "id": "P01-DEFAULT-COLLATION",
       "task": "#13",
-      "description": "A column without COLLATE takes the default collation; MySQL's is utf8mb4_0900_ai_ci, so 'A' matches a stored 'a'.",
+      "description": "A column without COLLATE takes the default collation utf8mb4_0900_ai_ci on both servers, so 'A' matches a stored 'a'.",
       "steps": [
         {"sql": "CREATE TABLE default_text (s VARCHAR(20))", "expect": {"affected": 0}},
         {"sql": "INSERT INTO default_text VALUES ('a')", "expect": {"affected": 1}},
         {"sql": "SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_NAME = 'default_text' AND COLUMN_NAME = 's'", "order": "ordered",
-         "mysql": {"rows": [["utf8mb4_0900_ai_ci"]]},
-         "cobaltdb": {"rows": [["utf8mb4_bin"]]}},
+         "expect": {"rows": [["utf8mb4_0900_ai_ci"]]}},
         {"sql": "SELECT COUNT(*) FROM default_text WHERE s = 'A'", "order": "ordered",
-         "mysql": {"rows": [["1"]]},
-         "cobaltdb": {"rows": [["0"]]}}
+         "expect": {"rows": [["1"]]}}
       ]
     },
     {
@@ -832,10 +826,10 @@
     {
       "id": "P01-V84-AUTH-DEFAULTS",
       "task": "#20",
-      "description": "Authentication defaults visible to clients. 8.4.0 removed default_authentication_plugin (1193) and disabled mysql_native_password; 8.0.46 still has the variable (caching_sha2_password, deprecation warning 1287) and the plugin ACTIVE. CobaltDB reports mysql_native_password, an ACTIVE native plugin and no authentication_policy.",
+      "description": "Authentication defaults visible to clients. 8.4.0 removed default_authentication_plugin (1193) and disabled mysql_native_password; 8.0.46 still has the variable (caching_sha2_password, deprecation warning 1287) and the plugin ACTIVE. CobaltDB defaults to caching_sha2_password, reports authentication_policy '*,,', and keeps mysql_native_password ACTIVE for legacy clients.",
       "steps": [
-        {"sql": "SELECT @@default_authentication_plugin", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [["mysql_native_password"]]}, "mysql_versions": {"8.0": {"rows": [["caching_sha2_password"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
-        {"sql": "SELECT @@authentication_policy", "order": "ordered", "mysql": {"rows": [["*,,"]]}, "cobaltdb": {"rows": [[null]]}},
+        {"sql": "SELECT @@default_authentication_plugin", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [["caching_sha2_password"]]}, "mysql_versions": {"8.0": {"rows": [["caching_sha2_password"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
+        {"sql": "SELECT @@authentication_policy", "order": "ordered", "expect": {"rows": [["*,,"]]}},
         {"sql": "SELECT PLUGIN_NAME, PLUGIN_STATUS FROM information_schema.PLUGINS WHERE PLUGIN_NAME = 'mysql_native_password'", "order": "ordered", "mysql": {"rows": [["mysql_native_password", "DISABLED"]]}, "cobaltdb": {"rows": [["mysql_native_password", "ACTIVE"]]}, "mysql_versions": {"8.0": {"rows": [["mysql_native_password", "ACTIVE"]]}}}
       ]
     },
