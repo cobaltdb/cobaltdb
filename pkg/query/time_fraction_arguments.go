@@ -1,6 +1,7 @@
 package query
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -27,9 +28,30 @@ func timeFractionArguments(fn string, exprs []Expression, args []interface{}, ev
 	}
 	for _, i := range positions {
 		if i < len(args) {
+			f, isFloat := args[i].(float64)
 			timeFractionArgument(exprs, args, i, ev)
+			if d, isDec := args[i].(Decimal); isDec && isFloat && strings.EqualFold(fn, "MAKETIME") {
+				args[i] = makeTimeSecondCarry(f, d, ApproximateExpr(exprs[i], ev))
+			}
 		}
 	}
+}
+
+// makeTimeSecondCarry keeps MAKETIME's seconds f whole when rounding them
+// to d's digits carried into the next second: MySQL checks the whole
+// seconds first (59 passes) and rounds the fraction to microseconds
+// afterwards, so MAKETIME(0, 0, 59.9999999) is 00:01:00.000000 where
+// 60.000000 would be NULL. A DOUBLE is written with nine digits, as
+// MySQL's warning shows it.
+func makeTimeSecondCarry(f float64, d Decimal, approx bool) interface{} {
+	whole, _, _ := strings.Cut(string(d), ".")
+	if n, err := strconv.ParseFloat(whole, 64); err != nil || n == math.Trunc(f) {
+		return d
+	}
+	if approx {
+		return Decimal(strconv.FormatFloat(f, 'f', 9, 64))
+	}
+	return Decimal(strconv.FormatFloat(f, 'f', -1, 64))
 }
 
 // timeFractionArgument is timeFractionArguments for argument i.

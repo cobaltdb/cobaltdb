@@ -661,6 +661,13 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		}
 		ctx = context.WithValue(ctx, alterForeignKeyCheckKey{}, fkCheck)
 		ctx = catalog.WithForeignKeyNameFloor(ctx, db.catalog.ForeignKeyNameFloor(stmt.Table))
+		var converted []string // MySQL's copy converts these columns together
+		for _, a := range actions {
+			if a.Action == "MODIFY" || a.Action == "CHANGE" {
+				converted = append(converted, a.Column.Name, a.OldName)
+			}
+		}
+		defer catalog.BindAlterConvertedColumns(converted)()
 		replaced := -1 // the ADD PRIMARY KEY a DROP PRIMARY KEY took over
 		for i, action := range actions {
 			if i == replaced {

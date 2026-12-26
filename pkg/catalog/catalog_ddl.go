@@ -702,7 +702,7 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 		Check:       stmt.ConstraintCheck,
 		NotEnforced: stmt.ConstraintNotEnforced,
 	})
-	if err := c.validateCheckConstraintsLocked(table); err != nil {
+	if err := c.validateCheckConstraintsLocked(table, !stmt.ConstraintNotEnforced); err != nil {
 		table.Checks = oldChecks
 		return err
 	}
@@ -720,7 +720,16 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 	return nil
 }
 
-func (c *Catalog) validateCheckConstraintsLocked(table *TableDef) error {
+// validateCheckConstraintsLocked checks table's rows against its CHECK
+// constraints. With copies (an enforced ADD CHECK or ALTER CHECK ...
+// ENFORCED, which MySQL runs by copying the table) a strict session's
+// copy also refuses the zero dates each row holds, row by row before its
+// checks (copiedZeroDateError).
+func (c *Catalog) validateCheckConstraintsLocked(table *TableDef, copies bool) error {
+	if lenient, _ := lenientWrite(); lenient {
+		copies = false // kept with warnings: the copy is not made here
+	}
+	rowNum := 0
 	tree := c.tableTrees[table.Name]
 	if tree != nil {
 		iter, err := tree.Scan(nil, nil)
@@ -743,6 +752,12 @@ func (c *Catalog) validateCheckConstraintsLocked(table *TableDef) error {
 			}
 			if !live {
 				continue
+			}
+			rowNum++
+			if copies {
+				if _, err := copiedZeroDateError(table, row, 0, len(row), -1, rowNum); err != nil {
+					return err
+				}
 			}
 			if err := c.checkRowConstraints(table, row, nil); err != nil {
 				return err

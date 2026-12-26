@@ -103,7 +103,7 @@ var mysqlExtraHandlers = map[string]func([]interface{}) (interface{}, error){
 		if len(args) != 1 || args[0] == nil {
 			return nil, nil
 		}
-		s := strings.TrimSpace(ValueToStringKey(args[0]))
+		s := ValueToStringKey(args[0]) // spaces make no address: INET6_ATON(' 1.2.3.4') is NULL
 		ip := net.ParseIP(s)
 		if ip == nil {
 			return nil, nil

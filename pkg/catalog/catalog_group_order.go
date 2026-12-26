@@ -161,7 +161,12 @@ func (c *Catalog) groupsReadBackward(table *TableDef, stmt *query.SelectStmt, sp
 // ORDER BY the index scan also saves (ordered), a WHERE on other columns
 // is filtered during the scan unless it names a column leading another
 // key, whose range MySQL reads instead.
+//
+// JSON_ARRAYAGG and JSON_OBJECTAGG make MySQL sort the rows instead.
 func (c *Catalog) groupIndexRead(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec, ordered bool) []string {
+	if jsonAggregates(stmt) {
+		return nil
+	}
 	cols := make([]string, len(specs))
 	for i, spec := range specs {
 		switch {
@@ -261,6 +266,24 @@ func sortBasedAggregates(stmt *query.SelectStmt) bool {
 			if fc.Distinct {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// jsonAggregates reports a JSON_ARRAYAGG or JSON_OBJECTAGG among the
+// statement's select items and HAVING.
+func jsonAggregates(stmt *query.SelectStmt) bool {
+	var aggs []*query.FunctionCall
+	for _, col := range stmt.Columns {
+		collectAggregatesFromExpr(col, &aggs)
+	}
+	if stmt.Having != nil {
+		collectAggregatesFromExpr(stmt.Having, &aggs)
+	}
+	for _, fc := range aggs {
+		if n := strings.ToUpper(fc.Name); n == "JSON_ARRAYAGG" || n == "JSON_OBJECTAGG" {
+			return true
 		}
 	}
 	return false

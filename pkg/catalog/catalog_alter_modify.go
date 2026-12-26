@@ -303,6 +303,27 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					}
 				}
 			}
+			if v != nil && fromTemporal != "TIME" && fromTemporal != "" && temporalBaseType(newCol.SQLType) == "TIME" {
+				// MODIFY t TIME of a date column keeps each value's time
+				// (a DATE's is midnight), zero dates included, as MySQL
+				// converts them; the time is then rounded to the new
+				// digits ('23:59:59.99' is 24:00:00).
+				if text, ok := toString(v); ok && len(text) >= 10 {
+					if _, clock, found := strings.Cut(strings.TrimSpace(text), " "); found {
+						v = clock
+					} else {
+						v = "00:00:00"
+					}
+				}
+			}
+			if v != nil && fromTemporal == "" && numberCopiedAsText(&old, &newCol) {
+				// MySQL's copy stores a number into a DATE/DATETIME/
+				// TIMESTAMP column through its text: INT 121 is '121', no
+				// date (1265, 0000-00-00 when lenient; an INSERT reads the
+				// number 121 as 2000-01-21), DECIMAL(10,2) 12 '12.00', a
+				// FLOAT its six digits.
+				v = numberColumnText(&old, v)
+			}
 			if newCol.Type == "TEXT" || binaryStringColumn(&newCol) {
 				if text, ok := scaledNumberText(&old, v); ok {
 					// A DECIMAL or FLOAT(M,D) value is its text at the
@@ -319,10 +340,12 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				// SET its bit mask, as MySQL converts them (the member's
 				// text was read as a number).
 				v = enumOrdinal(members, v)
-			} else if fromTemporal != "" && toNumber {
+			} else if fromTemporal != "" && (toNumber || hintBaseType(strings.ToUpper(strings.TrimSpace(newCol.SQLType))) == "YEAR") {
 				// MODIFY d INT: a date is its number (20240304), a TIME
 				// its signed digits, as MySQL converts them; the text was
 				// read as a string ('2024-03-04' truncated to 2024, 1265).
+				// A YEAR reads that number too: out of range (1264, 0000
+				// when lenient) unless it is 0.
 				var s string
 				switch x := v.(type) {
 				case string:
@@ -717,6 +740,49 @@ func temporalBaseType(sqlType string) string {
 		return base
 	}
 	return ""
+}
+
+// numberCopiedAsText reports a MODIFY from an integer, DECIMAL or
+// floating column to a DATE, DATETIME or TIMESTAMP column.
+func numberCopiedAsText(old, newCol *ColumnDef) bool {
+	from := hintBaseType(strings.ToUpper(strings.TrimSpace(old.SQLType)))
+	if !numericBaseTypes[from] || from == "BIT" {
+		return false
+	}
+	switch temporalBaseType(newCol.SQLType) {
+	case "DATE", "DATETIME", "TIMESTAMP":
+		return true
+	}
+	return false
+}
+
+// numberColumnText is a number column's value as MySQL reads it as text:
+// at a DECIMAL or FLOAT(M,D) column's scale, a FLOAT's six digits, a
+// DOUBLE's shortest form.
+func numberColumnText(col *ColumnDef, v interface{}) interface{} {
+	if text, ok := scaledNumberText(col, v); ok {
+		return text
+	}
+	floating := col.Type == "REAL"
+	switch x := v.(type) {
+	case float64:
+		if declaredLimitsFor(col.SQLType).floatSingle {
+			return query.MySQLFloatText(x)
+		}
+		return query.MySQLDoubleText(x)
+	case int64:
+		if floating {
+			// A whole FLOAT/DOUBLE value reads back as an int64: FLOAT
+			// 20240101.5 holds 20240102, which reads '20240100'.
+			return numberColumnText(col, float64(x))
+		}
+		return strconv.FormatInt(x, 10)
+	case uint64:
+		return strconv.FormatUint(x, 10)
+	case query.Decimal:
+		return string(x)
+	}
+	return v
 }
 
 // numericBaseTypes are the declared types MySQL converts a temporal value

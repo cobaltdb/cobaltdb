@@ -585,7 +585,9 @@ func mysqlErrorCode(err error) uint16 {
 		return 3773 // ER_DEFAULT_AS_VAL_GENERATED
 	case has("frame start or end is negative, null or of non-integral type"):
 		return 3586 // ER_WINDOW_FRAME_ILLEGAL (checked by the parser)
-	case has("' for function uuid_to_bin", "' for function bin_to_uuid", "' for function str_to_date"):
+	case has("' for function uuid_to_bin", "' for function bin_to_uuid", "' for function str_to_date",
+		"' for function unhex", "' for function inet_aton", "' for function inet6_aton",
+		"' for function inet_ntoa", "' for function inet6_ntoa"):
 		return 1411 // ER_WRONG_VALUE_FOR_TYPE
 	case has("incorrect parameter count in the call to native function"):
 		return 1582 // ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT (checked by the parser)

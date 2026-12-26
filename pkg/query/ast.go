@@ -2863,6 +2863,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			err = fmt.Errorf("DOUBLE value is out of range in '%s'", text) //nolint:staticcheck // MySQL's message (1690)
 		}
 	}
+	if err == nil {
+		noteInvalidArgument(ev, e, args, v)
+	}
 	if err == nil && precise != nil {
 		v = preciseTimeResult(ev, e, precise, v)
 	}

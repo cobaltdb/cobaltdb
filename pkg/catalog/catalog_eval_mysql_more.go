@@ -868,7 +868,23 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		made := sign * (time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(math.Round(s*1e6))*time.Microsecond)
 		out := formatTimeValue(made)
-		if made > maxTimeValue || made < -maxTimeValue {
+		carried := int64(math.Round(s*1e6))/1e6 != int64(s)
+		if (made > maxTimeValue || made < -maxTimeValue) && carried {
+			// The microseconds' rounding carried past 838:59:59: MySQL
+			// warns the time cut at microseconds, then the seconds as
+			// read (text and DOUBLEs with nine digits).
+			neg := map[bool]string{true: "-"}[sign < 0]
+			micros := int64(math.Trunc(s * 1e6))
+			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s%d:%02d:%02d.%06d'", neg, h, m, micros/1e6, micros%1e6)) //nolint:staticcheck // MySQL's message (1292)
+			sec := strconv.FormatFloat(s, 'f', 9, 64)
+			if d, isDec := args[2].(query.Decimal); isDec {
+				sec = string(d)
+			}
+			if strings.Index(sec, ".") == 1 {
+				sec = "0" + sec
+			}
+			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s%d:%02d:%s'", neg, h, m, sec)) //nolint:staticcheck // MySQL's message (1292)
+		} else if made > maxTimeValue || made < -maxTimeValue {
 			// MAKETIME(839, 0, 1.25) warns '839:00:01.25' (the seconds as given).
 			sec := strings.TrimSpace(ValueToStringKey(args[2]))
 			if f, isFloat := args[2].(float64); isFloat {

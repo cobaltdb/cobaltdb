@@ -804,7 +804,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   aggregates read as NULL and `GROUPING(e)` as 1/0 (`rollupSubstitute`),
   with the group values appended as hidden key columns to order the rows
   as MySQL does (ENUM keys by position, case-insensitive ones folded,
-  `rollupKeyOrder`); ORDER BY/LIMIT run over the merged result.
+  `rollupKeyOrder`); ORDER BY/LIMIT run over the merged result. Every
+  level meets its rows in MySQL's order for the whole GROUP BY list
+  (`bindRollupSort`, `rollupSortGroups`: the filesort by it, forced, or
+  key order when an index leads with it), not its own prefix's.
+  The index read is the `ordered` one of `groupIndexRead` (a WHERE on
+  other columns filters it; one leading another key sorts instead).
+  JSON_ARRAYAGG/JSON_OBJECTAGG keep MySQL from grouping through an index
+  (`jsonAggregates` in `groupIndexRead`): it sorts, reading a covering
+  index leading with the GROUP BY columns in key order
+  (`filesortPlan.keyInput`).
 - **Statistical window aggregates** — STDDEV/VARIANCE and BIT_AND/OR/XOR
   OVER (...) are computed by `evalWindowStatAgg` (explicit frame, else up
   to the last peer with ORDER BY, else the partition); BIT_* aggregates
@@ -1168,12 +1177,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   DATE/DATETIME/TIMESTAMP is put on the statement's day
   (`timeOnStatementDay`); a DECIMAL/FLOAT(M,D) going to text keeps its
   scale (`scaledNumberText`), an ENUM/SET going to a number is its
-  position/bit mask, and a value becoming the zero date is marked
+  position/bit mask, a number going to DATE/DATETIME/TIMESTAMP is its
+  text (`numberColumnText`: INT 121 is '121', no date), and a value
+  becoming the zero date is marked
   `markRefusedZeroDate`. A MODIFY that copies the table (a type change,
   `columnTypeCopied`, or `CopyAlgorithm`) checks the row's other date
   columns as MySQL's copy stores them (`copiedZeroDateError`,
   `catalog_alter_copy_zero_dates.go`: 1292 when strict, else 1264 and a
-  zero month or day zeroed, undone through `savedColumnValues`). Every
+  zero month or day zeroed, undone through `savedColumnValues`; columns
+  the statement's other MODIFY/CHANGE actions convert are skipped,
+  `BindAlterConvertedColumns`; an enforced ADD CHECK / ALTER CHECK
+  ENFORCED copies too, `validateCheckConstraintsLocked`). Every
   ALTER TABLE runs in an implicit transaction, on `:memory:` databases
   too (`execute`), so a failing action undoes the earlier ones. ALTER INDEX i
   VISIBLE/INVISIBLE (action INDEX_VISIBILITY) sets `IndexDef.Invisible`

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -29,6 +30,8 @@ func (c *Catalog) selectRollup(stmt *query.SelectStmt, args []interface{}) ([]st
 	var all []keyedRow
 	var names []string
 	keys := c.rollupKeyer(stmt)
+	unbind := bindRollupSort(stmt.GroupBy, groups)
+	defer unbind()
 	for k := n; k >= 0; k-- {
 		level := c.rollupLevel(stmt, groups, k, keys)
 		cols, rows, err := c.selectLockedInternal(level, args, false)
@@ -445,4 +448,54 @@ func (r *rollupKeyer) bind(e query.Expression, aliases map[string]query.Expressi
 		return &cp
 	}
 	return e
+}
+
+// MySQL groups WITH ROLLUP by sorting the rows on the whole GROUP BY
+// list, and every level accumulates them in that order, which decides
+// floating sums', STD/VARIANCE's and GROUP_CONCAT's results at the
+// subtotals (the levels ran with their own prefixes' order).
+var rollupSorts sync.Map // goroutine ID -> rollupSort
+
+// rollupSort is a rollup's GROUP BY list as written (raw, which its
+// levels' prefixes repeat) and resolved to expressions (rollupGroupExprs).
+type rollupSort struct{ raw, groups []query.Expression }
+
+// bindRollupSort binds groups as the sort of the levels the goroutine
+// runs; the returned function unbinds them.
+func bindRollupSort(raw, groups []query.Expression) func() {
+	id := goroutineID()
+	prev, had := rollupSorts.Load(id)
+	rollupSorts.Store(id, rollupSort{raw: raw, groups: groups})
+	return func() {
+		if had {
+			rollupSorts.Store(id, prev)
+		} else {
+			rollupSorts.Delete(id)
+		}
+	}
+}
+
+// rollupSortGroups returns the whole GROUP BY list of the rollup whose
+// level stmt is: one grouped by a prefix of it, or the grand total's
+// constant key.
+func rollupSortGroups(stmt *query.SelectStmt) ([]query.Expression, bool) {
+	v, ok := rollupSorts.Load(goroutineID())
+	if !ok || stmt.Rollup || len(stmt.GroupBy) == 0 {
+		return nil, false
+	}
+	bound := v.(rollupSort)
+	if len(stmt.GroupBy) == 1 {
+		if lit, isLit := stmt.GroupBy[0].(*query.StringLiteral); isLit && lit.Value == "" && !lit.Hex {
+			return bound.groups, true
+		}
+	}
+	if len(stmt.GroupBy) > len(bound.raw) {
+		return nil, false
+	}
+	for i, g := range stmt.GroupBy {
+		if exprToSQL(g) != exprToSQL(bound.raw[i]) {
+			return nil, false
+		}
+	}
+	return bound.groups, true
 }

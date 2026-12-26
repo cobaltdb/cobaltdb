@@ -125,7 +125,7 @@ func (c *Catalog) AlterCheckEnforcement(tableName, name string, enforced bool) e
 	}
 	table.Checks[i].NotEnforced = !enforced
 	if enforced {
-		if err := c.validateCheckConstraintsLocked(table); err != nil {
+		if err := c.validateCheckConstraintsLocked(table, true); err != nil {
 			restore()
 			return err
 		}

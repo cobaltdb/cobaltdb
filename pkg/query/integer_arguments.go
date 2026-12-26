@@ -27,6 +27,8 @@ var integerArgumentPositions = map[string][]int{
 	// MAKEDATE(2024.5, 1.5) is 2025-01-02, MAKETIME('1x', 2, 3) 01:02:03.
 	"MAKEDATE": {0, 1}, "MAKETIME": {0, 1}, "WEEK": {1}, "YEARWEEK": {1},
 	"EXPORT_SET": {0, 4}, "FORMAT": {1},
+	// INET_NTOA(1.5) is 0.0.0.2 and INET_NTOA('x') 0.0.0.0, warned.
+	"INET_NTOA": {0},
 }
 
 // NumericResultFunction reports a builtin that returns a number (or

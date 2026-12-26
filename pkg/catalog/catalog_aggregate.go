@@ -83,15 +83,12 @@ type groupBySpec struct {
 	expr  query.Expression // non-nil for expression GROUP BY
 }
 
-// computeAggregatesWithGroupByTo computes a grouped statement's result
-// rows; with emit set (a nested statement's bound sink, for a statement whose result
-// rows need no further processing) streamed groups pass their result rows
-// to it a batch at a time and return none (catalog_group_emit.go).
-func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string, emit RowSink) ([]string, [][]interface{}, error) {
-	// Check if table exists
-	// Parse GROUP BY column indices (for simple column refs) and expressions
-	groupBySpecs := make([]groupBySpec, len(stmt.GroupBy))
-	for i, gb := range stmt.GroupBy {
+// groupBySpecsFor resolves the GROUP BY expressions groupBy of stmt
+// over table: columns by index, select aliases and positions by what they
+// name, other expressions as themselves.
+func groupBySpecsFor(table *TableDef, stmt *query.SelectStmt, groupBy []query.Expression, selectCols []selectColInfo) []groupBySpec {
+	groupBySpecs := make([]groupBySpec, len(groupBy))
+	for i, gb := range groupBy {
 		if ident, ok := gb.(*query.Identifier); ok {
 			idx := table.GetColumnIndex(ident.Name)
 			if idx >= 0 {
@@ -142,6 +139,24 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 		} else {
 			groupBySpecs[i] = groupBySpec{index: -1, expr: gb}
 		}
+	}
+	return groupBySpecs
+}
+
+// computeAggregatesWithGroupByTo computes a grouped statement's result
+// rows; with emit set (a nested statement's bound sink, for a statement whose result
+// rows need no further processing) streamed groups pass their result rows
+// to it a batch at a time and return none (catalog_group_emit.go).
+func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string, emit RowSink) ([]string, [][]interface{}, error) {
+	// Check if table exists
+	// Parse GROUP BY column indices (for simple column refs) and expressions
+	groupBySpecs := groupBySpecsFor(table, stmt, stmt.GroupBy, selectCols)
+	// A WITH ROLLUP level meets its rows in the order of MySQL's sort by
+	// the whole GROUP BY list (catalog_rollup.go).
+	sortSpecs, rollupSort, rollupIndex := groupBySpecs, false, false
+	if full, ok := rollupSortGroups(stmt); ok {
+		sortSpecs, rollupSort = groupBySpecsFor(table, stmt, full, selectCols), true
+		rollupIndex = c.groupIndexRead(table, stmt, sortSpecs, true) != nil
 	}
 
 	var groups map[string][][]interface{}
@@ -194,9 +209,13 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 		// (catalog_filesort_ties.go).
 		var sortPlan *filesortPlan
 		if err == nil && !coveringUsed && c.wherePrefilterSafe(stmt.Where) {
-			sortPlan = c.groupFilesortPlan(table, stmt, groupBySpecs)
+			sortPlan = c.groupFilesortPlan(table, stmt, sortSpecs, rollupSort && !rollupIndex)
 		}
-		if err == nil && !indexed && sortPlan == nil && c.groupByStreamable(table, stmt, selectCols, groupBySpecs) {
+		// A rollup level MySQL reads through an index on the whole
+		// GROUP BY list meets its rows in key order (the grand total of
+		// GROUP BY g WITH ROLLUP over KEY (g) adds them by g).
+		rollupIndexOrder := err == nil && !coveringUsed && rollupIndex && sortPlan == nil && c.wherePrefilterSafe(stmt.Where)
+		if err == nil && !indexed && sortPlan == nil && !rollupIndexOrder && c.groupByStreamable(table, stmt, selectCols, groupBySpecs) {
 			c.selectScans.Add(1)
 			groupOrder, states, folder, err = c.streamGroups(table, stmt, args, groupBySpecs, selectCols)
 			if err != nil {
@@ -234,9 +253,9 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 			for _, k := range effectiveKeys {
 				allValues = append(allValues, effectiveData[k])
 			}
-			if sortPlan != nil {
+			if sortPlan != nil || rollupIndexOrder {
 				var sorted bool
-				if allValues, sorted = c.filesortGroupInput(table, stmt, groupStmt.Where, args, groupBySpecs, sortPlan, allValues); sorted && groupStmt.Where != nil {
+				if allValues, sorted = c.filesortGroupInput(table, stmt, groupStmt.Where, args, sortSpecs, sortPlan, allValues); sorted && groupStmt.Where != nil {
 					// Filtered: the WHERE's warnings are raised once.
 					noWhere := *groupStmt
 					noWhere.Where = nil

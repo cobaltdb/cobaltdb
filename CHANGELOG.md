@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WITH ROLLUP subtotals and the grand total add their rows in the order
+  MySQL groups them (sorted by the whole GROUP BY list, or in the key
+  order of an index leading with it), so GROUP_CONCAT without ORDER BY
+  and STD/VARIANCE/floating sums agree with MySQL at every level; a
+  GROUP BY with JSON_ARRAYAGG or JSON_OBJECTAGG is sorted, never read
+  through an index, as MySQL plans it.
+- An enforced ALTER TABLE ADD CHECK or ALTER CHECK ... ENFORCED refuses
+  the zero dates the rows hold in a strict session (1292), as MySQL's
+  table copy does; MODIFY of a DATE/DATETIME/TIMESTAMP column to TIME
+  keeps each value's time (zero dates included, was 1292), and columns
+  one ALTER converts together are no longer refused by each other's
+  conversion.
+- ALTER TABLE MODIFY from an integer, DECIMAL or floating column to
+  DATE/DATETIME/TIMESTAMP converts each value through its text, as
+  MySQL's copy does: INT 121 is no date (0000-00-00, 1265), DECIMAL(10,2)
+  12 is '12.00' in the error, a FLOAT its six digits.
+- MAKETIME rounds a seconds argument with more than six fractional
+  digits to microseconds after checking the whole seconds, carrying into
+  the minute (MAKETIME(0, 0, 59.9999999) is 00:01:00.000000, was NULL),
+  with MySQL's two warnings when the carry passes 838:59:59.
+- UNHEX, INET_ATON, INET6_ATON, INET6_NTOA and INET_NTOA warn 1411 for
+  an argument that is no value of their kind, naming it as MySQL prints
+  it (an error in a strict data change); INET_NTOA rounds a fractional
+  argument and reads text by its leading integer, and INET6_ATON no
+  longer trims spaces.
+- ALTER TABLE MODIFY of a DATE, DATETIME or TIME column to YEAR reads
+  each value as its number, as MySQL's copy does: a date is out of range
+  (1264 when strict, 0000 otherwise) instead of becoming its year.
 - A REPLACE whose holder's BEFORE DELETE trigger refuses the delete uses
   up the row's AUTO_INCREMENT value, as InnoDB's insert attempt does (a
   generated value is taken, an explicit one raises the counter).

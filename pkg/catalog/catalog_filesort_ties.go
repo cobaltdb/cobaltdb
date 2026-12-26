@@ -43,6 +43,9 @@ type filesortPlan struct {
 	estRows int64 // the optimizer's row estimate: the table's rows
 	maxRows int   // LIMIT + OFFSET; -1 without LIMIT
 	varlen  int8  // variable-length sort keys: 1 yes, 0 no, -1 unknown
+	// keyInput: the sort reads its rows in its keys' order, from a
+	// covering index leading with them (a forced sort, filesortTablePlanFor).
+	keyInput bool
 }
 
 // filesortSortBufferBytes is the share of MySQL's default sort_buffer_size
@@ -105,6 +108,13 @@ func (c *Catalog) mysqlFilesortPlan(table *TableDef, stmt *query.SelectStmt, arg
 // groupFilesortPlan that reads the table: the sort keys are keyCols (nil
 // for an expression). pkWhere reports a WHERE bounding the primary key.
 func (c *Catalog) filesortTablePlan(table *TableDef, stmt *query.SelectStmt, keyCols []*ColumnDef) (plan *filesortPlan, pkWhere bool) {
+	return c.filesortTablePlanFor(table, stmt, keyCols, false)
+}
+
+// filesortTablePlanFor is filesortTablePlan; with forced (a grouping MySQL
+// sorts whatever index could give the order: JSON_ARRAYAGG/JSON_OBJECTAGG)
+// a key leading with the sort keys does not stand for the sort.
+func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, keyCols []*ColumnDef, forced bool) (plan *filesortPlan, pkWhere bool) {
 	if len(table.PrimaryKey) > 1 {
 		return nil, false
 	}
@@ -155,7 +165,7 @@ func (c *Catalog) filesortTablePlan(table *TableDef, stmt *query.SelectStmt, key
 				break
 			}
 		}
-		if served {
+		if served && !forced {
 			return nil, false
 		}
 	}
@@ -185,8 +195,10 @@ func (c *Catalog) filesortTablePlan(table *TableDef, stmt *query.SelectStmt, key
 		}
 	}
 	// A secondary index holding every column read (with the primary
-	// key) is what MySQL scans instead of the table.
-	for _, k := range keys {
+	// key) is what MySQL scans instead of the table; a forced sort then
+	// reads it in its order, known when it leads with the sort keys.
+	keyInput := false
+	for ki, k := range keys {
 		in := map[string]bool{}
 		for _, name := range k {
 			in[strings.ToLower(name)] = true
@@ -200,6 +212,10 @@ func (c *Catalog) filesortTablePlan(table *TableDef, stmt *query.SelectStmt, key
 				covered = false
 				break
 			}
+		}
+		if covered && forced && !(ki == 0 && len(table.PrimaryKey) == 1) && keyLeads(k, keyCols) {
+			keyInput = true
+			break
 		}
 		if covered {
 			return nil, false
@@ -218,7 +234,7 @@ func (c *Catalog) filesortTablePlan(table *TableDef, stmt *query.SelectStmt, key
 		}
 		rec += n
 	}
-	plan = &filesortPlan{estRows: c.estimatedTableRows(table), maxRows: -1}
+	plan = &filesortPlan{estRows: c.estimatedTableRows(table), maxRows: -1, keyInput: keyInput}
 	for _, col := range keyCols {
 		if col == nil {
 			rec += 64
@@ -238,6 +254,19 @@ func (c *Catalog) filesortTablePlan(table *TableDef, stmt *query.SelectStmt, key
 		return nil, false
 	}
 	return plan, pkWhere
+}
+
+// keyLeads reports whether key's columns start with cols.
+func keyLeads(key []string, cols []*ColumnDef) bool {
+	if len(cols) == 0 || len(cols) > len(key) {
+		return false
+	}
+	for i, col := range cols {
+		if col == nil || !strings.EqualFold(key[i], col.Name) {
+			return false
+		}
+	}
+	return true
 }
 
 // filesortOrderColumn is the table column ORDER BY item i reads (by
@@ -664,13 +693,15 @@ func (c *Catalog) pkRangeRows(table *TableDef, stmt *query.SelectStmt, args []in
 // Each group then meets its rows in that sort's order, which decides the
 // row a non-aggregate item reads (a case-insensitive group's spelling),
 // GROUP_CONCAT's order without ORDER BY and floating sums' last digits.
-func (c *Catalog) groupFilesortPlan(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec) *filesortPlan {
+// A WITH ROLLUP level (rollup) sorts by the whole GROUP BY list unless an
+// index groups it (groupIndexRead).
+func (c *Catalog) groupFilesortPlan(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec, rollup bool) *filesortPlan {
 	if filesortTiesOff || table == nil || stmt == nil || stmt.From == nil || len(specs) == 0 ||
 		len(stmt.Joins) > 0 || stmt.Rollup || stmt.AsOf != nil || table.Partition != nil ||
 		table.Type == "foreign" || (c.enableRLS && c.rlsManager != nil) || !updateSetSequential() {
 		return nil
 	}
-	if !sortBasedAggregates(stmt) || c.groupIndexRead(table, stmt, specs, false) != nil {
+	if !rollup && (!sortBasedAggregates(stmt) || c.groupIndexRead(table, stmt, specs, false) != nil) {
 		return nil
 	}
 	keyCols := make([]*ColumnDef, len(specs))
@@ -686,7 +717,7 @@ func (c *Catalog) groupFilesortPlan(table *TableDef, stmt *query.SelectStmt, spe
 			}
 		}
 	}
-	plan, _ := c.filesortTablePlan(table, stmt, keyCols)
+	plan, _ := c.filesortTablePlanFor(table, stmt, keyCols, rollup || jsonAggregates(stmt))
 	return plan
 }
 
@@ -694,6 +725,8 @@ func (c *Catalog) groupFilesortPlan(table *TableDef, stmt *query.SelectStmt, spe
 // evaluate twice: wherePrefilterSafe) in the order plan's sort by the
 // group key leaves them; dead rows and the others are dropped. It returns
 // values unchanged, and false, when the order is not known.
+// A nil plan (an index read) or one reading a covering index (keyInput)
+// takes the rows in key order, ties in table order.
 func (c *Catalog) filesortGroupInput(table *TableDef, stmt *query.SelectStmt, where query.Expression, args []interface{}, specs []groupBySpec, plan *filesortPlan, values [][]byte) ([][]byte, bool) {
 	desc := groupSortDesc(stmt)
 	live := make([][]byte, 0, len(values))
@@ -726,14 +759,41 @@ func (c *Catalog) filesortGroupInput(table *TableDef, stmt *query.SelectStmt, wh
 		ka, kb := keys[a], keys[b]
 		for i := 0; i < len(ka) && i < len(kb); i++ {
 			if cmp := compareValues(ka[i], kb[i]); cmp != 0 {
-				return (cmp < 0) != (desc != nil && desc[i])
+				return (cmp < 0) != (i < len(desc) && desc[i])
 			}
 		}
 		return false
 	}
-	idx, ok := plan.order(len(live), less)
-	if !ok {
-		return values, false
+	if plan == nil || plan.keyInput {
+		// An index read: key order (ascending), ties in table order.
+		pos := make([]int, len(live))
+		for i := range pos {
+			pos[i] = i
+		}
+		slices.SortStableFunc(pos, func(a, b int) int {
+			for i := 0; i < len(keys[a]) && i < len(keys[b]); i++ {
+				if cmp := compareValues(keys[a][i], keys[b][i]); cmp != 0 {
+					return cmp
+				}
+			}
+			return 0
+		})
+		sortedLive := make([][]byte, len(pos))
+		sortedKeys := make([][]interface{}, len(pos))
+		for i, j := range pos {
+			sortedLive[i], sortedKeys[i] = live[j], keys[j]
+		}
+		live, keys = sortedLive, sortedKeys
+	}
+	idx := make([]int, len(live))
+	for i := range idx {
+		idx[i] = i
+	}
+	if plan != nil {
+		var ok bool
+		if idx, ok = plan.order(len(live), less); !ok {
+			return values, false
+		}
 	}
 	out := make([][]byte, len(idx))
 	for i, j := range idx {

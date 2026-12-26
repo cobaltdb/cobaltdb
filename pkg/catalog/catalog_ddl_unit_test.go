@@ -245,7 +245,7 @@ func TestValidateCheckConstraintsLocked(t *testing.T) {
 			Right:    &query.NumberLiteral{Value: 0},
 		},
 	})
-	if err := c.validateCheckConstraintsLocked(table); err != nil {
+	if err := c.validateCheckConstraintsLocked(table, false); err != nil {
 		t.Fatalf("validateCheckConstraintsLocked (empty table): %v", err)
 	}
 
@@ -257,7 +257,7 @@ func TestValidateCheckConstraintsLocked(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatalf("seed insert: %v", err)
 	}
-	if err := c.validateCheckConstraintsLocked(table); err != nil {
+	if err := c.validateCheckConstraintsLocked(table, false); err != nil {
 		t.Fatalf("validateCheckConstraintsLocked (valid row): %v", err)
 	}
 

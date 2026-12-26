@@ -3,6 +3,7 @@ package catalog
 import (
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // copiedZeroDateError is MySQL's 1292 for a zero date (or, under
@@ -27,7 +28,7 @@ func copiedZeroDateError(table *TableDef, values []interface{}, from, to, skip, 
 	lenient, _ := lenientWrite()
 	for j := from; j < to && j < len(values) && j < len(table.Columns); j++ {
 		col := &table.Columns[j]
-		if j == skip || col.SQLType == "" || values[j] == nil {
+		if j == skip || col.SQLType == "" || values[j] == nil || alterConvertsColumn(col.Name) {
 			continue
 		}
 		kind := declaredLimitsFor(col.SQLType).temporal
@@ -83,4 +84,32 @@ func temporalColumnPositions(table *TableDef, skip int) []int {
 		}
 	}
 	return out
+}
+
+// MySQL's copy converts every column a statement's MODIFY or CHANGE
+// actions name at once, so the zero dates of those columns are checked by
+// their own conversion only (ALTER TABLE t MODIFY a TIME, MODIFY b TIME
+// keeps b's '0000-00-00' as 00:00:00); the actions run one by one here.
+var alterConvertedColumns sync.Map // goroutine ID -> map[string]bool
+
+// BindAlterConvertedColumns names the columns the goroutine's ALTER TABLE
+// converts (old and new names, any case); the returned function unbinds
+// them.
+func BindAlterConvertedColumns(names []string) func() {
+	if len(names) == 0 {
+		return func() {}
+	}
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		set[strings.ToLower(n)] = true
+	}
+	id := goroutineID()
+	alterConvertedColumns.Store(id, set)
+	return func() { alterConvertedColumns.Delete(id) }
+}
+
+// alterConvertsColumn reports a column the bound ALTER TABLE converts.
+func alterConvertsColumn(name string) bool {
+	v, ok := alterConvertedColumns.Load(goroutineID())
+	return ok && v.(map[string]bool)[strings.ToLower(name)]
 }
