@@ -253,6 +253,44 @@ func createTableKeyNames(stmt *query.CreateTableStmt) (names map[string]string, 
 // length (1089) or a key name used before (1061), the name first for a
 // key with both.
 func createTableKeyError(stmt *query.CreateTableStmt) error {
+	err := createTableKeyErrorBefore(stmt)
+	if !stmt.MultiplePrimaryKey {
+		return err
+	}
+	if err != nil && keyOrderPosition(stmt, err) < stmt.MultiplePrimaryKeyAt {
+		return err // a key before the second primary key fails first
+	}
+	return query.ErrMultiplePrimaryKey
+}
+
+// keyOrderPosition is the KeyOrder position of the key whose error
+// createTableKeyErrorBefore returned (keyErrorRef), or len(KeyOrder).
+func keyOrderPosition(stmt *query.CreateTableStmt, err error) int {
+	ref := keyErrorRef(stmt, err)
+	for i, r := range stmt.KeyOrder {
+		if strings.HasPrefix(r, "c:") {
+			r = "c:" + strings.ToLower(r[2:])
+		}
+		if r == ref {
+			return i
+		}
+	}
+	return len(stmt.KeyOrder)
+}
+
+// keyErrorRef is the KeyOrder reference of the key err (from
+// createTableKeyErrorBefore) is about.
+func keyErrorRef(stmt *query.CreateTableStmt, err error) string {
+	if prefixAt, prefixErr := catalog.CreateTableKeyPrefixError(stmt); prefixErr != nil && prefixErr.Error() == err.Error() {
+		return "k:" + strconv.Itoa(prefixAt)
+	}
+	_, _, dupRef, _ := createTableKeyNames(stmt)
+	return dupRef
+}
+
+// createTableKeyErrorBefore is createTableKeyError without the second
+// primary key.
+func createTableKeyErrorBefore(stmt *query.CreateTableStmt) error {
 	prefixAt, prefixErr := catalog.CreateTableKeyPrefixError(stmt)
 	_, refs, dupRef, dupErr := createTableKeyNames(stmt)
 	if prefixErr == nil || dupErr == nil {

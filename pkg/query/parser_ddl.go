@@ -246,6 +246,13 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 
 	// Column definitions and table constraints
 	checkSeq := 0 // checks declared so far (CheckSeq)
+	primarySeen := false
+	notePrimary := func() {
+		if primarySeen && !stmt.MultiplePrimaryKey {
+			stmt.MultiplePrimaryKey, stmt.MultiplePrimaryKeyAt = true, len(stmt.KeyOrder)
+		}
+		primarySeen = true
+	}
 	for {
 		constraintName := ""
 		if isKeywordIdentifier(p.current(), "CONSTRAINT") {
@@ -303,12 +310,12 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			if err != nil {
 				return nil, err
 			}
-			if len(stmt.PrimaryKey) > 0 {
-				return nil, errMultiplePrimaryKey // PRIMARY KEY (a), PRIMARY KEY (b)
+			notePrimary() // PRIMARY KEY (a), PRIMARY KEY (b): 1068 in key order
+			if !stmt.MultiplePrimaryKey {
+				stmt.PrimaryKey = append(stmt.PrimaryKey, cols...)
+				stmt.PrimaryKeyOptions = p.indexColumnOptions
+				stmt.KeyOrder = append(stmt.KeyOrder, "p:")
 			}
-			stmt.PrimaryKey = append(stmt.PrimaryKey, cols...)
-			stmt.PrimaryKeyOptions = p.indexColumnOptions
-			stmt.KeyOrder = append(stmt.KeyOrder, "p:")
 			if _, err := p.expect(TokenRParen); err != nil {
 				return nil, err
 			}
@@ -403,6 +410,9 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			col.UnenforcedCheck.Seq = checkSeq
 			stmt.CheckConstraints = append(stmt.CheckConstraints, *col.UnenforcedCheck)
 		}
+		if col.PrimaryKey {
+			notePrimary()
+		}
 		if col.Unique || col.UniqueName != "" {
 			stmt.KeyOrder = append(stmt.KeyOrder, "c:"+col.Name)
 		}
@@ -449,7 +459,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			keyed++
 		}
 	}
-	if keyed > 1 {
+	if keyed > 1 && !stmt.MultiplePrimaryKey {
 		return nil, errMultiplePrimaryKey
 	}
 
@@ -1729,6 +1739,10 @@ func (p *Parser) parseTableOptions(stmt *CreateTableStmt) error {
 
 // errMultiplePrimaryKey is MySQL's 1068.
 var errMultiplePrimaryKey = errors.New("Multiple primary key defined") //nolint:staticcheck // MySQL's message (1068)
+
+// ErrMultiplePrimaryKey is MySQL's 1068, which the engine reports for a
+// CREATE TABLE marked MultiplePrimaryKey.
+var ErrMultiplePrimaryKey = errMultiplePrimaryKey
 
 // CharsetDefaultCollation is MySQL 8's default collation of a character
 // set, which a table declaring only DEFAULT CHARSET=x gets.

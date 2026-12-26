@@ -635,7 +635,7 @@ func formatTimeColumn(d time.Duration, fsp int) string {
 
 // exponentNumberRe is a number written with an exponent ('1e3', '1.5e1'),
 // which a TIME column stores as 00:00:00, as MySQL does.
-var exponentNumberRe = regexp.MustCompile(`^[+-]?\d+(\.\d*)?[eE][+-]?\d+$`)
+var exponentNumberRe = regexp.MustCompile(`^[+-]?\d+(\.\d+)?[eE][+-]?\d+$`)
 
 // dateOnlyRe is a date without a time, which a TIME column refuses.
 var dateOnlyRe = regexp.MustCompile(`^\d{4}-\d{1,2}-\d{1,2}$`)
@@ -643,7 +643,14 @@ var dateOnlyRe = regexp.MustCompile(`^\d{4}-\d{1,2}-\d{1,2}$`)
 // lenientTimeValue is the TIME a non-strict write stores for a value the
 // column refuses: the range's end for a time past it, else 00:00:00.
 // timePrefixRe is the leading part of a value MySQL reads as a time.
-var timePrefixRe = regexp.MustCompile(`^-?\d+(:\d{1,2}(:\d{1,2}(\.\d+)?)?)?`)
+// A fraction may follow any of its forms ('1.5x' is 00:00:01.5,
+// '12:30.5x' 12:30:00.5), and an exponent right after a digit makes
+// the value no time at all ('12e5x', '12:30:15e1' are 00:00:00, while
+// '12e' and '1.e1' keep their time), as MySQL's str_to_time reads them.
+var timePrefixRe = regexp.MustCompile(`^-?\d+(:\d{1,2}(:\d{1,2})?)?(\.\d*)?`)
+
+// timeExponentRe is an exponent after a time's digits.
+var timeExponentRe = regexp.MustCompile(`^[eE][+-]?\d`)
 
 func lenientTimeValue(v interface{}, fsp int) string {
 	if f, ok := timeNumberPastRange(v); ok {
@@ -661,11 +668,22 @@ func lenientTimeValue(v interface{}, fsp int) string {
 	}
 	if _, ok := parseTimeValue(text); !ok {
 		// MySQL keeps the time a value starts with: '12abc' is 00:00:12.
-		if prefix := timePrefixRe.FindString(strings.TrimSpace(text)); prefix != "" {
-			text = prefix
+		trimmed := strings.TrimSpace(text)
+		if prefix := timePrefixRe.FindString(trimmed); prefix != "" {
+			last := prefix[len(prefix)-1]
+			if last >= '0' && last <= '9' && timeExponentRe.MatchString(trimmed[len(prefix):]) {
+				return formatTimeColumn(0, fsp)
+			}
+			text = strings.TrimSuffix(prefix, ".")
 		}
 	}
 	if d, ok := parseTimeValue(text); ok {
+		unit := time.Duration(math.Pow10(9 - fsp))
+		if boundSQLModeFlags().TimeTruncateFractional {
+			d = d.Truncate(unit)
+		} else {
+			d = d.Round(unit) // '3.25e' into TIME(1) is 00:00:03.3
+		}
 		if d > maxTimeValue {
 			d = maxTimeValue
 		} else if d < -maxTimeValue {

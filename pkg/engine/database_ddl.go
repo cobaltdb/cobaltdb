@@ -29,6 +29,12 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			return Result{RowsAffected: 0}, nil
 		}
 	}
+	if stmt.MultiplePrimaryKey {
+		// The keys come before the AUTO_INCREMENT check (1068, not 1075).
+		if err := createTableKeyError(stmt); err != nil {
+			return Result{}, err
+		}
+	}
 	if err := createTableAutoKeyError(stmt); err != nil {
 		return Result{}, err
 	}

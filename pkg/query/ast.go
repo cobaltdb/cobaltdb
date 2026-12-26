@@ -547,11 +547,18 @@ type SinglePartition struct {
 
 // CreateTableStmt represents a CREATE TABLE statement
 type CreateTableStmt struct {
-	IfNotExists bool
-	Temporary   bool
-	Table       string
-	Columns     []*ColumnDef
-	PrimaryKey  []string // Table-level PRIMARY KEY (col1, col2, ...) for composite PK
+	// MultiplePrimaryKey: a second primary key was defined (MySQL's
+	// 1068), after the first MultiplePrimaryKeyAt entries of KeyOrder;
+	// the engine reports it when its key checks reach that position, as
+	// MySQL prepares keys in definition order (an earlier 1061 or 1089
+	// comes first).
+	MultiplePrimaryKey   bool
+	MultiplePrimaryKeyAt int
+	IfNotExists          bool
+	Temporary            bool
+	Table                string
+	Columns              []*ColumnDef
+	PrimaryKey           []string // Table-level PRIMARY KEY (col1, col2, ...) for composite PK
 	// PrimaryKeyOptions are the table-level PRIMARY KEY's key part options
 	// ("(100)" for id(100)), as TableIndexDef.ColumnOptions.
 	PrimaryKeyOptions []string

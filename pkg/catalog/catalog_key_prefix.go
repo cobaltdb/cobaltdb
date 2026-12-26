@@ -144,3 +144,24 @@ func CreateTableKeyPrefixError(stmt *query.CreateTableStmt) (int, error) {
 	}
 	return -1, nil
 }
+
+// PrimaryKeyTypeError is the error MySQL gives first when a MODIFY or
+// CHANGE of the primary key column old of table gives it a type no key
+// part takes whole (1170, 3152), before its NULL is refused (1171); nil
+// otherwise.
+func (c *Catalog) PrimaryKeyTypeError(table, old, sqlType string) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, err := c.getTableLocked(table)
+	if err != nil || sqlType == "" {
+		return nil
+	}
+	ci := t.GetColumnIndex(old)
+	if ci < 0 {
+		return nil
+	}
+	copied := *t
+	copied.Columns = append([]ColumnDef(nil), t.Columns...)
+	copied.Columns[ci].SQLType = sqlType
+	return lobKeyPartError(&copied, copied.PrimaryKey, copied.PrimaryKeyOptions)
+}

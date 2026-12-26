@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A CREATE TABLE with a second primary key reports 1068 when MySQL's key
+  checks reach it in definition order: a duplicate key name (1061) or a
+  bad prefix (1089) of an earlier key comes first, and 1068 comes before
+  the AUTO_INCREMENT key check (1075).
+- ALTER TABLE ... MODIFY of a primary key column to TEXT/BLOB or JSON
+  with NULL reports the key's 1170/3152 before 1171, as MySQL does.
+- A non-strict write of text to a TIME column keeps the fraction of the
+  time it starts with ('1.5x' is 00:00:01.5, '12:30.5x' 12:30:00.5),
+  rounded to the column's digits, and stores 00:00:00 when an exponent
+  follows the time's digits ('12e5x'), as MySQL does; '1.e1' is no
+  exponent number (1292 when strict).
 - ABS, ROUND and TRUNCATE of an integer count as integer operands in
   DECIMAL result scales: `ABS(3) + d` is sent with d's scale
   (8.370000...), as MySQL does; so does COALESCE(NULL, 3).
