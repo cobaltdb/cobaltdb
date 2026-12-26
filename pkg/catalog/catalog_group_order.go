@@ -271,6 +271,13 @@ func sortBasedAggregates(stmt *query.SelectStmt) bool {
 	return false
 }
 
+// SortBasedAggregates reports whether MySQL groups stmt by sorting its rows
+// for an aggregate (sortBasedAggregates): its MIN/MAX of an ENUM or SET
+// column then lose the ENUM/SET flag (the engine's result types read it).
+func SortBasedAggregates(stmt *query.SelectStmt) bool {
+	return stmt != nil && len(stmt.GroupBy) > 0 && sortBasedAggregates(stmt)
+}
+
 // jsonAggregates reports a JSON_ARRAYAGG or JSON_OBJECTAGG among the
 // statement's select items and HAVING.
 func jsonAggregates(stmt *query.SelectStmt) bool {

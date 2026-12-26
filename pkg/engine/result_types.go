@@ -269,8 +269,12 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 		if a, ok := expr.(*query.AliasExpr); ok {
 			expr = a.Expr
 		}
-		if _, isNull := expr.(*query.NullLiteral); isNull {
-			nullAt = append(nullAt, len(out))
+		if nullTyped(expr) {
+			nullAt = append(nullAt, len(out)) // NULL, IFNULL(NULL, NULL), MAX(NULL)
+		}
+		if typ, ok := nullOperandType(expr); ok {
+			out = append(out, typ) // NULL + 1 is DOUBLE
+			continue
 		}
 		if cast := query.JSONValueReturning(expr); cast != nil {
 			expr = cast // JSON_VALUE(... RETURNING t) has type t
@@ -345,14 +349,15 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				// temporary table stores an integer one as a BIGINT.
 				if base := hintBase(strings.ToUpper(typ)); base == "ENUM" || base == "SET" {
 					// MySQL keeps the ENUM/SET flag only for a grouped
-					// MIN/MAX: without GROUP BY it is a CHAR(n), and
-					// ANY_VALUE a VARCHAR(n).
+					// MIN/MAX: without GROUP BY, or grouped by a sort for
+					// GROUP_CONCAT, JSON_ARRAYAGG or a DISTINCT aggregate,
+					// it is a CHAR(n), and ANY_VALUE a VARCHAR(n).
 					hint := declaredHint(typ)
 					if open := strings.IndexByte(hint, '('); open > 0 {
 						switch {
 						case strings.EqualFold(e.Name, "ANY_VALUE"):
 							typ = "VARCHAR" + hint[open:]
-						case len(stmt.GroupBy) == 0:
+						case len(stmt.GroupBy) == 0 || catalog.SortBasedAggregates(stmt):
 							typ = "CHAR" + hint[open:]
 						}
 					}
@@ -599,6 +604,7 @@ func branchColumnType(e query.Expression, lookup func(qualifier, column string) 
 		return "", false
 	}
 	typ := ""
+	spatial := true // IFNULL(point_col, geometry_col) is a GEOMETRY
 	for _, b := range branches {
 		var t string
 		switch x := b.(type) {
@@ -609,10 +615,14 @@ func branchColumnType(e query.Expression, lookup func(qualifier, column string) 
 		default:
 			return "", false
 		}
-		if t == "" || (typ != "" && !strings.EqualFold(t, typ)) {
+		spatial = spatial && declaredHint(t) == "GEOMETRY"
+		if t == "" || (typ != "" && !strings.EqualFold(t, typ) && !spatial) {
 			return "", false
 		}
 		typ = t
+	}
+	if spatial {
+		return "GEOMETRY", true
 	}
 	upper := strings.ToUpper(strings.TrimSpace(typ))
 	switch hintBase(upper) {
@@ -660,13 +670,15 @@ func declaredHint(sqlType string) string {
 			return "BINARY(1)"
 		}
 		return "BLOB"
-	case "BLOB",
-		"GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
-		"MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
+	case "BLOB":
 		// Binary strings: the protocol sends them with the binary
 		// character set, so drivers return bytes instead of decoding
 		// them as UTF-8, and mysqldump --hex-blob writes them as 0x...
 		return "BLOB"
+	case "GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
+		"MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
+		// Spatial values: binary strings MySQL sends as its GEOMETRY type.
+		return "GEOMETRY"
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
 		// Sent as NEWDECIMAL with the column's scale ("2.50"), as MySQL
 		// does; clients and ORMs read DECIMAL as exact strings.
@@ -865,7 +877,7 @@ func valueFitsHint(v interface{}, hint string) bool {
 		}
 		return false
 	}
-	if hint == "BLOB" || hint == "TINYBLOB" || hint == "MEDIUMBLOB" || hint == "LONGBLOB" || hint == "BINARY" || hint == "VARBINARY" {
+	if hint == "BLOB" || hint == "TINYBLOB" || hint == "MEDIUMBLOB" || hint == "LONGBLOB" || hint == "BINARY" || hint == "VARBINARY" || hint == "GEOMETRY" {
 		switch v.(type) {
 		case string, []byte, interface{ String() string }:
 			return true

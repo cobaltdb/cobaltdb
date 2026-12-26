@@ -39,6 +39,7 @@ var integerFunctionTypes = map[string]string{
 	"INTERVAL": intDecl, "XOR": intDecl, "MEMBER_OF": intDecl,
 	"CRC32":       intUnsignedDecl,
 	"JSON_LENGTH": "BIGINT", "JSON_DEPTH": "BIGINT", "ORD": "BIGINT",
+	"JSON_STORAGE_SIZE": "BIGINT", "JSON_STORAGE_FREE": "BIGINT",
 	"TO_SECONDS": "BIGINT", "MICROSECOND": "BIGINT", "PERIOD_DIFF": "BIGINT",
 	"PERIOD_ADD": "BIGINT", "BIT_COUNT": "BIGINT", "SIGN": "BIGINT",
 	// BIT_AND/OR/XOR are BIGINT UNSIGNED, also over no rows (a
@@ -83,6 +84,13 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 	}
 	if t, ok := ifnullIntegerType(e, lookup); ok {
 		return t, true
+	}
+	if fc, ok := e.(*query.FunctionCall); ok && strings.EqualFold(fc.Name, "NULLIF") && len(fc.Args) == 2 {
+		// NULLIF(x, y) has x's type, also when it is NULL (NULLIF(a = b,
+		// 0) of a false comparison went out as VARCHAR).
+		if t, ok := integerResultType(fc.Args[0], lookup); ok {
+			return t, true
+		}
 	}
 	if t, ok := integerArithmeticType(e, lookup); ok {
 		return t, true

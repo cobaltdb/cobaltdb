@@ -640,8 +640,15 @@ func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewT
 						if err != nil {
 							return s, nil //nolint:nilerr // the INSERT reports it
 						}
-						after = substituteColumns(after, map[string]query.Expression{strings.ToLower(set.Column): v}, t.alias, t.table)
-						unchanged = andExprs(unchanged, &query.BinaryExpr{Left: &query.QualifiedIdentifier{Table: q, Column: set.Column}, Operator: query.TokenNullSafeEq, Right: v})
+						after = substituteColumns(after, map[string]query.Expression{strings.ToLower(set.Column): storedSetValue(def, set.Column, v)}, t.alias, t.table)
+						var stored, value query.Expression = &query.QualifiedIdentifier{Table: q, Column: set.Column}, v
+						if characterColumn(def, set.Column) {
+							// MySQL compares the records' bytes: 'a' to 'A'
+							// is a change under a case-insensitive collation.
+							stored = &query.FunctionCall{Name: query.CollateFunction, Args: []query.Expression{stored, &query.StringLiteral{Value: "binary"}}}
+							value = &query.FunctionCall{Name: query.CollateFunction, Args: []query.Expression{value, &query.StringLiteral{Value: "binary"}}}
+						}
+						unchanged = andExprs(unchanged, &query.BinaryExpr{Left: stored, Operator: query.TokenNullSafeEq, Right: value})
 					}
 					notAfter := &query.UnaryExpr{Operator: query.TokenNot, Expr: &query.FunctionCall{Name: "IFNULL", Args: []query.Expression{after, &query.NumberLiteral{Value: 0, Raw: "0"}}}}
 					// An update that changes nothing is not checked (MySQL
@@ -695,10 +702,11 @@ func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewT
 // may fail the view's condition once SET is applied (assignments in order,
 // each reading the ones before it).
 func (db *DB) checkViewUpdate(ctx context.Context, s *query.UpdateStmt, t *viewTarget, args []interface{}) error {
+	def, _ := db.catalog.GetTable(t.table)
 	after := t.check
 	for i := len(s.Set) - 1; i >= 0; i-- {
 		set := s.Set[i]
-		after = substituteColumns(after, map[string]query.Expression{strings.ToLower(set.Column): set.Value}, t.alias, t.table)
+		after = substituteColumns(after, map[string]query.Expression{strings.ToLower(set.Column): storedSetValue(def, set.Column, set.Value)}, t.alias, t.table)
 	}
 	if s.Ignore {
 		// UPDATE IGNORE leaves the rows the change would take out of the
@@ -861,6 +869,47 @@ func (db *DB) tableUniqueKeys(def *catalog.TableDef) [][]string {
 		}
 	}
 	return keys
+}
+
+// storedSetValue is the value a SET of column to v stores, which a view's
+// check reads (a = 2.5 of an INT column is 3): a literal converted as the
+// column stores it, a computed value of an integer column rounded
+// (VALUES(a) + 1.6), anything else as given.
+func storedSetValue(def *catalog.TableDef, column string, v query.Expression) query.Expression {
+	if def == nil {
+		return v
+	}
+	lc := strings.ToLower(column)
+	vals := map[string]query.Expression{lc: v}
+	storedValues(def, vals)
+	if _, literal := literalValue(v); !literal && integerColumn(def, column) {
+		return &query.FunctionCall{Name: "ROUND", Args: []query.Expression{v}}
+	}
+	return vals[lc]
+}
+
+// integerColumn reports a column of def with integer storage.
+func integerColumn(def *catalog.TableDef, column string) bool {
+	for _, c := range def.Columns {
+		if strings.EqualFold(c.Name, column) {
+			return strings.EqualFold(c.Type, "INTEGER")
+		}
+	}
+	return false
+}
+
+// characterColumn reports a CHAR, VARCHAR or TEXT column of def.
+func characterColumn(def *catalog.TableDef, column string) bool {
+	for _, c := range def.Columns {
+		if strings.EqualFold(c.Name, column) {
+			switch hintBase(declaredHint(c.SQLType)) {
+			case "VARCHAR", "CHAR", "DECLTEXT", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT":
+				return true
+			}
+			return false
+		}
+	}
+	return false
 }
 
 // rowKeyMatch is the condition finding the rows (qualified by q) holding

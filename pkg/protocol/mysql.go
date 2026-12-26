@@ -2159,6 +2159,9 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 			if o.NotNull {
 				def.flags |= mysqlColumnFlagNotNull // COUNT(...)
 			}
+			if o.Expression && def.typ == MySQLTypeGeometry {
+				def.flags &^= mysqlColumnFlagBlob // POINT(1, 2): BINARY only
+			}
 			if o.Expression && def.typ == MySQLTypeBlob && def.length > 65535 {
 				// An expression's long text or blob goes out typed by its
 				// length, as MySQL sends it (CONCAT(text_col, 'x') is a
@@ -2389,6 +2392,12 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 			return typ, mysqlCharsetBinary, n, 0, mysqlColumnFlagBinary
 		}
 		return MySQLTypeBlob, mysqlCharsetBinary, 65535, 0, mysqlColumnFlagBlob | mysqlColumnFlagBinary
+	case "GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
+		"MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
+		// MySQL's GEOMETRY type: binary, the longest blob's length; a
+		// table column also carries the BLOB flag (applyColumnOrigins
+		// clears it for expressions).
+		return MySQLTypeGeometry, mysqlCharsetBinary, 4294967295, 0, mysqlColumnFlagBlob | mysqlColumnFlagBinary
 	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA":
 		limits := map[string]uint32{"TINYBLOB": 255, "MEDIUMBLOB": 16777215, "LONGBLOB": 4294967295}
 		length, ok := limits[normalized]
@@ -3210,7 +3219,7 @@ func readStmtExecuteValue(data []byte, offset int, typ byte, unsigned bool) (int
 		return math.Float64frombits(raw), offset + 8, nil
 	case MySQLTypeDecimal, MySQLTypeNewDecimal, MySQLTypeBit, MySQLTypeVarchar, MySQLTypeVarString,
 		MySQLTypeString, MySQLTypeTinyBlob, MySQLTypeMediumBlob, MySQLTypeLongBlob, MySQLTypeBlob,
-		MySQLTypeJSON:
+		MySQLTypeJSON, MySQLTypeGeometry:
 		value, n, err := readStmtExecuteString(data[offset:])
 		if err != nil {
 			return nil, offset, err

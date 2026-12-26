@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A view's WITH CHECK OPTION reads the value an UPDATE or ON DUPLICATE
+  KEY UPDATE stores: SET a = 2.5 of an INT column stores 3, which fails
+  a < 3 with 1369 (it was checked as 2.5 and the row left the view);
+  computed values of integer columns are read rounded.
+- ON DUPLICATE KEY UPDATE through a view WITH CHECK OPTION treats an
+  update that changes a character column's bytes as a change ('a' to 'A'
+  under a case-insensitive collation): the updated row is checked and a
+  row the view hides fails with 1369, as MySQL compares records (the
+  update was applied unchecked).
+- Spatial columns and expressions (POINT, GEOMETRY, ST_GeomFromText,
+  ST_Buffer, IFNULL of geometries, ...) are sent as MySQL's GEOMETRY type
+  (0xff), binary, instead of BLOB; table columns keep the BLOB flag and
+  expressions carry BINARY only, as MySQL 8.4 sends them.
+- Expressions over NULL get MySQL 8.4's types: a choice among NULL values
+  only (IFNULL(NULL, NULL), COALESCE(NULL), IF/CASE of NULLs, MIN/MAX/
+  ANY_VALUE(NULL), NULLIF(NULL, x)) is a NULL column, arithmetic, unary
+  minus, ABS/CEIL/FLOOR/ROUND/TRUNCATE/MOD/SUM/AVG of NULL are DOUBLE,
+  NULL DIV n, UNIX_TIMESTAMP(NULL) and LAST_INSERT_ID(NULL) BIGINT, and
+  CAST(NULL AS YEAR | BINARY) YEAR / VARBINARY(0) (all went out as
+  VARCHAR).
+- JSON_STORAGE_SIZE and JSON_STORAGE_FREE are sent as BIGINT also when
+  their value is NULL (they went out as VARCHAR).
 - An ALTER TABLE renaming a column that a CHECK it keeps reads (RENAME
   COLUMN, or CHANGE to another name) fails with 3959 before its other
   actions' errors (a MODIFY of the old name's 1054, a missing index's
@@ -26,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MIN/MAX of an ENUM or SET column keep the ENUM/SET flag only when
   grouped: an ungrouped one is a CHAR(n) and ANY_VALUE a VARCHAR(n), as
   MySQL 8.4 sends them.
+- A grouped MIN/MAX of an ENUM or SET column next to GROUP_CONCAT,
+  JSON_ARRAYAGG or a DISTINCT aggregate (MySQL groups those by a sort) is
+  a CHAR(n) without the ENUM/SET flag, and NULLIF(x, y) has x's integer
+  type also when it is NULL (NULLIF(a = b, 0) went out as VARCHAR).
 - A window SUM/AVG of a constant DECIMAL expression adds its whole
   value, as MySQL does (it stores only arguments that read columns in its
   window table at their scale): SUM(CAST(1/3 AS DECIMAL(30,12)) / 7) OVER ()
