@@ -7,8 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-26
+
+### Changed
+
+- **Breaking (MySQL 8.4 parity, `#13`):** `DefaultCollation` is now
+  `utf8mb4_0900_ai_ci` instead of `utf8mb4_bin`. Explicit `COLLATE` clauses,
+  persisted table collations, explicit `binary` / `SET NAMES binary`
+  collations, and case-sensitive `information_schema` identifier columns
+  (`TABLE_NAME`, `TABLE_SCHEMA`, etc.) remain byte-wise (`utf8mb4_bin`).
+
 ### Fixed
 
+- Restored the MySQL 8.4 `6125` (`HY000`) unique-parent foreign key check
+  in `pkg/catalog/catalog_ddl.go` and `pkg/protocol/mysql_errors.go` (`#32`).
 - A JSON extraction (j->'$.k', JSON_EXTRACT) of a string written to a JSON
   column stores that string, as MySQL 8.4 does: INSERT ... VALUES and
   INSERT ... SELECT (also through a scalar subquery, a derived table or a
