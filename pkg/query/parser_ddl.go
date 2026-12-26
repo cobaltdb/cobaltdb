@@ -1000,9 +1000,10 @@ func renderTypeTokens(toks []Token) string {
 }
 
 func (p *Parser) parseColumnDef() (*ColumnDef, error) {
-	// Allow keywords as column names (e.g., "key", "value", "text", "name")
+	// Allow non-reserved keywords as column names (e.g., "key", "value", "text", "name"),
+	// while refusing MySQL 8.4 reserved words (#32) and illegal tokens when unquoted.
 	name := p.current()
-	if name.Type == TokenIdentifier || (name.Literal != "" && name.Type != TokenEOF && name.Type != TokenLParen && name.Type != TokenRParen && name.Type != TokenComma) {
+	if name.Type == TokenIdentifier || (name.Literal != "" && name.Type != TokenEOF && name.Type != TokenLParen && name.Type != TokenRParen && name.Type != TokenComma && name.Type != TokenQualify && name.Type != TokenTablesample && name.Type != TokenIllegal) {
 		p.advance()
 	} else {
 		return nil, fmt.Errorf("expected column name, got %s", name.Literal)

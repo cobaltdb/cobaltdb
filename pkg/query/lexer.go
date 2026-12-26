@@ -523,6 +523,16 @@ func (l *Lexer) nextToken() Token {
 		}
 		if isLetter(l.ch) {
 			literal := l.readIdentifier()
+			if len(literal) > 1 && literal[0] == '$' && strings.IndexByte(literal[1:], '$') >= 0 {
+				// MySQL 8.1+ / 8.4 rejects unquoted identifiers starting with '$'
+				// that contain another '$' (e.g. $a$, $$) with a syntax error (1064).
+				return Token{
+					Type:    TokenIllegal,
+					Literal: literal,
+					Line:    l.line,
+					Column:  l.column - len(literal) + 1,
+				}
+			}
 			if literal[0] == '_' && isCharsetIntroducer(literal[1:]) && l.introducesLiteral() {
 				// _utf8mb4'text', _binary 'x', _latin1 0x41: the character
 				// set introducer is dropped (mysqldump writes them in

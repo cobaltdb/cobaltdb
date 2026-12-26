@@ -847,16 +847,16 @@
         {"sql": "SELECT @@expire_logs_days", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [[null]]}, "mysql_versions": {"8.0": {"rows": [["0"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
         {"sql": "SELECT @@have_ssl", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [["DISABLED"]]}, "mysql_versions": {"8.0": {"rows": [["YES"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
         {"sql": "SELECT @@binlog_transaction_dependency_tracking", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [[null]]}, "mysql_versions": {"8.0": {"rows": [["COMMIT_ORDER"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
-        {"sql": "SELECT @@restrict_fk_on_non_standard_key", "order": "ordered", "mysql": {"rows": [["1"]]}, "cobaltdb": {"rows": [[null]]}, "mysql_versions": {"8.0": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}}}
+        {"sql": "SELECT @@restrict_fk_on_non_standard_key", "order": "ordered", "expect": {"rows": [["1"]]}, "mysql_versions": {"8.0": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}}}
       ]
     },
     {
       "id": "P01-V84-RESERVED-WORDS",
       "task": "#32",
-      "description": "8.4.0 reserves QUALIFY and TABLESAMPLE and drops MASTER_BIND (reserved in 8.0); MANUAL is nonreserved since 8.4.11. CobaltDB accepts all four as column names.",
+      "description": "8.4.0 reserves QUALIFY and TABLESAMPLE and drops MASTER_BIND (reserved in 8.0); MANUAL is nonreserved since 8.4.11. CobaltDB matches 8.4 on all four.",
       "steps": [
-        {"sql": "CREATE TABLE kw_qualify (qualify INT)", "mysql": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0}}},
-        {"sql": "CREATE TABLE kw_tablesample (tablesample INT)", "mysql": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0}}},
+        {"sql": "CREATE TABLE kw_qualify (qualify INT)", "expect": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "mysql_versions": {"8.0": {"affected": 0}}},
+        {"sql": "CREATE TABLE kw_tablesample (tablesample INT)", "expect": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "mysql_versions": {"8.0": {"affected": 0}}},
         {"sql": "CREATE TABLE kw_master_bind (master_bind INT)", "expect": {"affected": 0}, "mysql_versions": {"8.0": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}}},
         {"sql": "CREATE TABLE kw_manual (manual INT)", "expect": {"affected": 0}}
       ]
@@ -864,22 +864,22 @@
     {
       "id": "P01-V84-SYNTAX-REMOVALS",
       "task": "#32",
-      "description": "Syntax 8.4 refuses that 8.0.46 accepts with a deprecation warning (LOCK TABLES ... LOW_PRIORITY WRITE: 1287, refused by CobaltDB too; $ starting an unquoted identifier: 1681, which CobaltDB accepts silently), and a version comment without a space, which all three accept with warning 4164 and name by its expanded text.",
+      "description": "Syntax 8.4 refuses that 8.0.46 accepts with a deprecation warning (LOCK TABLES ... LOW_PRIORITY WRITE: 1287; $ starting an unquoted identifier with multiple $: 1681), both refused by CobaltDB with 1064, and a version comment without a space, which all three accept with warning 4164 and name by its expanded text.",
       "steps": [
         {"sql": "CREATE TABLE lock_probe (id INT)", "expect": {"affected": 0}},
         {"sql": "LOCK TABLES lock_probe LOW_PRIORITY WRITE", "expect": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "mysql_versions": {"8.0": {"affected": 0, "warnings": [{"level": "Warning", "code": 1287}]}}},
         {"sql": "UNLOCK TABLES", "expect": {"affected": 0}},
-        {"sql": "SELECT 1 AS $a$", "order": "ordered", "mysql": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "cobaltdb": {"rows": [["1"]]}, "mysql_versions": {"8.0": {"rows": [["1"]], "warnings": [{"level": "Warning", "code": 1681}]}}},
+        {"sql": "SELECT 1 AS $a$", "order": "ordered", "expect": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "mysql_versions": {"8.0": {"rows": [["1"]], "warnings": [{"level": "Warning", "code": 1681}]}}},
         {"sql": "SELECT 1 /*!80000+1*/", "order": "ordered", "expect": {"columns": ["1 +1"], "rows": [["2"]], "warnings": [{"level": "Warning", "code": 4164}]}}
       ]
     },
     {
       "id": "P01-V84-DDL-RESTRICTIONS",
       "task": "#32",
-      "description": "8.4.0 DDL restrictions: a foreign key to a non-unique key is 6125 (restrict_fk_on_non_standard_key=ON) and FLOAT AUTO_INCREMENT is 1063; 8.0.46 accepts both (the latter with warning 3856). CobaltDB accepts the foreign key and refuses FLOAT AUTO_INCREMENT with 1063.",
+      "description": "8.4.0 DDL restrictions: a foreign key to a non-unique key is 6125 (restrict_fk_on_non_standard_key=ON) and FLOAT AUTO_INCREMENT is 1063; 8.0.46 accepts both (the latter with warning 3856). CobaltDB matches 8.4 on both.",
       "steps": [
         {"sql": "CREATE TABLE fk_parent (id INT PRIMARY KEY, k INT, KEY (k))", "expect": {"affected": 0}},
-        {"sql": "CREATE TABLE fk_child (k INT, CONSTRAINT fk_c FOREIGN KEY (k) REFERENCES fk_parent (k))", "mysql": {"error": {"code": 6125, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 6125}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0}}},
+        {"sql": "CREATE TABLE fk_child (k INT, CONSTRAINT fk_c FOREIGN KEY (k) REFERENCES fk_parent (k))", "expect": {"error": {"code": 6125, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 6125}]}, "mysql_versions": {"8.0": {"affected": 0}}},
         {"sql": "CREATE TABLE ai_float (f FLOAT AUTO_INCREMENT PRIMARY KEY)", "expect": {"error": {"code": 1063, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1063}]}, "mysql_versions": {"8.0": {"affected": 0, "warnings": [{"level": "Warning", "code": 3856}]}}}
       ]
     },
