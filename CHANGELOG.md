@@ -7,8 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-26
+
+### Changed
+
+- **Breaking (MySQL 8.4 parity, `#12`):** `INT` and `INTEGER` now enforce
+  MySQL's 32-bit signed (`-2147483648..2147483647`) and unsigned
+  (`0..4294967295`) ranges with MySQL's `1264` (`Out of range value for
+  column '...'`) error. Use `BIGINT` for 64-bit integers.
+- **Breaking (MySQL 8.4 parity, `#32`):** Foreign keys referencing a
+  non-unique parent key are now rejected with error `6125` (`HY000`), and
+  `@@restrict_fk_on_non_standard_key` reports `1`.
+
 ### Fixed
 
+- In-memory databases opened with `InMemory: true` and a non-`:memory:`
+  virtual path no longer write `auto.cnf` to disk.
 - ALTER TABLE ... ADD COLUMN of a STORED generated column (a table
   copy) refuses the zero dates the table's other columns hold in a
   strict session (1292), as MySQL 8.4 does.
