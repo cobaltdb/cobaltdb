@@ -79,7 +79,7 @@ func main() {
 		mysqlMaxPacket    = flag.Int("mysql-max-allowed-packet", 64<<20, "largest statement a MySQL client may send, in bytes (MySQL's max_allowed_packet; 1 KiB to 1 GiB)")
 		multiDatabase     = flag.Bool("multi-database", false, "keep each MySQL database (CREATE DATABASE, USE) as its own engine database under <data>/databases/<name>; without it every database name refers to the one database. Names the default database already knows stay with it")
 		mysqlAutoTLS      = flag.Bool("mysql-auto-tls", true, "without -tls, offer optional TLS on the MySQL protocol with a self-signed certificate kept in the data directory (MySQL's auto_generate_certs; clients that require TLS, such as MariaDB 11.4+ tools, need it)")
-		mysqlAuthPlugin   = flag.String("mysql-auth-plugin", "mysql_native_password", "authentication plugin the MySQL handshake announces: mysql_native_password or caching_sha2_password (clients may answer with either)")
+		mysqlAuthPlugin   = flag.String("mysql-auth-plugin", "caching_sha2_password", "authentication plugin the MySQL handshake announces: caching_sha2_password or mysql_native_password (clients may answer with either)")
 		inMemory          = flag.Bool("memory", false, "use in-memory storage")
 		cacheSize         = flag.Int("cache", 32768, "buffer pool size in 4 KiB pages (32768 = 128 MiB)")
 		maxConnections    = flag.Int("max-connections", 0, "maximum concurrent connections (0 = default)")

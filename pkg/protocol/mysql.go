@@ -268,7 +268,7 @@ type MySQLServer struct {
 	tlsConfig  *tls.Config
 	requireTLS bool
 	// authPlugin is the authentication plugin announced in the handshake
-	// (SetAuthPlugin); "" means mysql_native_password.
+	// (SetAuthPlugin); "" means caching_sha2_password (MySQL 8.4 default, #20).
 	authPlugin string
 	admission  AdmissionController
 	guard      StatementGuard
@@ -467,9 +467,9 @@ func (s *MySQLServer) SetTLSConfig(config *tls.Config, require bool) {
 }
 
 // SetAuthPlugin sets the authentication plugin the handshake announces:
-// mysql_native_password (the default) or caching_sha2_password. A client
-// may answer with either; one asking for another plugin is switched to the
-// announced one.
+// caching_sha2_password (the default, MySQL 8.4 #20) or mysql_native_password.
+// A client may answer with either; one asking for another plugin is switched
+// to the announced one.
 func (s *MySQLServer) SetAuthPlugin(name string) error {
 	switch name {
 	case "", mysqlNativePassword, mysqlCachingSHA2Password:
@@ -486,7 +486,7 @@ func (s *MySQLServer) announcedAuthPlugin() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.authPlugin == "" {
-		return mysqlNativePassword
+		return mysqlCachingSHA2Password
 	}
 	return s.authPlugin
 }

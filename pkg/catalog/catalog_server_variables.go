@@ -178,7 +178,7 @@ func serverInfoVariable(name string) (interface{}, bool) {
 	case "default_storage_engine", "default_tmp_storage_engine":
 		return "InnoDB", true
 	case "default_authentication_plugin":
-		return "mysql_native_password", true
+		return "caching_sha2_password", true
 	case "gtid_mode", "enforce_gtid_consistency", "event_scheduler":
 		return "OFF", true
 	case "binlog_format":
