@@ -63,7 +63,7 @@ func TestViewDefinitionCanonical(t *testing.T) {
 		"v2": "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v2` AS select `a`.`id` AS `id`,`a`.`name` AS `name`,sum(`b`.`qty`) AS `total`,count(0) AS `n` from (`va` `a` join `vb` `b` on((`b`.`aid` = `a`.`id`))) group by `a`.`id`,`a`.`name` having (`total` > 1) order by `a`.`name` limit 5",
 		"v4": "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v4` AS select distinct `va`.`name` AS `name`,`vb`.`qty` AS `qty` from (`va` left join `vb` on((`vb`.`aid` = `va`.`id`))) where (`va`.`id` in (select `vb`.`aid` from `vb`) and exists(select 1 from `vb` `x` where (`x`.`qty` > `va`.`amt`)) is false) order by `vb`.`qty` desc limit 3,10",
 	} {
-		if got := rowsToStr(t, db, ctx, "SHOW CREATE VIEW "+name); got != name+"|"+create+"|utf8mb4|utf8mb4_bin" {
+		if got := rowsToStr(t, db, ctx, "SHOW CREATE VIEW "+name); got != name+"|"+create+"|utf8mb4|utf8mb4_0900_ai_ci" {
 			t.Errorf("SHOW CREATE VIEW %s:\n got %s\nwant %s", name, got, create)
 		}
 	}

@@ -492,7 +492,7 @@ func normalizeCollation(name string) string {
 	case collationFolds(n):
 		return "utf8mb4_general_ci"
 	}
-	return DefaultCollation
+	return "utf8mb4_bin"
 }
 
 // collationCharset is the character set a collation belongs to:

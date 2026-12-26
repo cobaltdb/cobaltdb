@@ -21,6 +21,6 @@ func TestDoctrineAndHibernateIntrospection(t *testing.T) {
 		{"keywords", "SELECT COUNT(*) FROM information_schema.KEYWORDS WHERE WORD IN ('SELECT', 'KEY') AND RESERVED = 1", "2"},
 		{"collations once", "SELECT COUNT(*), COUNT(DISTINCT COLLATION_NAME) FROM information_schema.COLLATIONS", "13|13"},
 		{"declared collation listed", "SELECT ID FROM information_schema.COLLATIONS WHERE COLLATION_NAME = 'utf8mb4_unicode_520_ci'", "246"},
-		{"default", "SELECT COLLATION_NAME FROM information_schema.COLLATIONS WHERE IS_DEFAULT = 'Yes'", "utf8mb4_bin"},
+		{"default", "SELECT COLLATION_NAME FROM information_schema.COLLATIONS WHERE IS_DEFAULT = 'Yes'", "utf8mb4_0900_ai_ci"},
 	})
 }

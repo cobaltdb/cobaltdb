@@ -67,7 +67,7 @@ func TestCaseInsensitiveCollations(t *testing.T) {
 			"SELECT COUNT(*) FROM f WHERE BINARY fruit = 'apple'":                          "1",
 			"SELECT COUNT(*) FROM f WHERE fruit = BINARY 'Apple'":                          "1",
 			"SELECT fruit, COUNT(*) FROM f GROUP BY fruit ORDER BY fruit":                  "Apple|2;banana|1;cherry|1",
-			"SELECT COLUMN_NAME, COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_NAME = 'u' AND COLLATION_NAME IS NOT NULL ORDER BY ORDINAL_POSITION": "email|utf8mb4_general_ci;name|utf8mb4_bin;city|utf8mb4_0900_ai_ci",
+			"SELECT COLUMN_NAME, COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_NAME = 'u' AND COLLATION_NAME IS NOT NULL ORDER BY ORDINAL_POSITION": "email|utf8mb4_general_ci;name|utf8mb4_0900_ai_ci;city|utf8mb4_0900_ai_ci",
 		} {
 			if got := rowsToStr(t, db, ctx, q); got != want {
 				t.Errorf("%s = %q, want %q", q, got, want)

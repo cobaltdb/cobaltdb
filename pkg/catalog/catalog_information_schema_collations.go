@@ -121,7 +121,7 @@ var informationSchemaBinaryColumns = map[string]bool{
 // information_schema table compares and sorts with.
 func informationSchemaColumnCollation(table, column string) string {
 	if informationSchemaBinaryColumns[toUpperFast(table)+"."+toUpperFast(column)] {
-		return DefaultCollation
+		return "utf8mb4_bin"
 	}
 	return "utf8mb4_general_ci"
 }
