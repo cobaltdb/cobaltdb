@@ -23,7 +23,7 @@ func TestDeclaredColumnLimits(t *testing.T) {
 	defer db.Close()
 	ctx := context.Background()
 	if _, err := db.Exec(ctx, `CREATE TABLE lim (id INT PRIMARY KEY, code VARCHAR(5), flag CHAR(2),
-		t TINYINT, tu TINYINT UNSIGNED, s SMALLINT, m MEDIUMINT UNSIGNED, i INT, big INTEGER, price DECIMAL(5,2))`); err != nil {
+		t TINYINT, tu TINYINT UNSIGNED, s SMALLINT, m MEDIUMINT UNSIGNED, i BIGINT, big BIGINT, price DECIMAL(5,2))`); err != nil {
 		t.Fatal(err)
 	}
 	ok := []string{

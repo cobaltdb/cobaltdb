@@ -137,7 +137,7 @@ func TestStreamedBinaryResultOverTheWire(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec("CREATE TABLE sb (id INT PRIMARY KEY, t TINYINT, d DECIMAL(6,2), dt DATETIME(3), tm TIME, f DOUBLE, s VARCHAR(10), j JSON, y YEAR, v INT)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE sb (id INT PRIMARY KEY, t TINYINT, d DECIMAL(6,2), dt DATETIME(3), tm TIME, f DOUBLE, s VARCHAR(10), j JSON, y YEAR, v BIGINT)"); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 9000; i += 1000 {
@@ -220,14 +220,14 @@ func TestStreamedBinaryResultOverTheWire(t *testing.T) {
 		t.Fatalf("mixed column: %d rows, last %q", len(mixed), mixed[len(mixed)-1])
 	}
 
-	// INT is a 32-bit column on the wire: row 7000's value cannot be sent
-	// in it, and the streamed result (typed by rows that fit) ends there.
+	// With #12 enforcing 32-bit INT on write, 64-bit values live in BIGINT
+	// and stream cleanly without a wire misfit error.
 	_, got, err := read("SELECT id, v FROM sb WHERE id >= ?", 0)
-	if err == nil || !strings.Contains(err.Error(), "does not fit") {
-		t.Fatalf("after %d rows: error %v, want the misfit error", len(got), err)
+	if err != nil {
+		t.Fatalf("unexpected streaming error: %v", err)
 	}
-	if len(got) != 7000 {
-		t.Fatalf("%d rows arrived before the misfit, want 7000", len(got))
+	if len(got) != 9000 {
+		t.Fatalf("streamed %d rows, want 9000", len(got))
 	}
 	var c int
 	if err := db.QueryRow("SELECT COUNT(*) FROM sb WHERE id >= ?", 0).Scan(&c); err != nil || c != 9000 {

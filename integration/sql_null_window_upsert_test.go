@@ -109,7 +109,7 @@ func TestNumericColumnTypesAreEnforced(t *testing.T) {
 	db, ctx := p2db(t)
 	defer func() { _ = db.Close() }()
 
-	mustExec(t, db, ctx, `CREATE TABLE n (id INT PRIMARY KEY, i INTEGER, p REAL)`)
+	mustExec(t, db, ctx, `CREATE TABLE n (id INT PRIMARY KEY, i BIGINT, p REAL)`)
 	mustExec(t, db, ctx, `INSERT INTO n VALUES (1, 9223372036854775807, 0.1)`)
 
 	for _, sql := range []string{
@@ -242,7 +242,7 @@ func TestIntegerNegationAndAbsKeepPrecision(t *testing.T) {
 	db, ctx := p2db(t)
 	defer func() { _ = db.Close() }()
 
-	mustExec(t, db, ctx, `CREATE TABLE big (a INTEGER)`)
+	mustExec(t, db, ctx, `CREATE TABLE big (a BIGINT)`)
 	mustExec(t, db, ctx, `INSERT INTO big VALUES (-9223372036854775807)`)
 	runCases(t, db, ctx, []struct{ name, sql, want string }{
 		{"abs literal", `SELECT ABS(-9223372036854775807)`, "9223372036854775807"},

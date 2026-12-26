@@ -36,14 +36,14 @@ func TestDoubleOverflowText(t *testing.T) {
 			t.Errorf("%s = %s, want %s", c.expr, got, c.want)
 		}
 	}
-	mustExec(t, db, ctx, "CREATE TABLE ov (d DOUBLE, i INT)")
+	mustExec(t, db, ctx, "CREATE TABLE ov (d DOUBLE, i BIGINT)")
 	for _, q := range []string{
 		"INSERT INTO ov (d) VALUES ('1e400')",
 		"INSERT INTO ov (d) VALUES ('-1e400')",
 		"INSERT INTO ov (i) VALUES ('1e400')",
 	} {
 		_, err := db.Exec(ctx, q)
-		if err == nil || !strings.Contains(err.Error(), "out of range") {
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "out of range") {
 			t.Errorf("%s: err %v, want out of range", q, err)
 		}
 	}

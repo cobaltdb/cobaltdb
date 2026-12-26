@@ -68,7 +68,7 @@ func TestTypeORMCompat(t *testing.T) {
 	qctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for _, s := range []string{
-		"CREATE TABLE n (id INT PRIMARY KEY, s SMALLINT, b BIGINT, big INT, flag BOOLEAN)",
+		"CREATE TABLE n (id INT PRIMARY KEY, s SMALLINT, b BIGINT, big BIGINT, flag BOOLEAN)",
 		"INSERT INTO n VALUES (1, 2, 3, 4, true), (2, 2, 3, 5000000000, false)",
 	} {
 		if _, err := conn.ExecContext(qctx, s); err != nil {

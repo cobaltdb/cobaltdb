@@ -264,6 +264,9 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 				// (they were 1366 "Incorrect ... value").
 				return fmt.Errorf("%w%s", truncated, rowSuffix())
 			}
+			if strings.Contains(err.Error(), "is out of range for INT") {
+				return fmt.Errorf("Out of range value for column '%s'%s", col.Name, rowSuffix()) //nolint:staticcheck // MySQL's message (1264)
+			}
 			if suffix := rowSuffix(); suffix != "" && !strings.Contains(err.Error(), " at row ") {
 				return fmt.Errorf("column '%s': %w%s", col.Name, err, suffix)
 			}
