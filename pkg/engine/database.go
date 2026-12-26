@@ -1245,19 +1245,27 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		// A new name of a database without tables takes the statement's
 		// character set or collation as its default, as a database MySQL
 		// creates does; an existing one keeps its own.
-		fresh := !db.KnowsDatabaseName(s.Name) && len(db.catalog.ListTables()) == 0
+		existed := db.KnowsDatabaseName(s.Name)
+		fresh := !existed && len(db.catalog.ListTables()) == 0
 		db.NoteDatabaseName(s.Name)
 		if fresh && s.Collation != "" {
-			return Result{}, db.catalog.SetSchemaCollation(s.Collation)
+			if err := db.catalog.SetSchemaCollation(s.Collation); err != nil {
+				return Result{}, err
+			}
 		}
-		return Result{}, nil
+		if s.IfNotExists && existed {
+			return Result{}, nil
+		}
+		return Result{RowsAffected: 1}, nil
 	case *query.AlterDatabaseStmt:
 		// CHARACTER SET / COLLATE set the default collation of tables
 		// created afterwards (every name is a name of this database).
 		if s.Collation != "" {
-			return Result{}, db.catalog.SetSchemaCollation(s.Collation)
+			if err := db.catalog.SetSchemaCollation(s.Collation); err != nil {
+				return Result{}, err
+			}
 		}
-		return Result{}, nil
+		return Result{RowsAffected: 1}, nil
 	case *query.DropDatabaseStmt:
 		// DB.Exec runs it (dropDatabase) as one DROP statement per object;
 		// it is never part of a transaction, procedure or prepared batch.

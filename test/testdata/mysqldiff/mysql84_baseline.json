@@ -779,13 +779,11 @@
     {
       "id": "P01-SCHEMA-NAMESPACE",
       "task": "#14",
-      "description": "An unqualified table name read from a second schema: MySQL has no such table there; standalone CobaltDB shares one namespace. First observed by this runner: CREATE DATABASE reports 1 affected row in MySQL and 0 in standalone CobaltDB (pinned under #14).",
+      "description": "An unqualified table name read from a second schema: MySQL has no such table there; standalone CobaltDB shares one namespace unless -multi-database is enabled (#14). CREATE DATABASE reports 1 affected row on both.",
       "steps": [
         {"sql": "CREATE TABLE ns_probe (id INT PRIMARY KEY)", "expect": {"affected": 0}},
         {"sql": "INSERT INTO ns_probe VALUES (1), (2)", "expect": {"affected": 2}},
-        {"sql": "CREATE DATABASE parity_second",
-         "mysql": {"affected": 1},
-         "cobaltdb": {"affected": 0}},
+        {"sql": "CREATE DATABASE parity_second", "expect": {"affected": 1}},
         {"sql": "USE parity_second", "expect": {"affected": 0}},
         {"sql": "SELECT COUNT(*) FROM ns_probe", "order": "ordered",
          "mysql": {"error": {"code": 1146, "sqlstate": "42S02"}, "warnings": [{"level": "Error", "code": 1146}]},
