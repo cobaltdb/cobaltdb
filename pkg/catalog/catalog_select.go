@@ -3576,6 +3576,15 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 }
 
 func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall, rows [][]interface{}, columns []ColumnDef, args []interface{}) (interface{}, error) {
+	// The DISTINCT path below reads only the first argument. Use the same
+	// tuple and NULL handling as COUNT(DISTINCT a, b) inside an expression.
+	if fn == "COUNT" && fc.Distinct && len(fc.Args) > 1 {
+		results, err := cat.computeAggregatesForExpr(fc, rows, columns, args)
+		if err != nil {
+			return nil, err
+		}
+		return results[fc], nil
+	}
 	aggregateRows, err := cat.aggregateRowsForFunction(fc, rows, columns, args)
 	if err != nil {
 		return nil, err

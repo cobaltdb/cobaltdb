@@ -53,6 +53,51 @@ func TestMultiColumnCountDistinct(t *testing.T) {
 	}
 }
 
+// Direct projections and aggregates inside expressions take different paths
+// over a derived table. Both must count complete non-NULL tuples.
+func TestMultiColumnCountDistinctDerived(t *testing.T) {
+	db := openRegressionDB(t)
+	defer db.Close()
+
+	const pairs = "(SELECT 1 AS a, 10 AS b UNION ALL SELECT 1, 20) t"
+	const counts = "SELECT COUNT(DISTINCT a, b), COUNT(DISTINCT a, b) + 0 FROM "
+	for _, tc := range []struct {
+		name string
+		sql  string
+		want int64
+	}{
+		{"different second column", counts + pairs, 2},
+		{"null second column", counts + "(SELECT 1 AS a, 10 AS b UNION ALL SELECT 2, NULL) t", 1},
+		{"no complete tuple", counts + "(SELECT 1 AS a, NULL AS b) t", 0},
+		{"argument order", "SELECT COUNT(DISTINCT a, b), COUNT(DISTINCT b, a) FROM " + pairs, 2},
+		{"duplicate tuple", counts + "(SELECT 1 AS a, 10 AS b UNION ALL SELECT 1, 10) t", 1},
+		{"grouped", counts + pairs + " GROUP BY a", 2},
+		{"third column", "SELECT COUNT(DISTINCT a, b, c), COUNT(DISTINCT a, b, c) + 0 " +
+			"FROM (SELECT 1 AS a, 10 AS b, 9 AS c UNION ALL SELECT 1, 10, 8) t", 2},
+		{"single column", "SELECT COUNT(DISTINCT a), COUNT(DISTINCT a) + 0 FROM " + pairs, 1},
+		{"empty input", counts + pairs + " WHERE 1 = 0", 0},
+		{"null first column", counts + "(SELECT NULL AS a, 10 AS b UNION ALL SELECT 1, 20) t", 1},
+		{"filtered", "SELECT COUNT(DISTINCT a, b) FILTER (WHERE b < 30), " +
+			"COUNT(DISTINCT a, b) FILTER (WHERE b < 30) + 0 " +
+			"FROM (SELECT 1 AS a, 10 AS b UNION ALL SELECT 1, 20 UNION ALL SELECT 1, 30) t", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := queryRows(t, db, tc.sql)
+			if len(rows) != 1 || len(rows[0]) != 2 || toInt64(rows[0][0]) != tc.want || toInt64(rows[0][1]) != tc.want {
+				t.Fatalf("%s: got %v, want [[%d %d]]", tc.sql, rows, tc.want, tc.want)
+			}
+		})
+	}
+
+	t.Run("second column collation", func(t *testing.T) {
+		rows := queryRows(t, db, "SELECT COUNT(DISTINCT a, b COLLATE utf8mb4_0900_ai_ci), "+
+			"COUNT(DISTINCT a, b COLLATE utf8mb4_bin) FROM (SELECT 1 AS a, 'A' AS b UNION ALL SELECT 1, 'a') t")
+		if len(rows) != 1 || len(rows[0]) != 2 || toInt64(rows[0][0]) != 1 || toInt64(rows[0][1]) != 2 {
+			t.Fatalf("got %v, want [[1 2]]", rows)
+		}
+	})
+}
+
 func toInt64(v interface{}) int64 {
 	switch x := v.(type) {
 	case int64:
