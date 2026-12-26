@@ -13,6 +13,11 @@ import (
 // (65,535 bytes / 4); longer results keep the untyped (TEXT) declaration.
 const maxVarcharChars = 16383
 
+// jsonTextChars is the length MySQL gives a JSON value read as text (its
+// LONGTEXT's 4 GiB in utf8mb4 characters): JSON_UNQUOTE(j), CAST(j AS
+// CHAR), CONCAT(j, 'x') and JSON_PRETTY are LONGTEXT.
+const jsonTextChars = 1 << 30
+
 // stringFunctionType types the result of a string function whose maximum
 // length MySQL derives from its arguments, as VARCHAR(n):
 // CONCAT(v, c) of a VARCHAR(10) and a CHAR(3) is VARCHAR(13) and
@@ -129,20 +134,46 @@ func operandLength(e query.Expression, lookup func(qualifier, column string) str
 		}
 		return 0, false
 	case *query.Identifier:
+		if jsonColumnType(lookup("", x.Name)) {
+			return jsonTextChars, true
+		}
 		return declaredTextLength(lookup("", x.Name))
 	case *query.QualifiedIdentifier:
+		if jsonColumnType(lookup(x.Table, x.Column)) {
+			return jsonTextChars, true
+		}
 		return declaredTextLength(lookup(x.Table, x.Column))
 	case *query.FunctionCall:
+		if query.JSONTypedSyntax(x) || strings.EqualFold(x.Name, "JSON_EXTRACT") {
+			return jsonTextChars, true
+		}
 		return stringFunctionLength(x, lookup, depth+1)
+	case *query.CastExpr:
+		switch strings.ToUpper(x.TypeName) {
+		case "JSON":
+			return jsonTextChars, true
+		case "CHAR", "NCHAR", "VARCHAR":
+			if x.Length > 0 {
+				return x.Length, true
+			}
+			return operandLength(x.Expr, lookup, depth+1) // CAST(j AS CHAR) of a JSON value is a LONGTEXT
+		}
+	case *query.JSONPathExpr:
+		return jsonTextChars, true // j->'$.k', j->>'$.k'
 	}
 	return 0, false
+}
+
+// jsonColumnType reports a JSON column's declared type.
+func jsonColumnType(sqlType string) bool {
+	return strings.EqualFold(strings.TrimSpace(sqlType), "JSON")
 }
 
 // stringOperandLength is operandLength for operands that must be strings
 // (IFNULL/COALESCE branches: a numeric branch changes the result type).
 func stringOperandLength(e query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
 	switch x := e.(type) {
-	case *query.StringLiteral, *query.NullLiteral, *query.FunctionCall:
+	case *query.StringLiteral, *query.NullLiteral, *query.FunctionCall, *query.JSONPathExpr:
 		return operandLength(e, lookup, depth)
 	case *query.Identifier:
 		return declaredStringOrBinaryLength(lookup("", x.Name))
@@ -209,6 +240,20 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 			total += n
 		}
 		return total, true
+	case "JSON_UNQUOTE":
+		if len(args) != 1 {
+			return 0, false
+		}
+		return operandLength(args[0], lookup, depth)
+	case "JSON_PRETTY":
+		return jsonTextChars, true
+	case "JSON_QUOTE":
+		if len(args) == 1 {
+			if n, ok := operandLength(args[0], lookup, depth); ok && n >= jsonTextChars {
+				return n, true
+			}
+		}
+		return 0, false
 	case "UPPER", "LOWER", "UCASE", "LCASE", "TRIM", "LTRIM", "RTRIM", "REVERSE", "REPLACE":
 		if len(args) == 0 {
 			return 0, false

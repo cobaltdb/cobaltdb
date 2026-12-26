@@ -2326,7 +2326,8 @@ func (ctx *EvalContext) EvalJSONPath(jsonVal interface{}, path string, asText bo
 	}
 	result, err := JSONExtract(jsonStr, path)
 	if err != nil {
-		return nil, err
+		// s->'$' of text that is no JSON is MySQL's 3141 for json_extract.
+		return nil, jsonDocumentArgumentError("JSON_EXTRACT", []interface{}{jsonStr, path}, err)
 	}
 	if result == nil {
 		return nil, nil

@@ -292,7 +292,7 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			out = append(out, typ)
 		case *query.JSONPathExpr:
 			if e.AsText {
-				out = append(out, "")
+				out = append(out, "LONGTEXT") // j->>'$.k' is a LONGTEXT, as in MySQL
 			} else {
 				out = append(out, jsonExtractDecl)
 			}

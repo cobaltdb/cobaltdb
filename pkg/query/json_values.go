@@ -231,7 +231,7 @@ func jsonExtractionsAsDocuments(name string, exprs []Expression, args []interfac
 			args[i] = s
 		}
 	}
-	if strings.EqualFold(name, "JSON_PRETTY") && len(args) > 0 && len(exprs) > 0 && jsonTypedExpr(exprs[0], nil) {
+	if (strings.EqualFold(name, "JSON_PRETTY") || strings.EqualFold(name, "JSON_VALUE") && len(args) == 2) && len(args) > 0 && len(exprs) > 0 && jsonTypedExpr(exprs[0], nil) {
 		// A JSON function's document keeps its numbers' types (a DECIMAL's
 		// scale); a string argument is parsed, so its numbers are read as
 		// MySQL reads JSON text.

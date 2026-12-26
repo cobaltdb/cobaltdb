@@ -18,6 +18,9 @@ type ColumnOrigin struct {
 	NotNull, PrimaryKey, UniqueKey, MultipleKey, AutoIncrement bool
 	PartKey, NoDefault                                         bool
 	Zerofill                                                   int // ZEROFILL width (0: none)
+	// Expression marks a select item that is an expression (CONCAT(t, 'x')),
+	// not a column reference: MySQL types its long text by its length.
+	Expression bool
 }
 
 // ColumnOrigins returns each result column's origin (zero for columns that
@@ -139,8 +142,8 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 			// COUNT(*), a + 1 of NOT NULL columns, literals, ...: MySQL marks
 			// an expression NOT NULL when it cannot be NULL
 			// (exprNotNull).
-			o := ColumnOrigin{NotNull: exprNotNull(expr, lookup, 0)}
-			known = known || o.NotNull
+			o := ColumnOrigin{NotNull: exprNotNull(expr, lookup, 0), Expression: !typeAggregatingExpr(expr)}
+			known = true
 			out = append(out, o)
 		}
 	}
@@ -148,6 +151,22 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 		return nil
 	}
 	return out
+}
+
+// typeAggregatingExpr reports expressions whose MySQL field type comes
+// from their arguments' types (IFNULL(text_col, 'a') stays a BLOB-typed
+// text), not from their length.
+func typeAggregatingExpr(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.CaseExpr:
+		return true
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "IFNULL", "COALESCE", "IF", "IIF", "NULLIF":
+			return true
+		}
+	}
+	return false
 }
 
 // exprNotNull reports an expression MySQL types NOT NULL: literals, NOT
@@ -229,7 +248,8 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		case "IF":
 			return len(x.Args) == 3 && all(x.Args[1:])
 		case "ABS", "ROUND", "TRUNCATE", "CEIL", "CEILING", "FLOOR", "SIGN", "GREATEST", "LEAST",
-			"LENGTH", "CHAR_LENGTH", "CHARACTER_LENGTH", "OCTET_LENGTH", "BIT_LENGTH", "ASCII":
+			"LENGTH", "CHAR_LENGTH", "CHARACTER_LENGTH", "OCTET_LENGTH", "BIT_LENGTH", "ASCII",
+			"MEMBER_OF", "JSON_OVERLAPS": // 1 MEMBER OF (not_null_json) is NOT NULL
 			return len(x.Args) > 0 && all(x.Args)
 		}
 	}

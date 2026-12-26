@@ -2159,6 +2159,16 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 			if o.NotNull {
 				def.flags |= mysqlColumnFlagNotNull // COUNT(...)
 			}
+			if o.Expression && def.typ == MySQLTypeBlob && def.length > 65535 {
+				// An expression's long text or blob goes out typed by its
+				// length, as MySQL sends it (CONCAT(text_col, 'x') is a
+				// MEDIUM_BLOB, JSON_UNQUOTE(j) a LONG_BLOB); a table
+				// column of any TEXT/BLOB type is a BLOB.
+				def.typ = MySQLTypeLongBlob
+				if def.length <= 16777215 {
+					def.typ = MySQLTypeMediumBlob
+				}
+			}
 			continue
 		}
 		def.schema, def.table, def.orgTable, def.orgName = c.database, o.Table, o.OrgTable, o.OrgName

@@ -29,7 +29,7 @@ func init() {
 		"JSON_LENGTH":         jsonLengthHandler,
 		"JSON_DEPTH":          jsonDepthHandler,
 		"JSON_VALUE":          jsonValueDefaultHandler,
-		"JSON_VALUE_STRICT":   jsonValueHandler,
+		"JSON_VALUE_STRICT":   jsonValueStrictHandler,
 		"JSON_SET":            jsonModifyHandler("JSON_SET"),
 		"JSON_INSERT":         jsonModifyHandler("JSON_INSERT"),
 		"JSON_REPLACE":        jsonModifyHandler("JSON_REPLACE"),
@@ -649,13 +649,34 @@ func jsonValueDefaultHandler(args []interface{}) (interface{}, error) {
 	return v, err
 }
 
+// jsonValueStrictHandler is jsonValueHandler for the clause form, which
+// converts the value itself: a number stays a json.Number, so RETURNING
+// SIGNED rounds the JSON number 1.5 while the JSON string "1.5" fails.
+func jsonValueStrictHandler(args []interface{}) (interface{}, error) {
+	return jsonValueAt(args, true)
+}
+
 func jsonValueHandler(args []interface{}) (interface{}, error) {
+	return jsonValueAt(args, false)
+}
+
+func jsonValueAt(args []interface{}, numbers bool) (interface{}, error) {
 	if len(args) != 2 {
 		return nil, fmt.Errorf("JSON_VALUE requires 2 arguments")
 	}
-	doc, ok, err := jsonDoc("JSON_VALUE", args, 0)
+	doc, ok, err := jsonDocNumbers("JSON_VALUE", args, 0)
 	if err != nil || !ok {
 		return nil, err
+	}
+	if t, typed := args[0].(query.JSONText); typed {
+		// A JSON-typed document keeps its numbers as written (a
+		// DECIMAL's scale: JSON_OBJECT('a', 1.50) holds 1.50).
+		dec := json.NewDecoder(strings.NewReader(string(t)))
+		dec.UseNumber()
+		var raw interface{}
+		if dec.Decode(&raw) == nil {
+			doc = raw
+		}
 	}
 	path, ok := jsonArgString(args, 1)
 	if !ok {
@@ -670,13 +691,12 @@ func jsonValueHandler(args []interface{}) (interface{}, error) {
 		return strconv.FormatBool(x), nil // MySQL's text: true, not 1
 	case string, nil:
 		return x, nil
-	case int64:
-		return x, nil
-	case float64:
-		if x == float64(int64(x)) {
-			return int64(x), nil
+	case json.Number:
+		if numbers {
+			return x, nil
 		}
-		return x, nil
+		_, typed := args[0].(query.JSONText)
+		return jsonValueNumberText(x, typed), nil
 	}
 	// An object or array is its MySQL text ({"b": 1}).
 	if t, ok := query.MySQLJSONText(v); ok {
@@ -684,6 +704,17 @@ func jsonValueHandler(args []interface{}) (interface{}, error) {
 	}
 	b, _ := json.Marshal(v)
 	return string(b), nil
+}
+
+// jsonValueNumberText is JSON_VALUE's text of a number, a VARCHAR as
+// MySQL returns it: an integer exactly, a JSON-typed document's DECIMAL as
+// written (JSON_OBJECT('a', 1.50) gives 1.50), any other number as a
+// double in JSON's form (1e2 is 100.0, 2.0 stays 2.0, 1.50 is 1.5).
+func jsonValueNumberText(n json.Number, typed bool) string {
+	if typed && strings.ContainsAny(string(n), ".eE") {
+		return string(n)
+	}
+	return query.JSONNumberValueText(n)
 }
 
 // errJSONPathRoot is MySQL's 3153 for JSON_REMOVE of the whole document.

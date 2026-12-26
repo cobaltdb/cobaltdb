@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Strings read from a JSON value are LONGTEXT in result metadata and CREATE
+  TABLE ... AS SELECT, as MySQL 8.4 types them: JSON_UNQUOTE(j),
+  j->>'$.k', CAST(j AS CHAR), CONCAT(j, 'x'), JSON_PRETTY and functions of
+  them (they were VARCHAR, and CTAS made `text` of j->>'$.k'); expression
+  results that long go out as MySQL's LONG_BLOB/MEDIUM_BLOB types while
+  table columns stay BLOB. 1 MEMBER OF (j) and JSON_OVERLAPS of NOT NULL
+  arguments are NOT NULL, and text that is no JSON read through `->`,
+  `->>` or JSON_UNQUOTE(JSON_EXTRACT()) fails with MySQL's 3141 instead of
+  error 1105 with Go's decoder text.
+- JSON_VALUE without RETURNING returns the scalar's JSON text, a VARCHAR,
+  as MySQL 8.4 does: JSON_VALUE('{"a": 1e2}', '$.a') is '100.0' (it was
+  the integer 100), 2.0 stays '2.0', integers past BIGINT stay exact and
+  a JSON-typed document's DECIMAL keeps its scale (JSON_OBJECT('a', 1.50)
+  gives '1.50'). With RETURNING SIGNED/UNSIGNED a JSON string that is no
+  integer ("1.5", "1e1") is a conversion error (NULL ON ERROR) instead of
+  its leading digits, while a JSON number still rounds.
 - SHOW CREATE TABLE and information_schema.COLUMNS show a literal
   DEFAULT as the column stores it, as MySQL 8.4: hex and bit literals by
   the column's type (INT DEFAULT 0x41 is '65', CHAR 'A', YEAR '2065'; it
