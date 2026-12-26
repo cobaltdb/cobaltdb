@@ -429,6 +429,16 @@ func (db *DB) checkAlterAddedNames(table string, actions []*query.AlterTableStmt
 		taken[lower] = true
 	}
 	for _, a := range actions {
+		if a.Action == "ADD_CONSTRAINT" && a.ForeignKey != nil {
+			// A foreign key's columns are a key's in MySQL's key list:
+			// 1072 before a CHECK's 1054.
+			for _, col := range a.ForeignKey.Columns {
+				if !cols[strings.ToLower(col)] {
+					return fmt.Errorf("Key column '%s' doesn't exist in table", col) //nolint:staticcheck // MySQL's message (1072)
+				}
+			}
+			continue
+		}
 		if a.Action != "ADD_INDEX" && a.Action != "ADD_FULLTEXT" {
 			continue
 		}

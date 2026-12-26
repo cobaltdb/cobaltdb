@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An ALTER TABLE renaming a column that a CHECK it keeps reads (RENAME
+  COLUMN, or CHANGE to another name) fails with 3959 before its other
+  actions' errors (a MODIFY of the old name's 1054, a missing index's
+  1091, a taken name's 1060), as MySQL 8.4 reports it.
+- An ALTER TABLE adding a foreign key over a column the table will not
+  have is 1072, found with the other keys' columns before a CHECK of the
+  same statement naming the column (1054), as MySQL 8.4 reports it; and
+  one referencing a missing table is 1824 before a MODIFY of the same
+  statement copies a row it cannot convert (1366).
 - ALTER TABLE and DROP INDEX ... ON a name that is no base table fail as
   MySQL 8.4's do before looking at their actions: 1146 for a missing table
   (DROP INDEX gave 1091, RENAME INDEX 1176) and 1347 for a view; DROP

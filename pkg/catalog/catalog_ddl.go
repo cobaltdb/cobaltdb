@@ -1410,6 +1410,36 @@ func ensureColumnNotUsedByCheck(table *TableDef, colName string, dropColIdx int)
 // lists them in. Checks implied by the type (ENUM, UNSIGNED) follow the
 // rename (renameCheckColumnReferences).
 func ensureColumnNotRenamedUnderCheck(table *TableDef, colName string) error {
+	return renamedUnderCheckExcept(table, colName, nil)
+}
+
+// RenamedColumnCheckError is the 3959 of an ALTER TABLE renaming column,
+// which MySQL reports before the statement's other actions' errors;
+// dropped holds the lower-case names of the CHECKs the statement drops,
+// which are left out. It is nil when a dropped name is no CHECK of the
+// table, whose own error comes first.
+func (c *Catalog) RenamedColumnCheckError(table, column string, dropped map[string]bool) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, err := c.getTableLocked(table)
+	if err != nil {
+		return nil
+	}
+	if len(dropped) > 0 {
+		have := map[string]bool{}
+		for _, n := range tableChecks(t) {
+			have[strings.ToLower(n.name)] = true
+		}
+		for n := range dropped {
+			if !have[n] {
+				return nil
+			}
+		}
+	}
+	return renamedUnderCheckExcept(t, column, dropped)
+}
+
+func renamedUnderCheckExcept(table *TableDef, colName string, skip map[string]bool) error {
 	names := tableChecks(table)
 	k := 0
 	name := func() string {
@@ -1422,6 +1452,9 @@ func ensureColumnNotRenamedUnderCheck(table *TableDef, colName string) error {
 	}
 	first := ""
 	note := func(n string) {
+		if skip[strings.ToLower(n)] {
+			return
+		}
 		if first == "" || strings.ToLower(n) < strings.ToLower(first) {
 			first = n
 		}

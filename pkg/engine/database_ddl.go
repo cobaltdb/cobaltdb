@@ -715,6 +715,9 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 	if err := db.alterTargetError(stmt.Table); err != nil {
 		return Result{}, err
 	}
+	if err := db.renamedColumnCheckError(stmt); err != nil {
+		return Result{}, err
+	}
 	if len(stmt.More) == 0 {
 		// MODIFY a ... AFTER a is 1054, and RENAME INDEX z TO c of a
 		// missing z is 1176, before c's 1061.
@@ -742,6 +745,9 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 			return Result{}, err
 		}
 		if err := db.checkCopyAlgorithm(stmt.Table, actions); err != nil {
+			return Result{}, err
+		}
+		if err := db.missingReferencedTable(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}
 		actions = dropPrimaryKeyFirst(orderAlterActions(actions))
@@ -1150,6 +1156,90 @@ func (db *DB) executeDropCollection(ctx context.Context, stmt *query.DropCollect
 		return Result{}, err
 	}
 	return Result{RowsAffected: 0}, nil
+}
+
+// renamedColumnCheckError is MySQL's 3959 for an ALTER TABLE renaming a
+// column a CHECK it keeps reads, found before the other actions' errors
+// (a MODIFY of the old name's 1054, a missing index's 1091, a taken
+// name's 1060).
+func (db *DB) renamedColumnCheckError(stmt *query.AlterTableStmt) error {
+	actions := append([]*query.AlterTableStmt{stmt}, stmt.More...)
+	var renamed []string
+	dropped, droppedCols := map[string]bool{}, map[string]bool{}
+	for _, a := range actions {
+		switch a.Action {
+		case "RENAME_COLUMN":
+			if !strings.EqualFold(a.OldName, a.NewName) {
+				renamed = append(renamed, a.OldName)
+			}
+		case "CHANGE":
+			if a.OldName != "" && a.Column.Name != "" && !strings.EqualFold(a.OldName, a.Column.Name) {
+				renamed = append(renamed, a.OldName)
+			}
+		case "DROP_CONSTRAINT":
+			if a.ConstraintType == "CHECK" || a.ConstraintType == "" {
+				dropped[strings.ToLower(a.ConstraintName)] = true
+			}
+		case "DROP":
+			droppedCols[strings.ToLower(a.NewName)] = true
+		}
+	}
+	// A column the statement drops is never renamed: the rename's 1054
+	// comes instead.
+	kept := renamed[:0]
+	for _, col := range renamed {
+		if !droppedCols[strings.ToLower(col)] {
+			kept = append(kept, col)
+		}
+	}
+	renamed = kept
+	if len(renamed) == 0 {
+		return nil
+	}
+	if len(dropped) > 0 {
+		// A DROP CONSTRAINT naming a foreign key or index is no CHECK.
+		def, err := db.catalog.GetTable(stmt.Table)
+		if err != nil {
+			return nil
+		}
+		for _, fk := range def.ForeignKeys {
+			delete(dropped, strings.ToLower(fk.Name))
+		}
+		for n := range dropped {
+			if db.tableHasIndexNamed(stmt.Table, n) {
+				delete(dropped, n)
+			}
+		}
+	}
+	for _, col := range renamed {
+		if err := db.catalog.RenamedColumnCheckError(stmt.Table, col, dropped); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// missingReferencedTable is MySQL's 1824 for an ALTER TABLE adding a
+// foreign key to a table that does not exist while foreign key checks are
+// on, found after the statement's other definition errors and before it
+// copies a row (a MODIFY's 1366).
+func (db *DB) missingReferencedTable(table string, actions []*query.AlterTableStmt) error {
+	if db.catalog.ForeignKeyChecksOff() {
+		return nil
+	}
+	for _, a := range actions {
+		if a.Action != "ADD_CONSTRAINT" || a.ForeignKey == nil {
+			continue
+		}
+		ref := a.ForeignKey.ReferencedTable
+		if ref == "" || strings.EqualFold(ref, table) {
+			continue
+		}
+		if _, isTable := db.catalog.ColumnExists(ref, ""); !isTable {
+			return fmt.Errorf("Failed to open the referenced table '%s'", ref) //nolint:staticcheck // MySQL's message (1824)
+		}
+	}
+	return nil
 }
 
 // alterTargetError is MySQL's error for ALTER TABLE or DROP INDEX ... ON
