@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -485,9 +486,40 @@ func daysInMonth(y, m int) int {
 
 func incorrectTemporal(k temporalKind, text string) error {
 	if k == temporalDate {
-		return fmt.Errorf("incorrect date value: '%s'", text)
+		return fmt.Errorf("incorrect date value: '%s'", printableValueText(text))
 	}
-	return fmt.Errorf("incorrect datetime value: '%s'", text)
+	return fmt.Errorf("incorrect datetime value: '%s'", printableValueText(text))
+}
+
+// printableValueText is a value as MySQL's error messages show it
+// (convert_to_printable): control characters and bytes that are no UTF-8
+// as \xHH, so INSERT of b'101' into a DATE column is "Incorrect date
+// value: '\x05'" (the raw byte went into the message).
+func printableValueText(s string) string {
+	clean := true
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 && c != '\t' && c != '\n' && c != '\r' || c == 0x7F || c >= 0x80 {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		c := s[i]
+		switch {
+		case r == utf8.RuneError && size <= 1, c < 0x20 && c != '\t' && c != '\n' && c != '\r', c == 0x7F:
+			fmt.Fprintf(&b, "\\x%02X", c)
+			size = 1
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
 }
 
 // yearColumnValue fits n into a YEAR column: 1-69 are 2001-2069, 70-99
@@ -566,11 +598,11 @@ func normalizeTimeColumnValue(v interface{}, fsp int) (interface{}, error) {
 	case trimmed == "" || exponentNumberRe.MatchString(trimmed):
 		text = "00:00:00"
 	case dateOnlyRe.MatchString(trimmed):
-		return nil, fmt.Errorf("incorrect time value: '%s'", text)
+		return nil, fmt.Errorf("incorrect time value: '%s'", printableValueText(text))
 	}
 	d, ok := parseTimeValue(text)
 	if !ok {
-		return nil, fmt.Errorf("incorrect time value: '%s'", text)
+		return nil, fmt.Errorf("incorrect time value: '%s'", printableValueText(text))
 	}
 	unit := time.Duration(math.Pow10(9 - fsp))
 	if boundSQLModeFlags().TimeTruncateFractional {
@@ -579,7 +611,7 @@ func normalizeTimeColumnValue(v interface{}, fsp int) (interface{}, error) {
 		d = d.Round(unit)
 	}
 	if d > maxTimeValue || d < -maxTimeValue {
-		return nil, fmt.Errorf("incorrect time value: '%s'", text)
+		return nil, fmt.Errorf("incorrect time value: '%s'", printableValueText(text))
 	}
 	return formatTimeColumn(d, fsp), nil
 }

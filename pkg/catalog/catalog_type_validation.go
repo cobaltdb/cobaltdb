@@ -279,6 +279,10 @@ func validateColumnDefault(col *ColumnDef) error {
 			col.defaultExpr = &query.StringLiteral{Value: member}
 			return nil
 		}
+		if text, ok := numberDefaultText(col, lit, v); ok {
+			col.Default = "'" + text + "'"
+			col.defaultExpr = &query.StringLiteral{Value: text}
+		}
 	}
 	if values := enumValues(col.SQLType); values != nil {
 		if s, ok := v.(string); ok {
@@ -310,6 +314,41 @@ func validateColumnDefault(col *ColumnDef) error {
 		}
 	}
 	return nil
+}
+
+// numberDefaultText is the text a character column stores for a number
+// literal DEFAULT, as MySQL stores it when the column is created: a
+// decimal keeps its scale ('1.50'), a double is MySQL's text of it
+// (1.5e3 is '1500', 2.5E-3 '0.0025') and a negative zero is '0.0'; the
+// literal as written went into SHOW CREATE TABLE and the default stored
+// the float's text ('1.5').
+func numberDefaultText(col *ColumnDef, lit *query.NumberLiteral, v interface{}) (string, bool) {
+	if !columnStoresText(col) {
+		return "", false
+	}
+	var text string
+	switch x := v.(type) {
+	case float64:
+		if strings.ContainsAny(lit.Raw, "eE") {
+			text = query.MySQLDoubleText(x)
+		} else if t, ok := query.DecimalText(lit, v, nil).(string); ok {
+			text = t
+		} else {
+			return "", false
+		}
+	case int64, query.Decimal:
+		t, ok := query.DecimalText(lit, v, nil).(string)
+		if !ok {
+			return "", false
+		}
+		text = t
+	default:
+		return "", false
+	}
+	if strings.HasPrefix(text, "-") && strings.Trim(text, "-0.") == "" {
+		text = text[1:]
+	}
+	return text, true
 }
 
 // zeroDateDefault checks a zero date DEFAULT: refused in sessions whose

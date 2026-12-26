@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A number DEFAULT of a character column is stored as MySQL stores it:
+  a decimal keeps its scale, a double is MySQL's text of it and a negative
+  zero is '0.0' (VARCHAR DEFAULT 1.5e3 showed '1.5e3' in SHOW CREATE TABLE,
+  and DEFAULT 1.50 stored '1.5').
+- A value refused by a DATE, DATETIME or TIME column is shown in its
+  1292 message as MySQL shows it, control characters and bytes that are no
+  UTF-8 as \xHH (INSERT of b'101' into a DATE column put the raw byte into
+  the message).
 - A view's result columns carry MySQL 8.4's metadata: the view as their
   table and the NOT NULL and NO_DEFAULT_VALUE flags of the columns they
   read (SELECT * of a view alone names their base table, as MySQL's merged
