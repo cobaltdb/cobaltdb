@@ -409,6 +409,8 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				} else {
 					out = append(out, "BIGINT")
 				}
+			case "DOUBLE", "REAL":
+				out = append(out, "DOUBLE") // also over no rows (was VARCHAR)
 			case "FLOAT":
 				// Single precision, written with six digits (123457000).
 				if e.Length <= 24 {
@@ -543,6 +545,8 @@ func branchColumnType(e query.Expression, lookup func(qualifier, column string) 
 		if open := strings.IndexByte(hint, '('); open > 0 {
 			return "VARCHAR" + hint[open:], true
 		}
+	case "VARCHAR":
+		return upper, true // NULLIF(name, 'x') is the column's VARCHAR(n)
 	}
 	return "", false
 }

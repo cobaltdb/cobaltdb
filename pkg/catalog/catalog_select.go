@@ -1127,6 +1127,12 @@ func (c *Catalog) joinGroupKey(row []interface{}, specs []groupBySpec, allColumn
 // emit, when not nil, takes streamed groups' result rows instead of the
 // returned rows (streamedJoinGroupResult); other paths return them.
 func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string, emit RowSink) ([]string, [][]interface{}, error) {
+	if _, rollupLevel := rollupSortGroups(stmt); len(stmt.GroupBy) > 0 && !rollupLevel && !sortBasedAggregates(stmt) {
+		// A grouped join is grouped in a temporary table: SUM/AVG
+		// arguments are added rounded to their scale (the caller's
+		// slice, which the paths below also mark).
+		roundedGroupArguments(selectCols)
+	}
 	pushed := c.joinTableFilters(stmt)
 	chain := func(mainCols []ColumnDef, rows [][]interface{}, cache *joinRightCache) ([][]interface{}, []ColumnDef, []tableOffset, error) {
 		// Track combined columns from all tables, named by their tables
@@ -2803,7 +2809,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		if ci.isDistinct {
 			values = distinctAggregateValues(values)
 		}
-		sacc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK}
+		sacc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg}
 		for _, v := range values {
 			sacc.add(v)
 		}
@@ -2812,7 +2818,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		if ci.isDistinct {
 			values = distinctAggregateValues(values)
 		}
-		acc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK}
+		acc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg}
 		var count int64
 		for _, v := range values {
 			if v != nil {
@@ -3061,6 +3067,7 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 	// Compute aggregates for each group
 	var resultRows [][]interface{}
 	var resultGroups [][][]interface{}
+	round := derivedGroupRounds(stmt)
 	for _, group := range groups {
 		resultRow := make([]interface{}, len(stmt.Columns))
 		for i, col := range stmt.Columns {
@@ -3075,7 +3082,7 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 			}
 			if fc, ok := actual.(*query.FunctionCall); ok && isAggregateCall(fc) {
 				fn := toUpperFast(fc.Name)
-				val, err := cat.computeViewAggregate(fn, fc, group.rows, columns, args)
+				val, err := cat.computeGroupedViewAggregate(fn, fc, group.rows, columns, args, round)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -3565,7 +3572,13 @@ func qualifiedKeyAliased(expr query.Expression, ci selectColInfo) bool {
 }
 
 func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows [][]interface{}, columns []ColumnDef, args []interface{}) (interface{}, error) {
-	v, err := cat.computeViewAggregateValue(fn, fc, rows, columns, args)
+	return cat.computeGroupedViewAggregate(fn, fc, rows, columns, args, false)
+}
+
+// computeGroupedViewAggregate is computeViewAggregate with round: SUM/AVG
+// arguments added rounded to their scale (derivedGroupRounds).
+func (cat *Catalog) computeGroupedViewAggregate(fn string, fc *query.FunctionCall, rows [][]interface{}, columns []ColumnDef, args []interface{}, round bool) (interface{}, error) {
+	v, err := cat.computeViewAggregateValue(fn, fc, rows, columns, args, round)
 	if err == nil {
 		err = aggregateFailureErr(v)
 	}
@@ -3575,7 +3588,7 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 	return v, nil
 }
 
-func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall, rows [][]interface{}, columns []ColumnDef, args []interface{}) (interface{}, error) {
+func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall, rows [][]interface{}, columns []ColumnDef, args []interface{}, round bool) (interface{}, error) {
 	aggregateRows, err := cat.aggregateRowsForFunction(fc, rows, columns, args)
 	if err != nil {
 		return nil, err
@@ -3618,7 +3631,7 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 		}
 		return int64(len(aggregateRows)), nil
 	case "SUM":
-		sacc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns)}
+		sacc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns), roundArg: round}
 		if len(fc.Args) > 0 {
 			sacc.declScale, sacc.hasDecl = cat.aggregateArgScale(fc.Args[0], columns)
 		}
@@ -3632,7 +3645,7 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 		}
 		return sacc.result(), nil
 	case "AVG":
-		acc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns)}
+		acc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns), roundArg: round}
 		if len(fc.Args) > 0 {
 			acc.declScale, acc.hasDecl = cat.aggregateArgScale(fc.Args[0], columns)
 		}

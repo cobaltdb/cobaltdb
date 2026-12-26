@@ -130,6 +130,7 @@ type outerItem struct {
 	approx bool
 	scale  int
 	hasDec bool
+	round  bool // the argument is added rounded to scale (derivedGroupRounds)
 	fold   foldKind
 }
 
@@ -158,9 +159,21 @@ type outerFolder struct {
 	order   []string
 }
 
+// derivedGroupRounds reports a GROUP BY over a derived result that MySQL
+// groups in a temporary table (no DISTINCT aggregate, GROUP_CONCAT or
+// WITH ROLLUP), whose SUM/AVG arguments are added rounded to their scale
+// (roundedGroupArguments).
+func derivedGroupRounds(stmt *query.SelectStmt) bool {
+	if _, rollupLevel := rollupSortGroups(stmt); rollupLevel || stmt.Rollup {
+		return false
+	}
+	return len(stmt.GroupBy) > 0 && !sortBasedAggregates(stmt)
+}
+
 func (cat *Catalog) newOuterFolder(stmt *query.SelectStmt, columns []ColumnDef, args []interface{}) *outerFolder {
 	f := &outerFolder{cat: cat, stmt: stmt, args: args, columns: columns, groups: make(map[string]*outerGroup)}
 	f.items = make([]outerItem, len(stmt.Columns))
+	round := derivedGroupRounds(stmt)
 	for i, col := range stmt.Columns {
 		it := &f.items[i]
 		it.expr = col
@@ -178,9 +191,10 @@ func (cat *Catalog) newOuterFolder(stmt *query.SelectStmt, columns []ColumnDef, 
 		switch it.fn {
 		case "SUM", "AVG":
 			it.approx = cat.approxAggregateArg(it.fc, columns)
-			if it.fn == "AVG" && len(it.fc.Args) > 0 {
+			if len(it.fc.Args) > 0 && (it.fn == "AVG" || round) {
 				it.scale, it.hasDec = cat.aggregateArgScale(it.fc.Args[0], columns)
 			}
+			it.round = round
 		case "MIN", "MAX":
 			it.fold = cat.argFolds(it.fc, columns)
 		}
@@ -199,7 +213,7 @@ func (f *outerFolder) group(key string) *outerGroup {
 	}
 	g = &outerGroup{accs: make([]outerAcc, len(f.items))}
 	for i, it := range f.items {
-		g.accs[i].sum = sumAccumulator{approx: it.approx, declScale: it.scale, hasDecl: it.hasDec}
+		g.accs[i].sum = sumAccumulator{approx: it.approx, declScale: it.scale, hasDecl: it.hasDec, roundArg: it.round}
 	}
 	f.groups[key] = g
 	f.order = append(f.order, key)

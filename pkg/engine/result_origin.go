@@ -215,6 +215,21 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		}
 	case *query.BetweenExpr:
 		return all([]query.Expression{x.Expr, x.Lower, x.Upper})
+	case *query.LikeExpr:
+		items := []query.Expression{x.Expr, x.Pattern}
+		if x.Escape != nil {
+			items = append(items, x.Escape)
+		}
+		return all(items)
+	case *query.InExpr:
+		// An IN list of NOT NULL values; a subquery may hold a NULL.
+		return x.Subquery == nil && len(x.List) > 0 && all(append([]query.Expression{x.Expr}, x.List...))
+	case *query.CastExpr:
+		switch strings.ToUpper(x.TypeName) {
+		case "SIGNED", "UNSIGNED", "DECIMAL", "DOUBLE", "FLOAT", "REAL":
+			// A number cast reads text as its leading number: never NULL.
+			return !x.Array && exprNotNull(x.Expr, lookup, depth+1)
+		}
 	case *query.WindowExpr:
 		switch strings.ToUpper(x.Function) {
 		case "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE", "COUNT", "PERCENT_RANK", "CUME_DIST":
@@ -235,7 +250,9 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 			return true // BIT_OR over no rows is 0, BIT_AND all ones
 		case "NOW", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "SYSDATE", "UTC_TIMESTAMP",
 			"CURDATE", "CURRENT_DATE", "UTC_DATE", "CURTIME", "CURRENT_TIME", "UTC_TIME",
-			"CONNECTION_ID", "PI", "RAND", "COERCIBILITY", "ICU_VERSION":
+			"CONNECTION_ID", "PI", "RAND", "COERCIBILITY", "ICU_VERSION",
+			"FIELD", "INTERVAL", // FIELD(NULL, ...) is 0, INTERVAL(NULL, ...) -1
+			"IS_IPV4", "IS_IPV6", "IS_IPV4_COMPAT", "IS_IPV4_MAPPED":
 			return true // never NULL: MySQL's CTAS makes them NOT NULL
 		case "UNIX_TIMESTAMP":
 			return len(x.Args) == 0
@@ -249,7 +266,9 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 			return len(x.Args) == 3 && all(x.Args[1:])
 		case "ABS", "ROUND", "TRUNCATE", "CEIL", "CEILING", "FLOOR", "SIGN", "GREATEST", "LEAST",
 			"LENGTH", "CHAR_LENGTH", "CHARACTER_LENGTH", "OCTET_LENGTH", "BIT_LENGTH", "ASCII",
-			"MEMBER_OF", "JSON_OVERLAPS": // 1 MEMBER OF (not_null_json) is NOT NULL
+			"MEMBER_OF", "JSON_OVERLAPS", // 1 MEMBER OF (not_null_json) is NOT NULL
+			"FIND_IN_SET", "INSTR", "LOCATE", "POSITION", "STRCMP", "ORD", "CRC32", "BIT_COUNT",
+			"REGEXP_INSTR", "REGEXP_LIKE", "MAKE_SET":
 			return len(x.Args) > 0 && all(x.Args)
 		}
 	}

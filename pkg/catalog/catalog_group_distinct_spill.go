@@ -148,7 +148,7 @@ func (g *groupFolder) resetDistinct(st *groupState, accs []int) {
 		a.count = 0
 		if a.sum != nil {
 			ci := g.folded[g.accCols[k]]
-			a.sum = &sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK}
+			a.sum = &sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg}
 		}
 		if a.more != nil {
 			a.more.seen, a.more.vals = nil, nil

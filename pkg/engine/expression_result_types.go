@@ -159,22 +159,54 @@ func doubleFunction(e query.Expression, lookup func(qualifier, column string) st
 	if branches, ok := valueBranches(e); ok {
 		double := false
 		for _, b := range branches {
-			if s, isLit := b.(*query.StringLiteral); query.TextTypedExpression(b) || (isLit && s.Hex) {
+			if s, isLit := b.(*query.StringLiteral); query.TextTypedExpression(b) || (isLit && s.Hex) || stringColumnBranch(b, lookup) {
 				return false // a string branch makes the result a string
 			}
 			double = double || doubleOperand(b, lookup, 1)
 		}
 		return double
 	}
+	if c, ok := e.(*query.CastExpr); ok && !c.Array {
+		switch strings.ToUpper(c.TypeName) {
+		case "DOUBLE", "REAL":
+			return true // CAST(s AS DOUBLE), also over no rows
+		}
+	}
 	fc, ok := e.(*query.FunctionCall)
-	if !ok || len(fc.Args) < 1 {
+	if !ok {
+		return false
+	}
+	if doubleMathFunctions[strings.ToUpper(fc.Name)] {
+		return true // RAND() too
+	}
+	if len(fc.Args) < 1 {
 		return false
 	}
 	switch strings.ToUpper(fc.Name) {
 	case "ROUND", "TRUNCATE", "ABS", "CEIL", "CEILING", "FLOOR":
 		return doubleOperand(fc.Args[0], lookup, 1)
 	}
-	return doubleMathFunctions[strings.ToUpper(fc.Name)]
+	return false
+}
+
+// stringColumnBranch reports a value branch that is a character, ENUM or
+// SET column: NULLIF(name, 'x') is a string, though arithmetic reads
+// such columns as DOUBLE (doubleOperand).
+func stringColumnBranch(b query.Expression, lookup func(qualifier, column string) string) bool {
+	var typ string
+	switch x := b.(type) {
+	case *query.Identifier:
+		typ = lookup("", x.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(x.Table, x.Column)
+	default:
+		return false
+	}
+	switch hintBase(strings.ToUpper(strings.TrimSpace(typ))) {
+	case "ENUM", "SET":
+		return true
+	}
+	return textColumnOperand(b, lookup)
 }
 
 // doubleMathFunctions always return a DOUBLE in MySQL. Without them a

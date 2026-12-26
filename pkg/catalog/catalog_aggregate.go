@@ -143,6 +143,18 @@ func groupBySpecsFor(table *TableDef, stmt *query.SelectStmt, groupBy []query.Ex
 	return groupBySpecs
 }
 
+// roundedGroupArguments marks selectCols to add their SUM/AVG arguments
+// rounded to their DECIMAL scale (selectColInfo.roundArg, read by sum
+// accumulators; items with embedded aggregates pass it on,
+// withEmbeddedAggregates), as MySQL's temporary table for GROUP BY
+// stores them; it returns selectCols.
+func roundedGroupArguments(selectCols []selectColInfo) []selectColInfo {
+	for i := range selectCols {
+		selectCols[i].roundArg = true
+	}
+	return selectCols
+}
+
 // computeAggregatesWithGroupByTo computes a grouped statement's result
 // rows; with emit set (a nested statement's bound sink, for a statement whose result
 // rows need no further processing) streamed groups pass their result rows
@@ -157,6 +169,14 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 	if full, ok := rollupSortGroups(stmt); ok {
 		sortSpecs, rollupSort = groupBySpecsFor(table, stmt, full, selectCols), true
 		rollupIndex = c.groupIndexRead(table, stmt, sortSpecs, true) != nil
+	}
+	// MySQL groups rows it does not read through an index in a
+	// temporary table, which holds each SUM/AVG argument in a field of
+	// its type: a quotient (h / 70000) is added rounded to its scale.
+	// Sort-based aggregates (a DISTINCT one, GROUP_CONCAT) and WITH
+	// ROLLUP make it sort the rows instead, read unrounded.
+	if len(stmt.GroupBy) > 0 && !rollupSort && !sortBasedAggregates(stmt) && c.groupIndexRead(table, stmt, groupBySpecs, false) == nil {
+		selectCols = roundedGroupArguments(append([]selectColInfo(nil), selectCols...))
 	}
 
 	var groups map[string][][]interface{}
@@ -1048,7 +1068,7 @@ func (a *sumAccumulator) add(v interface{}) {
 	// arithmetic (MySQL: SUM('3x') is 3); they used to be skipped.
 	v = arithmeticOperand(v)
 	if a.roundArg && a.hasDecl && !a.approx {
-		v = roundToDeclScale(v, a.declScale)
+		v = roundToDeclScale(v, min(a.declScale, 30)) // DECIMAL's largest scale
 	}
 	if a.exact == nil && (needsExactSum(v) || a.floatSumLosesDigits(v)) {
 		a.exact = a.exactSoFar()

@@ -64,6 +64,7 @@ func withEmbeddedAggregates(stmt *query.SelectStmt, selectCols []selectColInfo) 
 			}
 			col := aggregateCallColumn(call, stmt, refAlias(stmt.From))
 			col.aggregateType = toUpperFast(col.aggregateType)
+			col.roundArg = ci.roundArg // grouped through a temporary table
 			embedded[i] = append(embedded[i], embeddedAggregate{call: call, col: len(cols)})
 			cols = append(cols, col)
 		}

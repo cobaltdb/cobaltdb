@@ -331,17 +331,21 @@ type selectColInfo struct {
 	// item's per-row sort key (labelled __orderby_N), 0 for every other
 	// column. Generated keys are found by it, never by their label, which
 	// a select alias can spell (audit #546 of #65).
-	orderByKey       int
-	name             string
-	tableName        string // table name for JOINs
-	index            int
-	isAggregate      bool
-	aggregateType    string           // COUNT, SUM, AVG, MIN, MAX
-	aggregateCol     string           // column name for SUM, AVG, MIN, MAX
-	aggregateExpr    query.Expression // full expression for SUM(expr), AVG(expr), etc.
-	approxArg        bool             // SUM/AVG of a DOUBLE: float arithmetic (sumAccumulator.approx)
-	argScale         int              // SUM/AVG argument's declared DECIMAL scale, when argScaleOK
-	argScaleOK       bool
+	orderByKey    int
+	name          string
+	tableName     string // table name for JOINs
+	index         int
+	isAggregate   bool
+	aggregateType string           // COUNT, SUM, AVG, MIN, MAX
+	aggregateCol  string           // column name for SUM, AVG, MIN, MAX
+	aggregateExpr query.Expression // full expression for SUM(expr), AVG(expr), etc.
+	approxArg     bool             // SUM/AVG of a DOUBLE: float arithmetic (sumAccumulator.approx)
+	argScale      int              // SUM/AVG argument's declared DECIMAL scale, when argScaleOK
+	argScaleOK    bool
+	// roundArg: the SUM/AVG argument is rounded to argScale before it is
+	// added, as MySQL grouping through a temporary table stores it in a
+	// field of its type (computeAggregatesWithGroupByTo).
+	roundArg         bool
 	aggregateArgs    []query.Expression
 	aggregateSep     string           // GROUP_CONCAT separator
 	aggregateSepOK   bool             // true when GROUP_CONCAT separator was explicit

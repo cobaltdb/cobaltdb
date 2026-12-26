@@ -48,7 +48,9 @@ var integerFunctionTypes = map[string]string{
 	"JSON_VALID": "BIGINT", "REGEXP_INSTR": "BIGINT", "JSON_SCHEMA_VALID": intDecl,
 	"TIMESTAMPDIFF": "BIGINT", "INET_ATON": "BIGINT UNSIGNED",
 	"VALIDATE_PASSWORD_STRENGTH": intDecl,
-	"COUNT":                      "BIGINT", // also over no rows (a grouped join's empty result was VARCHAR)
+	"IS_IPV4":                    intDecl, "IS_IPV6": intDecl, "IS_IPV4_COMPAT": intDecl, "IS_IPV4_MAPPED": intDecl,
+	"IS_UUID": intDecl,
+	"COUNT":   "BIGINT", // also over no rows (a grouped join's empty result was VARCHAR)
 }
 
 // integerResultType is the declared type of an integer-valued

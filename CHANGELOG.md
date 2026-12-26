@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Results read from no rows (COM_STMT_PREPARE probes, empty tables,
+  CREATE TABLE ... AS SELECT) take MySQL 8.4's types: RAND() and CAST(x
+  AS DOUBLE/REAL) are DOUBLE (were VARCHAR), IS_IPV4/IS_IPV6/
+  IS_IPV4_COMPAT/IS_IPV4_MAPPED/IS_UUID integers, NULLIF/IF/COALESCE of
+  VARCHAR columns the column's VARCHAR(n) (NULLIF of a character column
+  was DOUBLE); and FIELD, INTERVAL, the IS_IPV4 family, LIKE, IN lists,
+  REGEXP, LOCATE/INSTR/POSITION, FIND_IN_SET, STRCMP, ORD, CRC32,
+  BIT_COUNT, REGEXP_INSTR/LIKE, MAKE_SET and number casts of NOT NULL
+  operands are NOT NULL, as MySQL declares them.
+- A GROUP BY that MySQL 8.4 groups in a temporary table (no index read
+  of the GROUP BY columns, no DISTINCT aggregate, GROUP_CONCAT or WITH
+  ROLLUP; grouped joins and derived tables too) adds each SUM/AVG argument rounded to its
+  DECIMAL scale, capped at 30, as that table's field stores it:
+  AVG(h / 70000) by group is 0.0000715000 where each quotient's digits
+  past the sixth were summed (0.0000714280). Ungrouped aggregates and
+  index reads keep the unrounded values, as in MySQL.
 - UNHEX and FROM_BASE64 results are sized from their argument's bytes as
   MySQL 8.4 sizes them (a character string's characters count four
   bytes; FROM_BASE64 is three quarters of it, rounded down): UNHEX of a
