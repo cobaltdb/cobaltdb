@@ -262,7 +262,9 @@ func (db *DB) checkAlterAddedNames(table string, actions []*query.AlterTableStmt
 		case "DROP_INDEX":
 			gone[strings.ToLower(a.ConstraintName)] = true
 		case "RENAME_INDEX":
-			gone[strings.ToLower(a.OldName)] = true
+			if !strings.EqualFold(a.OldName, a.NewName) {
+				gone[strings.ToLower(a.OldName)] = true // a_2 TO a_2 keeps its name
+			}
 		}
 	}
 	// The existing keys come first in MySQL's key list: a RENAME INDEX

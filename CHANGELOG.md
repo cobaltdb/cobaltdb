@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ALTER TABLE ... MODIFY c ... UNIQUE over repeated values fails with
+  MySQL's 1062 naming the key the column's UNIQUE becomes (`b_3`); it was
+  an unmapped 1105.
 - ALTER TABLE reports its definition errors in MySQL's order before it
   copies any row: the column actions' 1054, then 1091 for DROP COLUMN
   and DROP INDEX in statement order, 1176, a repeated column name (1060)

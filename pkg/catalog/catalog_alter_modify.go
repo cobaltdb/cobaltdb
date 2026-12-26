@@ -435,7 +435,11 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			if newlyUnique && v != nil {
 				k := ValueToStringKey(v)
 				if seen[k] {
-					return fmt.Errorf("column '%s' cannot be UNIQUE: duplicate value %s", newCol.Name, k)
+					// MySQL's 1062 names the key the column's UNIQUE becomes
+					// (its name, made unique among the table's keys).
+					key := c.unusedKeyNameLocked(stmt.Table, newCol.Name)
+					return &DuplicateKeyError{Table: stmt.Table, Key: key, Value: k,
+						msg: fmt.Sprintf("UNIQUE constraint failed: %s (duplicate value '%s')", key, k)}
 				}
 				seen[k] = true
 			}
@@ -846,4 +850,21 @@ func copyDecimalWarnings(col *ColumnDef, orig interface{}, mark int) {
 		}
 		return c, true
 	})
+}
+
+// unusedKeyNameLocked is the name MySQL gives an unnamed key of table
+// starting with column base: base, else base_2, base_3, ... the first no
+// key of the table has.
+func (c *Catalog) unusedKeyNameLocked(table, base string) string {
+	used := map[string]bool{"primary": true}
+	for _, idx := range c.indexes {
+		if strings.EqualFold(idx.TableName, table) {
+			used[strings.ToLower(idx.DisplayName())] = true
+		}
+	}
+	name := base
+	for n := 2; used[strings.ToLower(name)]; n++ {
+		name = fmt.Sprintf("%s_%d", base, n)
+	}
+	return name
 }
