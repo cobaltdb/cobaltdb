@@ -53,11 +53,6 @@ func nullTyped(expr query.Expression) bool {
 	return false
 }
 
-// nullDateArithmetic is MySQL's type for date arithmetic of a NULL-typed
-// date (DATE_ADD(NULL, ...), ADDTIME(NULL, t)): a string as long as a
-// date-time with microseconds.
-const nullDateArithmetic = "CHAR(29)"
-
 // nullOperandType is the type MySQL gives an expression over a NULL-typed
 // operand, whose value is NULL: arithmetic, unary minus and the numeric
 // functions read a NULL literal as a string, so they are DOUBLE; DIV and
@@ -70,7 +65,7 @@ func nullOperandType(expr query.Expression) (string, bool) {
 			if nullTyped(e.Left) || nullTyped(e.Right) {
 				if _, isInterval := e.Right.(*query.IntervalExpr); isInterval {
 					if nullTyped(e.Left) && e.Operator != query.TokenStar && e.Operator != query.TokenSlash && e.Operator != query.TokenPercent {
-						return nullDateArithmetic, true // NULL + INTERVAL 1 DAY
+						return temporalStringDecl, true // NULL + INTERVAL 1 DAY
 					}
 					return "", false
 				}
@@ -95,14 +90,14 @@ func nullOperandType(expr query.Expression) (string, bool) {
 		}
 	case *query.FunctionCall:
 		if strings.EqualFold(e.Name, "TIMESTAMPADD") && len(e.Args) == 3 && nullTyped(e.Args[2]) {
-			return nullDateArithmetic, true
+			return temporalStringDecl, true
 		}
 		if len(e.Args) == 0 || !nullTyped(e.Args[0]) {
 			return "", false
 		}
 		switch strings.ToUpper(e.Name) {
 		case "DATE_ADD", "DATE_SUB", "ADDDATE", "SUBDATE", "ADDTIME", "SUBTIME":
-			return nullDateArithmetic, true
+			return temporalStringDecl, true
 		case "ABS", "CEIL", "CEILING", "FLOOR", "ROUND", "TRUNCATE", "MOD", "SUM", "AVG":
 			return "DOUBLE", true
 		case "INTDIV", "UNIX_TIMESTAMP", "LAST_INSERT_ID", "UNCOMPRESSED_LENGTH":

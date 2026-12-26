@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GREATEST/LEAST of integers count as integers for AVG and SUM:
+  AVG(GREATEST(3, 0)) is the DECIMAL 3.0000 and SUM(LEAST(n, 2)) a
+  DECIMAL, as in MySQL (they were a DOUBLE 3 and a BIGINT).
+- TIME, SEC_TO_TIME, MAKETIME, TIMEDIFF and ADDTIME take their argument's
+  fractional digits as MySQL does: a whole DECIMAL column value keeps the
+  column's scale (SEC_TO_TIME(d) of 1.00 is 00:00:01.00, it was
+  00:00:01), and the static types prepare probes and empty CTAS use count
+  a DOUBLE argument's six digits and a DECIMAL's scale (TIMEDIFF(f, 1) is
+  TIME(6), SEC_TO_TIME(1.5) TIME(1); they were TIME).
+- CREATE TABLE ... AS SELECT is a data change: in a strict session a
+  conversion strict mode refuses (1/0, CAST('x' AS SIGNED), a date
+  function's unreadable argument, LOG(0)) fails it with MySQL's error and
+  creates no table; it stored NULL or 0.
+- Date arithmetic whose date operand is not temporal (DATE_ADD('2024-01-01',
+  INTERVAL 1 DAY), d + INTERVAL of a VARCHAR column, ADDDATE/TIMESTAMPADD/
+  ADDTIME/SUBTIME of strings and numbers) is typed as MySQL's string:
+  CHAR(29) on the wire, VARCHAR(29) in CREATE TABLE ... AS SELECT and
+  view columns (it was DATE/DATETIME/TIME from the values, or TEXT).
 - A view's WITH CHECK OPTION reads the value an UPDATE or ON DUPLICATE
   KEY UPDATE stores: SET a = 2.5 of an INT column stores 3, which fails
   a < 3 with 1369 (it was checked as 2.5 and the row left the view);

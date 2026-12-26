@@ -393,6 +393,8 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				// NOW() is a DATETIME, CURDATE() a DATE, also with no rows
 				// to read the kind from (a COM_STMT_PREPARE probe).
 				out = append(out, typ)
+			} else if dateArithmeticString(expr, lookup) {
+				out = append(out, temporalStringDecl)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDeclFor(expr, lookup))
 			} else if typ, ok := stringFunctionType(e, lookup); ok {
@@ -549,6 +551,8 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				out = append(out, typ) // CASE of a DATE and a DATETIME
 			} else if d, ok := fixedFloatArithmeticDecimals(expr, lookup, 0); ok {
 				out = append(out, fmt.Sprintf("DOUBLE(53,%d)", d))
+			} else if dateArithmeticString(expr, lookup) {
+				out = append(out, temporalStringDecl)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDeclFor(expr, lookup))
 			} else if scale, ok := decimalScale(expr, lookup); ok {
@@ -1381,6 +1385,10 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			if anyDecimal {
 				return best, scaleDecimal
 			}
+			if len(e.Args) > 0 {
+				// Integers: AVG(GREATEST(3, 0)) is the DECIMAL 3.0000.
+				return 0, scaleInteger
+			}
 		case "COALESCE", "IFNULL":
 			// (MySQL prints an integer branch of IF/CASE without the
 			// decimals, so those are left alone.)
@@ -1946,6 +1954,9 @@ var temporalResultFunctions = map[string]bool{
 func temporalExpr(e query.Expression, lookup func(qualifier, column string) string) bool {
 	if a, ok := e.(*query.AliasExpr); ok {
 		e = a.Expr
+	}
+	if dateArithmeticString(e, lookup) {
+		return false // DATE_ADD('2024-01-01', ...) is a string
 	}
 	switch x := e.(type) {
 	case *query.FunctionCall:

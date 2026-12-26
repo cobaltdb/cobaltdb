@@ -39,6 +39,7 @@ func (db *DB) bindViewColumnTypes(sqlText string, stmt query.Statement) func() {
 		if src, ok := db.derivedResultSource(body, withViewDepth(nil)); ok {
 			types := make([]string, len(src.types))
 			for i, t := range src.types {
+				t = columnDeclType(t)
 				if ct, ok := integerDeclColumnType(t); ok {
 					t = ct // int, as CTAS makes it
 				}

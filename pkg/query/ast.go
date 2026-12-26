@@ -2761,6 +2761,8 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = strconv.FormatInt(n, 10) // a whole DOUBLE: SEC_TO_TIME(CEIL('1'))
 		} else if s, ok := decimalScaleOf(e.Args[0], ev); ok && s > 0 && isFloat {
 			args[0] = Decimal(FloatAtScale(f, s)) // its scale shows
+		} else if ok && s > 0 && isInt {
+			args[0] = Decimal(FloatAtScale(float64(n), s)) // a whole DECIMAL column value: 1.00
 		}
 	}
 	timeFractionArguments(e.Name, e.Args, args, ev)

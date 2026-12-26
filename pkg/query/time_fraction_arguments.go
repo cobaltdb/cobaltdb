@@ -84,6 +84,12 @@ func timeFractionArgument(exprs []Expression, args []interface{}, i int, ev Eval
 		if n, isInt := args[i].(int64); isInt && ApproximateExpr(exprs[i], ev) {
 			// A whole DOUBLE: TIMEDIFF(-10, CEIL('')) is -00:00:10.000000.
 			args[i] = Decimal(strconv.FormatFloat(float64(n), 'f', 6, 64))
+		} else if isInt {
+			if s, ok := decimalScaleOf(exprs[i], ev); ok && s > 0 {
+				// A whole DECIMAL column value: SEC_TO_TIME(d) of 1.00 is
+				// 00:00:01.00.
+				args[i] = Decimal(FloatAtScale(float64(n), min(s, 6)))
+			}
 		}
 		return
 	}

@@ -123,8 +123,40 @@ func argumentFSP(e query.Expression, lookup func(qualifier, column string) strin
 		}
 		return 0
 	}
-	_, fsp := temporalKindFSP(staticTemporalType(e, lookup, depth+1))
+	kind, fsp := temporalKindFSP(staticTemporalType(e, lookup, depth+1))
+	if kind != "" {
+		return fsp
+	}
+	// A number brings its decimals: a DOUBLE's 31, capped at 6, a
+	// DECIMAL's scale (TIMEDIFF(d, 2.125) is a TIME(3)).
+	if query.ApproximateExpr(e, nil) || doubleColumnRef(e, lookup) {
+		return 6
+	}
+	if scale, ok := decimalScale(e, lookup); ok {
+		return min(scale, 6)
+	}
 	return fsp
+}
+
+// doubleColumnRef reports a reference to a FLOAT, DOUBLE or REAL column.
+func doubleColumnRef(e query.Expression, lookup func(qualifier, column string) string) bool {
+	if lookup == nil {
+		return false
+	}
+	var t string
+	switch x := e.(type) {
+	case *query.Identifier:
+		t = lookup("", x.Name)
+	case *query.QualifiedIdentifier:
+		t = lookup(x.Table, x.Column)
+	default:
+		return false
+	}
+	switch hintBase(strings.ToUpper(strings.TrimSpace(t))) {
+	case "FLOAT", "DOUBLE", "REAL":
+		return true
+	}
+	return false
 }
 
 // staticTemporalType is the DATE, DATETIME(fsp) or TIME(fsp) type MySQL
@@ -182,7 +214,15 @@ func staticTemporalType(e query.Expression, lookup func(qualifier, column string
 		switch name {
 		case "DATE", "LAST_DAY", "MAKEDATE", "FROM_DAYS", "CURDATE", "CURRENT_DATE", "UTC_DATE":
 			return "DATE"
-		case "SEC_TO_TIME", "MAKETIME":
+		case "SEC_TO_TIME":
+			if len(x.Args) == 1 {
+				return withFSP("TIME", argumentFSP(x.Args[0], lookup, depth))
+			}
+			return "TIME"
+		case "MAKETIME":
+			if len(x.Args) == 3 {
+				return withFSP("TIME", argumentFSP(x.Args[2], lookup, depth))
+			}
 			return "TIME"
 		case "STR_TO_DATE":
 			if f, ok := arg(1).(*query.StringLiteral); ok && len(x.Args) == 2 {

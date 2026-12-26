@@ -302,7 +302,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 	}
 	// MySQL reads the source rows as current (locking) reads, not
 	// from a REPEATABLE READ transaction's read view.
-	rows, err := db.query(withCurrentRead(ctx), "", stmt.AsSelect, nil)
+	rows, err := db.query(withinDataChange(withCurrentRead(ctx)), "", stmt.AsSelect, nil)
 	if err != nil {
 		return Result{}, err
 	}
@@ -323,6 +323,11 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		data = append(data, vals)
 	}
 	if err := rows.Close(); err != nil {
+		return Result{}, err
+	}
+	if err := catalog.StrictConversionError(); err != nil {
+		// A conversion a strict session refuses fails the statement
+		// before the table is created, as in MySQL.
 		return Result{}, err
 	}
 
@@ -628,6 +633,10 @@ func ctasColumnDef(name string, declTypes []string, data [][]interface{}, i int)
 	if i < len(declTypes) && declTypes[i] == jsonExtractDecl {
 		declTypes = append([]string(nil), declTypes...)
 		declTypes[i] = "JSON"
+	}
+	if i < len(declTypes) && declTypes[i] == temporalStringDecl {
+		declTypes = append([]string(nil), declTypes...)
+		declTypes[i] = columnDeclType(declTypes[i])
 	}
 	if i < len(declTypes) {
 		if t, ok := integerDeclColumnType(declTypes[i]); ok {
