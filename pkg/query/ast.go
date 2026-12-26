@@ -1648,6 +1648,9 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok, err := unsignedTypedArithmetic(ev, e, left, right); ok {
 		return v, err
 	}
+	if isTemporalComparison(e.Operator) {
+		left, right = constantComparands(ev, e.Left, rightExpr, left, right)
+	}
 	v, err := ev.EvalBinaryExpr(left, right, e.Operator)
 	if err != nil {
 		err = namedRangeError(ev, e, err)

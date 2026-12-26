@@ -1221,6 +1221,15 @@ func temporalColumn(col *ColumnDef) bool {
 // a float64 (a DOUBLE parameter of the binary protocol).
 func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, val interface{}, columns []ColumnDef, row []interface{}, args []interface{}) interface{} {
 	f, ok := val.(float64)
+	if ok && (f >= 9223372036854775807 || f < -9223372036854775808) && col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
+		// Past BIGINT a DOUBLE written to a BIT column saturates (1e20
+		// into BIT(64) is 0x7FFFFFFFFFFFFFFF, -1e19 0x8000000000000000; a
+		// narrower BIT is then too long, 1406), as MySQL converts it.
+		if f > 0 {
+			return int64(math.MaxInt64)
+		}
+		return int64(math.MinInt64)
+	}
 	if !ok || (col.Type != "INTEGER" && col.Type != "BOOLEAN") || f == math.Trunc(f) {
 		return val
 	}

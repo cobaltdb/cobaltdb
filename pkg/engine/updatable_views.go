@@ -633,6 +633,7 @@ func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewT
 				}
 				if dup {
 					after := t.check
+					var unchanged query.Expression
 					for i := len(s.OnConflict.DoUpdate) - 1; i >= 0; i-- {
 						set := s.OnConflict.DoUpdate[i]
 						v, err := substituteUpsertValuesExpr(set.Value, colPos, row, alias)
@@ -640,13 +641,24 @@ func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewT
 							return s, nil //nolint:nilerr // the INSERT reports it
 						}
 						after = substituteColumns(after, map[string]query.Expression{strings.ToLower(set.Column): v}, t.alias, t.table)
+						unchanged = andExprs(unchanged, &query.BinaryExpr{Left: &query.QualifiedIdentifier{Table: q, Column: set.Column}, Operator: query.TokenNullSafeEq, Right: v})
 					}
 					notAfter := &query.UnaryExpr{Operator: query.TokenNot, Expr: &query.FunctionCall{Name: "IFNULL", Args: []query.Expression{after, &query.NumberLiteral{Value: 0, Raw: "0"}}}}
-					failed, err := db.probeRows(ctx, from, andExprs(match, notAfter), args)
+					// An update that changes nothing is not checked (MySQL
+					// skips the write when the records compare equal).
+					changed := &query.UnaryExpr{Operator: query.TokenNot, Expr: unchanged}
+					failed, err := db.probeRows(ctx, from, andExprs(match, andExprs(notAfter, changed)), args)
 					if err != nil {
 						return nil, err
 					}
 					if failed && !ignore {
+						set := map[string]query.Expression{}
+						for _, a := range s.OnConflict.DoUpdate {
+							set[strings.ToLower(a.Column)] = a.Value
+						}
+						if refusedValue(def, set) {
+							return s, nil // the update reports the value's error first
+						}
 						return nil, errCheckOption(t.view)
 					}
 				}

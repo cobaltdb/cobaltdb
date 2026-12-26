@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // Statement warnings (MySQL's diagnostics area): what a statement did in
@@ -34,6 +36,9 @@ type warningSink struct {
 	// none), offset the rows a LOAD DATA wrote in earlier batches: MySQL
 	// names the row in a warning ("... at row 3"); every one said row 1.
 	row, offset int
+	// consts holds the numbers constant strings compared with numbers
+	// were converted to (ConstantComparand), so each warns once.
+	consts map[query.Expression]interface{}
 }
 
 func (s *warningSink) add(level string, err error) {
@@ -122,7 +127,7 @@ func ResetWarnings() {
 	if v, ok := warningSinks.Load(goroutineID()); ok {
 		s := v.(*warningSink)
 		s.mu.Lock()
-		s.conds, s.count = nil, 0
+		s.conds, s.count, s.consts = nil, 0, nil
 		s.mu.Unlock()
 	}
 }
@@ -231,6 +236,57 @@ func rowNamedCondition(msg string) bool {
 		if strings.Contains(m, k) {
 			return true
 		}
+	}
+	return false
+}
+
+// ConstantComparand implements query.ConstantComparandEvaluator: a
+// string literal or parameter that is not wholly a number, compared with
+// a number, is converted once per statement and warns once, as MySQL
+// converts the constant before reading rows (WHERE i < 'b' warned per
+// row). The warning says DECIMAL when the number is a DECIMAL-typed
+// expression that is no constant, else DOUBLE, as MySQL's.
+func (ctx *EvalContext) ConstantComparand(e query.Expression, s string, numExpr query.Expression) (interface{}, bool) {
+	t := strings.TrimLeft(s, " \t\n\r")
+	prefix := numericPrefixRe.FindString(t)
+	if strings.TrimRight(t[len(prefix):], " \t\n\r") == "" {
+		return nil, false // a number: compared as before (exact integers)
+	}
+	v, ok := warningSinks.Load(goroutineID())
+	if !ok {
+		return nil, false
+	}
+	sink := v.(*warningSink)
+	sink.mu.Lock()
+	n, seen := sink.consts[e]
+	sink.mu.Unlock()
+	if seen {
+		return n, true
+	}
+	kind := "DOUBLE"
+	if _, dec := query.DecimalScale(numExpr, ctx); dec && !constantExpr(numExpr) {
+		kind = "DECIMAL"
+	}
+	n = numericOperand(s, false)
+	noteConversion(errTruncatedValue(kind, s))
+	sink.mu.Lock()
+	if sink.consts == nil {
+		sink.consts = map[query.Expression]interface{}{}
+	}
+	sink.consts[e] = n
+	sink.mu.Unlock()
+	return n, true
+}
+
+// constantExpr reports an expression of literals only.
+func constantExpr(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.NumberLiteral, *query.StringLiteral, *query.BooleanLiteral, *query.NullLiteral, *query.PlaceholderExpr:
+		return true
+	case *query.UnaryExpr:
+		return constantExpr(x.Expr)
+	case *query.BinaryExpr:
+		return constantExpr(x.Left) && constantExpr(x.Right)
 	}
 	return false
 }

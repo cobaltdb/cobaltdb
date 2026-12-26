@@ -1468,7 +1468,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   "n:" key), IN subqueries and BETWEEN compare a number with a
   non-numeric string as its leading number (`predicateCompare`, with
   `arithmeticOperand`; 0 = 'abc' and 1 = '1abc' are true), as MySQL
-  does; an integer compared with an integer string compares exactly
+  does (a comparison's string literal or parameter is converted once per
+  statement and warns once, `ConstantComparand`, kept in the warning
+  sink); an integer compared with an integer string compares exactly
   (`integerComparand`), as an index lookup does: through doubles,
   BIGINT ids past 2^53 matched their neighbours on scans. Sorting, MIN/MAX and grouping keep `compareValues`. SUM/AVG
   (every path: grouped, fast path, window frames) read values through
@@ -2162,7 +2164,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   with single text primary keys keyed the same way, `textPrimaryKey`;
   rows written before keep their numbers; a DOUBLE-typed value
   (`query.ApproximateExpr`, whole ones read back as int64 too) into
-  CHAR/VARCHAR(n) is MySQL's my_gcvt text in n characters,
+  CHAR/VARCHAR(n), BINARY/VARBINARY(n) is MySQL's my_gcvt text in n characters (PI() expressions count, `doubleForText`),
   `doubleCharColumnText`, `catalog_double_text.go` (cut to n with 1265
   when lenient), and into TEXT/BLOB `doubleLOBText`: a FLOAT column's
   six digits (`gcvt` single), a DOUBLE column's my_gcvt in 24, any other
@@ -3718,7 +3720,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   may need CAST") when its expression is numeric by syntax
   (`refuseJSONNumber`, `catalog_json_number_write.go`: literals, numeric
   columns, arithmetic, non-JSON functions; IF/COALESCE/MIN/CASE/... pass
-  their value arguments' type, `numericResultArgs`, placeholders are accepted; a scalar subquery by its
+  their value arguments' type, `numericResultArgs`, placeholders by their bound value's Go type: numbers and booleans refused, strings accepted; a scalar subquery by its
   item, `subqueryItemColumn`), and so is a temporal function's value or
   a subquery of a temporal column (a temporal column itself is its text,
   parsed); a binary string (hex literal, _binary, CAST AS BINARY, binary

@@ -231,6 +231,18 @@ func numericSyntax(e query.Expression, ctx *EvalContext) bool {
 		return numericSyntax(x.Expr, ctx)
 	case *query.NumberLiteral, *query.BooleanLiteral, *query.BinaryExpr, *query.UnaryExpr:
 		return true
+	case *query.PlaceholderExpr:
+		// A parameter bound as a number (the binary protocol's integer and
+		// floating types, as drivers send numbers and booleans) is a
+		// number to MySQL; strings are JSON text.
+		if ctx == nil || x.Index < 0 || x.Index >= len(ctx.Args) {
+			return false
+		}
+		switch ctx.Args[x.Index].(type) {
+		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, bool:
+			return true
+		}
+		return false
 	case *query.Identifier:
 		return ctx != nil && !ctx.IsJSONColumn("", x.Name)
 	case *query.QualifiedIdentifier:

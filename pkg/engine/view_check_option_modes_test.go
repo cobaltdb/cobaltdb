@@ -200,6 +200,10 @@ func TestViewUpsertCheckOption(t *testing.T) {
 		{"INSERT INTO w5 VALUES (2, 7, 'b') ON DUPLICATE KEY UPDATE x = VALUES(x)", "1,<nil>,a 2,7,b"},
 		{"INSERT INTO w5 VALUES (2, 7, 'b') ON DUPLICATE KEY UPDATE x = VALUES(x) - 9", "w5"},
 		{"INSERT INTO w1 VALUES (2, 9, 'c') AS n ON DUPLICATE KEY UPDATE a = n.a - 9", "w1"},
+		// A value its column refuses is reported before the check.
+		{"INSERT INTO w1 VALUES (2, 7, 'b') ON DUPLICATE KEY UPDATE a = 'x'", "'x'"},
+		// An update that changes nothing is not checked.
+		{"INSERT INTO w1 VALUES (1, 4, 'b') ON DUPLICATE KEY UPDATE a = a + 1", "1,<nil>,a 2,5,b"},
 	} {
 		db, err := Open(":memory:", nil)
 		if err != nil {
@@ -207,7 +211,11 @@ func TestViewUpsertCheckOption(t *testing.T) {
 		}
 		execAll(t, db, ctx, setup...)
 		_, err = db.Exec(ctx, c.q)
-		if strings.HasPrefix(c.want, "w") {
+		if strings.HasPrefix(c.want, "'") {
+			if err == nil || strings.Contains(err.Error(), "CHECK OPTION") {
+				t.Errorf("%s: err = %v", c.q, err)
+			}
+		} else if strings.HasPrefix(c.want, "w") {
 			if err == nil || !strings.Contains(err.Error(), "CHECK OPTION failed '"+c.want+"'") {
 				t.Errorf("%s: err = %v", c.q, err)
 			}

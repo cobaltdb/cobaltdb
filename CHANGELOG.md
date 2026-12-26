@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A string literal or parameter that is not wholly a number, compared
+  with a number, warns once per statement (it warned once per row), and
+  the warning says DECIMAL next to a DECIMAL-typed column expression, as
+  MySQL converts the constant before reading rows.
+- A DOUBLE past BIGINT written to a BIT column saturates as in MySQL
+  (1e20 into BIT(64) stores 0x7FFFFFFFFFFFFFFF; a narrower BIT is 1406,
+  it was 1264).
+- A DOUBLE written to a BINARY(n) or VARBINARY(n) column is MySQL's
+  my_gcvt text in n characters, as for CHAR(n) (-2.5e0 into BINARY(3) was
+  1406), and PI() expressions count as DOUBLEs when written to character
+  columns (PI() into CHAR(6) is '3.1416'; it was 1406).
+- A prepared statement parameter bound as a number or boolean written to
+  a JSON column is refused with 3140, as MySQL types it by its binary
+  protocol type (node mysql2 and go-sql-driver send numbers so); string
+  parameters stay JSON text.
 - A strict UPDATE whose WHERE reads a row's text as a number with junk
   fails with that 1292 before the row's too long new value (1406), as
   MySQL stops at the conversion.
@@ -26,7 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - INSERT ... ON DUPLICATE KEY UPDATE through a WITH CHECK OPTION view
   checks the updated row too, VALUES() of a renamed view column reads its
   base column (it failed with "column not present"), and a multi-table
-  UPDATE may write a view over inner joins (it was 1288).
+  UPDATE may write a view over inner joins (it was 1288). An update that
+  changes nothing is not checked, and a value its column refuses is
+  reported first, as in MySQL.
 - ABS, ROUND, TRUNCATE and FLOOR of TRUE or a predicate are BIGINT, as in
   MySQL 8.4; ABS(TRUE) and ROUND(1 = 1) were DOUBLE.
 - An ALTER TABLE that MySQL 8.4 runs by copying the table (a column type
