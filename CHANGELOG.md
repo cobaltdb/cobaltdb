@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- UNHEX and FROM_BASE64 results are sized from their argument's bytes as
+  MySQL 8.4 sizes them (a character string's characters count four
+  bytes; FROM_BASE64 is three quarters of it, rounded down): UNHEX of a
+  VARCHAR(10) is VARBINARY(20), not VARBINARY(5). A predicate inside a
+  string function is one character long (CONCAT(a = b) is VARCHAR(1),
+  was TEXT in CREATE TABLE ... AS SELECT).
+- CREATE TABLE ... AS SELECT gives JSON functions' text MySQL 8.4's
+  column types and collations: JSON_QUOTE(x) is VARCHAR(6n + 2),
+  JSON_TYPE VARCHAR(17) and JSON_VALUE without RETURNING VARCHAR(512)
+  (all were `text`), JSON_VALUE's text is utf8mb4_0900_bin and JSON
+  text (`->>`, JSON_UNQUOTE, JSON_QUOTE, JSON_PRETTY, CONCAT(j, ...))
+  utf8mb4_bin, also for derived-table columns.
+
 ## [0.12.0] - 2026-12-26
 
 ### Changed

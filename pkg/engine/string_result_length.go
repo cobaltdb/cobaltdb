@@ -160,8 +160,45 @@ func operandLength(e query.Expression, lookup func(qualifier, column string) str
 		}
 	case *query.JSONPathExpr:
 		return jsonTextChars, true // j->'$.k', j->>'$.k'
+	case *query.InExpr, *query.BetweenExpr, *query.LikeExpr, *query.IsNullExpr, *query.ExistsExpr:
+		return 1, true // a predicate's 0 or 1: CONCAT(a LIKE b) is VARCHAR(1)
+	case *query.BinaryExpr:
+		switch x.Operator {
+		case query.TokenEq, query.TokenNeq, query.TokenLt, query.TokenGt, query.TokenLte,
+			query.TokenGte, query.TokenNullSafeEq, query.TokenAnd, query.TokenOr:
+			return 1, true
+		}
 	}
 	return 0, false
+}
+
+// characterOperand reports an operand that is a character string by its
+// syntax or declared type (not a number or a binary string).
+func characterOperand(e query.Expression, lookup func(qualifier, column string) string) bool {
+	if binaryOperand(e, lookup) {
+		return false
+	}
+	switch x := e.(type) {
+	case *query.StringLiteral:
+		return !x.Hex
+	case *query.Identifier:
+		_, ok := declaredStringLength(lookup("", x.Name))
+		return ok
+	case *query.QualifiedIdentifier:
+		_, ok := declaredStringLength(lookup(x.Table, x.Column))
+		return ok
+	case *query.FunctionCall:
+		_, ok := stringFunctionLength(x, lookup, 1)
+		return ok
+	case *query.CastExpr:
+		switch strings.ToUpper(x.TypeName) {
+		case "CHAR", "NCHAR", "VARCHAR":
+			return true
+		}
+	case *query.JSONPathExpr:
+		return true
+	}
+	return false
 }
 
 // jsonColumnType reports a JSON column's declared type.
@@ -248,10 +285,19 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 	case "JSON_PRETTY":
 		return jsonTextChars, true
 	case "JSON_QUOTE":
+		// Every character may become a six-character escape, plus the
+		// quotes (JSON_QUOTE of a VARCHAR(10) is VARCHAR(62)).
 		if len(args) == 1 {
-			if n, ok := operandLength(args[0], lookup, depth); ok && n >= jsonTextChars {
-				return n, true
+			if n, ok := operandLength(args[0], lookup, depth); ok {
+				return min(n*6+2, jsonTextChars), true
 			}
+		}
+		return 0, false
+	case "JSON_TYPE":
+		return 17, true
+	case "JSON_VALUE":
+		if len(args) == 2 || query.JSONValueReturning(fc) == nil {
+			return 512, true // without RETURNING: VARCHAR(512)
 		}
 		return 0, false
 	case "UPPER", "LOWER", "UCASE", "LCASE", "TRIM", "LTRIM", "RTRIM", "REVERSE", "REPLACE":
@@ -497,13 +543,23 @@ func binaryFunctionType(fc *query.FunctionCall, lookup func(qualifier, column st
 		}
 		return "VARBINARY(" + strconv.Itoa(n) + ")", true
 	}
+	// argBytes is the first argument's length in bytes, as MySQL sizes
+	// UNHEX and FROM_BASE64: a character string's characters take four
+	// bytes each (UNHEX of a VARCHAR(10) is VARBINARY(20)).
+	argBytes := func() (int, bool) {
+		n, ok := argLen()
+		if ok && characterOperand(fc.Args[0], lookup) {
+			n *= 4
+		}
+		return n, ok
+	}
 	switch strings.ToUpper(fc.Name) {
 	case "UNHEX":
-		n, ok := argLen()
+		n, ok := argBytes()
 		return varbinary((n+1)/2, ok)
 	case "FROM_BASE64":
-		n, ok := argLen()
-		return varbinary((n+3)/4*3, ok)
+		n, ok := argBytes()
+		return varbinary(n*3/4, ok) // base64_needed_decoded_length
 	case "UUID_TO_BIN", "INET6_ATON":
 		return "VARBINARY(16)", true
 	case "AES_ENCRYPT":

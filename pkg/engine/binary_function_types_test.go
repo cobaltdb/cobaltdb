@@ -25,7 +25,7 @@ func TestBinaryFunctionAndStrToDateTypes(t *testing.T) {
 	}
 	defer func() { _ = rows.Close() }()
 	got := strings.Join(rows.ColumnTypeHints(), "|")
-	if want := "VARBINARY(3)|VARBINARY(3)|VARBINARY(16)|VARBINARY(16)|LONGBLOB|DATE|TIME|DATETIME|TIME(6)"; got != want {
+	if want := "VARBINARY(12)|VARBINARY(12)|VARBINARY(16)|VARBINARY(16)|LONGBLOB|DATE|TIME|DATETIME|TIME(6)"; got != want {
 		t.Errorf("hints\n got  %s\n want %s", got, want)
 	}
 }

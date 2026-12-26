@@ -353,13 +353,33 @@ func exprCollation(e query.Expression, sources []collationSource, def string) st
 				}
 			}
 		}
+	case *query.JSONPathExpr:
+		if x.AsText {
+			return "utf8mb4_bin" // j->>'$.k'
+		}
 	case *query.FunctionCall:
 		if name, ok := explicitCollation(x); ok {
 			return normalizeCollation(name)
 		}
+		switch strings.ToUpper(x.Name) {
+		case "JSON_UNQUOTE", "JSON_QUOTE", "JSON_TYPE", "JSON_PRETTY":
+			return "utf8mb4_bin" // a JSON value's text
+		case "JSON_VALUE":
+			ret := query.JSONValueReturning(x)
+			if len(x.Args) == 2 || ret == nil {
+				return "utf8mb4_0900_bin"
+			}
+			switch strings.ToUpper(ret.TypeName) {
+			case "CHAR", "VARCHAR", "NCHAR", "TEXT":
+				return "utf8mb4_0900_bin"
+			}
+		}
 		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
 			for _, arg := range collationArgs(x) {
 				if coll := exprCollation(arg, sources, def); coll != "" {
+					if coll == jsonResultMarker || coll == jsonExtractMarker {
+						return "utf8mb4_bin" // CONCAT(j, ''): JSON text
+					}
 					return coll
 				}
 			}
