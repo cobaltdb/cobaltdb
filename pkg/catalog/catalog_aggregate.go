@@ -1032,6 +1032,10 @@ type sumAccumulator struct {
 	// (aggregateArgScale): AVG divides with MySQL's digits for it.
 	declScale int
 	hasDecl   bool
+	// roundArg: each value is first rounded to declScale, as MySQL keeps
+	// a window's (or a temporary table's) running sum in a field of the
+	// argument's type: AVG(0.1 / b) OVER () adds 0.1 / 949.9 as 0.00011.
+	roundArg bool
 }
 
 // add folds one value into the sum. NULLs and non-numeric values are ignored,
@@ -1043,6 +1047,9 @@ func (a *sumAccumulator) add(v interface{}) {
 	// A string is summed as its leading number and TRUE as 1, like
 	// arithmetic (MySQL: SUM('3x') is 3); they used to be skipped.
 	v = arithmeticOperand(v)
+	if a.roundArg && a.hasDecl && !a.approx {
+		v = roundToDeclScale(v, a.declScale)
+	}
 	if a.exact == nil && (needsExactSum(v) || a.floatSumLosesDigits(v)) {
 		a.exact = a.exactSoFar()
 	}
@@ -2886,4 +2893,20 @@ func computeBitAggregate(values []interface{}, funcName string) interface{} {
 		return int64(acc)
 	}
 	return acc
+}
+
+// roundToDeclScale is v rounded half away from zero to scale decimals,
+// as a DECIMAL(p,scale) field stores it (sumAccumulator.roundArg); v
+// itself when it has no more decimals or is no decimal number.
+func roundToDeclScale(v interface{}, scale int) interface{} {
+	switch x := v.(type) {
+	case float64:
+		if d, ok := decimalPlaces(x); ok && d <= scale {
+			return v
+		}
+		return query.RoundFloatDecimal(x, scale)
+	case query.Decimal:
+		return query.ExactFraction(query.RoundRat(x.Rat(), scale))
+	}
+	return v
 }

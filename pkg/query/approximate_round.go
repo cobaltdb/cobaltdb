@@ -384,13 +384,18 @@ func leadingDouble(s string) float64 {
 // false for other operands.
 func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{}) (interface{}, bool, error) {
 	stringTyped := false
+	_, ld := left.(Decimal)
+	_, rd := right.(Decimal)
+	decimalOperand := ld || rd
 	switch e.Operator {
 	case TokenPlus, TokenMinus, TokenStar, TokenPercent:
 		stringTyped = stringTypedOperand(e.Left, ev) || stringTypedOperand(e.Right, ev)
 	case TokenSlash:
-		// Only an IF or CASE typed as a string by its branches: other
-		// quotients are the evaluator's (DECIMAL division).
-		if stringTyped = stringTypedOperand(e.Left, ev) || stringTypedOperand(e.Right, ev); !stringTyped {
+		// Only an IF or CASE typed as a string by its branches, or an
+		// exact Decimal value next to a DOUBLE (1e0 / d is a DOUBLE, it
+		// was DECIMAL division's four digits): other quotients are the
+		// evaluator's (DECIMAL division).
+		if stringTyped = stringTypedOperand(e.Left, ev) || stringTypedOperand(e.Right, ev); !stringTyped && !decimalOperand {
 			return nil, false, nil
 		}
 	default:
@@ -404,7 +409,7 @@ func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{})
 	_, lf := left.(float64)
 	_, rf := right.(float64)
 	jsonOperand := jsonOperandKind(e.Left) != 0 || jsonOperandKind(e.Right) != 0
-	if !lf && !rf && !jsonOperand && !stringTyped {
+	if !lf && !rf && !jsonOperand && !stringTyped && !decimalOperand {
 		return nil, false, nil // integers: exact either way
 	}
 	if !approximateExpr(e.Left, ev, 0) && !approximateExpr(e.Right, ev, 0) {

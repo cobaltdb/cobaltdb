@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- ABS, ROUND and TRUNCATE of an integer count as integer operands in
+  DECIMAL result scales: `ABS(3) + d` is sent with d's scale
+  (8.370000...), as MySQL does; so does COALESCE(NULL, 3).
+- Window SUM/AVG of a DECIMAL expression add each value at the
+  expression's scale, as MySQL's window buffer stores it
+  (`AVG(0.1 / b) OVER ()`).
+- A DOUBLE divided by an exact DECIMAL value (more than 15 significant
+  digits) is a DOUBLE, as in MySQL: `1e0 / d` returned DECIMAL division's
+  four digits (-0.0002 instead of -0.00021336449455441528).
+
 ## [0.11.0] - 2026-12-26
 
 ### Changed

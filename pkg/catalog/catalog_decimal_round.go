@@ -163,6 +163,7 @@ func (c *Catalog) windowAccumulator(we *query.WindowExpr, table *TableDef) sumAc
 	acc := sumAccumulator{approx: c.windowArgApprox(we, table)}
 	if table != nil && len(we.Args) > 0 {
 		acc.declScale, acc.hasDecl = c.aggregateArgScale(we.Args[0], table.Columns)
+		acc.roundArg = true
 	}
 	return acc
 }

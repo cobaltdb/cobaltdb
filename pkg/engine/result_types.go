@@ -1123,6 +1123,10 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			if len(e.Args) == 1 {
 				if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k == scaleDecimal {
 					return s, k
+				} else if k == scaleInteger && name == "ABS" {
+					// ABS(3) + d has d's scale (8.370000...), as an
+					// integer operand gives it.
+					return 0, scaleInteger
 				}
 			}
 		case "NULLIF":
@@ -1239,6 +1243,8 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 						return int(min(d, int64(xs), int64(maxDecimalScale))), k
 					}
 					return xs, k
+				} else if k == scaleInteger {
+					return 0, scaleInteger // ROUND(3) + d: an integer operand
 				}
 			}
 		case "COUNT":
@@ -1280,13 +1286,20 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			// (MySQL prints an integer branch of IF/CASE without the
 			// decimals, so those are left alone.)
 			best, kind := 0, scaleUnknown
-			allInteger := len(e.Args) > 0
+			allInteger, integers := len(e.Args) > 0, 0
 			for _, a := range e.Args {
 				s, k := scaleOf(a, lookup, depth+1)
-				if _, isNull := a.(*query.NullLiteral); k == scaleUnknown && !isNull {
+				_, isNull := a.(*query.NullLiteral)
+				if k == scaleUnknown && !isNull {
 					// A DOUBLE or string argument makes the result one:
 					// COALESCE(double_col, dec_col) is a DOUBLE (MySQL).
 					return 0, scaleUnknown
+				}
+				if isNull {
+					continue // COALESCE(NULL, 3) is an integer
+				}
+				if k == scaleInteger {
+					integers++
 				}
 				if k == scaleDecimal {
 					if s > best {
@@ -1298,7 +1311,7 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 					allInteger = false
 				}
 			}
-			if kind == scaleUnknown && allInteger {
+			if kind == scaleUnknown && allInteger && integers > 0 {
 				// IFNULL(int_col, 0) is an integer: SUM(IFNULL(x, 0)) / 1000
 				// is then DECIMAL with scale 4, as in MySQL (Matomo's
 				// sum_time_* metrics read 0 for 0.0000).
