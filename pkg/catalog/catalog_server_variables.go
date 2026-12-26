@@ -239,6 +239,8 @@ func serverInfoVariable(name string) (interface{}, bool) {
 		return int64(16384), true
 	case "sql_require_primary_key", "require_secure_transport":
 		return int64(0), true
+	case "restrict_fk_on_non_standard_key":
+		return int64(1), true
 	case "secure_file_priv":
 		// The directory LOAD DATA and SELECT ... INTO OUTFILE may use
 		// (Options.Security.FDWAllowedDirs); NULL disables them.

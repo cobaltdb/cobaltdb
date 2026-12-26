@@ -2020,7 +2020,7 @@ var knownSystemVariables = []string{
 	"read_buffer_size", "thread_cache_size", "open_files_limit", "max_prepared_stmt_count",
 	"max_sp_recursion_depth", "innodb_file_per_table", "innodb_strict_mode", "local_infile",
 	"innodb_flush_log_at_trx_commit", "sync_binlog", "innodb_default_row_format",
-	"innodb_page_size", "sql_require_primary_key", "require_secure_transport", "secure_file_priv",
+	"innodb_page_size", "restrict_fk_on_non_standard_key", "sql_require_primary_key", "require_secure_transport", "secure_file_priv",
 }
 
 // ShowVariableValue is a variable's value as SHOW VARIABLES writes it:
