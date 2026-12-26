@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"reflect"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -25,6 +26,10 @@ type ColumnOrigin struct {
 	// (SELECT x.id FROM (SELECT id FROM t) x): CTAS gives it no implicit
 	// DEFAULT 0, as it does an expression.
 	readsColumn bool
+	// viaView marks a column read through a view (viewColumnOrigins);
+	// starOrgTable is the base table a star over the view names for it.
+	viaView      bool
+	starOrgTable string
 }
 
 // ColumnOrigins returns each result column's origin (zero for columns that
@@ -78,6 +83,10 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 		}
 		infos, ok := db.catalog.ColumnKeyInfos(ref.Name)
 		if !ok {
+			if cols, ok := db.viewColumnOrigins(ref.Name, alias, len(stmt.Joins) == 0); ok {
+				sources = append(sources, originSource{alias: alias, name: ref.Name, cols: cols, base: true})
+				return
+			}
 			sources = append(sources, originSource{alias: alias, name: ref.Name})
 			return
 		}
@@ -134,6 +143,7 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 	}
 	var out []ColumnOrigin
 	known := false
+	correlatedAggregate := correlatedAggregateItem(stmt)
 	// open is where the one star over a source of unknown columns (a
 	// derived table) goes; its columns are those the other items leave.
 	open := -1
@@ -154,16 +164,23 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 					open = len(out)
 					continue
 				}
-				out = append(out, s.cols...)
+				for _, c := range s.cols {
+					if c.starOrgTable != "" {
+						c.OrgTable = c.starOrgTable // SELECT * FROM v: v's base table
+					}
+					out = append(out, c)
+				}
 				known = known || len(s.cols) > 0
 			}
 		case *query.Identifier:
 			o := lookup("", e.Name)
 			known = known || o.OrgTable != "" || o.NotNull
+			o.NotNull = o.NotNull && !correlatedAggregate
 			out = append(out, o)
 		case *query.QualifiedIdentifier:
 			o := lookup(e.Table, e.Column)
 			known = known || o.OrgTable != "" || o.NotNull
+			o.NotNull = o.NotNull && !correlatedAggregate
 			out = append(out, o)
 		default:
 			// COUNT(*), a + 1 of NOT NULL columns, literals, ...: MySQL marks
@@ -184,7 +201,46 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 	if !known || columns != nil && len(out) != len(columns) {
 		return nil
 	}
+	if stmt.Rollup {
+		rollupColumnOrigins(stmt, out)
+	}
 	return out
+}
+
+// rollupColumnOrigins gives a WITH ROLLUP query's columns MySQL's
+// metadata: every column is an expression of the rollup's temporary
+// result (no table or column name), and one reading a column outside an
+// aggregate may be NULL, as the super-aggregate rows hold NULL there (the
+// group columns were sent NOT NULL with NULL values).
+func rollupColumnOrigins(stmt *query.SelectStmt, out []ColumnOrigin) {
+	star := false
+	for _, col := range stmt.Columns {
+		if _, ok := col.(*query.StarExpr); ok {
+			star = true
+		}
+	}
+	for i := range out {
+		nullable := star || i >= len(stmt.Columns) || readsColumnOutsideAggregates(stmt.Columns[i])
+		out[i] = ColumnOrigin{Expression: true, NotNull: out[i].NotNull && !nullable}
+	}
+}
+
+// readsColumnOutsideAggregates reports whether e reads a column other
+// than inside an aggregate's arguments (a + 1, not COUNT(a)).
+func readsColumnOutsideAggregates(e query.Expression) bool {
+	found := false
+	walkUpsertColumns(reflect.ValueOf(&e).Elem(), func(v reflect.Value) bool {
+		x := v.Interface().(query.Expression)
+		if fc, ok := x.(*query.FunctionCall); ok && isWhereAggregate(fc) {
+			return true
+		}
+		if _, column := columnRefParts(x); column != "" {
+			found = true
+			return true
+		}
+		return false
+	})
+	return found
 }
 
 // derivedColumnOrigins is a derived table's columns as an origin source:
@@ -236,6 +292,36 @@ func (db *DB) derivedColumnOrigins(sub *query.SelectStmt) ([]ColumnOrigin, bool)
 	return cols, true
 }
 
+// viewColumnOrigins is a view's columns as an origin source: MySQL sends
+// them as columns of the view, NOT NULL and NO_DEFAULT_VALUE as the
+// columns they read have them (an expression's NOT NULL as it can be
+// NULL), without key flags. They went out with no flags at all. Read
+// alone (single) through a star, a view column that is a base table's
+// column names that table as its original table, as MySQL's merged view
+// does (SELECT * FROM v; SELECT a FROM v names v).
+func (db *DB) viewColumnOrigins(name, alias string, single bool) ([]ColumnOrigin, bool) {
+	body, err := db.catalog.GetView(name)
+	if err != nil || body == nil || len(body.Columns) == 0 {
+		return nil, false
+	}
+	inner := db.resultColumnOrigins(body, nil)
+	if inner == nil {
+		return nil, false
+	}
+	cols, ok := db.derivedColumnOrigins(body)
+	if !ok || len(cols) != len(inner) {
+		return nil, false
+	}
+	for i := range cols {
+		cols[i].Table, cols[i].OrgTable, cols[i].viaView = alias, name, true
+		if single && cols[i].readsColumn && inner[i].OrgTable != "" && !inner[i].viaView {
+			cols[i].starOrgTable = inner[i].OrgTable
+		}
+		cols[i].NoDefault = inner[i].NoDefault && cols[i].readsColumn
+	}
+	return cols, true
+}
+
 // typeAggregatingExpr reports expressions whose MySQL field type comes
 // from their arguments' types (IFNULL(text_col, 'a') stays a BLOB-typed
 // text), not from their length.
@@ -274,8 +360,8 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		return !nullable // DATABASE() is NULL without a database
 	}
 	switch x := e.(type) {
-	case *query.NumberLiteral, *query.StringLiteral, *query.BooleanLiteral, *query.IsNullExpr:
-		return true
+	case *query.NumberLiteral, *query.StringLiteral, *query.BooleanLiteral, *query.IsNullExpr, *query.ExistsExpr:
+		return true // EXISTS (...) is 1 or 0
 	case *query.Identifier:
 		return lookup("", x.Name).NotNull
 	case *query.QualifiedIdentifier:
@@ -315,7 +401,7 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		}
 	case *query.WindowExpr:
 		switch strings.ToUpper(x.Function) {
-		case "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE", "COUNT", "PERCENT_RANK", "CUME_DIST":
+		case "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE", "COUNT", "PERCENT_RANK", "CUME_DIST", "BIT_AND", "BIT_OR", "BIT_XOR":
 			return true // never NULL, as MySQL declares them
 		}
 	case *query.CaseExpr:

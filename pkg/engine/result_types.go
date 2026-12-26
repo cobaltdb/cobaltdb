@@ -73,7 +73,30 @@ type outerResultScope struct {
 // declaredResultInfo is declaredResultTypesWith with the columns of bare
 // NULL items and each item's result column.
 func (db *DB) declaredResultInfo(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource) declaredResult {
-	return db.declaredResultInfoWithOuter(stmt, columns, ctes, nil)
+	decl := db.declaredResultInfoWithOuter(stmt, columns, ctes, nil)
+	if stmt != nil && stmt.Rollup {
+		rollupEnumTypes(stmt, decl.types)
+	}
+	return decl
+}
+
+// rollupEnumTypes types a WITH ROLLUP query's ENUM and SET columns as
+// MySQL 8.4 sends them: CHAR of the column's display length (no ENUM or
+// SET flag), VARCHAR when an ORDER BY sorts the rollup's rows.
+func rollupEnumTypes(stmt *query.SelectStmt, types []string) {
+	for i, typ := range types {
+		switch hintBase(strings.ToUpper(strings.TrimSpace(typ))) {
+		case "ENUM", "SET":
+			hint := declaredHint(typ)
+			if open := strings.IndexByte(hint, '('); open > 0 {
+				if len(stmt.OrderBy) > 0 {
+					types[i] = "VARCHAR" + hint[open:]
+				} else {
+					types[i] = "CHAR" + hint[open:]
+				}
+			}
+		}
+	}
 }
 
 func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource, outerScopes []outerResultScope) declaredResult {
@@ -475,10 +498,14 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 						continue
 					}
 				}
+				if typ, ok := windowValueColumnType(e, lookup); ok {
+					out = append(out, typ)
+					continue
+				}
 			}
 			switch strings.ToUpper(e.Function) {
-			case "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE":
-				// MySQL's ranking functions are BIGINT UNSIGNED.
+			case "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE", "BIT_AND", "BIT_OR", "BIT_XOR":
+				// MySQL's ranking functions and BIT_* are BIGINT UNSIGNED.
 				out = append(out, "BIGINT UNSIGNED")
 				continue
 			case "COUNT":
@@ -3010,4 +3037,61 @@ func (db *DB) storesInTemporaryTable(stmt *query.SelectStmt) bool {
 		}
 	}
 	return false
+}
+
+// windowValueColumnType is the type MySQL 8.4 gives a window function
+// returning one of its argument's values (MIN, MAX, FIRST_VALUE,
+// LAST_VALUE, NTH_VALUE, LAG and LEAD without a default) of a plain
+// column, which its window buffer stores: integers narrower than INT as
+// INT and the others as BIGINT, YEAR as INT UNSIGNED, CHAR, ENUM and SET
+// as VARCHAR of their display length, temporal, text, binary, JSON and
+// floating-point columns as declared. Over no rows (an empty result, a
+// COM_STMT_PREPARE probe) these were VARCHAR(16383), and MAX of a
+// TIMESTAMP(3) or TIME(2) a DECIMAL.
+func windowValueColumnType(e *query.WindowExpr, lookup func(qualifier, column string) string) (string, bool) {
+	switch strings.ToUpper(e.Function) {
+	case "MIN", "MAX", "FIRST_VALUE", "LAST_VALUE":
+		if len(e.Args) != 1 {
+			return "", false
+		}
+	case "NTH_VALUE", "LAG", "LEAD":
+		if len(e.Args) < 1 || len(e.Args) > 2 {
+			return "", false
+		}
+	default:
+		return "", false
+	}
+	var typ string
+	switch a := e.Args[0].(type) {
+	case *query.Identifier:
+		typ = lookup("", a.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(a.Table, a.Column)
+	}
+	if typ == "" || strings.HasPrefix(typ, "\x00") {
+		return "", false
+	}
+	upper := strings.ToUpper(strings.TrimSpace(typ))
+	unsigned := ""
+	if strings.Contains(upper, "UNSIGNED") || strings.Contains(upper, "ZEROFILL") {
+		unsigned = " UNSIGNED"
+	}
+	switch hintBase(upper) {
+	case "TINYINT", "SMALLINT", "MEDIUMINT", "BOOLEAN", "BOOL":
+		return "INT" + unsigned, true
+	case "INT", "INTEGER", "BIGINT":
+		return "BIGINT" + unsigned, true
+	case "YEAR":
+		return "INT UNSIGNED", true
+	case "ENUM", "SET", "CHAR":
+		hint := declaredHint(typ)
+		if open := strings.IndexByte(hint, '('); open > 0 {
+			return "VARCHAR" + hint[open:], true
+		}
+	case "DATE", "DATETIME", "TIMESTAMP", "TIME", "VARCHAR", "VARBINARY",
+		"TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT", "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB",
+		"JSON", "DOUBLE", "REAL", "FLOAT":
+		return typ, true
+	}
+	return "", false
 }

@@ -112,6 +112,25 @@ func binaryByteArguments(name string, exprs []Expression, args []interface{}, ev
 		}
 		args[i] = string(r)
 	}
+	if upper == "INSERT" && len(args) == 4 {
+		// INSERT returns a binary string unchanged when pos is past its
+		// bytes (INSERT(X'E2822C', 4, 3, 'z') is X'E2822C'); the handler
+		// checks pos against the text's UTF-8 length, which the bytes
+		// above 0x7F, now two-byte characters, would exceed.
+		if s, ok := args[0].(string); ok {
+			n := int64(utf8.RuneCountInString(s))
+			switch p := args[1].(type) {
+			case int64:
+				if p > n {
+					args[1] = int64(0)
+				}
+			case float64:
+				if p > float64(n) {
+					args[1] = int64(0)
+				}
+			}
+		}
+	}
 	return true
 }
 

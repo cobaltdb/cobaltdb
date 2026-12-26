@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A view's result columns carry MySQL 8.4's metadata: the view as their
+  table and the NOT NULL and NO_DEFAULT_VALUE flags of the columns they
+  read (SELECT * of a view alone names their base table, as MySQL's merged
+  view does); they went out with no table and no flags.
+- Window functions returning their argument's value (MIN, MAX, LAG,
+  LEAD, FIRST_VALUE, LAST_VALUE, NTH_VALUE of a column) have MySQL 8.4's
+  types also over no rows: they were VARCHAR in empty results and
+  COM_STMT_PREPARE probes, so binary results sent their numbers as text,
+  and MAX of a TIMESTAMP(3) or TIME(2) column was a DECIMAL; BIT_AND/OR/XOR
+  OVER are BIGINT UNSIGNED NOT NULL.
+- A select list holding a correlated scalar subquery that aggregates
+  sends the outer query's plain columns as nullable, as MySQL 8.4 does,
+  and EXISTS (...) is NOT NULL.
+- WITH ROLLUP queries send MySQL 8.4's column metadata: columns reading a
+  group column may be NULL (they were sent NOT NULL and then held NULL in
+  the super-aggregate rows), name no table, and ENUM/SET group columns are
+  CHAR (VARCHAR under ORDER BY) without the ENUM/SET flag.
+- INSERT() returns a binary string unchanged when the position is past
+  its bytes: a byte above 0x7F was counted twice, so
+  INSERT(X'E2822C', 4, 3, 'z') appended 'z'.
 - SHOW INDEX, SHOW CREATE TABLE/VIEW/TRIGGER/PROCEDURE/FUNCTION/EVENT/
   DATABASE, SHOW DATABASES, SHOW PLUGINS, SHOW GRANTS and SHOW
   [FULL] PROCESSLIST send MySQL 8.4's column types and NOT NULL flags
