@@ -100,10 +100,8 @@ func integerFunctionLength(e query.Expression, lookup func(qualifier, column str
 				return 21, true
 			}
 			if name == "CEIL" || name == "CEILING" || name == "FLOOR" {
-				if s, k := scaleOf(x.Args[0], lookup, depth+1); k == scaleDecimal {
-					if p, ok := decimalPrecision(x.Args[0], lookup, depth+1); ok && p-s+1 <= 18 {
-						return 21, true // MySQL: bigint up to 18 digits
-					}
+				if n, ok := floorCeilDigits(x.Args[0], lookup, depth+1); ok && n <= 18 {
+					return 21, true // MySQL: bigint up to 18 digits
 				}
 			}
 		case "INTDIV":

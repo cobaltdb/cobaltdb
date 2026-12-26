@@ -52,8 +52,8 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 	case *CastExpr:
 		return !x.Array && isDoubleCastType(x.TypeName) // CAST(2.5 AS DOUBLE)
 	case *UnaryExpr:
-		if x.Operator == TokenMinus && hexLiteral(x.Expr) {
-			return true // -(0x41) is a DOUBLE in MySQL, as a string's negation
+		if x.Operator == TokenMinus && (hexLiteral(x.Expr) || TextTypedExpression(x.Expr) || characterColumn(x.Expr, ev)) {
+			return true // -(0x41), -CONCAT(d) and -s are DOUBLEs in MySQL
 		}
 		return approximateExpr(x.Expr, ev, depth+1)
 	case *BinaryExpr:

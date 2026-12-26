@@ -181,6 +181,53 @@ func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableS
 	return nil
 }
 
+// checkAlterKeyNames gives MySQL's 1176 for a RENAME INDEX or ALTER INDEX
+// of an ALTER TABLE naming a key the table lacks, drops in the statement
+// or renames in an earlier RENAME INDEX, before the statement copies any
+// row (1366 of a MODIFY) or names its added keys (1061): MySQL finds them
+// while it prepares the new definition, RENAME INDEX first. A DROP INDEX
+// of a missing key is left to its 1091, which MySQL reports first.
+func (db *DB) checkAlterKeyNames(table string, actions []*query.AlterTableStmt) error {
+	onTable := func(name string) bool {
+		if db.fullTextIndexOnTable(table, name) != "" {
+			return true
+		}
+		resolved := db.indexNameOnTable(table, name)
+		if idx, err := db.catalog.GetVectorIndex(resolved); err == nil && strings.EqualFold(idx.TableName, table) {
+			return true
+		}
+		idx, err := db.catalog.GetIndex(resolved)
+		return err == nil && strings.EqualFold(idx.TableName, table) && !idx.Hidden
+	}
+	gone := map[string]bool{}
+	for _, a := range actions {
+		if a.Action != "DROP_INDEX" {
+			continue
+		}
+		if !onTable(a.ConstraintName) {
+			return nil // DROP INDEX's 1091 comes first
+		}
+		gone[strings.ToLower(a.ConstraintName)] = true
+	}
+	exists := func(name string) bool {
+		return !gone[strings.ToLower(name)] && onTable(name)
+	}
+	for _, kind := range []string{"RENAME_INDEX", "INDEX_VISIBILITY"} {
+		for _, a := range actions {
+			if a.Action != kind || strings.EqualFold(a.OldName, "primary") {
+				continue
+			}
+			if !exists(a.OldName) {
+				return fmt.Errorf("Key '%s' doesn't exist in table '%s'", a.OldName, table) //nolint:staticcheck // MySQL's message (1176)
+			}
+			if kind == "RENAME_INDEX" {
+				gone[strings.ToLower(a.OldName)] = true
+			}
+		}
+	}
+	return nil
+}
+
 // checkCopyAlgorithm gives MySQL's answers to an ALTER TABLE's algorithm
 // and its foreign keys: ADD FOREIGN KEY with ALGORITHM=INPLACE needs
 // foreign key checks off (1846); with ALGORITHM=COPY, or ADD FOREIGN KEY

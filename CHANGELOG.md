@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `BINARY x` of a number is the binary string of its text, as CAST(x AS
+  BINARY) and MySQL give it (`HEX(BINARY 5)` is 35, a VARBINARY column).
+- A binary literal or constant binary function compared with, NULLIF'd
+  or concatenated to text whose collation wins (a character or ENUM
+  column, CAST AS CHAR) fails with 3854 when its bytes are no UTF-8, as
+  MySQL converts it to the text's character set.
+- FLOOR/CEIL of a DECIMAL with more than 18 digits (its integer digits,
+  one more with a fraction) is a DECIMAL(n,0) on the wire, as in MySQL
+  (`CEIL(a)` of a DECIMAL(32,12) is DECIMAL(21,0)); it was a BIGINT.
+- The negation of text (`-CONCAT(d)`, `-s` of a character column) is a
+  DOUBLE, as in MySQL: window and grouped AVG/SUM of it added DECIMALs.
+- An ALTER TABLE whose RENAME INDEX or ALTER INDEX names a key the table
+  lacks, drops or renames in the same statement fails with 1176 before
+  it copies rows (1366) or names its added keys (1061), as MySQL does;
+  ALTER INDEX of a key renamed in the statement, by either name, was
+  accepted.
+- ALTER TABLE ... ADD CHECK validates the stored rows against the
+  declared checks only: an ENUM's error value '' no longer fails it with
+  1265, as MySQL keeps the value.
+- ALTER TABLE ... MODIFY of an ENUM or SET column to YEAR converts each
+  value's position or bit mask ('a' is 2001), as MySQL does; it failed
+  with 1366.
 - A CREATE TABLE with a second primary key reports 1068 when MySQL's key
   checks reach it in definition order: a duplicate key name (1061) or a
   bad prefix (1089) of an earlier key comes first, and 1068 comes before

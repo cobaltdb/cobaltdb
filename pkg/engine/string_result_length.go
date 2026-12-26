@@ -490,6 +490,9 @@ func binaryFunctionType(fc *query.FunctionCall, lookup func(qualifier, column st
 			break
 		}
 		n, ok := binaryCharsLength(fc.Args[0], lookup)
+		if !ok && query.ApproximateExpr(fc.Args[0], nil) {
+			n, ok = 23, true // a DOUBLE's text (BINARY 1e0), MySQL's VARBINARY
+		}
 		return varbinary(n, ok)
 	}
 	return "", false

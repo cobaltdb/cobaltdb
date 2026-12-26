@@ -1575,6 +1575,9 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if v, ok := jsonComparison(ev, e.Operator, e.Left, rightExpr, left, right); ok {
 			return v, nil
 		}
+		if err := binaryLiteralConversionError(ev, e.Left, rightExpr, left, right); err != nil {
+			return nil, err
+		}
 	}
 	if e.Operator == TokenAnd || e.Operator == TokenOr {
 		if t, ok := jsonLogicalOperand(ev, e.Left, left); ok {
@@ -2503,6 +2506,20 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		// as in MySQL; its text values are strings like any other.
 		if be, ok := ev.(BinaryColumnEvaluator); ok && len(e.Args) == 1 && be.IsBinaryStringColumn(e.Args[0]) {
 			return e.Args[0].Evaluate(ev)
+		}
+	case CollateFunction:
+		// BINARY 5 is the binary string '5' (HEX(BINARY 5) is 35), as
+		// CAST(5 AS BINARY): a number's text, DECIMALs at their scale.
+		if lit, ok := e.Args[1].(*StringLiteral); ok && len(e.Args) == 2 && lit.Value == "binary" {
+			v, err := e.Args[0].Evaluate(ev)
+			if err != nil || v == nil {
+				return v, err
+			}
+			switch v.(type) {
+			case string, []byte:
+				return v, nil
+			}
+			return binaryCastText(JSONExtractionText(e.Args[0], StringContextText(e.Args[0], v, ev))), nil
 		}
 	case "COLLATION", "CHARSET":
 		// A binary string by syntax (hex literal, BINARY x, CAST AS

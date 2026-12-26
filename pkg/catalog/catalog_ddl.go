@@ -759,7 +759,10 @@ func (c *Catalog) validateCheckConstraintsLocked(table *TableDef, copies bool) e
 					return err
 				}
 			}
-			if err := c.checkRowConstraints(table, row, nil); err != nil {
+			// A stored value is not written again: the check its type
+			// implies (an ENUM's error value '') is skipped, as MySQL
+			// copies it (checkRowConstraintsFrom with the row as old).
+			if err := c.checkRowConstraintsFrom(table, row, row, nil); err != nil {
 				return err
 			}
 		}
@@ -774,7 +777,7 @@ func (c *Catalog) validateCheckConstraintsLocked(table *TableDef, copies bool) e
 				if !live {
 					continue
 				}
-				if err := c.checkRowConstraints(table, pendingRow, nil); err != nil {
+				if err := c.checkRowConstraintsFrom(table, pendingRow, pendingRow, nil); err != nil {
 					return err
 				}
 			}

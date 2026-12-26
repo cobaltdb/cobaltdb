@@ -655,6 +655,9 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		if err := db.checkAlterColumnActions(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}
+		if err := db.checkAlterKeyNames(stmt.Table, actions); err != nil {
+			return Result{}, err
+		}
 		if err := db.checkCopyAlgorithm(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}

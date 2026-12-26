@@ -47,6 +47,13 @@ func binarySubstringError(name string, exprs []Expression, args []interface{}, e
 		hayIdx, needles = 0, []int{3}
 	case "MYSQL_TRIM":
 		hayIdx, needles = 0, []int{1}
+	case "NULLIF":
+		if len(exprs) == 2 && len(args) == 2 {
+			return binaryLiteralConversionError(ev, exprs[0], exprs[1], args[0], args[1])
+		}
+		return nil
+	case "CONCAT", "CONCAT_WS":
+		return concatLiteralConversionError(ev, exprs, args)
 	case "QUOTE":
 		// QUOTE converts a binary argument to the connection's character
 		// set: QUOTE(0xFF) is 3854.
@@ -166,4 +173,92 @@ func binaryOrd(name string, exprs []Expression, args []interface{}, ev Evaluator
 		return int64(0), true
 	}
 	return int64(s[0]), true
+}
+
+// binaryLiteralConversionError is MySQL's 3854 for a comparison or NULLIF
+// of text whose collation wins over a literal's (a character column, CAST
+// AS CHAR) with a binary literal (0xE282, _binary '...') whose bytes are
+// no UTF-8: MySQL converts the literal to the text's character set
+// (s = 0xE282 fails, 'a' = 0xE282 compares bytes, as two literals do, and
+// so does a binary column next to text); nil otherwise.
+func binaryLiteralConversionError(ev Evaluator, a, b Expression, av, bv interface{}) error {
+	if err := literalConvertedTo(ev, a, b, bv); err != nil {
+		return err
+	}
+	return literalConvertedTo(ev, b, a, av)
+}
+
+// concatLiteralConversionError is binaryLiteralConversionError for
+// CONCAT/CONCAT_WS: a binary literal argument next to a winning text
+// argument (CONCAT(s, 0xE282) fails, CONCAT('a', 0xE282) is binary).
+func concatLiteralConversionError(ev Evaluator, exprs []Expression, args []interface{}) error {
+	if len(exprs) != len(args) {
+		return nil
+	}
+	text := -1
+	for i, e := range exprs {
+		if winningText(ev, e) {
+			text = i
+			break
+		}
+	}
+	if text < 0 {
+		return nil
+	}
+	for i, e := range exprs {
+		if err := literalConvertedTo(ev, exprs[text], e, args[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func literalConvertedTo(ev Evaluator, textExpr, litExpr Expression, litVal interface{}) error {
+	if !coercibleBinary(ev, litExpr) {
+		return nil
+	}
+	var s string
+	switch x := litVal.(type) {
+	case string:
+		s = x
+	case []byte:
+		s = string(x)
+	default:
+		return nil
+	}
+	if utf8.ValidString(s) || !winningText(ev, textExpr) {
+		return nil
+	}
+	return &StringConversionError{Value: conversionErrorText(s)}
+}
+
+// winningText reports e, text whose collation a literal yields to: a
+// character column or CAST AS CHAR (not a binary string).
+func winningText(ev Evaluator, e Expression) bool {
+	if be, ok := ev.(BinaryStringEvaluator); ok && be.IsBinaryString(e) {
+		return false
+	}
+	if IsCharCast(e) {
+		return true
+	}
+	ce, ok := ev.(CharacterColumnEvaluator)
+	return ok && ce.IsCharacterColumn(e)
+}
+
+// coercibleBinary reports a binary string of coercible collation: a hex
+// or _binary literal, or a function of constants giving a binary string
+// (UNHEX('E282'), CONCAT(0xE2, 'b'), INSERT(0xE282, ...)); not CAST AS
+// BINARY or BINARY x, whose binary collation is implicit or explicit.
+func coercibleBinary(ev Evaluator, e Expression) bool {
+	switch x := e.(type) {
+	case *StringLiteral:
+		return x.Hex || strings.EqualFold(x.Introducer, "_binary")
+	case *FunctionCall:
+		if strings.EqualFold(x.Name, CollateFunction) || !constantOperand(x) {
+			return false
+		}
+		be, ok := ev.(BinaryStringEvaluator)
+		return ok && be.IsBinaryString(x)
+	}
+	return false
 }

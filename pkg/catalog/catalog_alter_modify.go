@@ -335,10 +335,11 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				if newCol.Type == "TEXT" {
 					v, _ = convertColumnValue(newCol, v) // a number becomes its text
 				}
-			} else if members := orderValues(old.SQLType); members != nil && toNumber && v != nil {
-				// MODIFY e INT of an ENUM is each value's position, of a
-				// SET its bit mask, as MySQL converts them (the member's
-				// text was read as a number).
+			} else if members := orderValues(old.SQLType); members != nil && v != nil && (toNumber || hintBaseType(strings.ToUpper(strings.TrimSpace(newCol.SQLType))) == "YEAR") {
+				// MODIFY e INT (or YEAR) of an ENUM is each value's
+				// position, of a SET its bit mask, as MySQL converts them
+				// (the member's text was read as a number; YEAR 'a' is
+				// 2001).
 				v = enumOrdinal(members, v)
 			} else if fromTemporal != "" && (toNumber || hintBaseType(strings.ToUpper(strings.TrimSpace(newCol.SQLType))) == "YEAR") {
 				// MODIFY d INT: a date is its number (20240304), a TIME

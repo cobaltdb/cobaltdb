@@ -1251,9 +1251,13 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			return 0, scaleInteger
 		case "FLOOR", "CEIL", "CEILING":
 			// FLOOR/CEIL of an exact number is an integer (MySQL), so
-			// FLOOR(price * 100) / 100 is a DECIMAL of scale 4.
+			// FLOOR(price * 100) / 100 is a DECIMAL of scale 4; past 18
+			// digits a DECIMAL(n,0) (floorCeilDigits).
 			if len(e.Args) == 1 {
 				if _, k := scaleOf(e.Args[0], lookup, depth+1); k != scaleUnknown {
+					if n, ok := floorCeilDigits(e.Args[0], lookup, depth+1); ok && n > 18 {
+						return 0, scaleDecimal
+					}
 					return 0, scaleInteger
 				}
 			}
@@ -2094,6 +2098,12 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		if strings.EqualFold(e.Name, "MOD") && len(e.Args) == 2 {
 			return decimalPrecision(&query.BinaryExpr{Left: e.Args[0], Operator: query.TokenPercent, Right: e.Args[1]}, lookup, depth+1)
 		}
+		switch strings.ToUpper(e.Name) {
+		case "FLOOR", "CEIL", "CEILING":
+			if len(e.Args) == 1 {
+				return floorCeilDigits(e.Args[0], lookup, depth+1)
+			}
+		}
 		if len(e.Args) != 1 || (e.Distinct && !distinctKeepsType(e.Name)) {
 			return 0, false
 		}
@@ -2834,4 +2844,26 @@ func unixTimestampSixDecimals(typ string) bool {
 		}
 	}
 	return false
+}
+
+// floorCeilDigits is the digits of FLOOR/CEIL of a DECIMAL arg, as MySQL
+// counts them: its integer digits, one more when it has a fraction (the
+// carry). Past 18 the result is a DECIMAL(n,0), else a BIGINT.
+func floorCeilDigits(arg query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	s, k := scaleOf(arg, lookup, depth)
+	if k != scaleDecimal {
+		return 0, false
+	}
+	p, ok := decimalPrecision(arg, lookup, depth)
+	if !ok {
+		return 0, false
+	}
+	n := p - s
+	if s > 0 {
+		n++
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n, true
 }
