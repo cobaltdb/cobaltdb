@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ALTER TABLE and DROP INDEX ... ON a name that is no base table fail as
+  MySQL 8.4's do before looking at their actions: 1146 for a missing table
+  (DROP INDEX gave 1091, RENAME INDEX 1176) and 1347 for a view; DROP
+  INDEX ... ON a temporary table found no index (the statement was not
+  bound to the session's temporary table).
+- MIN/MAX of an ENUM or SET column keep the ENUM/SET flag only when
+  grouped: an ungrouped one is a CHAR(n) and ANY_VALUE a VARCHAR(n), as
+  MySQL 8.4 sends them.
+- A window SUM/AVG of a constant DECIMAL expression adds its whole
+  value, as MySQL does (it stores only arguments that read columns in its
+  window table at their scale): SUM(CAST(1/3 AS DECIMAL(30,12)) / 7) OVER ()
+  lost its last digits.
 - String results are sized as MySQL 8.4 sizes them: counts given by
   constant calls are read (SPACE(HEX(1)) is VARCHAR(1), SPACE(NULL) and
   CONVERT(SPACE(NULL) USING utf8mb4) VARCHAR(0), REPEAT(s, -1) LONGTEXT),

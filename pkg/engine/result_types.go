@@ -343,6 +343,20 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				// GROUP BY MySQL sends a YEAR without ZEROFILL (0, not
 				// 0000): a plain number here. ANY_VALUE is no aggregate: a
 				// temporary table stores an integer one as a BIGINT.
+				if base := hintBase(strings.ToUpper(typ)); base == "ENUM" || base == "SET" {
+					// MySQL keeps the ENUM/SET flag only for a grouped
+					// MIN/MAX: without GROUP BY it is a CHAR(n), and
+					// ANY_VALUE a VARCHAR(n).
+					hint := declaredHint(typ)
+					if open := strings.IndexByte(hint, '('); open > 0 {
+						switch {
+						case strings.EqualFold(e.Name, "ANY_VALUE"):
+							typ = "VARCHAR" + hint[open:]
+						case len(stmt.GroupBy) == 0:
+							typ = "CHAR" + hint[open:]
+						}
+					}
+				}
 				if _, integer := integerColumnRank[hintBase(strings.ToUpper(typ))]; integer && strings.EqualFold(e.Name, "ANY_VALUE") && db.catalog.GroupsThroughTemporaryTable(stmt) {
 					if strings.Contains(strings.ToUpper(typ), "UNSIGNED") {
 						typ = "BIGINT UNSIGNED"

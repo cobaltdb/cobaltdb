@@ -1277,6 +1277,9 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 	case *query.DropIndexStmt:
 		shown := s.Index
 		if s.Table != "" {
+			if err := db.alterTargetError(s.Table); err != nil {
+				return Result{}, err
+			}
 			name := db.fullTextIndexOnTable(s.Table, s.Index)
 			if name == "" {
 				var ok bool
@@ -2878,6 +2881,8 @@ func (db *DB) nameMissingObject(stmt query.Statement, err error) error {
 		case *query.AlterTableStmt:
 			name = db.missingAlterTable(s)
 		case *query.CreateIndexStmt:
+			name = s.Table
+		case *query.DropIndexStmt:
 			name = s.Table
 		case *query.LockTablesStmt:
 			for _, t := range s.Tables {

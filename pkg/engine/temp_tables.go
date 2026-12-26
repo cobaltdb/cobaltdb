@@ -257,6 +257,10 @@ func visitTableNames(v reflect.Value, f func(name *string, alias *string)) {
 			}
 		case *query.CreateIndexStmt:
 			f(&s.Table, nil)
+		case *query.DropIndexStmt:
+			if s.Table != "" {
+				f(&s.Table, nil) // DROP INDEX k ON tmp
+			}
 		case *query.AlterTableStmt:
 			f(&s.Table, nil)
 		case *query.DropTableStmt:

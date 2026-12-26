@@ -15,6 +15,9 @@ func TestWindowDecimalArgumentRoundedToScale(t *testing.T) {
 		"SELECT SUM(0.1 / b) OVER (ORDER BY id) FROM dz ORDER BY id":            "0.00011 0.00309 0.03642 0.05071",
 		"SELECT AVG(0.1 / b) OVER (PARTITION BY g) FROM dz ORDER BY id LIMIT 1": "0.001545",
 		"SELECT AVG(0.1 / b) FROM dz":                                           "0.012677232320719759",
+		// A constant argument is not stored in MySQL's window table, so
+		// its whole quotient is added.
+		"SELECT SUM(CAST(0.333333333333 AS DECIMAL(30,12)) / 12345678.123456789) OVER () FROM dz LIMIT 1": "0.000000108000007775892569692", // MySQL sends 0.0000001080000078 at scale 16
 	} {
 		if got := queryRowsText(t, db, ctx, q); got != want {
 			t.Errorf("%s = %s, want %s", q, got, want)

@@ -712,6 +712,9 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 	// ALTER TABLE t a, b, ...: the actions in order, stopping at the first
 	// failure; the statement's implicit transaction (execute) then undoes
 	// the ones before it, as MySQL's atomic DDL leaves the table unchanged.
+	if err := db.alterTargetError(stmt.Table); err != nil {
+		return Result{}, err
+	}
 	if len(stmt.More) == 0 {
 		// MODIFY a ... AFTER a is 1054, and RENAME INDEX z TO c of a
 		// missing z is 1176, before c's 1061.
@@ -1147,6 +1150,23 @@ func (db *DB) executeDropCollection(ctx context.Context, stmt *query.DropCollect
 		return Result{}, err
 	}
 	return Result{RowsAffected: 0}, nil
+}
+
+// alterTargetError is MySQL's error for ALTER TABLE or DROP INDEX ... ON
+// a name that is no base table, checked before the actions: 1347 for a
+// view, 1146 when nothing has the name (DROP INDEX gave 1091 and RENAME
+// INDEX 1176).
+func (db *DB) alterTargetError(table string) error {
+	if table == "" {
+		return nil
+	}
+	if _, isTable := db.catalog.ColumnExists(table, ""); isTable {
+		return nil
+	}
+	if v, err := db.catalog.GetView(table); err == nil && v != nil {
+		return fmt.Errorf("'%s' is not BASE TABLE", table) //nolint:staticcheck // MySQL's message (1347)
+	}
+	return catalog.ErrTableNotFound
 }
 
 // executeCreateIndex executes CREATE INDEX

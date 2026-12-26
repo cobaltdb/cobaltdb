@@ -163,9 +163,26 @@ func (c *Catalog) windowAccumulator(we *query.WindowExpr, table *TableDef) sumAc
 	acc := sumAccumulator{approx: c.windowArgApprox(we, table)}
 	if table != nil && len(we.Args) > 0 {
 		acc.declScale, acc.hasDecl = c.aggregateArgScale(we.Args[0], table.Columns)
-		acc.roundArg = true
+		// MySQL stores a window argument that reads columns in its
+		// window table at its scale; a constant one is evaluated as is:
+		// SUM(CAST(1/3 AS DECIMAL(30,12)) / 7) OVER () adds full quotients.
+		acc.roundArg = !literalExpression(we.Args[0])
 	}
 	return acc
+}
+
+// literalExpression reports an expression of literals, casts and
+// operators only (no columns, functions or subqueries).
+func literalExpression(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.CastExpr:
+		return literalExpression(x.Expr)
+	case *query.UnaryExpr:
+		return literalExpression(x.Expr)
+	case *query.BinaryExpr:
+		return literalExpression(x.Left) && literalExpression(x.Right)
+	}
+	return constantExpr(e)
 }
 
 // decimalModulo is a % b computed exactly for decimal operands (MOD(2.5,
