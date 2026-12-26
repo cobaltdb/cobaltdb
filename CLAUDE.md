@@ -2016,7 +2016,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   columns become base columns or the view's expressions
   (`requalifiedViewTarget`) and its WHERE is ANDed in; views only read
   are left to the join. A view target's check option is checked over the
-  joined rows after SET (`viewAfterCheck`; IGNORE ANDs it into the WHERE). A view with an INSTEAD OF trigger for the statement's event
+  joined rows after SET (`viewAfterCheck`, only each changed row's first
+  match, `firstJoinedRowsFail`; an ORDER BY ... LIMIT UPDATE probes the
+  rows its limit picks; IGNORE ANDs it into the WHERE). A view with an INSTEAD OF trigger for the statement's event
   keeps the trigger path (`Catalog.HasInsteadOfTrigger`).
 - **View stars** — CREATE VIEW expands `*` and `t.*` of a plain SELECT
   over base tables when the view is created, in its query and stored text

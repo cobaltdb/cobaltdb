@@ -666,7 +666,7 @@ func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []i
 			if ci.aggregateExpr != nil {
 				v, err := evaluateExpression(c, row, table.Columns, ci.aggregateExpr, args)
 				if err != nil {
-					evalErr = fmt.Errorf("failed to evaluate aggregate expression in table %s: %w", table.Name, err)
+					evalErr = err // MySQL reports the error as is
 				}
 				return v, err == nil
 			}

@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A REPLACE whose holder's BEFORE DELETE trigger refuses the delete uses
+  up the row's AUTO_INCREMENT value, as InnoDB's insert attempt does (a
+  generated value is taken, an explicit one raises the counter).
+- A view's check option checks only the rows an UPDATE changes: with
+  ORDER BY ... LIMIT the rows the limit picks, and in a multi-table
+  UPDATE the joined row a changed row takes its values from (the first
+  match), as MySQL does; every matched row or joined pair was checked,
+  failing UPDATEs MySQL runs.
+- Errors raised while evaluating a WHERE, a GROUP BY expression or an
+  aggregate's argument reach MySQL clients with the expression's own
+  message, as MySQL sends them, without the engine's wrapper ("failed to
+  evaluate aggregate expression in table t: ...", "WHERE evaluation
+  error: ...").
 - A DECIMAL division whose divisor is ABS, IFNULL, COALESCE, GREATEST,
   LEAST, NULLIF, IF, CASE or a scalar subquery of a quotient divides by
   the value passed on, as MySQL does (1/ABS(1/3) divided by the shown

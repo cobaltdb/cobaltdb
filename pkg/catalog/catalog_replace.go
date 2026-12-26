@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -138,6 +139,7 @@ func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertS
 				return deleteHolders(ictx, full, exprs)
 			})
 		} else if err := deleteHolders(rowCtx, pos, row); err != nil {
+			c.replaceAttemptAutoIncrement(table, pos, row, args, reservation)
 			return lastID, inserted, err
 		}
 		single := *stmt
@@ -167,6 +169,52 @@ func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertS
 		c.storeReturning(ctx, returningRows, returningCols)
 	}
 	return lastID, inserted, nil
+}
+
+// replaceAttemptAutoIncrement uses up the AUTO_INCREMENT value of a row
+// whose holders could not be deleted (a DELETE trigger refused): InnoDB's
+// REPLACE tries the insert first, which takes a generated value or raises
+// the counter past an explicit one, and meets the holder only then. A
+// REPLACE (10, dup) failing so made the next generated id 3, not 11.
+func (c *Catalog) replaceAttemptAutoIncrement(table *TableDef, pos map[string]int, row []query.Expression, args []interface{}, reservation *ignoredAutoIncrements) {
+	if len(table.PrimaryKey) != 1 || nonKeyAutoIncrement(table) {
+		return
+	}
+	col := table.GetColumnIndex(table.PrimaryKey[0])
+	if col < 0 || !table.Columns[col].AutoIncrement {
+		return
+	}
+	var given interface{}
+	if i, ok := pos[strings.ToLower(table.Columns[col].Name)]; ok && i < len(row) {
+		if _, isNull := row[i].(*query.NullLiteral); !isNull && !c.generatesAutoIncrement(table, table.Columns[col].Name, row[i], args) {
+			v, err := evaluateExpression(c, nil, nil, row[i], args)
+			if err != nil {
+				return
+			}
+			given = v
+		}
+	}
+	if given == nil {
+		if v, err := nextAutoIncrement(table); err == nil {
+			reservation.generated(v)
+		}
+		return
+	}
+	var v int64
+	switch n := given.(type) {
+	case int64:
+		v = n
+	case float64:
+		v = int64(math.Round(n))
+	default:
+		return
+	}
+	for {
+		cur := atomic.LoadInt64(&table.AutoIncSeq)
+		if v <= cur || atomic.CompareAndSwapInt64(&table.AutoIncSeq, cur, cappedAutoIncrement(table, v)) {
+			return
+		}
+	}
 }
 
 // replacePrefixConflict matches the row holding the key a REPLACE row

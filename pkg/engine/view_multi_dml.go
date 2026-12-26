@@ -112,7 +112,7 @@ func (db *DB) rewriteMultiTableViewUpdate(ctx context.Context, s *query.UpdateSt
 					after = substituteColumns(after, map[string]query.Expression{strings.ToLower(set.Column): set.Value}, q, q)
 				}
 			}
-			checks = append(checks, viewAfterCheck{view: *slot.name, after: after})
+			checks = append(checks, viewAfterCheck{view: *slot.name, after: after, qualifier: q, table: t.table})
 		}
 		*slot.name, *slot.alias = t.table, q
 	}
@@ -124,19 +124,10 @@ func (db *DB) rewriteMultiTableViewUpdate(ctx context.Context, s *query.UpdateSt
 			cp.Where = andExprs(cp.Where, holds)
 			continue
 		}
-		probe := &query.SelectStmt{
-			Columns: []query.Expression{&query.NumberLiteral{Value: 1, Raw: "1"}},
-			From:    &query.TableRef{Name: cp.Table, Alias: cp.Alias},
-			Joins:   cp.Joins,
-			Where:   andExprs(cp.Where, &query.UnaryExpr{Operator: query.TokenNot, Expr: holds}),
-			Limit:   &query.NumberLiteral{Value: 1, Raw: "1"},
-		}
-		rows, err := db.query(ctx, "", probe, args)
+		failed, err := db.firstJoinedRowsFail(ctx, cp, c, holds, args)
 		if err != nil {
 			return nil, err
 		}
-		failed := rows.Next()
-		_ = rows.Close()
 		if failed {
 			return nil, errCheckOption(c.view)
 		}
@@ -149,6 +140,73 @@ func (db *DB) rewriteMultiTableViewUpdate(ctx context.Context, s *query.UpdateSt
 type viewAfterCheck struct {
 	view  string
 	after query.Expression
+	// qualifier and table name the view's base table in the statement.
+	qualifier, table string
+}
+
+// firstJoinedRowsFail reports whether a view target's check option fails
+// for a row the UPDATE changes. A row joined to several rows takes the
+// first one's values, as MySQL applies them (and the UPDATE does), so only
+// that pair is checked; a table without a primary key checks every pair.
+func (db *DB) firstJoinedRowsFail(ctx context.Context, cp *query.UpdateStmt, c viewAfterCheck, holds query.Expression, args []interface{}) (bool, error) {
+	notHolds := &query.UnaryExpr{Operator: query.TokenNot, Expr: holds}
+	var pk []string
+	if def, err := db.catalog.GetTable(c.table); err == nil {
+		pk = def.PrimaryKey
+	}
+	probe := &query.SelectStmt{
+		From:  &query.TableRef{Name: cp.Table, Alias: cp.Alias},
+		Joins: cp.Joins,
+	}
+	if len(pk) == 0 {
+		probe.Columns = []query.Expression{&query.NumberLiteral{Value: 1, Raw: "1"}}
+		probe.Where = andExprs(cp.Where, notHolds)
+		probe.Limit = &query.NumberLiteral{Value: 1, Raw: "1"}
+		rows, err := db.query(ctx, "", probe, args)
+		if err != nil {
+			return false, err
+		}
+		defer rows.Close()
+		return rows.Next(), nil
+	}
+	for _, col := range pk {
+		probe.Columns = append(probe.Columns, &query.QualifiedIdentifier{Table: c.qualifier, Column: col})
+	}
+	probe.Columns = append(probe.Columns, notHolds)
+	probe.Where = cp.Where
+	rows, err := db.query(ctx, "", probe, args)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	vals := make([]interface{}, len(pk)+1)
+	ptrs := make([]interface{}, len(vals))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return false, err
+		}
+		key := fmt.Sprintf("%#v", vals[:len(pk)])
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		switch x := vals[len(pk)].(type) {
+		case bool:
+			if x {
+				return true, nil
+			}
+		case nil:
+		default:
+			if fmt.Sprint(x) != "0" {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // rewriteMultiTableViewDelete rewrites a multi-table DELETE whose targets

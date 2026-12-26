@@ -227,3 +227,42 @@ func TestViewUpsertCheckOption(t *testing.T) {
 		_ = db.Close()
 	}
 }
+
+// UPDATE ... ORDER BY ... LIMIT through a view checks only the rows it
+// changes, and a multi-table UPDATE only the joined row whose values a
+// changed row takes (the first match), as MySQL does: every matched row,
+// or every joined pair, was checked.
+func TestViewCheckOptionChecksChangedRowsOnly(t *testing.T) {
+	ctx := context.Background()
+	setup := []string{
+		"CREATE TABLE wt (id INT PRIMARY KEY, a INT, b VARCHAR(5))",
+		"CREATE TABLE wu (id INT PRIMARY KEY, tid INT)",
+		"INSERT INTO wt VALUES (1, 5, 'c'), (2, 0, 'a'), (3, 2, 'a')",
+		"INSERT INTO wu VALUES (1, 1), (2, 2), (3, 2)",
+		"CREATE VIEW w1 AS SELECT * FROM wt WHERE a < 3 OR b = 'c' WITH CHECK OPTION",
+	}
+	for _, c := range []struct{ q, want string }{
+		{"UPDATE w1 SET a = a + 1 ORDER BY a DESC, id LIMIT 1", "1,6 2,0 3,2"},
+		{"UPDATE w1 SET a = a + 1 ORDER BY a, id LIMIT 1", "1,5 2,1 3,2"},
+		{"UPDATE w1 SET a = a + 1 ORDER BY a DESC LIMIT 2", "error"},
+		{"UPDATE w1 x JOIN wu y ON x.id = y.tid SET x.a = y.id", "1,1 2,2 3,2"},
+		{"UPDATE w1 x JOIN wu y ON x.id = y.tid SET x.a = y.id + 1", "error"},
+	} {
+		db, err := Open(":memory:", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		execAll(t, db, ctx, setup...)
+		_, err = db.Exec(ctx, c.q)
+		got := "error"
+		if err == nil {
+			got = queryRowsText(t, db, ctx, "SELECT id, a FROM wt ORDER BY id")
+		} else if !strings.Contains(err.Error(), "CHECK OPTION failed 'w1'") {
+			t.Errorf("%s: err = %v", c.q, err)
+		}
+		if got != c.want {
+			t.Errorf("%s: got %s, want %s", c.q, got, c.want)
+		}
+		_ = db.Close()
+	}
+}

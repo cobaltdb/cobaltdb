@@ -711,12 +711,42 @@ func (db *DB) checkViewUpdate(ctx context.Context, s *query.UpdateStmt, t *viewT
 		Where:   andExprs(s.Where, notAfter),
 		Limit:   &query.NumberLiteral{Value: 1, Raw: "1"},
 	}
+	limited := len(s.OrderBy) > 0 || s.Limit != nil
+	if limited {
+		// ORDER BY ... LIMIT picks the rows changed: probe those, each
+		// reporting whether the change takes it out of the view.
+		probe.Columns = []query.Expression{notAfter}
+		probe.Where = s.Where
+		probe.OrderBy = s.OrderBy
+		probe.Limit = s.Limit
+	}
 	rows, err := db.query(ctx, "", probe, args)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	if rows.Next() {
+	failed := false
+	for rows.Next() {
+		if !limited {
+			failed = true
+			break
+		}
+		var v interface{}
+		if err := rows.Scan(&v); err != nil {
+			return err
+		}
+		switch x := v.(type) {
+		case bool:
+			failed = x
+		case nil:
+		default:
+			failed = fmt.Sprint(x) != "0"
+		}
+		if failed {
+			break
+		}
+	}
+	if failed {
 		if def, derr := db.catalog.GetTable(t.table); derr == nil {
 			set := map[string]query.Expression{}
 			for _, a := range s.Set {

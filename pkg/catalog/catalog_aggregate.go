@@ -411,7 +411,7 @@ func (c *Catalog) groupAggregateValue(ci selectColInfo, groupRows [][]interface{
 				// degrading the aggregate to NULL/empty (the same contract
 				// as the grouped WHERE evaluation fixes).
 				if err != nil && firstAggErr == nil {
-					firstAggErr = fmt.Errorf("failed to evaluate aggregate expression in table %s: %w", table.Name, err)
+					firstAggErr = err // MySQL reports the error as is
 				}
 				return v, err == nil
 			}

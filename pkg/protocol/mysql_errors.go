@@ -1194,7 +1194,9 @@ func sanitizeMySQLError(err error) string {
 	return msg
 }
 
-var setExpressionPrefix = regexp.MustCompile(`^(?:INSERT...SELECT failed: )?failed to evaluate (?:SET expression|value) for column '[^']*': |^INSERT...SELECT failed: `)
+var setExpressionPrefix = regexp.MustCompile(`^(?:INSERT...SELECT failed: )?failed to evaluate (?:SET expression|value|ON UPDATE) for column '[^']*': |^INSERT...SELECT failed: ` +
+	// WHERE, GROUP BY and aggregate argument evaluation wrap the same way.
+	`|^(?:group by: )?failed to evaluate (?:WHERE|GROUP BY expression|aggregate expression) in table \S+: |^failed to evaluate \w+ argument: |^WHERE evaluation error: `)
 
 var tempTablePrefix = regexp.MustCompile(`__tmp\d+__`)
 
