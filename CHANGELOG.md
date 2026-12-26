@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-26
+
+### Changed
+
+- **Breaking (MySQL 8.4 parity, `#20`):** The MySQL protocol handshake,
+  `@@default_authentication_plugin`, `SHOW CREATE USER`, and
+  `cobaltdb-server -mysql-auth-plugin` now default to
+  `caching_sha2_password` instead of `mysql_native_password`. Existing
+  clients that authenticate with `mysql_native_password` continue to be
+  accepted, and servers can opt back into the legacy default via
+  `-mysql-auth-plugin=mysql_native_password`.
+- **MySQL 8.4 parity (`#14`):** Standalone `CREATE DATABASE` (when new or
+  not `IF NOT EXISTS` on an existing name) and `ALTER DATABASE` now report
+  `1` affected row (matching MySQL 8.4 and `-multi-database` mode), and
+  `-default-collation` help text reflects the `utf8mb4_0900_ai_ci` default.
+
 ### Fixed
 
 - GREATEST/LEAST of integers count as integers for AVG and SUM:
