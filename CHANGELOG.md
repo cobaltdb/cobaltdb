@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ALTER TABLE reports its definition errors in MySQL's order before it
+  copies any row: the column actions' 1054, then 1091 for DROP COLUMN
+  and DROP INDEX in statement order, 1176, a repeated column name (1060)
+  and each added key's 1061 or 1072; a MODIFY's conversion error (1366)
+  came first. A single RENAME INDEX of a missing key is 1176 before its
+  new name's 1061.
 - `BINARY x` of a number is the binary string of its text, as CAST(x AS
   BINARY) and MySQL give it (`HEX(BINARY 5)` is 35, a VARBINARY column).
 - A binary literal or constant binary function compared with, NULLIF'd

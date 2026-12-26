@@ -21,6 +21,8 @@ func TestAlterMissingKeyErrorOrder(t *testing.T) {
 		{"ALTER TABLE ak DROP INDEX ka, RENAME INDEX ka TO kq", "Key 'ka' doesn't exist"},
 		{"ALTER TABLE ak DROP INDEX nope, ALTER INDEX kx INVISIBLE", "Can't DROP 'nope'"},
 		{"ALTER TABLE ak MODIFY zz INT, ALTER INDEX kx INVISIBLE", "Unknown column 'zz'"},
+		{"ALTER TABLE ak RENAME INDEX z TO kb", "Key 'z' doesn't exist in table 'ak'"},
+		{"ALTER TABLE ak RENAME INDEX kb TO kb3, DROP COLUMN b", "Key 'kb' doesn't exist in table 'ak'"},
 	} {
 		if _, err := db.Exec(ctx, tc.q); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want %s", tc.q, err, tc.want)

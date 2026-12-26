@@ -146,20 +146,34 @@ func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableS
 	for _, col := range def.Columns {
 		exists[strings.ToLower(col.Name)] = true
 	}
-	dropped := map[string]bool{}
+	// DROP COLUMN and DROP INDEX of what the table lacks (or drops twice)
+	// are 1091, the first in statement order, after the column actions'
+	// 1054 (MySQL checks its drop list once the columns are prepared).
+	dropped, keyDropped := map[string]bool{}, map[string]bool{}
+	var dropErr error
 	for _, a := range actions {
-		if a.Action != "DROP" {
+		var name string
+		var missing bool
+		switch a.Action {
+		case "DROP":
+			name = a.Column.Name
+			if name == "" {
+				name = a.NewName
+			}
+			lower := strings.ToLower(name)
+			missing = !exists[lower] || dropped[lower]
+			dropped[lower] = true
+		case "DROP_INDEX":
+			name = a.ConstraintName
+			lower := strings.ToLower(name)
+			missing = keyDropped[lower] || lower != "primary" && !db.keyOnTable(table, name)
+			keyDropped[lower] = true
+		default:
 			continue
 		}
-		name := a.Column.Name
-		if name == "" {
-			name = a.NewName
+		if missing && dropErr == nil {
+			dropErr = fmt.Errorf("Can't DROP '%s'; check that column/key exists", name) //nolint:staticcheck // MySQL's message (1091)
 		}
-		lower := strings.ToLower(name)
-		if !exists[lower] || dropped[lower] {
-			return fmt.Errorf("Can't DROP '%s'; check that column/key exists", name) //nolint:staticcheck // MySQL's message (1091)
-		}
-		dropped[lower] = true
 	}
 	changed := map[string]bool{}
 	for _, a := range actions {
@@ -178,6 +192,112 @@ func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableS
 		}
 		changed[lower] = true
 	}
+	return dropErr
+}
+
+// keyOnTable reports table's key (index, full-text or vector index) of
+// in-table name name.
+func (db *DB) keyOnTable(table, name string) bool {
+	if db.fullTextIndexOnTable(table, name) != "" {
+		return true
+	}
+	resolved := db.indexNameOnTable(table, name)
+	if idx, err := db.catalog.GetVectorIndex(resolved); err == nil && strings.EqualFold(idx.TableName, table) {
+		return true
+	}
+	idx, err := db.catalog.GetIndex(resolved)
+	return err == nil && strings.EqualFold(idx.TableName, table) && !idx.Hidden
+}
+
+// checkAlterAddedNames gives MySQL's errors of an ALTER TABLE's new
+// definition before any row is copied (a MODIFY's 1366 comes after): a
+// column name the new column list repeats (1060), then, key by key in
+// statement order, an added key's explicit name another key has (1061)
+// or a column it names the new table lacks (1072).
+func (db *DB) checkAlterAddedNames(table string, actions []*query.AlterTableStmt) error {
+	def, err := db.catalog.GetTable(table)
+	if err != nil {
+		return nil
+	}
+	dropped, renamed := map[string]bool{}, map[string]string{}
+	var added []string
+	for _, a := range actions {
+		switch a.Action {
+		case "DROP":
+			name := a.Column.Name
+			if name == "" {
+				name = a.NewName
+			}
+			dropped[strings.ToLower(name)] = true
+		case "CHANGE":
+			renamed[strings.ToLower(a.OldName)] = a.Column.Name
+		case "RENAME_COLUMN":
+			renamed[strings.ToLower(a.OldName)] = a.NewName
+		case "ADD":
+			added = append(added, a.Column.Name)
+		}
+	}
+	cols := map[string]bool{}
+	var final []string
+	for _, col := range def.Columns {
+		if col.Hidden || dropped[strings.ToLower(col.Name)] {
+			continue
+		}
+		name := col.Name
+		if n, ok := renamed[strings.ToLower(name)]; ok {
+			name = n
+		}
+		final = append(final, name)
+	}
+	final = append(final, added...)
+	for _, name := range final {
+		if cols[strings.ToLower(name)] {
+			return fmt.Errorf("Duplicate column name '%s'", name) //nolint:staticcheck // MySQL's message (1060)
+		}
+		cols[strings.ToLower(name)] = true
+	}
+	gone, taken := map[string]bool{}, map[string]bool{}
+	for _, a := range actions {
+		switch a.Action {
+		case "DROP_INDEX":
+			gone[strings.ToLower(a.ConstraintName)] = true
+		case "RENAME_INDEX":
+			gone[strings.ToLower(a.OldName)] = true
+		}
+	}
+	// The existing keys come first in MySQL's key list: a RENAME INDEX
+	// to a name another key keeps (or another rename takes) is 1061
+	// before the added keys' errors.
+	for _, a := range actions {
+		if a.Action != "RENAME_INDEX" || strings.EqualFold(a.OldName, a.NewName) {
+			continue
+		}
+		lower := strings.ToLower(a.NewName)
+		if taken[lower] || !gone[lower] && db.keyOnTable(table, a.NewName) {
+			return fmt.Errorf("Duplicate key name '%s'", a.NewName) //nolint:staticcheck // MySQL's message (1061)
+		}
+		taken[lower] = true
+	}
+	for _, a := range actions {
+		if a.Action != "ADD_INDEX" && a.Action != "ADD_FULLTEXT" {
+			continue
+		}
+		if name := a.ConstraintName; name != "" {
+			lower := strings.ToLower(name)
+			if taken[lower] || !gone[lower] && db.keyOnTable(table, name) {
+				return fmt.Errorf("Duplicate key name '%s'", name) //nolint:staticcheck // MySQL's message (1061)
+			}
+			taken[lower] = true
+		}
+		for _, col := range a.ConstraintColumns {
+			if query.IsFunctionalKeyPart(col) {
+				continue
+			}
+			if !cols[strings.ToLower(col)] {
+				return fmt.Errorf("Key column '%s' doesn't exist in table", col) //nolint:staticcheck // MySQL's message (1072)
+			}
+		}
+	}
 	return nil
 }
 
@@ -188,17 +308,7 @@ func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableS
 // while it prepares the new definition, RENAME INDEX first. A DROP INDEX
 // of a missing key is left to its 1091, which MySQL reports first.
 func (db *DB) checkAlterKeyNames(table string, actions []*query.AlterTableStmt) error {
-	onTable := func(name string) bool {
-		if db.fullTextIndexOnTable(table, name) != "" {
-			return true
-		}
-		resolved := db.indexNameOnTable(table, name)
-		if idx, err := db.catalog.GetVectorIndex(resolved); err == nil && strings.EqualFold(idx.TableName, table) {
-			return true
-		}
-		idx, err := db.catalog.GetIndex(resolved)
-		return err == nil && strings.EqualFold(idx.TableName, table) && !idx.Hidden
-	}
+	onTable := func(name string) bool { return db.keyOnTable(table, name) }
 	gone := map[string]bool{}
 	for _, a := range actions {
 		if a.Action != "DROP_INDEX" {
@@ -209,8 +319,30 @@ func (db *DB) checkAlterKeyNames(table string, actions []*query.AlterTableStmt) 
 		}
 		gone[strings.ToLower(a.ConstraintName)] = true
 	}
+	droppedCols := map[string]bool{}
+	for _, a := range actions {
+		if a.Action == "DROP" {
+			name := a.Column.Name
+			if name == "" {
+				name = a.NewName
+			}
+			droppedCols[strings.ToLower(name)] = true
+		}
+	}
 	exists := func(name string) bool {
-		return !gone[strings.ToLower(name)] && onTable(name)
+		if gone[strings.ToLower(name)] || !onTable(name) {
+			return false
+		}
+		// A key whose columns DROP COLUMN all drops goes with them.
+		if idx, err := db.catalog.GetIndex(db.indexNameOnTable(table, name)); err == nil && len(idx.Columns) > 0 && len(droppedCols) > 0 {
+			for _, col := range idx.Columns {
+				if !droppedCols[strings.ToLower(col)] {
+					return true
+				}
+			}
+			return false
+		}
+		return true
 	}
 	for _, kind := range []string{"RENAME_INDEX", "INDEX_VISIBILITY"} {
 		for _, a := range actions {

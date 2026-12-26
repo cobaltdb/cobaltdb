@@ -104,7 +104,7 @@ func TestAlterTableActionOrder(t *testing.T) {
 	for _, c := range []struct{ q, err string }{
 		{"CREATE TABLE c1 (id INT PRIMARY KEY, a INT, b INT, c INT, d INT)", ""},
 		{"ALTER TABLE c1 ADD KEY (x), CHANGE d x INT", ""},
-		{"ALTER TABLE c1 ADD KEY (c), DROP COLUMN c", "column 'c' not found"},
+		{"ALTER TABLE c1 ADD KEY (c), DROP COLUMN c", "Key column 'c' doesn't exist in table"},
 		{"ALTER TABLE c1 MODIFY a INT, RENAME COLUMN a TO y", "Unknown column 'a' in 'c1'"},
 		{"ALTER TABLE c1 ADD COLUMN e INT, DROP COLUMN e", "Can't DROP 'e'; check that column/key exists"},
 		{"ALTER TABLE c1 DROP COLUMN b, DROP COLUMN b", "Can't DROP 'b'; check that column/key exists"},
@@ -119,7 +119,7 @@ func TestAlterTableActionOrder(t *testing.T) {
 		{"ALTER TABLE c2 RENAME INDEX ka TO kb, RENAME INDEX kb TO ka", ""},
 		{"CREATE TABLE c4 (id INT PRIMARY KEY, a INT, b INT, KEY ka (a), KEY kb (b))", ""},
 		{"ALTER TABLE c4 RENAME INDEX kb TO ka, DROP INDEX ka", ""},
-		{"ALTER TABLE c4 ALTER INDEX ka INVISIBLE, ADD INDEX (nope)", "column 'nope' not found"},
+		{"ALTER TABLE c4 ALTER INDEX ka INVISIBLE, ADD INDEX (nope)", "Key column 'nope' doesn't exist in table"},
 		{"CREATE TABLE c3 (id INT PRIMARY KEY, a INT, b INT, c VARCHAR(10), KEY (c), KEY c_2 (c))", ""},
 		{"INSERT INTO c3 VALUES (1, 1, 0, 'x'), (2, 2, 0, 'y')", ""},
 		{"ALTER TABLE c3 ADD COLUMN f INT UNIQUE, DROP INDEX c_2, MODIFY a BIGINT, ADD UNIQUE KEY (b)", "duplicate value '0' in index b"},

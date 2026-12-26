@@ -647,6 +647,12 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 	// ALTER TABLE t a, b, ...: the actions in order, stopping at the first
 	// failure; the statement's implicit transaction (execute) then undoes
 	// the ones before it, as MySQL's atomic DDL leaves the table unchanged.
+	if len(stmt.More) == 0 && stmt.Action == "RENAME_INDEX" {
+		// RENAME INDEX z TO c of a missing z is 1176, before c's 1061.
+		if err := db.checkAlterKeyNames(stmt.Table, []*query.AlterTableStmt{stmt}); err != nil {
+			return Result{}, err
+		}
+	}
 	if len(stmt.More) > 0 {
 		head := *stmt
 		head.More = nil
@@ -656,6 +662,9 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 			return Result{}, err
 		}
 		if err := db.checkAlterKeyNames(stmt.Table, actions); err != nil {
+			return Result{}, err
+		}
+		if err := db.checkAlterAddedNames(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}
 		if err := db.checkCopyAlgorithm(stmt.Table, actions); err != nil {
