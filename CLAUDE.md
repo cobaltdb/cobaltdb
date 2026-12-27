@@ -3991,6 +3991,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   UPDATE info "Rows matched: m  Changed: c  Warnings: 0", always as a
   length-encoded string (MySQL's net_send_ok; Connector/J fails on an EOF
   string).
+  Multi-row INSERT/REPLACE, INSERT ... SELECT and DDL that copies or
+  indexes rows send "Records: n  Duplicates: d  Warnings: w"
+  (`Result.RecordsInfo`; INSERTs from `setInsertInfo` with the rows
+  `catalog.WithInsertRecords` counts, DDL from `recordsInfoFor`,
+  `records_info.go`: an ALTER `alterCopies` decides copies the table
+  reports its rows as affected).
 - MySQL `SHOW GRANTS [FOR user]` and `SHOW CREATE USER` (no password
   hash: accounts keep Argon2id hashes) are answered by the protocol from
   the authenticator's accounts (`mysql_show_grants.go`; the engine's answer,
@@ -4335,7 +4341,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   by upgrade scripts: 1060, 1054, 1072, 1091, 1826, 3822, which they
   skip as already applied) (bare "table/index not
   found" errors get the statement's name, `nameMissingObject`), which keeps the engine's
-  text when it has an unexpected shape. Unnamed CHECKs are t_chk_N
+  text when it has an unexpected shape. CHECK names are unique in the
+  schema, case ignored (`duplicateCheckNameLocked`,
+  `checkNameTakenLocked`: 3822; temporary tables aside). Unnamed CHECKs are t_chk_N
   among unnamed ones only, numbered in definition order and fixed at
   CREATE TABLE (`nameChecksInDefinitionOrder`, from
   `ColumnDef.CheckSeq`/`CheckConstraintDef.Seq`; `tableChecks` still

@@ -509,6 +509,14 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		return Result{}, fmt.Errorf("%w: %T", txn.ErrReadOnlyTxn, stmt)
 	}
 	explicitTxn := db.catalog.IsTransactionActive() // before the implicit transaction of an autocommit statement begins
+	if info := db.recordsInfoFor(stmt); info != nil {
+		// MySQL's "Records: n ..." info of DDL (records_info.go).
+		defer func() {
+			if err == nil {
+				info.finish(ctx, db, stmt, &result)
+			}
+		}()
+	}
 	if sess := sessionFrom(ctx); sess != nil && !readOnlyTxnAllows(stmt) && !explicitTxn && sess.readOnlyNow() && !db.writesTemporaryOnly(stmt) {
 		// An autocommit statement of a read-only session (SET SESSION
 		// TRANSACTION READ ONLY, transaction_read_only = 1, or SET
@@ -855,6 +863,9 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		s = limited.(*query.DeleteStmt)
 		result, err := db.executeDelete(ctx, s, args)
 		db.auditQuery(ctx, "DELETE", sqlText, time.Since(start), result.RowsAffected, err)
+		if s.Truncate {
+			result.RowsAffected = 0 // TRUNCATE TABLE reports no rows, as MySQL's DDL does
+		}
 		return result, err
 	case *query.DropTableStmt:
 		if s.Temporary && s.Table == "" {

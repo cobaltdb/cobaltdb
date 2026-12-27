@@ -741,6 +741,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	compositePK := len(table.PrimaryKey) > 1
 
 	defer setWarningRow(0)
+	records := claimInsertRecords(ctx, stmt)
 	ignored := newAutoIncrementReservation(stmt, table)
 	defer func() { ignored.finish(retErr) }()
 	var raise explicitAutoRaise
@@ -755,6 +756,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		for rowIdx := 0; rowIdx < valueRows.len(); rowIdx++ {
 			valueRow := valueRows.row(rowIdx)
 			setWarningRow(base + rowIdx + 1)
+			if records != nil {
+				records.N++
+			}
 			raise.keep() // the previous row was stored
 			autoIncValue = 0
 			valueRow = c.pinPrimaryKeyValue(table, insertColIndices, numInsertCols, valueRow, args)
@@ -2210,6 +2214,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	compositePK := len(table.PrimaryKey) > 1
 
 	defer setWarningRow(0)
+	records := claimInsertRecords(ctx, stmt)
 	ignored := newAutoIncrementReservation(stmt, table)
 	defer func() { ignored.finish(retErr) }()
 	var raise explicitAutoRaise
@@ -2221,6 +2226,9 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	for rowIdx := 0; rowIdx < valueRows.len(); rowIdx++ {
 		valueRow := valueRows.row(rowIdx)
 		setWarningRow(rowIdx + 1)
+		if records != nil {
+			records.N++
+		}
 		raise.keep() // the previous row was stored
 		rowValues, key, autoIncValue, skipRow, rowErr := c.prepareInsertRow(
 			ctx, table, stmt, args, valueRow, numInsertCols,

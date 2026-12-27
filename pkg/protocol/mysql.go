@@ -2785,8 +2785,13 @@ func (c *MySQLClient) sendOKPacketInfo(affectedRows, lastInsertID uint64, info s
 	return c.writePacket(pkt, seq)
 }
 
-// updateInfo is the OK packet info of an UPDATE result.
+// updateInfo is the OK packet info of an UPDATE result, or of a
+// statement MySQL reports records for (multi-row INSERT, INSERT ... SELECT,
+// ALTER TABLE, CREATE TABLE ... SELECT).
 func (c *MySQLClient) updateInfo(result engine.Result) string {
+	if records, duplicates, ok := result.RecordsInfo(); ok {
+		return fmt.Sprintf("Records: %d  Duplicates: %d  Warnings: %d", records, duplicates, c.warningCount())
+	}
 	if !result.IsUpdate() {
 		return ""
 	}

@@ -255,6 +255,34 @@ func exactDecimalToInteger(d Decimal, unsigned bool) (interface{}, bool) {
 	return clampedInteger(q, unsigned), true
 }
 
+// noteDecimalIntegerClamp warns, as MySQL's CAST does, for a DECIMAL
+// that CAST AS SIGNED/UNSIGNED clamps (past BIGINT, or past BIGINT
+// UNSIGNED; a negative one cast UNSIGNED wraps quietly).
+func noteDecimalIntegerClamp(ev Evaluator, d Decimal, unsigned bool) {
+	r := d.Rat()
+	if r == nil {
+		return
+	}
+	v, ok := exactDecimalToInteger(d, unsigned)
+	if !ok {
+		return
+	}
+	num, den := r.Num(), r.Denom()
+	q := new(big.Int).Quo(num, den)
+	clamped := false
+	switch x := v.(type) {
+	case int64:
+		clamped = (x == math.MaxInt64 || x == math.MinInt64) && !q.IsInt64()
+	case uint64:
+		clamped = x == math.MaxUint64 && !q.IsUint64()
+	}
+	if clamped {
+		if cn, ok := ev.(ConversionNoter); ok {
+			cn.NoteConversion(fmt.Errorf("Truncated incorrect DECIMAL value: '%s'", string(d))) //nolint:staticcheck // MySQL's message (1292)
+		}
+	}
+}
+
 // clampedInteger is q as CAST AS SIGNED/UNSIGNED holds it (see
 // exactDecimalToInteger).
 func clampedInteger(q *big.Int, unsigned bool) interface{} {

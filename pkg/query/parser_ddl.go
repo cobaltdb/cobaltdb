@@ -3176,6 +3176,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			return syntaxErrorAt(fmt.Errorf("ORDER BY must be ALTER TABLE's last action"), p.input, t)
 		}
 		stmt.Action = "KEYS_HINT"
+		stmt.Reorder = true
 	default:
 		return fmt.Errorf("expected ADD, DROP, MODIFY, CHANGE, ALTER, RENAME, ORDER BY or a table option, got %s", p.current().Literal)
 	}

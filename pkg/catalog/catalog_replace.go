@@ -86,6 +86,9 @@ func canBufferReplace(stmt *query.InsertStmt) bool {
 // triggers ran (withReplaceConflicts), not before from the written values.
 func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertStmt, args []interface{}, table *TableDef, keySets []replaceKeySet, reservation *ignoredAutoIncrements, afterTriggers bool) (_, _ int64, retErr error) {
 	defer func() { reservation.finish(retErr) }()
+	if records := claimInsertRecords(ctx, stmt); records != nil {
+		records.N = int64(len(stmt.Values)) // its rows' INSERTs do not count
+	}
 	columns := stmt.Columns
 	if len(columns) == 0 {
 		columns = make([]string, len(table.Columns))

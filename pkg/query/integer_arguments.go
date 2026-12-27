@@ -91,6 +91,34 @@ func integerArguments(fn string, exprs []Expression, args []interface{}, ev Eval
 	}
 }
 
+// noteIntegerTextArguments warns for the text arguments MySQL reads with
+// val_int that integerArguments leaves to their handlers: CHAR's codes
+// and CONV's bases (CHAR('65x') is 'A', warned).
+func noteIntegerTextArguments(fn string, exprs []Expression, args []interface{}, ev Evaluator) {
+	var positions []int
+	switch strings.ToUpper(fn) {
+	case "CHAR":
+		for i := range args {
+			positions = append(positions, i)
+		}
+	case "CONV":
+		positions = []int{1, 2}
+	default:
+		return
+	}
+	for _, i := range positions {
+		if i >= len(args) || args[i] == nil {
+			continue
+		}
+		if i < len(exprs) {
+			if _, hex := IsHexLiteral(exprs[i]); hex {
+				continue
+			}
+		}
+		noteIntegerTruncation(ev, args[i])
+	}
+}
+
 // ConversionNoter is implemented by evaluators that record MySQL's
 // conversion warnings, which its strict mode makes the error of a data
 // change (the catalog's EvalContext).

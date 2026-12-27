@@ -13,14 +13,55 @@ import (
 // executeInsert executes INSERT
 func (db *DB) executeInsert(ctx context.Context, stmt *query.InsertStmt, args []interface{}) (Result, error) {
 	if stmt.OnConflict != nil && stmt.OnConflict.DoUpdate != nil {
-		return db.executeUpsert(ctx, stmt, args)
+		result, err := db.executeUpsert(ctx, stmt, args)
+		if err == nil && result.records > 0 && (stmt.Select != nil || result.records > 1) {
+			// MySQL's duplicates of ON DUPLICATE KEY UPDATE: the updated
+			// rows, counted 2 each in the affected rows.
+			result.hasInfo = true
+			if d := result.RowsAffected - result.records; d > 0 {
+				result.duplicates = d
+			}
+		}
+		return result, err
 	}
 	var explicit int64
-	lastInsertID, rowsAffected, err := db.catalog.Insert(catalog.WithExplicitInsertID(ctx, &explicit), stmt, args)
+	var records catalog.InsertRecords
+	ctx = catalog.WithInsertRecords(catalog.WithExplicitInsertID(ctx, &explicit), &records)
+	lastInsertID, rowsAffected, err := db.catalog.Insert(ctx, stmt, args)
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{LastInsertID: lastInsertID, RowsAffected: rowsAffected, explicitInsertID: explicit}, nil
+	result := Result{LastInsertID: lastInsertID, RowsAffected: rowsAffected, explicitInsertID: explicit}
+	result.setInsertInfo(stmt, records.N)
+	return result, nil
+}
+
+// setInsertInfo sets MySQL's info of a multi-row INSERT/REPLACE or an
+// INSERT ... SELECT from the rows it read (counted is the catalog's count,
+// 0 when it counted none): duplicates are the rows an IGNORE skipped, or
+// the rows a REPLACE deleted.
+func (r *Result) setInsertInfo(stmt *query.InsertStmt, counted int64) {
+	if stmt.Select == nil && len(stmt.Values) < 2 {
+		return
+	}
+	records := int64(len(stmt.Values))
+	if stmt.Select != nil || counted > records {
+		records = counted
+	}
+	if stmt.Select != nil && counted == 0 && r.RowsAffected > 0 {
+		records = r.RowsAffected // not counted (a path without the counter)
+	}
+	r.records, r.hasInfo = records, true
+	switch stmt.ConflictAction {
+	case query.ConflictIgnore:
+		if d := records - r.RowsAffected; d > 0 {
+			r.duplicates = d
+		}
+	case query.ConflictReplace:
+		if d := r.RowsAffected - records; d > 0 {
+			r.duplicates = d
+		}
+	}
 }
 
 // executeUpsert implements INSERT ... ON CONFLICT (...) DO UPDATE SET ... by
@@ -99,7 +140,7 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			if err != nil {
 				return Result{}, err
 			}
-			return Result{RowsAffected: n, LastInsertID: lastID, upsert: true, rowsChanged: n}, nil
+			return Result{RowsAffected: n, LastInsertID: lastID, upsert: true, rowsChanged: n, records: int64(len(valueRows))}, nil
 		}
 		return Result{}, fmt.Errorf("ON CONFLICT DO UPDATE requires a conflict target, primary key, or unique key")
 	}
@@ -283,6 +324,7 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			return Result{}, insErr
 		}
 	}
+	result.records = int64(len(valueRows))
 	return result, nil
 }
 

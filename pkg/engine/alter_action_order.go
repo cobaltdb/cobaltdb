@@ -601,8 +601,11 @@ func (db *DB) checkAlterKeyNames(table string, actions []*query.AlterTableStmt) 
 // while checks are on, a column a foreign key uses cannot be renamed
 // (1846) and MODIFY/CHANGE are marked for the catalog's data change check
 // (1832/1833, `query.AlterTableStmt.CopyAlgorithm`).
-func (db *DB) checkCopyAlgorithm(table string, actions []*query.AlterTableStmt) error {
-	algorithm, addsForeignKey, copies := "", false, false
+// alterCopyDecision is what makes InnoDB copy the table for actions:
+// copies for STORED columns, type changes, enforced CHECKs and VIRTUAL
+// columns among other actions; addsForeignKey and the ALGORITHM clause
+// decide the rest (checkCopyAlgorithm, alterCopies).
+func (db *DB) alterCopyDecision(table string, actions []*query.AlterTableStmt) (copies, addsForeignKey bool, algorithm string) {
 	virtual, plainAdds, renames, others := 0, 0, 0, 0
 	for _, a := range actions {
 		switch {
@@ -658,6 +661,29 @@ func (db *DB) checkCopyAlgorithm(table string, actions []*query.AlterTableStmt) 
 	if virtual > 0 && (others > 0 || renames > 0 && plainAdds == 0) {
 		copies = true
 	}
+	return copies, addsForeignKey, algorithm
+}
+
+// alterCopies reports whether MySQL runs actions by copying the table,
+// which its OK packet reports as the rows copied.
+func (db *DB) alterCopies(table string, actions []*query.AlterTableStmt) bool {
+	copies, addsForeignKey, algorithm := db.alterCopyDecision(table, actions)
+	if algorithm == "COPY" {
+		return true
+	}
+	if algorithm == "INPLACE" {
+		return false
+	}
+	for _, a := range actions {
+		if a.Action == "CONVERT_CHARSET" || a.Reorder {
+			copies = true
+		}
+	}
+	return copies || addsForeignKey && !db.catalog.ForeignKeyChecksOff()
+}
+
+func (db *DB) checkCopyAlgorithm(table string, actions []*query.AlterTableStmt) error {
+	copies, addsForeignKey, algorithm := db.alterCopyDecision(table, actions)
 	checks := !db.catalog.ForeignKeyChecksOff()
 	if algorithm == "INPLACE" && addsForeignKey && checks {
 		return errors.New("ALGORITHM=INPLACE is not supported. Reason: Adding foreign keys needs foreign_key_checks=OFF. Try ALGORITHM=COPY.") //nolint:staticcheck // MySQL's message (1846)

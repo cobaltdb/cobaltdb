@@ -143,6 +143,7 @@ var mysqlSQLStates = map[uint16]string{
 	1171: "42000", // ER_PRIMARY_CANT_HAVE_NULL
 	1109: "42S02", // ER_UNKNOWN_TABLE (MULTI DELETE)
 	1103: "42000", // ER_WRONG_TABLE_NAME
+	1059: "42000", // ER_TOO_LONG_IDENT
 	1347: "HY000", // ER_WRONG_OBJECT
 	1356: "HY000", // ER_VIEW_INVALID
 	1792: "25006", // ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
@@ -680,6 +681,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 6125
 	case strings.HasPrefix(msg, "incorrect table name '"):
 		return 1103
+	case strings.HasPrefix(msg, "identifier name '") && strings.HasSuffix(msg, "' is too long"):
+		return 1059
 	case has("view's select refers to a temporary table"):
 		return 1352
 	case strings.HasSuffix(msg, "' is not view"), strings.HasSuffix(msg, "' is not base table"):

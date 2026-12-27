@@ -1411,6 +1411,17 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	scale, known := intervalScale(e.Value, unit)
 	if unit == "SECOND" {
+		text, isText := v.(string)
+		if st, ok := v.(fmt.Stringer); ok && !isText {
+			if _, typed := v.(Decimal); !typed {
+				text, isText = st.String(), true
+			}
+		}
+		if _, err := strconv.ParseFloat(strings.TrimSpace(text), 64); isText && err != nil {
+			if cn, ok := ev.(ConversionNoter); ok { // SECOND reads a DECIMAL
+				cn.NoteConversion(fmt.Errorf("Truncated incorrect DECIMAL value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+			}
+		}
 		// INTERVAL 1.5 SECOND keeps its fraction (MySQL adds 1.5 s).
 		if micros, ok := fractionalSeconds(v); ok {
 			return IntervalValue{N: micros, Unit: "MICROSECOND", FracSecond: true, Scale: scale, ScaleKnown: known}, nil
@@ -1444,6 +1455,14 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			v = math.Round(f)
 		}
 	}
+	if st, ok := v.(fmt.Stringer); ok {
+		if _, typed := v.(Decimal); !typed {
+			v = st.String()
+		}
+	}
+	if text, ok := v.(string); ok && unit != "SECOND" {
+		noteIntegerTruncation(ev, text) // INTERVAL '2x' DAY warns, as val_int does
+	}
 	n, ok := intervalMagnitude(v)
 	if !ok {
 		return nil, fmt.Errorf("INTERVAL value must be numeric, got %T", v)
@@ -1463,8 +1482,8 @@ func fractionalSeconds(v interface{}) (int64, bool) {
 		if !strings.Contains(t, ".") {
 			return 0, false
 		}
-		var err error
-		if f, err = strconv.ParseFloat(t, 64); err != nil {
+		var ok bool
+		if f, ok = leadingNumber(t); !ok { // '1.5x' SECOND is 1.5 s, warned
 			return 0, false
 		}
 	default:
@@ -2812,6 +2831,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	enumArgsAsNumbers(e.Name, e.Args, args, ev)
 	integerArguments(e.Name, e.Args, args, ev, true)
+	noteIntegerTextArguments(e.Name, e.Args, args, ev)
 	if err := absOverflow(ev, e, args); err != nil {
 		return nil, err
 	}
@@ -5015,7 +5035,11 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			val = repl
 		}
 	}
-	v, err := e.Apply(e.Operand(val), ev.EvalCast)
+	operand := e.Operand(val)
+	if d, ok := operand.(Decimal); ok && (e.TypeName == "SIGNED" || e.TypeName == "UNSIGNED") {
+		noteDecimalIntegerClamp(ev, d, e.TypeName == "UNSIGNED")
+	}
+	v, err := e.Apply(operand, ev.EvalCast)
 	if err == nil && (e.TypeName == "UNSIGNED" || e.TypeName == "SIGNED") {
 		noteIntegerCastText(ev, e.TypeName, val)
 	}
@@ -5634,6 +5658,9 @@ func (s *RefreshMaterializedViewStmt) statementNode()   {}
 // AlterTableStmt represents ALTER TABLE ADD/DROP/RENAME
 type AlterTableStmt struct {
 	Spatial bool // ADD SPATIAL INDEX
+	// Reorder marks ALTER TABLE ... ORDER BY (a KEYS_HINT action): a no-op
+	// MySQL runs by copying the table.
+	Reorder bool
 	// RenameStatement marks a RENAME TABLE statement's renames: renaming
 	// a table to its own name is 1050 there, a no-op in ALTER TABLE.
 	RenameStatement   bool

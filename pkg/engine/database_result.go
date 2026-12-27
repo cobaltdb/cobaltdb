@@ -32,6 +32,18 @@ type Result struct {
 	// explicitly (or the updated row's, for ON DUPLICATE KEY UPDATE); see
 	// OKInsertID.
 	explicitInsertID int64
+	// records and duplicates are MySQL's "Records: n  Duplicates: d" info
+	// of a multi-row INSERT/REPLACE, INSERT ... SELECT, ALTER TABLE and
+	// CREATE TABLE ... SELECT (hasInfo); see RecordsInfo.
+	records, duplicates int64
+	hasInfo             bool
+}
+
+// RecordsInfo is the record count and duplicate count of MySQL's OK
+// packet info ("Records: 2  Duplicates: 1  Warnings: 0"), ok false for a
+// statement MySQL sends none for.
+func (r Result) RecordsInfo() (records, duplicates int64, ok bool) {
+	return r.records, r.duplicates, r.hasInfo
 }
 
 // OKInsertID is the insert id MySQL's OK packet carries (mysqli's

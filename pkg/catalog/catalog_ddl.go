@@ -38,6 +38,45 @@ func validIdentifierName(name string, table bool) bool {
 	return true
 }
 
+// duplicateCheckNameLocked is MySQL's 3822 for a new table whose CHECK
+// names repeat (case ignored) or name another table's CHECK: check
+// constraint names are unique in a schema (temporary tables aside).
+func (c *Catalog) duplicateCheckNameLocked(t *TableDef) error {
+	seen := map[string]bool{}
+	for _, cc := range tableChecks(t) {
+		key := strings.ToLower(cc.name)
+		if seen[key] || (!t.Temporary && c.checkNameTakenLocked(cc.name, t)) {
+			return fmt.Errorf("Duplicate check constraint name '%s'.", cc.name) //nolint:staticcheck // MySQL's message (3822)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// checkNameTakenLocked reports a CHECK named name on a base table other
+// than self.
+func (c *Catalog) checkNameTakenLocked(name string, self *TableDef) bool {
+	for _, other := range c.tables {
+		if other == self || other.Temporary || strings.EqualFold(other.Name, self.Name) {
+			continue
+		}
+		for _, cc := range tableChecks(other) {
+			if strings.EqualFold(cc.name, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// identifierLengthError is MySQL's 1059 for a name past 64 characters.
+func identifierLengthError(name string) error {
+	if utf8.ValidString(name) && utf8.RuneCountInString(name) > 64 {
+		return fmt.Errorf("Identifier name '%s' is too long", name) //nolint:staticcheck // MySQL's message (1059)
+	}
+	return nil
+}
+
 // stripQuotes removes surrounding double quotes, backticks, or square brackets from an identifier
 func stripQuotes(name string) string {
 	if len(name) >= 2 {
@@ -56,6 +95,12 @@ func validateTableName(name string) error {
 		return fmt.Errorf("Incorrect table name ''") //nolint:staticcheck // MySQL's message (1103)
 	}
 	stripped := stripQuotes(name)
+	if err := identifierLengthError(stripped); err != nil {
+		return err
+	}
+	if strings.HasSuffix(stripped, " ") {
+		return fmt.Errorf("Incorrect table name '%s'", stripped) //nolint:staticcheck // MySQL's message (1103)
+	}
 	if !validIdentifierName(stripped, true) {
 		return fmt.Errorf("invalid table name %q: must be 1-64 characters without control characters, '/', '\\', '.' or ':'", stripped)
 	}
@@ -69,6 +114,9 @@ func validateColumnName(name string) error {
 		return fmt.Errorf("Incorrect column name '%s'", name) //nolint:staticcheck // MySQL's message (1166)
 	}
 	stripped := stripQuotes(name)
+	if err := identifierLengthError(stripped); err != nil {
+		return err
+	}
 	if !validIdentifierName(stripped, false) {
 		return fmt.Errorf("invalid column name %q: must be 1-64 characters without control characters", stripped)
 	}
@@ -294,7 +342,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		// A parent that does not exist yet is accepted only with
 		// FOREIGN_KEY_CHECKS=0 (dumps create tables in any order), as in
 		// MySQL; otherwise it is 1824.
-		normalizedFK, err := c.validateForeignKeyDefLocked(tableDef, fk, c.foreignKeyChecksOff())
+		normalizedFK, err := c.validateForeignKeyDefLocked(tableDef, fk, c.foreignKeyChecksOff(), foreignKeyName(tableDef, ForeignKeyDef{}, i))
 		if err != nil {
 			return err
 		}
@@ -322,6 +370,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		}
 	}
 	nameChecksInDefinitionOrder(tableDef, stmt)
+	if err := c.duplicateCheckNameLocked(tableDef); err != nil {
+		return err
+	}
 	if err := c.checkTableExpressionsAllowed(tableDef); err != nil {
 		return err // CHECK (d < NOW()): MySQL's 3814 and friends
 	}
@@ -495,7 +546,9 @@ func queryForeignKeyToCatalog(fk *query.ForeignKeyDef) ForeignKeyDef {
 	}
 }
 
-func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.ForeignKeyDef, allowUnresolvedReference bool) (ForeignKeyDef, error) {
+// unnamed is the name MySQL's errors give an unnamed key (t_ibfk_N, N
+// counting the table's unnamed keys).
+func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.ForeignKeyDef, allowUnresolvedReference bool, unnamed string) (ForeignKeyDef, error) {
 	if fk == nil {
 		return ForeignKeyDef{}, fmt.Errorf("missing FOREIGN KEY definition")
 	}
@@ -553,7 +606,7 @@ func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.Foreign
 	if !c.hasUniqueKeyForColumnsLocked(refTable, refColumns) {
 		name := fk.Name
 		if name == "" {
-			name = nextForeignKeyName(table, 0)
+			name = unnamed
 		}
 		return ForeignKeyDef{}, fmt.Errorf("Failed to add the foreign key constraint. Missing unique key for constraint '%s' in the referenced table '%s'", name, refTable.Name) //nolint:staticcheck // MySQL's message (6125)
 	}
@@ -653,7 +706,7 @@ func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *q
 			return fmt.Errorf("Duplicate foreign key constraint name '%s'", name) //nolint:staticcheck // MySQL's message (1826)
 		}
 	}
-	normalizedFK, err := c.validateForeignKeyDefLocked(table, stmt.ForeignKey, c.foreignKeyChecksOff())
+	normalizedFK, err := c.validateForeignKeyDefLocked(table, stmt.ForeignKey, c.foreignKeyChecksOff(), name)
 	if err != nil {
 		return err
 	}
@@ -721,6 +774,11 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 	}
 	for _, existing := range table.Checks {
 		if stmt.ConstraintName != "" && strings.EqualFold(existing.Name, stmt.ConstraintName) {
+			return fmt.Errorf("Duplicate check constraint name '%s'.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (3822)
+		}
+	}
+	if stmt.ConstraintName != "" && !table.Temporary {
+		if other := c.checkNameTakenLocked(stmt.ConstraintName, table); other {
 			return fmt.Errorf("Duplicate check constraint name '%s'.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (3822)
 		}
 	}
