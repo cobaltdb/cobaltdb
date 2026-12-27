@@ -814,11 +814,10 @@
     {
       "id": "P01-ST-UNION",
       "task": "#28",
-      "description": "ST_Union of two adjacent Cartesian line strings: the same WKT on both servers (ST_Union was 1305 before CobaltDB's overlay), but MySQL sends an ST_AsText result as LONGTEXT (MYSQL_TYPE_LONG_BLOB, as every text expression past 16 MB) and CobaltDB as TEXT (MYSQL_TYPE_BLOB, as a table's TEXT column); CREATE TABLE ... AS SELECT makes it longtext on both.",
+      "description": "ST_Union of two adjacent Cartesian line strings: both servers return the same WKT and send ST_AsText as LONGTEXT (MYSQL_TYPE_LONG_BLOB).",
       "steps": [
         {"sql": "SELECT ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(1 0,2 0)')))", "order": "ordered",
-         "mysql": {"types": ["LONGTEXT"], "rows": [["MULTILINESTRING((0 0,1 0),(1 0,2 0))"]]},
-         "cobaltdb": {"types": ["TEXT"], "rows": [["MULTILINESTRING((0 0,1 0),(1 0,2 0))"]]}}
+         "expect": {"types": ["LONGTEXT"], "rows": [["MULTILINESTRING((0 0,1 0),(1 0,2 0))"]]}}
       ]
     },
     {

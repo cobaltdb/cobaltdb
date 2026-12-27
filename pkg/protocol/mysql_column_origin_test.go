@@ -96,3 +96,23 @@ func TestDeclaredCharacterColumnTypes(t *testing.T) {
 		t.Errorf("got  %s\nwant %s", g, want)
 	}
 }
+
+func TestSTAsTextExpressionWireTypeLongBlob(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	rows, err := edb.Query(t.Context(), "SELECT ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(1 0,2 0)')))")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	defs := (&MySQLClient{}).buildColumnDefinitionsForRows(rows.Columns(), rows)
+	if len(defs) != 1 {
+		t.Fatalf("len(defs) = %d, want 1", len(defs))
+	}
+	if defs[0].typ != MySQLTypeLongBlob {
+		t.Fatalf("ST_AsText wire type = %#x, want MySQLTypeLongBlob (%#x)", defs[0].typ, MySQLTypeLongBlob)
+	}
+}
