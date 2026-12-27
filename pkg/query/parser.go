@@ -36,15 +36,29 @@ type Parser struct {
 	indexComment   string
 	indexInvisible bool
 	indexParser    string
+	// windowErr is the statement's named window error (namedWindowError),
+	// which Parse returns.
+	windowErr error
 }
 
 // NewParser creates a new parser for the given tokens
 func NewParser(tokens []Token) *Parser {
 	return &Parser{
-		tokens:   stripSchemaQualifiers(expandNamedWindows(tokens)),
-		pos:      0,
-		userVars: newUserVariablesFor(tokens),
+		tokens:    stripSchemaQualifiers(expandNamedWindows(tokens)),
+		pos:       0,
+		userVars:  newUserVariablesFor(tokens),
+		windowErr: windowErrorOf(tokens),
 	}
+}
+
+// windowErrorOf is namedWindowError for statements that name a window.
+func windowErrorOf(tokens []Token) error {
+	for i, t := range tokens {
+		if (t.Type == TokenWindow || t.Type == TokenOver) && i+1 < len(tokens) {
+			return namedWindowError(tokens)
+		}
+	}
+	return nil
 }
 
 // NewParserStrict creates a parser in strict mode that errors on malformed token sequences
@@ -54,10 +68,11 @@ func NewParser(tokens []Token) *Parser {
 // names such as INSERT INTO `app`.`User` (every Prisma write).
 func NewParserStrict(tokens []Token) *Parser {
 	return &Parser{
-		tokens:   stripSchemaQualifiers(expandNamedWindows(tokens)),
-		pos:      0,
-		strict:   true,
-		userVars: newUserVariablesFor(tokens),
+		tokens:    stripSchemaQualifiers(expandNamedWindows(tokens)),
+		pos:       0,
+		strict:    true,
+		userVars:  newUserVariablesFor(tokens),
+		windowErr: windowErrorOf(tokens),
 	}
 }
 
@@ -86,6 +101,9 @@ func (p *Parser) leaveDepth() {
 // previously trailing garbage (e.g. `DELETE FROM t WHERE id = 1 SOME GARBAGE`)
 // was silently ignored and the truncated statement executed.
 func (p *Parser) Parse() (Statement, error) {
+	if p.windowErr != nil {
+		return nil, p.windowErr
+	}
 	stmt, err := p.parseStatement()
 	if err != nil {
 		return nil, syntaxErrorAt(err, p.input, p.current())

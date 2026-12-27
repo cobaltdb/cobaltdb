@@ -407,6 +407,9 @@ const (
 
 // InsertStmt represents an INSERT statement
 type InsertStmt struct {
+	// Delayed is "INSERT" or "REPLACE" for a statement written with
+	// DELAYED, which MySQL runs as the plain statement with warning 3005.
+	Delayed string
 	Table   string
 	Columns []string
 	Values  [][]Expression
@@ -586,6 +589,8 @@ type CreateTableStmt struct {
 	AutoIncrementStart int64
 	// LikeTable is the source of CREATE TABLE name LIKE source.
 	LikeTable string
+	// Engine is the ENGINE table option as written ("" without one).
+	Engine string
 	// Collation is the table's default collation: the COLLATE table
 	// option, or the default collation of its CHARSET option (lowercased);
 	// "" when neither is given.
@@ -958,6 +963,9 @@ type ColumnDef struct {
 	// UnenforcedCheck is a CHECK (...) NOT ENFORCED of the column, which
 	// CREATE TABLE keeps as a table-level check that is not checked.
 	UnenforcedCheck *CheckConstraintDef
+	// ExtraChecks are the column's CHECKs after its first (MySQL keeps
+	// each as a table check; the second replaced the first).
+	ExtraChecks []CheckConstraintDef
 	// CheckSeq is the position of the column's own CHECK among the checks
 	// CREATE TABLE declares (1-based; 0: none): unnamed checks are named
 	// t_chk_N in that order.
@@ -5639,7 +5647,9 @@ type AlterTableStmt struct {
 	// "TABLE_OPTIONS" (ALTER TABLE t DEFAULT CHARSET=x COLLATE y
 	// COMMENT='z'); TableComment is nil when no COMMENT was given.
 	TableCollation string
-	TableComment   *string
+	// Engine is an ENGINE table option of the statement ("" without one).
+	Engine       string
+	TableComment *string
 	// TableOptions are the display table options of Action
 	// "TABLE_OPTIONS" (ROW_FORMAT among them; "" resets one).
 	TableOptions map[string]string

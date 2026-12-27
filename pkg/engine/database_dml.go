@@ -32,6 +32,11 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 	if err != nil {
 		return Result{}, err
 	}
+	if stmt.OnConflict.DuplicateKey {
+		if err := upsertUnknownTarget(stmt, table); err != nil {
+			return Result{}, err
+		}
+	}
 
 	// Source rows come from VALUES, or from a materialized INSERT ... SELECT
 	// (with the SELECT's columns the assignments read, upsert_select_source.go).
@@ -1389,4 +1394,24 @@ func (db *DB) upsertTriggeredRow(stmt *query.InsertStmt, table *catalog.TableDef
 	}
 	alias := newUpsertAlias(stmt.OnConflict).withJSONColumns(table, pos).withDefaults(db, table, stmt.Table, pos)
 	return pos, row, alias
+}
+
+// upsertUnknownTarget refuses an ON DUPLICATE KEY UPDATE assignment to a
+// column the table lacks, or qualified by another table, before any row
+// is written (MySQL's 1054); it was ignored, and so were rows that
+// conflicted.
+func upsertUnknownTarget(stmt *query.InsertStmt, table *catalog.TableDef) error {
+	for _, set := range stmt.OnConflict.DoUpdate {
+		q := set.Table
+		known := q == "" || strings.EqualFold(q, stmt.Table) || strings.HasSuffix(strings.ToLower(q), "."+strings.ToLower(stmt.Table))
+		if known && table.GetColumnIndex(set.Column) >= 0 {
+			continue
+		}
+		name := set.Column
+		if q != "" {
+			name = q + "." + name
+		}
+		return fmt.Errorf("Unknown column '%s' in 'field list'", name) //nolint:staticcheck // MySQL's message (1054)
+	}
+	return nil
 }

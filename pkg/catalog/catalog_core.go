@@ -1609,6 +1609,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		if err := cat.checkOrderGroupNames(stmt); err != nil {
 			return nil, nil, err
 		}
+		if err := cat.checkDistinctOrderBy(stmt); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := validateSelectBounds(cat, stmt, args); err != nil {
 		return nil, nil, err

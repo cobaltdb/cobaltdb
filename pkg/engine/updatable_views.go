@@ -350,11 +350,21 @@ func (db *DB) viewInsert(s *query.InsertStmt, t *viewTarget) (query.Statement, e
 		oc.DoUpdate = make([]*query.SetClause, len(cp.OnConflict.DoUpdate))
 		for i, set := range cp.OnConflict.DoUpdate {
 			base, ok := t.baseColumn(set.Column)
-			if !ok || base == "" {
+			if set.Table != "" && !strings.EqualFold(set.Table, s.Table) {
+				ok = false
+			}
+			if !ok {
+				name := set.Column
+				if set.Table != "" {
+					name = set.Table + "." + name
+				}
+				return nil, fmt.Errorf("Unknown column '%s' in 'field list'", name) //nolint:staticcheck // MySQL's message (1054)
+			}
+			if base == "" {
 				return nil, fmt.Errorf("Column '%s' is not updatable", set.Column) //nolint:staticcheck // MySQL's message (1348)
 			}
 			c := *set
-			c.Column = base
+			c.Table, c.Column = "", base
 			c.Value = rewriteValuesArgs(rewriteViewColumns(set.Value, t, []string{s.Table}), t)
 			oc.DoUpdate[i] = &c
 		}

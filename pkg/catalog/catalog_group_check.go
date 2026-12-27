@@ -468,6 +468,13 @@ func (c *Catalog) newGroupBlock(stmt *query.SelectStmt) (*gcBlock, error) {
 	if stmt.From == nil {
 		return nil, nil
 	}
+	return c.newSourceBlock(stmt, implicit)
+}
+
+// newSourceBlock is a gcBlock over stmt's FROM and JOIN sources (base
+// tables only: errGroupByCheckSkip otherwise), for the checks that
+// resolve its column references.
+func (c *Catalog) newSourceBlock(stmt *query.SelectStmt, implicit bool) (*gcBlock, error) {
 	b := &gcBlock{c: c, stmt: stmt, implicit: implicit, using: map[string]bool{},
 		det: map[gcCol]bool{}, group: map[string]bool{}, aliases: map[string]bool{}}
 	refs := []*query.TableRef{stmt.From}

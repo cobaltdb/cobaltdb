@@ -729,7 +729,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   A bare ORDER BY/GROUP BY name naming two different select items
   (alias or column name; stars expanded from definitions) is 1052 before
   any rewrite (`checkOrderGroupNames`, `catalog_order_name_ambiguity.go`,
-  MySQL's find_item_in_list; whole statements only).
+  MySQL's find_item_in_list; whole statements only). A SELECT DISTINCT's
+  ORDER BY reading a column the select list lacks is 3065 in MySQL
+  sessions (`checkDistinctOrderBy`, `catalog_distinct_order_check.go`,
+  on the ONLY_FULL_GROUP_BY check's `newSourceBlock`; whole statements).
   A qualified star names an aliased table by its alias only
   (`starQualifies`): `t.*` with `t AS t2` also joined is t's columns.
   A single-table `ORDER BY <cols> DESC LIMIT n` whose columns end an index
@@ -944,7 +947,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the key is a time, kept as Unix seconds, shifted by `shiftUnixSeconds`). Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w frame)`)
   are expanded on the token stream before parsing (`expandNamedWindows`,
   `pkg/query/parser.go`; a window starting with another's name extends it);
-  window names are statement-wide.
+  window names are statement-wide. MySQL's window name errors
+  (3579-3583, 3591) come from `namedWindowError`
+  (`pkg/query/window_names.go`), which `Parse` returns first; FOR
+  UPDATE OF targets are checked by `lockingTargetError` (3568/3569).
 - **Warnings (diagnostics area)** — catalog code records conditions on
   the statement's goroutine (`noteWarning`/`noteNote`,
   `catalog_warnings.go`; lent to parallel workers with the clock, reset
@@ -4215,7 +4221,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   name (`unnamedTableCheck`) and freezes the others' names
   (`freezeCheckNames`); a column-level check is moved to `TableDef.Checks`
   first (`detachColumnCheck`, `catalog_check_enforced.go`; the column keeps
-  the check its type implies); an unnamed ALTER TABLE ADD CHECK takes the
+  the check its type implies; a column's CHECKs after its first are
+  `ColumnDef.ExtraChecks`, table checks in CREATE TABLE and ADD CHECK
+  actions in ALTER, `columnCheckActions`); an unnamed ALTER TABLE ADD CHECK takes the
   next t_chk_N past the highest in use (`AlterTableAddCheckConstraint`).
   RENAME TABLE renames old_chk_ names (`renameGeneratedCheckNames`) and
   CREATE TABLE LIKE renames every copied CHECK, named ones too, t_chk_N in

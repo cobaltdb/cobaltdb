@@ -464,9 +464,19 @@ func comparisonExpr(left Expression, op TokenType, right Expression) (Expression
 		return &InExpr{Expr: rrow, Subquery: sq.Query, Compare: mirroredComparison(op)}, nil
 	}
 	if !lok || !rok {
-		return nil, fmt.Errorf("row value misused: a row can only be compared with another row")
+		return nil, operandColumnsError(left)
 	}
 	return rowComparison(lrow.Items, op, rrow.Items)
+}
+
+// operandColumnsError is MySQL's 1241 for a row compared with a value of
+// another width: the width the left operand e has.
+func operandColumnsError(e Expression) error {
+	n := 1
+	if row, ok := e.(*RowExpr); ok {
+		n = len(row.Items)
+	}
+	return fmt.Errorf("Operand should contain %d column(s)", n) //nolint:staticcheck // MySQL's message (1241)
 }
 
 // mirroredComparison is op with its operands swapped (a < b is b > a).
@@ -497,9 +507,29 @@ func RowComparison(l []Expression, op TokenType, r []Expression) (Expression, er
 // Operands that appear twice are cloned.
 func rowComparison(l []Expression, op TokenType, r []Expression) (Expression, error) {
 	if len(l) != len(r) {
-		return nil, fmt.Errorf("row values have different sizes (%d and %d)", len(l), len(r))
+		return nil, fmt.Errorf("Operand should contain %d column(s)", len(l)) //nolint:staticcheck // MySQL's message (1241)
+	}
+	// Items that are rows compare as rows themselves; a row next to a
+	// scalar is 1241.
+	for i := range l {
+		lr, lok := l[i].(*RowExpr)
+		rr, rok := r[i].(*RowExpr)
+		if lok != rok {
+			return nil, operandColumnsError(l[i])
+		}
+		if lok {
+			if _, err := rowComparison(lr.Items, op, rr.Items); err != nil {
+				return nil, err
+			}
+		}
 	}
 	pair := func(i int, op TokenType) Expression {
+		lr, lok := l[i].(*RowExpr)
+		rr, rok := r[i].(*RowExpr)
+		if lok && rok {
+			e, _ := rowComparison(lr.Items, op, rr.Items) // checked above
+			return e
+		}
 		return &BinaryExpr{Left: CloneExpression(l[i]), Operator: op, Right: CloneExpression(r[i])}
 	}
 	combine := func(join TokenType, op TokenType) Expression {
@@ -550,7 +580,7 @@ func rowInList(row *RowExpr, list []Expression, subquery *SelectStmt, not bool) 
 	for _, item := range list {
 		other, ok := item.(*RowExpr)
 		if !ok {
-			return nil, fmt.Errorf("row value misused: a row can only be compared with another row")
+			return nil, operandColumnsError(row)
 		}
 		eq, err := rowComparison(row.Items, TokenEq, other.Items)
 		if err != nil {

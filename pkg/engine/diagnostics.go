@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -32,7 +33,11 @@ func withParseWarnings(sql string, stmt query.Statement, collect func() ([]catal
 	if strings.Contains(strings.ToUpper(sql), "VALUES") {
 		values = valuesFunctionCalls(stmt)
 	}
-	if n == 0 && values == 0 {
+	var delayed error
+	if ins, ok := stmt.(*query.InsertStmt); ok && ins.Delayed != "" {
+		delayed = fmt.Errorf("%s DELAYED is no longer supported. The statement was converted to %s.", ins.Delayed, ins.Delayed) //nolint:staticcheck // MySQL's message (3005)
+	}
+	if n == 0 && values == 0 && delayed == nil {
 		return collect
 	}
 	valuesErr := query.ValuesFunctionNoReplacement
@@ -41,7 +46,11 @@ func withParseWarnings(sql string, stmt query.Statement, collect func() ([]catal
 	}
 	return func() ([]catalog.Condition, int) {
 		conds, total := collect()
-		out := make([]catalog.Condition, 0, n+values+len(conds))
+		out := make([]catalog.Condition, 0, n+values+len(conds)+1)
+		if delayed != nil {
+			out = append(out, catalog.Condition{Level: "Warning", Err: delayed})
+			total++
+		}
 		for i := 0; i < n; i++ {
 			out = append(out, catalog.Condition{Level: "Warning", Err: query.VersionCommentNoSpace})
 		}

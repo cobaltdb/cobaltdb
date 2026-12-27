@@ -26,6 +26,9 @@ func validateDeclaredType(col *query.ColumnDef, tableCollation string) error {
 		return nil
 	}
 	t := strings.ToUpper(strings.TrimSpace(col.SQLType))
+	if col.AutoIncrement && (strings.HasPrefix(t, "ENUM") || strings.HasPrefix(t, "SET")) {
+		return fmt.Errorf("Incorrect column specifier for column '%s'", col.Name) //nolint:staticcheck // MySQL's message (1063)
+	}
 	if strings.HasPrefix(t, "ENUM") || strings.HasPrefix(t, "SET") {
 		return validateListMembers(col, tableCollation)
 	}
@@ -37,8 +40,16 @@ func validateDeclaredType(col *query.ColumnDef, tableCollation string) error {
 		}
 	}
 	if col.AutoIncrement {
-		switch base {
-		case "FLOAT", "DOUBLE", "REAL", "DOUBLE PRECISION":
+		// Only integer columns number rows (MySQL 8.4 dropped FLOAT and
+		// DOUBLE; VARCHAR, DECIMAL, DATE, ... AUTO_INCREMENT were taken).
+		first := base
+		if f := strings.Fields(base); len(f) > 0 {
+			first = f[0]
+		}
+		switch first {
+		case "TINYINT", "SMALLINT", "MEDIUMINT", "MIDDLEINT", "INT", "INTEGER", "BIGINT", "BOOL", "BOOLEAN", "SERIAL",
+			"INT1", "INT2", "INT3", "INT4", "INT8":
+		default:
 			return fmt.Errorf("Incorrect column specifier for column '%s'", col.Name) //nolint:staticcheck // MySQL's message (1063)
 		}
 	}

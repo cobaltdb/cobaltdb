@@ -17,6 +17,9 @@ import (
 
 // executeCreateTable executes CREATE TABLE
 func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStmt) (Result, error) {
+	if err := checkStorageEngine(ctx, stmt.Engine, stmt.Table, true); err != nil {
+		return Result{}, err
+	}
 	if stmt.AsSelect != nil {
 		return db.executeCreateTableAsSelect(ctx, stmt)
 	}
@@ -119,8 +122,8 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 		}
 		if fullText {
 			if err := db.createKeyedFullTextIndex(stmt.Table, keyNames[ref], cols, parser, comment); err != nil {
-				if errors.Is(err, catalog.ErrFullTextPartitioned) {
-					return Result{}, cleanupOnError(err) // MySQL's 1214 text
+				if kd := (*catalog.KeyDefinitionError)(nil); errors.Is(err, catalog.ErrFullTextPartitioned) || errors.As(err, &kd) {
+					return Result{}, cleanupOnError(err) // MySQL's 1214, 1283 or 3152 text
 				}
 				return Result{}, cleanupOnError(fmt.Errorf("creating full-text index %s: %w", keyNames[ref], err))
 			}
@@ -715,6 +718,9 @@ func (db *DB) executeCreateForeignTable(ctx context.Context, stmt *query.CreateF
 
 // executeAlterTable executes ALTER TABLE
 func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt) (Result, error) {
+	if err := checkStorageEngine(ctx, stmt.Engine, stmt.Table, false); err != nil {
+		return Result{}, err
+	}
 	nullable := db.catalog.NullableUniqueKeyColumns(stmt.Table)
 	res, err := db.executeAlterTableActions(ctx, stmt)
 	if err == nil && stmt.Action != "RENAME_TABLE" {

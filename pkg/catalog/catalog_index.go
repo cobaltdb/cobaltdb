@@ -51,6 +51,9 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 		}
 		keyColumns[i] = table.Columns[ci].Name
 	}
+	if err := duplicateKeyPart(stmt.Columns); err != nil {
+		return err
+	}
 
 	if stmt.Spatial {
 		if err := checkSpatialIndexColumns(table, keyColumns); err != nil {
@@ -1772,4 +1775,18 @@ func noDateBetweenBound(table *TableDef, column, lo, hi string) bool {
 	_, okLo := parseFlexibleTime(lo)
 	_, okHi := parseFlexibleTime(hi)
 	return !okLo || !okHi
+}
+
+// duplicateKeyPart refuses a key naming a column twice (MySQL's 1060,
+// with the spelling the statement used last): KEY (a, a) was created
+// with the column repeated.
+func duplicateKeyPart(columns []string) error {
+	for i, col := range columns {
+		for _, earlier := range columns[:i] {
+			if strings.EqualFold(col, earlier) {
+				return &KeyDefinitionError{fmt.Sprintf("Duplicate column name '%s'", col)} // MySQL's 1060
+			}
+		}
+	}
+	return nil
 }

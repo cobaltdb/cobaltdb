@@ -410,6 +410,11 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			col.UnenforcedCheck.Seq = checkSeq
 			stmt.CheckConstraints = append(stmt.CheckConstraints, *col.UnenforcedCheck)
 		}
+		for _, extra := range col.ExtraChecks {
+			checkSeq++
+			extra.Seq = checkSeq
+			stmt.CheckConstraints = append(stmt.CheckConstraints, extra)
+		}
 		if col.PrimaryKey {
 			notePrimary()
 		}
@@ -1353,11 +1358,15 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			if _, err := p.expect(TokenRParen); err != nil {
 				return nil, err
 			}
-			if p.checkEnforced() {
+			enforced := p.checkEnforced()
+			switch {
+			case col.CheckSeq != 0 || col.UnenforcedCheck != nil:
+				col.ExtraChecks = append(col.ExtraChecks, CheckConstraintDef{Name: pendingConstraintName, Expr: checkExpr, NotEnforced: !enforced})
+			case enforced:
 				col.Check = checkExpr
 				col.CheckName = pendingConstraintName
 				col.CheckSeq = 1 // numbered by CREATE TABLE
-			} else {
+			default:
 				col.UnenforcedCheck = &CheckConstraintDef{Name: pendingConstraintName, Expr: checkExpr, NotEnforced: true}
 			}
 			pendingConstraintName = ""
@@ -1723,6 +1732,8 @@ func (p *Parser) parseTableOptions(stmt *CreateTableStmt) error {
 			stmt.AutoIncrementStart = n
 		case "COLLATE":
 			stmt.Collation = strings.ToLower(p.current().Literal)
+		case "ENGINE":
+			stmt.Engine = p.current().Literal
 		case "COMMENT":
 			stmt.Comment = p.current().Literal
 		case "ROW_FORMAT":
@@ -2915,6 +2926,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			}
 			stmt.Action = "MODIFY"
 			stmt.Column = *col
+			stmt.More = append(stmt.More, columnCheckActions(stmt.Table, col)...)
 			return p.parseColumnPosition(stmt)
 		case word == "CHANGE":
 			p.advance()
@@ -2930,6 +2942,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			stmt.Action = "CHANGE"
 			stmt.OldName = oldName
 			stmt.Column = *col
+			stmt.More = append(stmt.More, columnCheckActions(stmt.Table, col)...)
 			return p.parseColumnPosition(stmt)
 		case (word == "ENABLE" || word == "DISABLE") && isKeywordIdentifier(p.peek(), "KEYS"):
 			// MySQL's ALTER TABLE ... DISABLE|ENABLE KEYS (mysqldump wraps
@@ -3009,6 +3022,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 				stmt.Action = "AUTO_INCREMENT"
 			}
 			stmt.AutoIncrement = opts.AutoIncrementStart
+			stmt.Engine = opts.Engine
 			for _, tok := range p.tokens[start:p.pos] {
 				if isKeywordIdentifier(tok, "COMMENT") {
 					comment := opts.Comment
@@ -3720,9 +3734,12 @@ func (p *Parser) parseAlterAdd(stmt *AlterTableStmt) error {
 					if err != nil {
 						return err
 					}
-					action = &AlterTableStmt{Table: stmt.Table, Action: "ADD", Column: *col}
+					action = &AlterTableStmt{Table: stmt.Table, Action: "ADD", Column: *col, More: columnCheckActions(stmt.Table, col)}
 				}
-				actions = append(actions, action)
+				// Flat: the element's own further actions follow it.
+				more := action.More
+				action.More = nil
+				actions = append(append(actions, action), more...)
 				if !p.match(TokenComma) {
 					break
 				}
@@ -3730,9 +3747,8 @@ func (p *Parser) parseAlterAdd(stmt *AlterTableStmt) error {
 			if _, err := p.expect(TokenRParen); err != nil {
 				return err
 			}
-			more := actions[0].More
 			*stmt = *actions[0]
-			stmt.More = append(more, actions[1:]...)
+			stmt.More = actions[1:]
 			return nil
 		}
 		col, err := p.parseColumnDef()
@@ -3740,6 +3756,7 @@ func (p *Parser) parseAlterAdd(stmt *AlterTableStmt) error {
 			return err
 		}
 		stmt.Column = *col
+		stmt.More = append(stmt.More, columnCheckActions(stmt.Table, col)...)
 		return p.parseColumnPosition(stmt)
 	}
 	return nil
@@ -3754,4 +3771,23 @@ func (p *Parser) alterAddElementAhead() bool {
 		return true
 	}
 	return isKeywordIdentifier(t, "CONSTRAINT") || isKeywordIdentifier(t, "FULLTEXT") || isKeywordIdentifier(t, "SPATIAL")
+}
+
+// columnCheckActions are the ADD CHECK actions an ALTER TABLE column
+// definition implies besides the column's own enforced CHECK: a NOT
+// ENFORCED first check and every later one, which MySQL adds as table
+// checks (they were dropped).
+func columnCheckActions(table string, col *ColumnDef) []*AlterTableStmt {
+	var actions []*AlterTableStmt
+	add := func(c CheckConstraintDef) {
+		actions = append(actions, &AlterTableStmt{Table: table, Action: "ADD_CONSTRAINT", ConstraintType: "CHECK",
+			ConstraintName: c.Name, ConstraintCheck: c.Expr, ConstraintNotEnforced: c.NotEnforced})
+	}
+	if col.UnenforcedCheck != nil {
+		add(*col.UnenforcedCheck)
+	}
+	for _, c := range col.ExtraChecks {
+		add(c)
+	}
+	return actions
 }

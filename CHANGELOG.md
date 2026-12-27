@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A key naming a column twice (`KEY (a, a)`, `PRIMARY KEY (a, A)`, FULLTEXT too) is 1060 as in MySQL; it was created with the column repeated
+- Rows compared with values of another width are 1241 ("Operand should contain N column(s)") as in MySQL, not a syntax error, and rows nested in rows compare as rows: `(1, (2, 3)) = (1, (2, 3))` failed
+- `FOR UPDATE/SHARE OF` a name that is no table of the query block (an aliased table by its alias) is 3568 and one named twice 3569, as in MySQL; they were ignored
+- Named windows give MySQL's errors: an undefined window (3579), a cycle (3580), PARTITION BY over another window (3581), inheriting a framed window (3582) or a second ORDER BY (3583), and a name defined twice in one WINDOW clause (3591); they failed to parse or picked a definition
+- `SELECT DISTINCT ... ORDER BY` a column the select list does not hold is 3065 in MySQL protocol sessions, as in MySQL; the rows came back sorted by an arbitrary row's value
+- `ON DUPLICATE KEY UPDATE` assigning a column the table (or the view written) lacks, or one qualified by another name, is 1054 as in MySQL; it was ignored, also for conflicting rows. `INSERT`/`REPLACE DELAYED` warn 3005 as MySQL does
+- A column with several `CHECK` constraints keeps every one, as MySQL does: the second replaced the first in `CREATE TABLE`, and `ALTER TABLE ADD/MODIFY/CHANGE` also dropped a `NOT ENFORCED` one
+- `ENGINE=` naming an engine MySQL does not have is 1286 (warnings 1286/1266 without `NO_ENGINE_SUBSTITUTION`); `AUTO_INCREMENT` on a column that is no integer (VARCHAR, DECIMAL, DATE, ENUM, ...) is 1063; `FULLTEXT` keys over columns without characters are 1283 (JSON 3152); `CREATE TABLE ... LIKE` of a missing table names it in its 1146
 - `ALTER TABLE ... ADD PRIMARY KEY` naming the table's own primary key, and `MODIFY`/`CHANGE col ... PRIMARY KEY` of its key column, are refused with 1068 as in MySQL; they were silently accepted
 - information_schema has MySQL 8.4's `TABLES_EXTENSIONS`, `COLUMNS_EXTENSIONS`, `TABLE_CONSTRAINTS_EXTENSIONS`, `SCHEMATA_EXTENSIONS`, `VIEW_ROUTINE_USAGE`, `USER_ATTRIBUTES` and `INNODB_FT_DEFAULT_STOPWORD`, and the (empty) role, `PROFILING` and `OPTIMIZER_TRACE` tables, with MySQL's column types; they were 1146
 - `SET lc_time_names` takes MySQL's 111 locales by name or id (1649 for others) and `DATE_FORMAT`'s `%M %b %W %a`, `DAYNAME` and `MONTHNAME` write that locale's names; `SET sql_mode` takes MySQL's bit mask (`SET @@session.sql_mode=1168113696`, as mysqlbinlog writes it; 3899 for removed modes' bits, 1232 for a fractional value) and `NOT_USED`, and the character set and collation variables take a collation id (`character_set_client=255`)

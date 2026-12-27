@@ -161,6 +161,7 @@ var mysqlSQLStates = map[uint16]string{
 	1298: "HY000", // ER_UNKNOWN_TIME_ZONE
 	1231: "42000", // ER_WRONG_VALUE_FOR_VAR
 	1232: "42000", // ER_WRONG_TYPE_FOR_VAR
+	1286: "42000", // ER_UNKNOWN_STORAGE_ENGINE
 	1115: "42000", // ER_UNKNOWN_CHARACTER_SET
 	1290: "HY000", // ER_OPTION_PREVENTS_STATEMENT
 	4028: "HY000", // ER_TABLE_MUST_HAVE_A_VISIBLE_COLUMN
@@ -609,6 +610,25 @@ func mysqlErrorCode(err error) uint16 {
 		return 1411 // ER_WRONG_VALUE_FOR_TYPE
 	case has("incorrect parameter count in the call to native function"):
 		return 1582 // ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT (checked by the parser)
+	case has("operand should contain ") && has(" column(s)"):
+		return 1241 // ER_OPERAND_COLUMNS (row widths are checked by the parser)
+	case has("unresolved table name `") && strings.HasSuffix(msg, "` in locking clause."):
+		return 3568 // ER_UNRESOLVED_TABLE_LOCK (checked by the parser)
+	case has("` appears in multiple locking clauses."):
+		return 3569 // ER_DUPLICATE_TABLE_LOCK
+	// Named window errors (namedWindowError, checked by the parser).
+	case strings.HasPrefix(msg, "parse error: window name '") && strings.HasSuffix(msg, "' is not defined."):
+		return 3579 // ER_WINDOW_NO_SUCH_WINDOW
+	case strings.HasSuffix(msg, "there is a circularity in the window dependency graph."):
+		return 3580 // ER_WINDOW_CIRCULARITY_IN_WINDOW_GRAPH
+	case strings.HasSuffix(msg, "a window which depends on another cannot define partitioning."):
+		return 3581 // ER_WINDOW_NO_CHILD_PARTITIONING
+	case strings.HasPrefix(msg, "parse error: window '") && strings.HasSuffix(msg, "' has a frame definition, so cannot be referenced by another window."):
+		return 3582 // ER_WINDOW_NO_INHERIT_FRAME
+	case strings.HasPrefix(msg, "parse error: window '") && strings.HasSuffix(msg, "' since both contain an order by clause."):
+		return 3583 // ER_WINDOW_NO_REDEFINE_ORDER_BY
+	case strings.HasPrefix(msg, "parse error: window '") && strings.HasSuffix(msg, "' is defined twice."):
+		return 3591 // ER_WINDOW_DUPLICATE_NAME
 	case has("parse error", "syntax error"):
 		return 1064
 	case has("invalid argument for logarithm"):
@@ -738,6 +758,16 @@ func mysqlErrorCode(err error) uint16 {
 		return 1231 // ER_WRONG_VALUE_FOR_VAR
 	case strings.HasPrefix(msg, "incorrect argument type to variable '"):
 		return 1232 // ER_WRONG_TYPE_FOR_VAR
+	case strings.HasPrefix(msg, "column '") && strings.HasSuffix(msg, "' cannot be part of fulltext index"):
+		return 1283 // ER_BAD_FT_COLUMN
+	case strings.HasSuffix(msg, " delayed is no longer supported. the statement was converted to insert.") || strings.HasSuffix(msg, " delayed is no longer supported. the statement was converted to replace."):
+		return 3005 // ER_DELAYED_NOT_SUPPORTED
+	case strings.HasSuffix(msg, "which is not in select list; this is incompatible with distinct"):
+		return 3065 // ER_FIELD_IN_ORDER_NOT_SELECT
+	case strings.HasPrefix(msg, "unknown storage engine '"):
+		return 1286 // ER_UNKNOWN_STORAGE_ENGINE
+	case strings.HasPrefix(msg, "using storage engine "):
+		return 1266 // ER_WARN_USING_OTHER_HANDLER
 	case strings.HasPrefix(msg, "sql_mode=0x") && strings.HasSuffix(msg, " is not supported."):
 		return 3899 // ER_UNSUPPORTED_SQL_MODE
 	case has("when the system variable 'sql_require_primary_key' is set"):
@@ -966,6 +996,8 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "Unknown table '"); i > 0 {
 			return msg[i:] // without the parser's "parse error: " prefix
 		}
+	case 1241, 3568, 3569, 3579, 3580, 3581, 3582, 3583, 3591:
+		return strings.TrimPrefix(msg, "parse error: ") // namedWindowError's message
 	case 1222:
 		return "The used SELECT statements have a different number of columns" // without a derived table's prefix
 	case 1792:

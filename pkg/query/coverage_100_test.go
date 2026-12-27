@@ -84,7 +84,7 @@ func TestSQLConformanceCoverage(t *testing.T) {
 		{"SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u) OR NOT EXISTS (SELECT 1 FROM v)", &SelectStmt{}},
 		{"SELECT a FROM t AS OF SYSTEM TIME '-1 hour'", &SelectStmt{}},
 		{"SELECT * FROM t FOR UPDATE OF t NOWAIT", &SelectStmt{}},
-		{"SELECT * FROM t FOR SHARE OF t,u SKIP LOCKED", &SelectStmt{}},
+		{"SELECT * FROM t, u FOR SHARE OF t,u SKIP LOCKED", &SelectStmt{}},
 		{"SELECT * FROM t FOR UPDATE WAIT 3", &SelectStmt{}},
 		{"INSERT OR REPLACE INTO t(a,b) VALUES (1,2),(3,4) RETURNING a,*", &InsertStmt{}},
 		{"INSERT OR IGNORE INTO t DEFAULT VALUES", &InsertStmt{}},

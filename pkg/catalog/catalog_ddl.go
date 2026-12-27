@@ -245,6 +245,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 	// Dedupe: a column may appear in both col.PrimaryKey and stmt.PrimaryKey
 	// when ASTs are constructed by hand (and harmlessly in some parser
 	// edge cases). Without dedup, ["id"] + ["id"] becomes a bogus composite.
+	if err := duplicateKeyPart(stmt.PrimaryKey); err != nil {
+		return err
+	}
 	if len(stmt.PrimaryKey) > 0 {
 		if len(tableDef.PrimaryKey) == 0 {
 			tableDef.PrimaryKeyOptions = stmt.PrimaryKeyOptions

@@ -113,6 +113,9 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 			return nil, err
 		}
 		stmt.Locking = locking
+		if err := lockingTargetError(stmt); err != nil {
+			return nil, err
+		}
 	} else if strings.EqualFold(p.current().Literal, "LOCK") && p.peek().Type == TokenIn {
 		// MySQL LOCK IN SHARE MODE, the old spelling of FOR SHARE.
 		p.advance()
@@ -274,6 +277,48 @@ func (p *Parser) parseSelectLockingClause() (*SelectLockingClause, error) {
 	}
 
 	return locking, nil
+}
+
+// lockingTargetError refuses a FOR UPDATE/SHARE OF name that is no
+// table of the query block (its alias when it has one; MySQL's 3568) or
+// that is named twice (3569). Blocks with parenthesized joins are not
+// checked.
+func lockingTargetError(stmt *SelectStmt) error {
+	if stmt.Locking == nil || len(stmt.Locking.Targets) == 0 {
+		return nil
+	}
+	names := map[string]bool{}
+	refs := []*TableRef{stmt.From}
+	for _, j := range stmt.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	for _, r := range refs {
+		if r == nil || r.JoinGroup != nil {
+			return nil
+		}
+		name := r.Alias
+		if name == "" {
+			name = r.Name
+		}
+		names[name] = true
+	}
+	seen := map[string]bool{}
+	for _, target := range stmt.Locking.Targets {
+		name := target
+		if i := strings.LastIndexByte(name, '.'); i >= 0 {
+			name = name[i+1:]
+		}
+		if !names[name] {
+			return fmt.Errorf("Unresolved table name `%s` in locking clause.", name) //nolint:staticcheck // MySQL's message (3568)
+		}
+		if seen[name] {
+			return fmt.Errorf("Table `%s` appears in multiple locking clauses.", name) //nolint:staticcheck // MySQL's message (3569)
+		}
+		seen[name] = true
+	}
+	return nil
 }
 
 func (p *Parser) parseSelectLockingTargets() ([]string, error) {
@@ -1407,7 +1452,9 @@ func (p *Parser) parseInsert() (*InsertStmt, error) {
 	stmt := &InsertStmt{}
 	p.advance() // consume INSERT
 
-	p.consumeMySQLInsertModifiers()
+	if p.consumeMySQLInsertModifiers() {
+		stmt.Delayed = "INSERT"
+	}
 
 	// Check for SQLite-style INSERT OR conflict actions.
 	if p.current().Type == TokenOr {
@@ -1432,7 +1479,9 @@ func (p *Parser) parseInsert() (*InsertStmt, error) {
 		stmt.ConflictAction = ConflictIgnore
 		p.advance() // consume MySQL INSERT IGNORE
 	}
-	p.consumeMySQLInsertModifiers()
+	if p.consumeMySQLInsertModifiers() {
+		stmt.Delayed = "INSERT"
+	}
 
 	// INTO is optional in MySQL (INSERT t1 VALUES (1)).
 	return p.parseInsertTargetAndSource(stmt, false)
@@ -1443,20 +1492,28 @@ func (p *Parser) parseInsert() (*InsertStmt, error) {
 func (p *Parser) parseReplace() (*InsertStmt, error) {
 	stmt := &InsertStmt{ConflictAction: ConflictReplace}
 	p.advance() // consume REPLACE
-	p.consumeMySQLReplaceModifiers()
+	if p.consumeMySQLReplaceModifiers() {
+		stmt.Delayed = "REPLACE"
+	}
 	return p.parseInsertTargetAndSource(stmt, false)
 }
 
-func (p *Parser) consumeMySQLInsertModifiers() {
+// consumeMySQLInsertModifiers skips LOW_PRIORITY, HIGH_PRIORITY and
+// DELAYED, reporting DELAYED.
+func (p *Parser) consumeMySQLInsertModifiers() (delayed bool) {
 	for isMySQLInsertModifier(p.current()) {
+		delayed = delayed || toUpperFast(p.current().Literal) == "DELAYED"
 		p.advance()
 	}
+	return delayed
 }
 
-func (p *Parser) consumeMySQLReplaceModifiers() {
+func (p *Parser) consumeMySQLReplaceModifiers() (delayed bool) {
 	for isMySQLReplaceModifier(p.current()) {
+		delayed = delayed || toUpperFast(p.current().Literal) == "DELAYED"
 		p.advance()
 	}
+	return delayed
 }
 
 func isMySQLInsertModifier(tok Token) bool {

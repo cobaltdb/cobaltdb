@@ -2952,6 +2952,8 @@ func (db *DB) nameMissingObject(stmt query.Statement, err error) error {
 			name = s.Table
 		case *query.DropIndexStmt:
 			name = s.Table
+		case *query.CreateTableStmt:
+			name = s.LikeTable // CREATE TABLE t LIKE missing
 		case *query.LockTablesStmt:
 			for _, t := range s.Tables {
 				if _, gerr := db.catalog.GetTable(t.Name); gerr != nil {
