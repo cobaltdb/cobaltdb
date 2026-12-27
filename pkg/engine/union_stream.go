@@ -533,7 +533,7 @@ func (s *setOpStream) close() {
 // metadata, filling each node's conversions and types; ok is false when a
 // node's types depend on the values (an untyped side that is not NULL).
 func (db *DB) unionStreamMeta(stmt *query.UnionStmt, samples map[*query.SelectStmt]*Rows, nodeOf map[*query.UnionStmt]*unionNode) (*Rows, bool, error) {
-	text := db.catalog.SetOpTextColumns(stmt)
+	noWiden, str := db.catalog.SetOpTreeColumns(stmt)
 	var walk func(s query.Statement) (*Rows, bool, error)
 	walk = func(s query.Statement) (*Rows, bool, error) {
 		switch x := s.(type) {
@@ -563,15 +563,15 @@ func (db *DB) unionStreamMeta(stmt *query.UnionStmt, samples map[*query.SelectSt
 				}
 			}
 			node := nodeOf[x]
-			node.convs = db.textSetOpConversions(x, left, right)
-			left, right = db.textSetOpColumns(x, left, right)
+			node.convs = db.textSetOpConversions(x, left, right, str)
+			left, right = db.textSetOpColumns(x, left, right, str)
 			// An untyped column of this node is typed by its values for
 			// the client (as a streamed SELECT's are, from the first rows);
 			// a node above it would decide by them, which the check of its
 			// sides refuses.
 			node.declTypes = setOpDeclTypes(x, left.columns, left, right)
 			rows := append(append([][]interface{}(nil), left.rows...), right.rows...)
-			node.widen = withoutTextColumns(node.declTypes, text)
+			node.widen = withoutTextColumns(node.declTypes, noWiden)
 			widenSetOpDates(rows, node.widen)
 			return &Rows{columns: left.columns, declTypes: node.declTypes, rows: rows}, true, nil
 		}

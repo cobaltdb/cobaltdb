@@ -83,17 +83,15 @@ type unionMerge struct {
 	hold         *unionHold
 	pending      [][]interface{}
 	started      bool
-	convertLeft  []int // columns whose left values become text
-	convertRight []int // columns whose right values become text
-	scale        map[int]int
-	stored       map[int]func(interface{}) (string, bool) // branchStoredText per converted column
-	widen        []int                                    // DATE columns read as DATETIME (setOpDateWidening)
+	convertLeft  []setOpTextConv // columns whose left values become text
+	convertRight []setOpTextConv // columns whose right values become text
+	widen        []int           // DATE columns read as DATETIME (setOpDateWidening)
 	put          func(row []interface{}) error
 	putRight     func(row []interface{}) error // set: right rows go here, left rows wait for eachLeft
 }
 
 func newUnionMerge(c *Catalog, stmt *query.UnionStmt, n int, hold *unionHold, put func([]interface{}) error) *unionMerge {
-	m := &unionMerge{c: c, stmt: stmt, n: n, leftKind: make([]int, n), rightKind: make([]int, n), hold: hold, scale: map[int]int{}, stored: map[int]func(interface{}) (string, bool){}, put: put, widen: c.setOpDateWidening(stmt)}
+	m := &unionMerge{c: c, stmt: stmt, n: n, leftKind: make([]int, n), rightKind: make([]int, n), hold: hold, put: put, widen: c.setOpDateWidening(stmt)}
 	for i := range m.leftKind {
 		m.leftKind[i] = -1
 	}
@@ -119,7 +117,7 @@ func (m *unionMerge) endLeft() {
 			// A left side without values whose column is a string by
 			// its definition still makes the right side's numbers text.
 			if static == nil {
-				static = m.c.setOpStaticText(m.stmt, m.n)
+				static = m.c.setOpStringColumns(m.stmt, m.n)
 			}
 			if static[i] {
 				m.leftKind[i] = setOpSideText
@@ -169,8 +167,20 @@ func (m *unionMerge) finish() error {
 func (m *unionMerge) start() error {
 	m.started = true
 	var static []bool
+	treeStr := m.c.setOpTextOf(m.stmt).str
 	for i := 0; i < m.n; i++ {
 		lk, rk := m.leftKind[i], m.rightKind[i]
+		if i < len(treeStr) && treeStr[i] && (lk == setOpSideNumber || rk == setOpSideNumber) {
+			// A string column of the whole tree: every number side
+			// becomes text with its own digits (setOpTreeColumns).
+			if lk == setOpSideNumber {
+				m.convertLeft = append(m.convertLeft, m.c.setOpTextConvFor(m.stmt.Left, i))
+			}
+			if rk == setOpSideNumber {
+				m.convertRight = append(m.convertRight, m.c.setOpTextConvFor(m.stmt.Right, i))
+			}
+			continue
+		}
 		if !(lk == setOpSideText && rk == setOpSideNumber) && !(lk == setOpSideNumber && rk == setOpSideText) {
 			if lk != setOpSideNumber && rk != setOpSideNumber {
 				continue
@@ -178,27 +188,16 @@ func (m *unionMerge) start() error {
 			// No text value met the numbers, but a branch makes the
 			// column a string (textSetOpSides).
 			if static == nil {
-				static = m.c.setOpStaticText(m.stmt, m.n)
+				static = m.c.setOpStringColumns(m.stmt, m.n)
 			}
 			if !static[i] || (lk == setOpSideNumber && rk == setOpSideNumber) {
 				continue
 			}
 		}
-		side := m.stmt.Left
 		if rk == setOpSideNumber {
-			side = m.stmt.Right
-		}
-		scale := literalDecimalScale(side, i)
-		if colls := m.c.resultCollations(side); i < len(colls) && len(colls[i]) > len(decimalMarker) && colls[i][:len(decimalMarker)] == decimalMarker {
-			_, s := decimalPrecisionScaleOf(colls[i][len(decimalMarker):])
-			scale = s
-		}
-		m.scale[i] = scale
-		m.stored[i] = m.c.branchStoredText(side, i)
-		if rk == setOpSideNumber {
-			m.convertRight = append(m.convertRight, i)
+			m.convertRight = append(m.convertRight, m.c.setOpTextConvFor(m.stmt.Right, i))
 		} else {
-			m.convertLeft = append(m.convertLeft, i)
+			m.convertLeft = append(m.convertLeft, m.c.setOpTextConvFor(m.stmt.Left, i))
 		}
 	}
 	if m.putRight == nil {
@@ -233,15 +232,15 @@ func (m *unionMerge) eachLeft(fn func([]interface{}) error) error {
 
 // convert returns row with the values of cols as text and its DATE
 // values widened (a copy when one changes).
-func (m *unionMerge) convert(row []interface{}, cols []int) []interface{} {
+func (m *unionMerge) convert(row []interface{}, cols []setOpTextConv) []interface{} {
 	row = widenDates(row, m.widen)
 	if len(cols) == 0 {
 		return row
 	}
 	row = append([]interface{}(nil), row...)
-	for _, i := range cols {
-		if i < len(row) && row[i] != nil {
-			row[i] = storedNumberText(row[i], m.scale[i], m.stored[i])
+	for _, cv := range cols {
+		if cv.col < len(row) && row[cv.col] != nil {
+			row[cv.col] = storedNumberText(row[cv.col], cv.scale, cv.stored)
 		}
 	}
 	return row

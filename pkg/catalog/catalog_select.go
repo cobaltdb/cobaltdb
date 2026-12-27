@@ -2783,6 +2783,25 @@ func distinctAggregateValuesFold(values []interface{}, fold foldKind) []interfac
 	return out
 }
 
+// sortedDistinctNumbers is values, the distinct values of a DOUBLE
+// argument (approx) of SUM/AVG/STD/VARIANCE(DISTINCT), in ascending
+// order: MySQL keeps them in a sorted tree and adds them in its order,
+// so the last digits of a floating sum follow it (AVG(DISTINCT
+// ROUND(f, 1)) of 0, 2.2, 0.1, 7, -1000 is -198.14, from first
+// appearance -198.14000000000001). Other values are returned as they are:
+// their sums are exact.
+func sortedDistinctNumbers(values []interface{}, approx bool) []interface{} {
+	if !approx || len(values) < 3 {
+		return values
+	}
+	num := func(v interface{}) float64 {
+		f, _ := toFloat64(quietArithmeticOperand(v))
+		return f
+	}
+	sort.SliceStable(values, func(a, b int) bool { return num(values[a]) < num(values[b]) })
+	return values
+}
+
 func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][]interface{}) interface{} {
 	switch ci.aggregateType {
 	case "COUNT":
@@ -2807,7 +2826,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		}
 	case "SUM":
 		if ci.isDistinct {
-			values = distinctAggregateValues(values)
+			values = sortedDistinctNumbers(distinctAggregateValues(values), ci.approxArg)
 		}
 		sacc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 		for _, v := range values {
@@ -2816,7 +2835,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		return sacc.result()
 	case "AVG":
 		if ci.isDistinct {
-			values = distinctAggregateValues(values)
+			values = sortedDistinctNumbers(distinctAggregateValues(values), ci.approxArg)
 		}
 		acc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 		var count int64
@@ -2867,7 +2886,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		return reduceBasicAggregate(ci.aggregateType, values, len(groupRows), false, ci.isDistinct)
 	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
 		if ci.isDistinct {
-			values = distinctAggregateValues(values)
+			values = sortedDistinctNumbers(distinctAggregateValues(values), ci.approxArg)
 		}
 		return bitAggregateValue(values, ci.aggregateType, ci.approxArg, ci.bitBinary && isBitAggregate(ci.aggregateType), ci.bitBytes)
 	}
@@ -3604,13 +3623,19 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 			if fn == "COUNT" {
 				fold = cat.exprFolds(fc.Args[0], columns)
 			}
+			ev := &EvalContext{Catalog: cat, Columns: columns}
 			for _, row := range aggregateRows {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
 				if err == nil {
+					if fn == "GROUP_CONCAT" && val != nil {
+						val = query.StringContextText(fc.Args[0], val, ev)
+					}
 					values = append(values, fold.fold(val))
 				}
 			}
-			return reduceBasicAggregateWithSeparator(fn, values, len(aggregateRows), false, true, cat.groupConcatSeparatorForRows(fc, aggregateRows, columns, args)), nil
+			// A DOUBLE argument sums in floats, its values in ascending
+			// order (sortedDistinctNumbers).
+			return reduceBasicAggregateApprox(fn, values, len(aggregateRows), false, true, cat.groupConcatSeparatorForRows(fc, aggregateRows, columns, args), (fn == "SUM" || fn == "AVG") && cat.approxAggregateArg(fc, columns)), nil
 		}
 	}
 	switch fn {
@@ -3692,11 +3717,14 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 		return maxVal, nil
 	case "GROUP_CONCAT":
 		var parts []string
+		ev := &EvalContext{Catalog: cat, Columns: columns}
 		for _, row := range aggregateRows {
 			if len(fc.Args) > 0 {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
 				if err == nil && val != nil {
-					parts = append(parts, ValueToStringKey(val))
+					// A DECIMAL at its scale, a FLOAT as a float (as
+					// CONCAT writes them).
+					parts = append(parts, ValueToStringKey(query.StringContextText(fc.Args[0], val, ev)))
 				}
 			}
 		}

@@ -68,8 +68,20 @@ func setOpNumberToText(v interface{}, scale int) interface{} {
 // text (copying the rows it changes).
 func (c *Catalog) textSetOpSides(stmt *query.UnionStmt, n int, left, right [][]interface{}) ([][]interface{}, [][]interface{}) {
 	var static []bool
+	treeStr := c.setOpTextOf(stmt).str
 	for i := 0; i < n; i++ {
 		lk, rk := setOpValueKind(left, i), setOpValueKind(right, i)
+		if i < len(treeStr) && treeStr[i] && (lk == setOpSideNumber || rk == setOpSideNumber) {
+			// A string column of the whole tree: every number side
+			// becomes text with its own digits (setOpTreeColumns).
+			if lk == setOpSideNumber {
+				left = c.setOpSideToText(stmt.Left, left, i)
+			}
+			if rk == setOpSideNumber {
+				right = c.setOpSideToText(stmt.Right, right, i)
+			}
+			continue
+		}
 		if !(lk == setOpSideText && rk == setOpSideNumber) && !(lk == setOpSideNumber && rk == setOpSideText) {
 			if lk != setOpSideNumber && rk != setOpSideNumber {
 				continue
@@ -78,7 +90,7 @@ func (c *Catalog) textSetOpSides(stmt *query.UnionStmt, n int, left, right [][]i
 			// column a string (a text column or a string literal whose
 			// rows an INTERSECT dropped): MySQL's numbers are text then.
 			if static == nil {
-				static = c.setOpStaticText(stmt, n)
+				static = c.setOpStringColumns(stmt, n)
 			}
 			if !static[i] || (lk == setOpSideNumber && rk == setOpSideNumber) {
 				continue
@@ -91,28 +103,10 @@ func (c *Catalog) textSetOpSides(stmt *query.UnionStmt, n int, left, right [][]i
 			}
 			continue
 		}
-		rows, side := left, stmt.Left
 		if rk == setOpSideNumber {
-			rows, side = right, stmt.Right
-		}
-		scale := literalDecimalScale(side, i)
-		if colls := c.resultCollations(side); i < len(colls) && strings.HasPrefix(colls[i], decimalMarker) {
-			_, s := decimalPrecisionScaleOf(strings.TrimPrefix(colls[i], decimalMarker))
-			scale = s
-		}
-		stored := c.branchStoredText(side, i)
-		converted := make([][]interface{}, len(rows))
-		for j, row := range rows {
-			copied := append([]interface{}(nil), row...)
-			if i < len(copied) && copied[i] != nil {
-				copied[i] = storedNumberText(copied[i], scale, stored)
-			}
-			converted[j] = copied
-		}
-		if rk == setOpSideNumber {
-			right = converted
+			right = c.setOpSideToText(stmt.Right, right, i)
 		} else {
-			left = converted
+			left = c.setOpSideToText(stmt.Left, left, i)
 		}
 	}
 	return left, right
@@ -121,21 +115,35 @@ func (c *Catalog) textSetOpSides(stmt *query.UnionStmt, n int, left, right [][]i
 // setOpSideToText is rows, side's rows, with column i's numbers as text
 // (copying the rows it changes).
 func (c *Catalog) setOpSideToText(side query.Statement, rows [][]interface{}, i int) [][]interface{} {
+	cv := c.setOpTextConvFor(side, i)
+	converted := make([][]interface{}, len(rows))
+	for j, row := range rows {
+		copied := append([]interface{}(nil), row...)
+		if i < len(copied) && copied[i] != nil {
+			copied[i] = storedNumberText(copied[i], cv.scale, cv.stored)
+		}
+		converted[j] = copied
+	}
+	return converted
+}
+
+// setOpTextConv is how column col of a set operation side becomes text:
+// the side's DECIMAL scale (-1: none) and its branch's stored text
+// (branchStoredText; nil for a set operation side).
+type setOpTextConv struct {
+	col    int
+	scale  int
+	stored func(interface{}) (string, bool)
+}
+
+// setOpTextConvFor is setOpTextConv of column i of side.
+func (c *Catalog) setOpTextConvFor(side query.Statement, i int) setOpTextConv {
 	scale := literalDecimalScale(side, i)
 	if colls := c.resultCollations(side); i < len(colls) && strings.HasPrefix(colls[i], decimalMarker) {
 		_, s := decimalPrecisionScaleOf(strings.TrimPrefix(colls[i], decimalMarker))
 		scale = s
 	}
-	stored := c.branchStoredText(side, i)
-	converted := make([][]interface{}, len(rows))
-	for j, row := range rows {
-		copied := append([]interface{}(nil), row...)
-		if i < len(copied) && copied[i] != nil {
-			copied[i] = storedNumberText(copied[i], scale, stored)
-		}
-		converted[j] = copied
-	}
-	return converted
+	return setOpTextConv{col: i, scale: scale, stored: c.branchStoredText(side, i)}
 }
 
 // storedNumberText is v as the text of a string column: the branch's
@@ -279,4 +287,31 @@ func literalDecimalScale(side query.Statement, i int) int {
 		return len(n.Raw) - dot - 1
 	}
 	return -1
+}
+
+// setOpStringColumns is setOpStaticText with the columns a DATE,
+// DATETIME or TIME branch types too: beside numbers such a column is a
+// string in MySQL (TIME UNION DOUBLE is VARCHAR), so the numbers are its
+// text even when the temporal branch read no rows.
+func (c *Catalog) setOpStringColumns(stmt *query.UnionStmt, n int) []bool {
+	out := c.setOpStaticText(stmt, n)
+	var add func(s query.Statement, depth int)
+	add = func(s query.Statement, depth int) {
+		for _, b := range statementBlocks(s, depth) {
+			if inner := parenthesizedQueryOf(b); inner != nil && depth < 32 {
+				add(inner, depth+1)
+				continue
+			}
+			for i, t := range c.selectTemporalTypes(b, depth+1) {
+				switch t.kind {
+				case "DATE", "DATETIME", "TIME":
+					if i < n {
+						out[i] = true
+					}
+				}
+			}
+		}
+	}
+	add(stmt, 0)
+	return out
 }

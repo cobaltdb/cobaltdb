@@ -62,6 +62,22 @@ const unsignedMarker = "\x00unsigned:"
 // bytes as numbers).
 const binaryMarker = "\x00binary:"
 
+// approxMarker + the declared type marks a result column that reads a
+// FLOAT/DOUBLE/REAL column or is a DOUBLE expression: the outer query's
+// column stays approximate, so SUM(x) of 0.1 and 0.2 over a derived table
+// is 0.30000000000000004, as in MySQL (it was rounded to 0.3 as a
+// DECIMAL sum).
+const approxMarker = "\x00approx:"
+
+// approximateDeclaredType reports a FLOAT, DOUBLE or REAL declared type.
+func approximateDeclaredType(sqlType string) bool {
+	t := strings.ToUpper(strings.TrimSpace(sqlType))
+	if i := strings.IndexAny(t, "( "); i >= 0 {
+		t = t[:i]
+	}
+	return t == "FLOAT" || t == "DOUBLE" || t == "REAL"
+}
+
 // isResultMarker reports a marker that takes the place of a collation
 // (JSON or DECIMAL), which is no collation of its own.
 func isResultMarker(c string) bool { return strings.HasPrefix(c, "\x00") }
@@ -109,7 +125,11 @@ func (c *Catalog) resultColumnCollations(stmt query.Statement, depth int) []name
 		}
 		var right []namedCollation
 		for i := range left {
-			if left[i].collation != "" {
+			// A number's marker (DECIMAL, UNSIGNED) is no collation:
+			// beside a text column the set operation column is text
+			// under its collation (u UNION t of an INT UNSIGNED u and a
+			// _ci t de-duplicates 't1' and 'T1').
+			if c := left[i].collation; c != "" && !strings.HasPrefix(c, decimalMarker) && !strings.HasPrefix(c, unsignedMarker) && !strings.HasPrefix(c, approxMarker) {
 				continue
 			}
 			if right == nil {
@@ -119,6 +139,11 @@ func (c *Catalog) resultColumnCollations(stmt query.Statement, depth int) []name
 			}
 			if i < len(right) && right[i].collation != "" && !isResultMarker(right[i].collation) {
 				left[i].collation = right[i].collation
+			} else if i < len(right) && strings.HasPrefix(right[i].collation, approxMarker) && !strings.HasPrefix(left[i].collation, approxMarker) {
+				// A DOUBLE branch makes a number column DOUBLE (0.1 UNION
+				// ALL r sums in floats); beside text the values are
+				// strings, which arithmetic reads as doubles anyway.
+				left[i].collation = approxMarker + "DOUBLE"
 			}
 		}
 		return left
@@ -163,6 +188,8 @@ func (c *Catalog) refColumnCollations(ref *query.TableRef, depth int) []namedCol
 				out[i].collation = unsignedMarker + col.SQLType
 			} else if col.SQLType != "" && binaryDeclaredType(col.SQLType) {
 				out[i].collation = binaryMarker + col.SQLType
+			} else if col.Collation == "" && approximateDeclaredType(col.SQLType) {
+				out[i].collation = approxMarker + col.SQLType
 			}
 		}
 		return out
@@ -245,6 +272,9 @@ func (c *Catalog) selectColumnCollations(s *query.SelectStmt, depth int) []named
 		}
 		if coll == "" {
 			coll = binarySyntaxMarker(unaliased(col))
+		}
+		if coll == "" && !plainColumnRef(col) && query.ApproximateExpr(unaliased(col), &EvalContext{Catalog: c, Columns: c.sourceColumnDefs(refs, sources)}) {
+			coll = approxMarker + "DOUBLE"
 		}
 		if cast, ok := unaliased(col).(*query.CastExpr); ok && coll == "" && cast.Length > 18 {
 			switch strings.ToUpper(cast.TypeName) {
@@ -520,6 +550,11 @@ func columnsWithCollations(names, collations []string) []ColumnDef {
 				}
 				if t, ok := strings.CutPrefix(collations[i], binaryMarker); ok {
 					cols[i].SQLType, cols[i].Collation = t, ""
+				}
+				if t, ok := strings.CutPrefix(collations[i], approxMarker); ok {
+					// REAL: a FLOAT column's values print as floats
+					// (ColumnFloatText).
+					cols[i].Type, cols[i].SQLType, cols[i].Collation = "REAL", t, ""
 				}
 				if strings.HasPrefix(collations[i], decimalMarker) {
 					cols[i].SQLType, cols[i].Collation = strings.TrimPrefix(collations[i], decimalMarker), ""

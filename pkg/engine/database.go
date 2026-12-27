@@ -1878,20 +1878,25 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 // unionOf combines the results of a set operation's branches, which
 // branch gives.
 func (db *DB) unionOf(stmt *query.UnionStmt, args []interface{}, branch func(*query.SelectStmt) (*Rows, error)) (*Rows, error) {
-	return db.unionOfIn(stmt, args, branch, db.catalog.SetOpTextColumns(stmt))
+	noWiden, str := db.catalog.SetOpTreeColumns(stmt)
+	return db.unionOfIn(stmt, args, branch, setOpTree{noWiden, str})
 }
 
-// unionOfIn is unionOf of a set operation inside one whose text columns
-// (catalog.SetOpTextColumns of the whole tree) are text: MySQL types the
-// columns over every branch, so a DATE is not widened beside a DATETIME
-// when another branch makes the column a string.
-func (db *DB) unionOfIn(stmt *query.UnionStmt, args []interface{}, branch func(*query.SelectStmt) (*Rows, error), text []bool) (*Rows, error) {
+// setOpTree is catalog.SetOpTreeColumns of a whole set operation: MySQL
+// types the columns over every branch, so a DATE is not widened beside a
+// DATETIME when another branch makes the column no temporal type
+// (noWiden), and every number of a string column (str) is text with its
+// own branch's digits.
+type setOpTree struct{ noWiden, str []bool }
+
+// unionOfIn is unionOf of a set operation inside tree.
+func (db *DB) unionOfIn(stmt *query.UnionStmt, args []interface{}, branch func(*query.SelectStmt) (*Rows, error), tree setOpTree) (*Rows, error) {
 	side := func(s query.Statement, which string) (*Rows, error) {
 		switch x := s.(type) {
 		case *query.SelectStmt:
 			return branch(x)
 		case *query.UnionStmt:
-			return db.unionOfIn(x, args, branch, text)
+			return db.unionOfIn(x, args, branch, tree)
 		}
 		return nil, fmt.Errorf("unsupported %s side of set operation: %T", which, s)
 	}
@@ -1911,13 +1916,13 @@ func (db *DB) unionOfIn(stmt *query.UnionStmt, args []interface{}, branch func(*
 	if len(leftRows.columns) != len(rightRows.columns) {
 		return nil, catalog.ErrSetOpColumnCount
 	}
-	leftRows, rightRows = db.textSetOpColumns(stmt, leftRows, rightRows)
+	leftRows, rightRows = db.textSetOpColumns(stmt, leftRows, rightRows, tree.str)
 	// A DATE value of a column typed DATETIME reads with a midnight time
 	// before rows are compared, as in MySQL: '2024-01-05' and
 	// '2024-01-05 00:00:00' are one row of a UNION.
 	declTypes := setOpDeclTypes(stmt, columns, leftRows, rightRows)
-	widenSetOpDates(leftRows.rows, withoutTextColumns(declTypes, text))
-	widenSetOpDates(rightRows.rows, withoutTextColumns(declTypes, text))
+	widenSetOpDates(leftRows.rows, withoutTextColumns(declTypes, tree.noWiden))
+	widenSetOpDates(rightRows.rows, withoutTextColumns(declTypes, tree.noWiden))
 
 	// Rows compare under their columns' collations (case-insensitive
 	// columns de-duplicate and sort folded, as in MySQL).

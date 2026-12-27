@@ -1663,9 +1663,16 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	// Check for DISTINCT keyword (e.g., COUNT(DISTINCT col))
 	distinct := false
 	if p.current().Type == TokenDistinct {
+		if noDistinctAggregates[upperName] {
+			// MySQL's grammar has no DISTINCT for these aggregates.
+			return nil, syntaxErrorAt(fmt.Errorf("syntax error near DISTINCT: %s takes no DISTINCT", upperName), p.input, p.current())
+		}
 		distinct = true
 		p.advance()
 	} else if p.current().Type == TokenAll {
+		if upperName == "GROUP_CONCAT" {
+			return nil, syntaxErrorAt(fmt.Errorf("syntax error near ALL: GROUP_CONCAT takes no ALL"), p.input, p.current())
+		}
 		// ALL is the default aggregate quantifier; consume it so
 		// COUNT(ALL col) parses the same as COUNT(col).
 		p.advance()
@@ -1725,6 +1732,11 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	}
 	// Check for OVER clause (window function)
 	if p.current().Type == TokenOver {
+		if distinct && upperName != "MIN" && upperName != "MAX" {
+			// MySQL runs no DISTINCT window aggregate; the window
+			// silently counted every value.
+			return nil, notSupportedYet("<window function>(DISTINCT ..)")
+		}
 		return p.parseWindowExpr(toUpperFast(name), args, filter)
 	}
 
@@ -1886,7 +1898,7 @@ func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, e
 		return nil, err
 	}
 	if p.current().Type == TokenOver {
-		return p.parseWindowExpr(toUpperFast(name), args, filter)
+		return nil, notSupportedYet("group_concat as window function")
 	}
 
 	if distinct && orderBy == nil && len(args) > 0 {
@@ -2204,4 +2216,13 @@ var castTypeNames = map[string]bool{
 	"BOOLEAN": true, "BOOL": true, "BLOB": true, "VARBINARY": true, "GEOMETRY": true,
 	"POINT": true, "LINESTRING": true, "POLYGON": true, "MULTIPOINT": true,
 	"MULTILINESTRING": true, "MULTIPOLYGON": true, "GEOMETRYCOLLECTION": true,
+}
+
+// noDistinctAggregates are the aggregates MySQL's grammar gives no
+// DISTINCT (STD(DISTINCT x) is 1064); ALL they take.
+var noDistinctAggregates = map[string]bool{
+	"BIT_AND": true, "BIT_OR": true, "BIT_XOR": true,
+	"STD": true, "STDDEV": true, "STDDEV_POP": true, "STDDEV_SAMP": true,
+	"VARIANCE": true, "VAR_POP": true, "VAR_SAMP": true,
+	"JSON_ARRAYAGG": true, "JSON_OBJECTAGG": true,
 }

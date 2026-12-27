@@ -41,7 +41,7 @@ type subqueryCache struct {
 	fts     map[string]*ftsStats              // MATCH relevance statistics (catalog_fulltext_match.go)
 	// setOpText: the text columns of each set operation's whole tree
 	// (catalog_set_op_text_dates.go).
-	setOpText map[*query.UnionStmt][]bool
+	setOpText map[*query.UnionStmt]setOpTreeColumns
 	// readOnly: the call is a SELECT, which writes no tree.
 	readOnly bool
 	// limited: the SELECT has a LIMIT and no grouping or aggregate, so it

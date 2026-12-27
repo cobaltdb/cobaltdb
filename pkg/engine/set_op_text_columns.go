@@ -96,33 +96,50 @@ type setOpConv struct {
 
 // textSetOpConversions lists the text/number columns of stmt, a set
 // operation whose sides read left and right.
-func (db *DB) textSetOpConversions(stmt *query.UnionStmt, left, right *Rows) []setOpConv {
+// str marks the string columns of the whole tree (catalog.
+// SetOpTreeColumns): every number side of one becomes text.
+func (db *DB) textSetOpConversions(stmt *query.UnionStmt, left, right *Rows, str []bool) []setOpConv {
 	var out []setOpConv
 	for i := range left.columns {
 		lk, rk := setOpSideKind(left, i), setOpSideKind(right, i)
+		if i < len(str) && str[i] && (lk == setOpNumber || rk == setOpNumber) {
+			if lk == setOpNumber {
+				out = append(out, db.setOpConvFor(stmt, left, i, false))
+			}
+			if rk == setOpNumber {
+				out = append(out, db.setOpConvFor(stmt, right, i, true))
+			}
+			continue
+		}
 		if !(lk == setOpText && rk == setOpNumber) && !(lk == setOpNumber && rk == setOpText) {
 			continue
 		}
-		cv := setOpConv{col: i, scale: -1, right: rk == setOpNumber}
 		side := left
-		if cv.right {
+		if rk == setOpNumber {
 			side = right
 		}
-		if i < len(side.declTypes) {
-			if s, ok := decimalTypeScale(side.declTypes[i]); ok {
-				cv.scale = s
-			}
-		}
-		if stmt != nil {
-			branch := stmt.Left
-			if cv.right {
-				branch = stmt.Right
-			}
-			cv.stored = db.catalog.SetOpStoredText(branch, i)
-		}
-		out = append(out, cv)
+		out = append(out, db.setOpConvFor(stmt, side, i, rk == setOpNumber))
 	}
 	return out
+}
+
+// setOpConvFor is the conversion of column i of side, stmt's right side
+// when right.
+func (db *DB) setOpConvFor(stmt *query.UnionStmt, side *Rows, i int, right bool) setOpConv {
+	cv := setOpConv{col: i, scale: -1, right: right}
+	if i < len(side.declTypes) {
+		if s, ok := decimalTypeScale(side.declTypes[i]); ok {
+			cv.scale = s
+		}
+	}
+	if stmt != nil {
+		branch := stmt.Left
+		if cv.right {
+			branch = stmt.Right
+		}
+		cv.stored = db.catalog.SetOpStoredText(branch, i)
+	}
+	return cv
 }
 
 // convertRow applies cv to row in place.
@@ -143,8 +160,8 @@ func (cv setOpConv) convertRow(row []interface{}) {
 
 // textSetOpColumns converts the number side of each text/number column
 // of a set operation to text (copying the rows it changes).
-func (db *DB) textSetOpColumns(stmt *query.UnionStmt, left, right *Rows) (*Rows, *Rows) {
-	for _, cv := range db.textSetOpConversions(stmt, left, right) {
+func (db *DB) textSetOpColumns(stmt *query.UnionStmt, left, right *Rows, str []bool) (*Rows, *Rows) {
+	for _, cv := range db.textSetOpConversions(stmt, left, right, str) {
 		side := left
 		if cv.right {
 			side = right

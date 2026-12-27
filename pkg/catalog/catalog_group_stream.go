@@ -42,10 +42,27 @@ func (c *Catalog) groupByStreamable(table *TableDef, stmt *query.SelectStmt, sel
 		return false
 	}
 	cols, _, ok := withEmbeddedAggregates(stmt, selectCols)
-	if !ok || !streamableAggregates(cols, true) {
+	if !ok || !streamableAggregates(cols, true) || c.distinctApproxSums(cols, table.Columns) {
 		return false
 	}
 	return !c.groupsReadBackward(table, stmt, specs) || backwardFoldable(table, cols)
+}
+
+// distinctApproxSums reports whether a SUM/AVG(DISTINCT) of cols has a
+// DOUBLE argument over columns: its distinct values are added in sorted
+// order (sortedDistinctNumbers), which the folder, adding them as met,
+// does not follow. Without columns (a grouped join, whose columns are
+// known only once it runs) every SUM/AVG(DISTINCT) counts.
+func (c *Catalog) distinctApproxSums(cols []selectColInfo, columns []ColumnDef) bool {
+	for _, ci := range cols {
+		if !ci.isAggregate || !ci.isDistinct || (ci.aggregateType != "SUM" && ci.aggregateType != "AVG") {
+			continue
+		}
+		if columns == nil || c.withMinMaxFold(ci, columns).approxArg {
+			return true
+		}
+	}
+	return false
 }
 
 // backwardFoldable reports whether groups read backward (groupsReadBackward:

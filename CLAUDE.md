@@ -861,6 +861,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`jsonAggregates` in `groupIndexRead`): it sorts, reading a covering
   index leading with the GROUP BY columns in key order
   (`filesortPlan.keyInput`).
+- **DISTINCT aggregates** — SUM/AVG(DISTINCT) of a DOUBLE argument add
+  the distinct values in ascending order (`sortedDistinctNumbers`), as
+  MySQL's sorted tree does; such aggregates do not stream
+  (`distinctApproxSums`; a grouped join's never). The parser refuses
+  DISTINCT where MySQL's grammar has none (`noDistinctAggregates`, 1064),
+  GROUP_CONCAT(ALL), and DISTINCT window aggregates but MIN/MAX and
+  GROUP_CONCAT windows (1235).
 - **Statistical window aggregates** — STDDEV/VARIANCE and BIT_AND/OR/XOR
   OVER (...) are computed by `evalWindowStatAgg` (explicit frame, else up
   to the last peer with ORDER BY, else the partition); BIT_* aggregates
@@ -1778,12 +1785,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     engine's `staticTemporalType`, `catalog.SetTemporalExprTyper`; at the
     top level `commonSetOpType` reads a `temporalDecl`'s static type;
     `TestSetOpDatesCompareAsDatetime`); not when a branch anywhere in the
-    operation makes the column a string, since MySQL types the columns
-    over all branches at once (`setOpTextColumns`,
-    `catalog_set_op_text_dates.go`: recorded for each inner node in the
-    call's subquery cache by `noteSetOpRoot`; the engine passes them down,
-    `unionOfIn`, `unionNode.widen`; a parenthesized branch run on its own
-    still widens). Sides of DATETIME/TIME types of
+    operation makes the column a string or a number, since MySQL types
+    the columns over all branches at once (`setOpTreeColumns`,
+    `catalog_set_op_text_dates.go`: `noWiden`, and `str` for a column
+    that is a string over the whole tree, whose numbers every node turns
+    into text with their own branch's digits, `branchStoredText`;
+    recorded for each inner node in the call's subquery cache by
+    `noteSetOpRoot`; the engine passes them down, `unionOfIn`,
+    `unionNode.widen`; a parenthesized branch run on its own still
+    widens). Sides of DATETIME/TIME types of
     different fractional digits are padded to the wider type's
     (`PadTemporalDigits`): DATETIME UNION DATETIME(3) keeps
     '... 00:00:00.000' once. The engine's set operation sort orders TIME
@@ -3865,7 +3875,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   values are extracted ones (`ColumnDef.jsonExtracted`; a plain
   reference to a DECIMAL column carries `decimalMarker` + its declared
   type instead, so the derived column keeps its scale, and one to an
-  UNSIGNED integer column `unsignedMarker`, so it stays unsigned; every marker
+  UNSIGNED integer column `unsignedMarker`, so it stays unsigned, and one
+  to a FLOAT/DOUBLE/REAL column or a DOUBLE expression `approxMarker`
+  (a REAL column with the declared type: sums stay floating, FLOAT prints
+  as a float); every marker
   starts with "\x00", `isResultMarker`;
   `query.JSONColumnKindEvaluator` reports kind 2), so the outer query
   compares it as JSON, and ORDER BY of such columns sorts in JSON order

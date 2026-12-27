@@ -289,3 +289,51 @@ func TestSetOpDatesBesideTextBranchStayText(t *testing.T) {
 		t.Errorf("streamed = %q, want %q", got, want)
 	}
 }
+
+// A DATE/DATETIME/TIME branch that reads no rows still makes a derived
+// set operation's numbers text, as MySQL types TIME UNION DOUBLE as
+// VARCHAR (the derived column went out as DOUBLE).
+func TestDerivedSetOpNumbersBesideEmptyTemporalBranch(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE stb (id INT PRIMARY KEY, dt DATE, tm TIME, f DOUBLE)",
+		"INSERT INTO stb VALUES (1, '2024-01-01', '10:00:00', 2.5)")
+	for _, q := range []string{
+		"SELECT * FROM (SELECT tm FROM stb WHERE id > 5 UNION SELECT f FROM stb) w",
+		"SELECT * FROM (SELECT tm FROM stb INTERSECT SELECT dt FROM stb UNION SELECT f FROM stb) w",
+	} {
+		rows, err := db.Query(ctx, q)
+		if err != nil {
+			t.Fatal(q, err)
+		}
+		var got []interface{}
+		for _, r := range rows.rows {
+			got = append(got, r[0])
+		}
+		rows.Close()
+		if len(got) != 1 || got[0] != "2.5" {
+			t.Errorf("%s = %#v, want the text 2.5", q, got)
+		}
+	}
+}
+
+// A column that is a string over the whole set operation (a number
+// branch beside a temporal one) stores each number with its own
+// branch's digits, as MySQL does: 123456 UNION 2.5 UNION tm keeps
+// '123456' and d EXCEPT ALL 0.125 UNION ALL dt keeps '1.5' (the inner
+// DECIMAL node's scale gave '123456.0' and '1.500').
+func TestSetOpTreeStringColumnKeepsBranchDigits(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE sxt (id INT PRIMARY KEY, d DECIMAL(4,1), dt DATE, tm TIME)",
+		"INSERT INTO sxt VALUES (1, 1.5, '2024-01-02', '10:00:00')")
+	for q, want := range map[string]string{
+		"SELECT 123456 FROM sxt UNION SELECT 2.5 UNION SELECT tm FROM sxt ORDER BY 1":                "10:00:00 123456 2.5",
+		"SELECT * FROM (SELECT d FROM sxt UNION SELECT 0.125 UNION SELECT dt FROM sxt) x ORDER BY 1": "0.125 1.5 2024-01-02",
+		"SELECT d FROM sxt EXCEPT ALL SELECT 0.125 UNION ALL SELECT dt FROM sxt ORDER BY 1":          "1.5 2024-01-02",
+	} {
+		if got := queryRowsText(t, db, ctx, q); got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+}

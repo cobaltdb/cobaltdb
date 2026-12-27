@@ -63,3 +63,23 @@ func TestSetOperationsCompareUnderCollation(t *testing.T) {
 		}
 	}
 }
+
+// A number branch (an INT UNSIGNED or DECIMAL column) before a
+// case-insensitive text branch leaves the column under the text's
+// collation, as MySQL aggregates them: 't1' and 'T1' are one row and
+// sort folded (the number column's type marker hid the collation).
+func TestSetOpNumberBranchBeforeFoldingText(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE snf (id INT PRIMARY KEY, d DECIMAL(6,2), t VARCHAR(5) COLLATE utf8mb4_0900_ai_ci, u INT UNSIGNED)",
+		"INSERT INTO snf VALUES (1, 1.25, 't1', 7), (2, -3.5, 'T1', 0), (3, 0, 'n', 4)")
+	for q, want := range map[string]string{
+		"SELECT u FROM snf UNION SELECT t FROM snf ORDER BY 1 DESC":                   "t1 n 7 4 0",
+		"SELECT d FROM snf UNION SELECT t FROM snf ORDER BY 1 DESC":                   "t1 n 1.25 0.00 -3.50",
+		"SELECT * FROM (SELECT u FROM snf UNION SELECT t FROM snf) x ORDER BY 1 DESC": "t1 n 7 4 0",
+	} {
+		if got := queryRowsText(t, db, ctx, q); got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+}

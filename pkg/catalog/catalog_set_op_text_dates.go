@@ -14,49 +14,79 @@ import (
 // inner UNION ALL widened the DATE values to '2023-05-05 00:00:00' before
 // the CHAR branch made the column text. A column some branch makes a
 // string by its definition (setOpStaticText over the whole operation) is
-// therefore not widened at any of its nodes.
+// therefore not widened at any of its nodes (setOpTreeColumns.noWiden).
 
-// setOpTextColumns is setOpStaticText of stmt's whole tree, one entry per
+// setOpTreeColumns are the columns of a whole set operation tree that
+// are no temporal type (noWiden: a string or number branch) and those
+// that are strings (str: a string branch, or a number branch beside a
+// temporal one), as MySQL types the columns over every branch: their
+// numbers are stored as text at every node, each with its own branch's
+// digits (123456 UNION 2.5 UNION tm keeps '123456', not the DECIMAL
+// node's '123456.0').
+type setOpTreeColumns struct {
+	noWiden, str []bool
+}
+
+// setOpTreeColumnsOf computes stmt's setOpTreeColumns, one entry per
 // column of its widest branch.
-func (c *Catalog) setOpTextColumns(stmt *query.UnionStmt) []bool {
+func (c *Catalog) setOpTreeColumnsOf(stmt *query.UnionStmt) setOpTreeColumns {
 	n := 0
 	for _, b := range statementBlocks(stmt, 0) {
 		n = max(max(n, len(b.Columns)), len(c.resultCollations(b)))
 	}
 	if n == 0 {
-		return nil
+		return setOpTreeColumns{}
 	}
-	out := c.setOpStaticText(stmt, n)
-	// A number branch makes a temporal column a string too (DATE UNION
-	// DOUBLE is VARCHAR).
-	var number func(s query.Statement, depth int)
-	number = func(s query.Statement, depth int) {
+	static := c.setOpStaticText(stmt, n)
+	number := make([]bool, n)
+	temporal := make([]bool, n)
+	var scan func(s query.Statement, depth int)
+	scan = func(s query.Statement, depth int) {
 		for _, b := range statementBlocks(s, depth) {
 			if inner := parenthesizedQueryOf(b); inner != nil && depth < 32 {
-				number(inner, depth+1)
+				scan(inner, depth+1)
 				continue
 			}
 			for i := 0; i < n && i < len(b.Columns); i++ {
 				if c.numberItem(b, b.Columns[i]) {
-					out[i] = true
+					number[i] = true
+				}
+			}
+			for i, t := range c.selectTemporalTypes(b, depth+1) {
+				switch t.kind {
+				case "DATE", "DATETIME", "TIME":
+					if i < n {
+						temporal[i] = true
+					}
 				}
 			}
 		}
 	}
-	number(stmt, 0)
-	for _, t := range out {
-		if t {
-			return out
+	scan(stmt, 0)
+	var out setOpTreeColumns
+	for i := 0; i < n; i++ {
+		if static[i] || number[i] {
+			if out.noWiden == nil {
+				out.noWiden = make([]bool, n)
+			}
+			out.noWiden[i] = true
+		}
+		if static[i] || number[i] && temporal[i] {
+			if out.str == nil {
+				out.str = make([]bool, n)
+			}
+			out.str[i] = true
 		}
 	}
-	return nil
+	return out
 }
 
-// SetOpTextColumns is setOpTextColumns for the engine's set operations.
-func (c *Catalog) SetOpTextColumns(stmt *query.UnionStmt) []bool {
+// SetOpTreeColumns is setOpTreeColumnsOf for the engine's set operations.
+func (c *Catalog) SetOpTreeColumns(stmt *query.UnionStmt) (noWiden, str []bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.setOpTextColumns(stmt)
+	t := c.setOpTreeColumnsOf(stmt)
+	return t.noWiden, t.str
 }
 
 // noteSetOpRoot records, in the call's subquery cache, the text columns
@@ -74,7 +104,7 @@ func (c *Catalog) noteSetOpRoot(stmt *query.UnionStmt) {
 	if inner {
 		return
 	}
-	text := c.setOpTextColumns(stmt)
+	tree := c.setOpTreeColumnsOf(stmt)
 	var nodes []*query.UnionStmt
 	var walk func(s query.Statement, depth int)
 	walk = func(s query.Statement, depth int) {
@@ -95,19 +125,19 @@ func (c *Catalog) noteSetOpRoot(stmt *query.UnionStmt) {
 	walk(stmt, 0)
 	sc.mu.Lock()
 	if sc.setOpText == nil {
-		sc.setOpText = map[*query.UnionStmt][]bool{}
+		sc.setOpText = map[*query.UnionStmt]setOpTreeColumns{}
 	}
 	for _, n := range nodes {
-		sc.setOpText[n] = text
+		sc.setOpText[n] = tree
 	}
 	sc.mu.Unlock()
 }
 
-// setOpTextOf is the text columns noteSetOpRoot recorded for stmt.
-func (c *Catalog) setOpTextOf(stmt *query.UnionStmt) []bool {
+// setOpTextOf is the tree columns noteSetOpRoot recorded for stmt.
+func (c *Catalog) setOpTextOf(stmt *query.UnionStmt) setOpTreeColumns {
 	v, ok := c.subqueryCaches.Load(goroutineID())
 	if !ok {
-		return nil
+		return setOpTreeColumns{}
 	}
 	sc := v.(*subqueryCache)
 	sc.mu.Lock()
