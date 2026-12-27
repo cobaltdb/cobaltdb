@@ -1570,6 +1570,16 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 	// ONLY_FULL_GROUP_BY, before rollup, fast paths, LIMIT 0 and streams
 	// (catalog_group_check.go); off for the statement's nested selects.
+	if canReleaseLock {
+		if err := cat.checkGroupOnAggregate(written); err != nil {
+			return nil, nil, err
+		}
+	}
+	if stmt.Rollup && len(stmt.GroupBy) > 0 {
+		if err := cat.rollupGroupingError(written); err != nil {
+			return nil, nil, err
+		}
+	}
 	restoreGroupCheck, err := cat.checkOnlyFullGroupBy(stmt)
 	if err != nil {
 		return nil, nil, err

@@ -116,6 +116,15 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 		return nil, err
 	}
 
+	// INTO may also come before the locking clause (SELECT ... INTO @v
+	// FOR UPDATE), as in MySQL.
+	if p.current().Type == TokenInto && stmt.Into == nil && stmt.Outfile == nil && p.lockingClauseAfterInto() {
+		p.advance()
+		if err := p.parseSelectInto(stmt); err != nil {
+			return nil, err
+		}
+	}
+
 	if p.current().Type == TokenFor {
 		locking, err := p.parseSelectLockingClause()
 		if err != nil {
@@ -155,6 +164,24 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 // parseSelectInto parses what follows a SELECT's INTO: OUTFILE 'file'
 // [CHARACTER SET cs] [FIELDS ...] [LINES ...], DUMPFILE 'file', or
 // variables.
+// lockingClauseAfterInto reports whether the INTO at the current token is
+// followed, after its targets, by FOR UPDATE/SHARE or LOCK IN SHARE MODE.
+func (p *Parser) lockingClauseAfterInto() bool {
+	for i := p.pos + 1; i < len(p.tokens); i++ {
+		switch t := p.tokens[i]; t.Type {
+		case TokenFor:
+			return true
+		case TokenEOF, TokenSemicolon, TokenRParen:
+			return false
+		default:
+			if strings.EqualFold(t.Literal, "LOCK") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (p *Parser) parseSelectInto(stmt *SelectStmt) error {
 	if isKeywordIdentifier(p.current(), "OUTFILE") || isKeywordIdentifier(p.current(), "DUMPFILE") {
 		out := &OutfileClause{Dump: isKeywordIdentifier(p.current(), "DUMPFILE"), FileFormat: DefaultFileFormat()}
@@ -3696,6 +3723,13 @@ func (p *Parser) parseParenthesizedQuery() (*SelectStmt, error) {
 	}
 	if err := p.parseOrderLimitOffset(wrapper); err != nil {
 		return nil, err
+	}
+	// (SELECT ...) INTO @v: placeInto refuses it where MySQL does (3954).
+	if p.current().Type == TokenInto {
+		p.advance()
+		if err := p.parseSelectInto(wrapper); err != nil {
+			return nil, err
+		}
 	}
 	return wrapper, nil
 }

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CREATE VIEW ... WITH CHECK OPTION of a view that is not updatable (UNION, DISTINCT, LIMIT, outer joins, TEMPTABLE, a WHERE subquery of its own table, no column read) is 1368, a BEFORE/AFTER trigger on a view 1347 and a view column list of another width 1353, as in MySQL; a view reading no column reports IS_UPDATABLE NO
+- GROUPING() takes several arguments (MySQL's bit mask), works in ORDER BY of a WITH ROLLUP query and is 0 inside an aggregate (SUM(GROUPING(a))); it is 1111 without WITH ROLLUP or in WHERE/ON/GROUP BY, and 3602 for an argument that is no GROUP BY expression. GROUP BY naming an aggregate or window select item by alias or position is 1056 "Can't group on 'c'"
+- SELECT ... INTO @v assigns from a parenthesized query, a WITH query and a set operation's result (INTO at the end of its last operand: 1172 for more than one row), and may precede FOR UPDATE; INTO inside a subquery, derived table, CTE or another set operation operand is 3954. These forms were ignored or ran as plain queries
 - An aggregate inside another aggregate or in GROUP BY is 1111, a window function in GROUP BY, HAVING or an aggregate's arguments 3593, and one in a window's specification 3595, as in MySQL; they failed with "FUNCTION sum does not exist" or ran (`AVG(SUM(a) OVER ())` returned NULL)
 - `UPDATE t SET q.col = ...` with a qualifier that is not the table's name (its alias when it has one, as written) is 1054 as in MySQL; it was dropped or applied anyway. DEFAULT(col) of an unknown column or table is 1054 (it was NULL), and an INSERT column list takes table-qualified names (`t.c`, `db.t.c`), others 1054
 - `SELECT DISTINCT ALL` (either order) is 1221, `VALUES ROW()` 3942, a VALUES row of another width names its row in 1136, and each SQL_NO_CACHE modifier raises warning 1681, as in MySQL

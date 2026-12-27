@@ -111,7 +111,7 @@ func (p *Parser) Parse() (Statement, error) {
 	if err := p.expectStatementEnd(); err != nil {
 		return nil, syntaxErrorAt(err, p.input, p.current())
 	}
-	return stmt, nil
+	return p.placeInto(stmt) // into_placement.go
 }
 
 // parseStatement parses a single statement starting at the current token and

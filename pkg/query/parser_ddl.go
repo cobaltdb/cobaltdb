@@ -1958,7 +1958,7 @@ func (p *Parser) parseCreateView() (*CreateViewStmt, error) {
 		p.advance()
 	}
 	if len(stmt.Columns) > 0 && len(stmt.Columns) != len(first.Columns) {
-		return nil, fmt.Errorf("view column list has %d columns but query returns %d columns", len(stmt.Columns), len(first.Columns))
+		return nil, errColumnListCount
 	}
 	applyViewColumnAliases(first, stmt.Columns)
 	if len(stmt.Columns) == 0 {

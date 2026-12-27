@@ -201,13 +201,39 @@ func (c *Catalog) viewUpdatableLocked(name string, depth int) bool {
 	if !ok || v == nil || depth > 32 || c.viewTemptableLocked(name) {
 		return false
 	}
+	return c.queryUpdatableLocked(v, depth, false)
+}
+
+// QueryUpdatable reports whether a view of q would be updatable, as
+// CREATE VIEW ... WITH CHECK OPTION needs (MySQL's 1368 otherwise).
+func (c *Catalog) QueryUpdatable(q *query.SelectStmt, temptable bool) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return !temptable && q != nil && c.queryUpdatableLocked(q, 0, true)
+}
+
+// queryUpdatableLocked is viewUpdatableLocked for a view's query. A view
+// whose items read no column (SELECT a + 1 AS c, SELECT 1 FROM t) has
+// nothing to update, as in MySQL. For a check option (updateOnly) a view
+// that takes UPDATE but not INSERT or DELETE counts.
+func (c *Catalog) queryUpdatableLocked(v *query.SelectStmt, depth int, updateOnly bool) bool {
+	readsColumn := false
+	for _, col := range v.Columns {
+		switch unaliased(col).(type) {
+		case *query.Identifier, *query.QualifiedIdentifier, *query.StarExpr:
+			readsColumn = true
+		}
+	}
+	if !readsColumn {
+		return false
+	}
 	from := v.From
 	if from == nil || from.Name == "" || from.Subquery != nil || from.SubqueryStmt != nil || from.JoinGroup != nil ||
 		from.JSONTable != nil || len(v.GroupBy) > 0 || v.Having != nil || v.Distinct ||
 		v.Limit != nil || v.Offset != nil {
 		return false
 	}
-	if every, insertDelete := query.ViewWriteBlockers(v); every || insertDelete {
+	if every, insertDelete := query.ViewWriteBlockers(v); every || (insertDelete && !updateOnly) {
 		return false
 	}
 	if len(v.Joins) > 0 {

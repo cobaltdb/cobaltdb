@@ -29,6 +29,7 @@ var mysqlSQLStates = map[uint16]string{
 	1440: "XAE08", // ER_XAER_DUPID
 	1461: "42000", // ER_MAX_PREPARED_STMT_COUNT_REACHED
 	1055: "42000", // ER_WRONG_FIELD_WITH_GROUP
+	1056: "42000", // ER_WRONG_GROUP_FIELD
 	1140: "42000", // ER_MIX_OF_GROUP_FUNC_AND_FIELDS
 	3020: "2201E", // ER_INVALID_ARGUMENT_FOR_LOGARITHM
 	1040: "08004", // ER_CON_COUNT_ERROR
@@ -504,6 +505,14 @@ func mysqlErrorCode(err error) uint16 {
 		return 3593
 	case has("you cannot nest a window function in the specification of window"):
 		return 3595 // ER_WINDOW_NESTED_WINDOW_FUNC_USE_IN_WINDOW_SPEC
+	case has("misplaced into clause"):
+		return 3954 // ER_MISPLACED_INTO
+	case has("of grouping function is not in group by"):
+		return 3602 // ER_FIELD_IN_GROUPING_NOT_GROUP_BY
+	case strings.HasPrefix(msg, "can't group on '"):
+		return 1056 // ER_WRONG_GROUP_FIELD
+	case strings.HasPrefix(msg, "check option on non-updatable view '"):
+		return 1368 // ER_VIEW_NONUPD_CHECK
 	case strings.HasPrefix(msg, "field of view '") && has("underlying table doesn't have a default value"):
 		return 1423
 	case strings.HasPrefix(msg, "can not insert into join view '"):
@@ -1016,7 +1025,7 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "Unknown table '"); i > 0 {
 			return msg[i:] // without the parser's "parse error: " prefix
 		}
-	case 1111, 1241, 1504, 3568, 3569, 3579, 3580, 3581, 3582, 3583, 3591, 3593, 3595, 3942:
+	case 1111, 1241, 1504, 3568, 3569, 3579, 3580, 3581, 3582, 3583, 3591, 3593, 3595, 3942, 3954:
 		return strings.TrimPrefix(msg, "parse error: ") // the parser's checks (namedWindowError, lockingTargetError, ...)
 	case 1222:
 		return "The used SELECT statements have a different number of columns" // without a derived table's prefix

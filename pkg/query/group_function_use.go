@@ -43,7 +43,47 @@ func groupFunctionUseError(stmt *SelectStmt) error {
 			}
 		}
 	}
+	return groupingUseError(stmt)
+}
+
+// groupingUseError refuses GROUPING() in a block without WITH ROLLUP and
+// in WHERE, ON and GROUP BY (1111), as MySQL does.
+func groupingUseError(stmt *SelectStmt) error {
+	var allowed, refused []Expression
+	allowed = append(allowed, stmt.Columns...)
+	allowed = append(allowed, stmt.Having)
+	for _, ob := range stmt.OrderBy {
+		if ob != nil {
+			allowed = append(allowed, ob.Expr)
+		}
+	}
+	refused = append(refused, stmt.Where)
+	refused = append(refused, stmt.GroupBy...)
+	for _, j := range stmt.Joins {
+		if j != nil {
+			refused = append(refused, j.Condition)
+		}
+	}
+	if !stmt.Rollup {
+		refused = append(refused, allowed...)
+	}
+	for _, e := range refused {
+		if groupingIn(e) {
+			return errInvalidGroupUse
+		}
+	}
 	return nil
+}
+
+func groupingIn(e Expression) bool {
+	found := false
+	eachBlockNode(e, func(n Expression) bool {
+		if fc, ok := n.(*FunctionCall); ok && strings.EqualFold(fc.Name, "GROUPING") {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 func windowContextError(fn string) error {
@@ -231,4 +271,10 @@ func eachChild(e Expression, fn func(Expression) bool) {
 	case *JSONPathExpr:
 		visit(x.Column)
 	}
+}
+
+// EachBlockNode calls fn for e and each node below it that belongs to e's
+// query block (subqueries are not entered), until fn returns false.
+func EachBlockNode(e Expression, fn func(Expression) bool) {
+	eachBlockNode(e, fn)
 }

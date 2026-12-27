@@ -1407,6 +1407,9 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 	} else {
 		_ = rows.Close()
 	}
+	if err := db.checkOptionTarget(ctx, stmt, viewQuery); err != nil {
+		return Result{}, err
+	}
 	// `*` is expanded now, as MySQL does (view_star_freeze.go).
 	if frozen, text, ok, err := db.freezeViewStars(stmt, viewQuery); err != nil {
 		return Result{}, err
@@ -1437,6 +1440,37 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 		return Result{}, err
 	}
 	return Result{RowsAffected: 0}, nil
+}
+
+// viewCheckOptionText finds WITH [CASCADED | LOCAL] CHECK OPTION at the
+// end of a CREATE VIEW statement.
+var viewCheckOptionText = regexp.MustCompile(`(?is)\bWITH\s+((CASCADED|LOCAL)\s+)?CHECK\s+OPTION\s*;?\s*$`)
+
+// viewTemptableText finds ALGORITHM = TEMPTABLE in a CREATE VIEW head.
+var viewTemptableText = regexp.MustCompile(`(?i)^[^(]*?\bALGORITHM\s*=\s*TEMPTABLE\b`)
+
+// checkOptionTarget refuses WITH CHECK OPTION on a view that is not
+// updatable (1368), as MySQL does. Views over derived tables, which MySQL
+// may merge, are left alone.
+func (db *DB) checkOptionTarget(ctx context.Context, stmt *query.CreateViewStmt, viewQuery *query.SelectStmt) error {
+	if !viewCheckOptionText.MatchString(stmt.RawSQL) || viewQuery == nil {
+		return nil
+	}
+	refs := []*query.TableRef{viewQuery.From}
+	for _, j := range viewQuery.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	for _, ref := range refs {
+		if ref != nil && ref.Subquery != nil {
+			return nil
+		}
+	}
+	if db.catalog.QueryUpdatable(viewQuery, viewTemptableText.MatchString(stmt.RawSQL)) {
+		return nil
+	}
+	return fmt.Errorf("CHECK OPTION on non-updatable view '%s.%s'", schemaName(ctx), stmt.Name) //nolint:staticcheck // MySQL's message (1368)
 }
 
 // alterViewLead matches the ALTER keyword that starts an ALTER VIEW
@@ -1490,7 +1524,7 @@ func applyCreateViewColumnList(stmt *query.CreateViewStmt) (*query.SelectStmt, e
 		}
 	}
 	if len(stmt.Columns) != len(stmt.Query.Columns) {
-		return nil, fmt.Errorf("view column list has %d columns but query returns %d columns", len(stmt.Columns), len(stmt.Query.Columns))
+		return nil, fmt.Errorf("In definition of view, derived table or common table expression, SELECT list and column names list have different column counts") //nolint:staticcheck // MySQL's message (1353)
 	}
 	viewQuery := *stmt.Query
 	viewQuery.Columns = make([]query.Expression, len(stmt.Query.Columns))
@@ -1542,6 +1576,15 @@ func (db *DB) executeCreateTrigger(ctx context.Context, stmt *query.CreateTrigge
 		cp := *stmt
 		cp.SQLMode = &mode
 		stmt = &cp
+	}
+	// A BEFORE/AFTER trigger needs a base table (1347 for a view, as in
+	// MySQL); INSTEAD OF triggers are for views.
+	if t := strings.ToUpper(stmt.Time); (t == "BEFORE" || t == "AFTER") && stmt.Table != "" {
+		if _, isTable := db.catalog.ColumnExists(stmt.Table, ""); !isTable {
+			if v, err := db.catalog.GetView(stmt.Table); err == nil && v != nil {
+				return Result{}, fmt.Errorf("'%s.%s' is not BASE TABLE", schemaName(ctx), stmt.Table) //nolint:staticcheck // MySQL's message (1347)
+			}
+		}
 	}
 	if err := db.catalog.CreateTriggerSQL(stmt, stmt.RawSQL); err != nil {
 		return Result{}, err

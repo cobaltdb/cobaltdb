@@ -871,6 +871,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   key order when an index leads with it), not its own prefix's.
   The index read is the `ordered` one of `groupIndexRead` (a WHERE on
   other columns filters it; one leading another key sorts instead).
+  GROUPING(a, b) is a bit mask; an ORDER BY GROUPING reads each merged
+  row's level from a hidden column (`groupingByLevel`), and a GROUPING
+  inside an aggregate is 0 (`rollupGroupingOnly`); 3602 is
+  `rollupGroupingError`, 1111 the parser's `groupingUseError`. GROUP BY
+  naming an aggregate select item is 1056 (`checkGroupOnAggregate`).
   JSON_ARRAYAGG/JSON_OBJECTAGG keep MySQL from grouping through an index
   (`jsonAggregates` in `groupIndexRead`): it sorts, reading a covering
   index leading with the GROUP BY columns in key order
@@ -2170,7 +2175,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   window functions, select-list subqueries and WHERE subqueries reading
   the written table refuse writes as in MySQL (`query.ViewWriteBlockers`,
   `query.SubqueryTablesIn`);
-  `information_schema.VIEWS.IS_UPDATABLE` uses `viewUpdatableLocked`. WITH
+  `information_schema.VIEWS.IS_UPDATABLE` uses `viewUpdatableLocked`
+  (a view reading no column is NO); WITH CHECK OPTION of a view
+  `Catalog.QueryUpdatable` refuses is 1368 (`checkOptionTarget`). WITH
   CHECK OPTION (`Catalog.ViewHasCheckOption`, from the stored text) is
   checked before the write: INSERT rows by substituting their values and
   defaults into the composed WHERE, UPDATE by probing for a matched row
@@ -3454,7 +3461,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   same activation rules; SELECT ... INTO of no rows raises NOT FOUND,
   `errNoData`, silently ignored without a handler; errors map to MySQL codes through
   `catalog.ErrorCode`, which the engine's `SetRoutineErrorMapper` feeds). `SELECT ... INTO @v` outside a program is
-  `selectIntoUserVariables`. Loops stop after 10M iterations; a CALL of a
+  `selectIntoUserVariables`; `Parser.placeInto` (`into_placement.go`)
+  moves a parenthesized query's, WITH query's or set operation's INTO
+  onto SELECT * FROM (statement) and refuses others (3954). Loops stop after 10M iterations; a CALL of a
   procedure already running (the context's `procedureCallStackKey`) fails
   with 1456, and calls nest at most 64 deep (unbounded recursion overflowed
   the Go stack and killed the process).
