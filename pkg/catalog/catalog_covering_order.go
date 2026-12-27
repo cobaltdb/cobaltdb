@@ -18,6 +18,122 @@ func SetCoveringScanOrder(on bool) func() {
 	return func() { coveringOrderOff = old }
 }
 
+// rowPickOrder is the order in which a data change reads the rows its
+// WHERE picks (BindRowPick): the order of the one secondary index whose
+// first column a top-level conjunct bounds by constants (a comparison,
+// IN list, BETWEEN, LIKE prefix, or an OR of them on the column), then
+// the primary key, as MySQL's
+// range access reads it (it takes the range even for most of a small
+// table: UPDATE t SET b = b + 10 WHERE b < 6 LIMIT 2 changes the rows of
+// the two smallest b); nil, key order, when none or several do, when the
+// primary key's first column is bounded too, or for IS NULL tests.
+func (c *Catalog) rowPickOrder(table *TableDef, stmt *query.SelectStmt) []*query.OrderByExpr {
+	if stmt.Where == nil {
+		return nil
+	}
+	alias := refAlias(stmt.From)
+	column := func(e query.Expression) string {
+		switch x := e.(type) {
+		case *query.Identifier:
+			return strings.ToLower(x.Name)
+		case *query.QualifiedIdentifier:
+			if strings.EqualFold(x.Table, alias) {
+				return strings.ToLower(x.Column)
+			}
+		}
+		return ""
+	}
+	var constant func(e query.Expression) bool
+	constant = func(e query.Expression) bool {
+		switch x := e.(type) {
+		case *query.NumberLiteral, *query.StringLiteral, *query.PlaceholderExpr:
+			return true
+		case *query.UnaryExpr:
+			return x.Operator == query.TokenMinus && constant(x.Expr)
+		}
+		return false
+	}
+	// boundedColumn is the column cj bounds by constants, or "": an OR
+	// whose every side bounds one column is a range of that column too.
+	var boundedColumn func(cj query.Expression) string
+	boundedColumn = func(cj query.Expression) string {
+		switch e := cj.(type) {
+		case *query.BinaryExpr:
+			switch e.Operator {
+			case query.TokenOr:
+				if l := boundedColumn(e.Left); l != "" && l == boundedColumn(e.Right) {
+					return l
+				}
+			case query.TokenEq, query.TokenLt, query.TokenLte, query.TokenGt, query.TokenGte:
+				if col := column(e.Left); col != "" && constant(e.Right) {
+					return col
+				}
+				if col := column(e.Right); col != "" && constant(e.Left) {
+					return col
+				}
+			}
+		case *query.BetweenExpr:
+			if col := column(e.Expr); col != "" && !e.Not && constant(e.Lower) && constant(e.Upper) {
+				return col
+			}
+		case *query.InExpr:
+			if col := column(e.Expr); col != "" && !e.Not && e.Subquery == nil && e.Compare == 0 && len(e.List) > 0 {
+				for _, item := range e.List {
+					if !constant(item) {
+						return ""
+					}
+				}
+				return col
+			}
+		case *query.LikeExpr:
+			if col := column(e.Expr); col != "" && !e.Not {
+				if lit, ok := e.Pattern.(*query.StringLiteral); ok && lit.Value != "" && lit.Value[0] != '%' && lit.Value[0] != '_' {
+					return col
+				}
+			}
+		}
+		return ""
+	}
+	bounded := map[string]bool{}
+	for _, cj := range andConjuncts(stmt.Where) {
+		if col := boundedColumn(cj); col != "" {
+			bounded[col] = true
+		}
+	}
+	if len(bounded) == 0 || len(table.PrimaryKey) > 0 && bounded[strings.ToLower(table.PrimaryKey[0])] {
+		return nil
+	}
+	var pick *IndexDef
+	for _, idx := range c.indexes {
+		if idx == nil || !strings.EqualFold(idx.TableName, table.Name) || idx.Hidden || idx.Invisible ||
+			idx.Spatial || len(idx.Columns) == 0 || !bounded[strings.ToLower(idx.Columns[0])] {
+			continue
+		}
+		if pick != nil || idx.prefixKeyed() {
+			return nil // MySQL chooses among them by cost
+		}
+		pick = idx
+	}
+	if pick == nil || isNullTestOf(stmt.Where, strings.ToLower(pick.Columns[0])) {
+		return nil
+	}
+	order := make([]*query.OrderByExpr, 0, len(pick.Columns)+len(table.PrimaryKey))
+	seen := map[string]bool{}
+	add := func(name string, desc bool) {
+		if !seen[strings.ToLower(name)] {
+			seen[strings.ToLower(name)] = true
+			order = append(order, &query.OrderByExpr{Expr: &query.Identifier{Name: name}, Desc: desc})
+		}
+	}
+	for i, name := range pick.Columns {
+		add(name, pick.partDesc(i))
+	}
+	for _, name := range table.PrimaryKey {
+		add(name, false)
+	}
+	return order
+}
+
 // rowPicks holds goroutines picking the rows of a data change
 // (BindRowPick).
 var rowPicks sync.Map
@@ -25,11 +141,11 @@ var rowPicks sync.Map
 // BindRowPick marks the calling goroutine's queries as the row pick of a
 // data change (the rows an UPDATE/DELETE ... LIMIT or an UPDATE IGNORE
 // changes) until the returned function runs. A data change reads whole
-// rows, so MySQL reads them through a range of the index its WHERE names,
-// or else through the table in key order, never by scanning a covering
-// index: such a query follows coveringScanOrder only when its WHERE names
-// the chosen index's first column (DELETE FROM t LIMIT 2 deletes the
-// first two rows in key order, not the first two of a covering index).
+// rows, so MySQL reads them through a range of the index its WHERE
+// bounds, or else through the table in key order, never by scanning a
+// covering index: such a query reads in rowPickOrder instead of
+// coveringScanOrder (DELETE FROM t LIMIT 2 deletes the first two rows in
+// key order, not the first two of a covering index).
 func BindRowPick() func() {
 	gid := goroutineID()
 	_, had := rowPicks.Load(gid)
@@ -184,6 +300,9 @@ func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, has
 	if !c.coveringShape(table, stmt, hasWindowFuncs, grouped) {
 		return nil
 	}
+	if rowPickBound() {
+		return c.rowPickOrder(table, stmt)
+	}
 	alias := refAlias(stmt.From)
 	read := joinReadColumns(stmt, alias, table.Columns)
 	if read == nil {
@@ -207,20 +326,12 @@ func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, has
 	if best == nil {
 		return nil
 	}
-	if rowPickBound() && stmt.Where == nil {
-		return nil // the change reads the whole table in key order
-	}
 	if stmt.Where != nil {
 		where := joinReadColumns(&query.SelectStmt{From: stmt.From, Where: stmt.Where}, alias, table.Columns)
 		if where == nil {
 			return nil
 		}
 		lead := strings.ToLower(best.Columns[0])
-		if rowPickBound() {
-			if k := table.GetColumnIndex(best.Columns[0]); k < 0 || !where[k] {
-				return nil // no range of the index: a table scan in key order
-			}
-		}
 		if isNullTestOf(stmt.Where, lead) {
 			return nil // ref_or_null reads the value's entries before the NULLs
 		}

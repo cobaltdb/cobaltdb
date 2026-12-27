@@ -2532,7 +2532,10 @@ func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectSt
 	}
 	var declTypes []string
 	var nullItems []bool
+	var originsFn func() []ColumnOrigin
 	if stmt.Select != nil {
+		cols := columns
+		originsFn = func() []ColumnOrigin { return db.resultColumnOrigins(cteOriginStatement(stmt), cols) }
 		decl := db.declaredResultInfo(stmt.Select, columns, db.cteResultSources(stmt))
 		declTypes, nullItems = decl.types, decl.nulls
 		widenSetOpDates(rows, declTypes)
@@ -2545,6 +2548,7 @@ func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectSt
 		columns:   columns,
 		declTypes: declTypes,
 		nullItems: nullItems,
+		originsFn: originsFn,
 		rows:      rows,
 		pos:       0,
 	}, nil

@@ -759,8 +759,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   SELECT source, whose ORDER BY then keeps it from streaming, its rows
   inserted at the end; a star counts when an index holds every column
   with the primary key; the row picks of UPDATE/DELETE
-  ... LIMIT and UPDATE IGNORE, `catalog.BindRowPick`, follow it only when
-  their WHERE names the index's first column, else key order:
+  ... LIMIT and UPDATE IGNORE, `catalog.BindRowPick`, read in
+  `rowPickOrder` instead: the one secondary index whose first column a
+  WHERE conjunct bounds by constants (MySQL's range access), else key
+  order:
   `TestDataChangeRowPickOrder`); ungrouped order-sensitive
   aggregates read their rows in it (`ungroupedCoveringOrder`, through
   `filesortGroupInput`; `SetCoveringScanOrder`, `TestCoveringIndexScanOrder`).
@@ -3991,7 +3993,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   and `*`) their table, original name and key flags
   (`Catalog.ColumnKeyInfos`); `MySQLClient.applyColumnOrigins` writes
   them into column definitions (schema = the session database), text and
-  binary. Outer-joined tables' columns lose NOT NULL.
+  binary. Outer-joined tables' columns lose NOT NULL. A WITH query
+  reads a plain CTE (not recursive, one SELECT) as a derived table of
+  its query (`cteOriginStatement`), and a derived query's one star takes
+  the inner query's column names (`derivedColumnOrigins`).
 - Status variables (`SHOW STATUS`, `information_schema.GLOBAL_STATUS`)
   come from `DB.StatusVariables` (`pkg/engine/status.go`, wired into the
   catalog with `SetStatusProvider`): `Exec` counts each statement, `Query`

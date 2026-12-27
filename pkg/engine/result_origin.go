@@ -258,7 +258,34 @@ func (db *DB) derivedColumnOrigins(sub *query.SelectStmt) ([]ColumnOrigin, bool)
 	}
 	var names []string
 	var reads []bool
+	stars := 0
 	for _, item := range sub.Columns {
+		if _, ok := item.(*query.StarExpr); ok {
+			stars++
+		}
+	}
+	if stars > 1 {
+		return nil, false // the stars' shares of the columns are not tracked
+	}
+	for _, item := range sub.Columns {
+		if _, ok := item.(*query.StarExpr); ok {
+			// One star: its columns are those the other items leave,
+			// named as the inner query's origins name them.
+			n := len(inner) - (len(sub.Columns) - 1)
+			if n < 0 {
+				return nil, false
+			}
+			for k := len(names); k < len(names)+n; k++ {
+				if inner[k].OrgName == "" {
+					return nil, false
+				}
+			}
+			for k := 0; k < n; k++ {
+				names = append(names, inner[len(names)].OrgName)
+				reads = append(reads, true)
+			}
+			continue
+		}
 		expr := item
 		if a, ok := item.(*query.AliasExpr); ok {
 			expr = a.Expr
@@ -276,8 +303,6 @@ func (db *DB) derivedColumnOrigins(sub *query.SelectStmt) ([]ColumnOrigin, bool)
 			names = append(names, x.Name)
 		case *query.QualifiedIdentifier:
 			names = append(names, x.Column)
-		case *query.StarExpr:
-			return nil, false // expanded names are not tracked here
 		default:
 			names = append(names, "")
 		}
@@ -461,4 +486,92 @@ func clearNotNull(sources []originSource) {
 			sources[i].cols[j].NotNull = false
 		}
 	}
+}
+
+// cteOriginStatement is stmt's main query with each reference to a plain
+// CTE (not recursive, a single SELECT) standing for its query as a
+// derived table, so resultColumnOrigins traces the CTE's columns as it
+// traces a derived table's: WITH c AS (SELECT id FROM t) SELECT * FROM c
+// sends id NOT NULL, as MySQL does (it went out with no flags at all). A
+// CTE reading an earlier one reads it so too, and a column list names
+// the query's items.
+func cteOriginStatement(stmt *query.SelectStmtWithCTE) *query.SelectStmt {
+	plain := map[string]*query.SelectStmt{}
+	for _, cte := range stmt.CTEs {
+		if cte == nil {
+			continue
+		}
+		name := strings.ToLower(cte.Name)
+		sel, ok := cte.Query.(*query.SelectStmt)
+		if !ok || cte.IsRecursive {
+			delete(plain, name) // a later CTE of the name hides an earlier one
+			continue
+		}
+		sel = withCTEDerived(sel, plain)
+		if len(cte.Columns) > 0 {
+			if len(cte.Columns) != len(sel.Columns) {
+				delete(plain, name)
+				continue
+			}
+			named := *sel
+			named.Columns = make([]query.Expression, len(sel.Columns))
+			for k, item := range sel.Columns {
+				if a, isAlias := item.(*query.AliasExpr); isAlias {
+					item = a.Expr
+				}
+				if _, star := item.(*query.StarExpr); star {
+					named.Columns = nil
+					break
+				}
+				named.Columns[k] = &query.AliasExpr{Expr: item, Alias: cte.Columns[k]}
+			}
+			if named.Columns == nil {
+				delete(plain, name)
+				continue
+			}
+			sel = &named
+		}
+		plain[name] = sel
+	}
+	if len(plain) == 0 {
+		return stmt.Select
+	}
+	return withCTEDerived(stmt.Select, plain)
+}
+
+// withCTEDerived is sel with its FROM and JOIN references to the CTEs in
+// plain (lower-case names) replaced by derived tables of their queries.
+func withCTEDerived(sel *query.SelectStmt, plain map[string]*query.SelectStmt) *query.SelectStmt {
+	if sel == nil || len(plain) == 0 {
+		return sel
+	}
+	derived := func(ref *query.TableRef) *query.TableRef {
+		if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil {
+			return ref
+		}
+		q, ok := plain[strings.ToLower(ref.Name)]
+		if !ok {
+			return ref
+		}
+		cp := *ref
+		if cp.Alias == "" {
+			cp.Alias = ref.Name
+		}
+		cp.Name, cp.Subquery = "", q
+		return &cp
+	}
+	cp := *sel
+	cp.From = derived(sel.From)
+	if len(sel.Joins) > 0 {
+		cp.Joins = make([]*query.JoinClause, len(sel.Joins))
+		for i, j := range sel.Joins {
+			if j == nil {
+				continue
+			}
+			jc := *j
+			jc.Table = derived(j.Table)
+			cp.Joins[i] = &jc
+		}
+	}
+	return &cp
 }
