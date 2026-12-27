@@ -2955,6 +2955,9 @@ func (p *Parser) parseShow() (Statement, error) {
 				p.advance()
 			}
 		case "FUNCTION":
+			if isKeywordIdentifier(p.current(), "CODE") {
+				return nil, p.showRoutineCode()
+			}
 			if !isKeywordIdentifier(p.current(), "STATUS") {
 				return nil, fmt.Errorf("expected STATUS after SHOW %s", varName)
 			}
@@ -3070,6 +3073,9 @@ func (p *Parser) parseShow() (Statement, error) {
 	case TokenProcedure:
 		// SHOW PROCEDURE STATUS [LIKE | WHERE]
 		p.advance()
+		if isKeywordIdentifier(p.current(), "CODE") {
+			return nil, p.showRoutineCode()
+		}
 		if !isKeywordIdentifier(p.current(), "STATUS") {
 			return nil, fmt.Errorf("expected STATUS after SHOW PROCEDURE")
 		}
@@ -3938,4 +3944,22 @@ func resolveDeleteUsingTarget(stmt *DeleteStmt) {
 		stmt.Using = append(stmt.Using[:i:i], stmt.Using[i+1:]...)
 		return
 	}
+}
+
+// showRoutineCode parses SHOW PROCEDURE|FUNCTION CODE name (the current
+// token is CODE), which MySQL release builds refuse with 1289.
+func (p *Parser) showRoutineCode() error {
+	p.advance() // CODE
+	if _, err := p.expect(TokenIdentifier); err != nil {
+		return err
+	}
+	if p.match(TokenDot) {
+		if _, err := p.expect(TokenIdentifier); err != nil {
+			return err
+		}
+	}
+	if t := p.current(); t.Type != TokenEOF && t.Type != TokenSemicolon {
+		return syntaxErrorAt(fmt.Errorf("unexpected %s", t.Literal), p.input, t)
+	}
+	return errors.New("The 'SHOW PROCEDURE|FUNCTION CODE' feature is disabled; you need MySQL built with '--with-debug' to have it working") //nolint:staticcheck // MySQL's message (1289)
 }

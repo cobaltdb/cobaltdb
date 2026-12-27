@@ -3,6 +3,7 @@ package engine
 import (
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,7 @@ var comCounters = []string{
 	"Com_create_view", "Com_drop_view", "Com_create_trigger", "Com_drop_trigger",
 	"Com_change_db", "Com_lock_tables", "Com_analyze", "Com_check",
 	"Com_optimize", "Com_explain_other", "Com_assign_to_keycache", "Com_preload_keys",
+	"Com_ha_open", "Com_ha_read", "Com_ha_close",
 }
 
 var comCounterIndex = func() map[string]int {
@@ -153,6 +155,8 @@ func comCounterFor(stmt query.Statement) string {
 		return "Com_lock_tables"
 	case *query.ExplainStmt:
 		return "Com_explain_other"
+	case *query.HandlerStmt:
+		return "Com_ha_" + strings.ToLower(s.Op)
 	case *query.TableMaintenanceStmt:
 		switch s.Op {
 		case "ANALYZE":

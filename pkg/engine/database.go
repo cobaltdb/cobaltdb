@@ -1129,6 +1129,14 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 			sess.recordResult(inner, res)
 		}
 		return res, err
+	case *query.HelpStmt:
+		return Result{}, nil
+	case *query.HandlerStmt:
+		rows, err := db.executeHandler(ctx, s, args)
+		if rows != nil {
+			_ = rows.Close()
+		}
+		return Result{}, err
 	case *query.TableMaintenanceStmt:
 		// Exec of a statement that returns rows: run it, drop the rows.
 		rows, err := db.executeTableMaintenance(ctx, s)
@@ -1531,6 +1539,14 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 		return db.executeExplainQuery(ctx, s, args)
 	case *query.TableMaintenanceStmt:
 		return db.executeTableMaintenance(ctx, s)
+	case *query.HelpStmt:
+		// MySQL's answer when its help tables have no match.
+		return &Rows{columns: []string{"name", "is_it_category"}, rows: [][]interface{}{}}, nil
+	case *query.HandlerStmt:
+		if s.Op != "READ" {
+			return nil, errNotAQuery
+		}
+		return db.executeHandler(ctx, s, args)
 	case *query.ExecutePreparedStmt:
 		text, inner, innerArgs, err := db.preparedExecution(ctx, s)
 		if err != nil {

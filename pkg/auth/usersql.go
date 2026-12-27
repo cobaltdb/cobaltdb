@@ -13,7 +13,8 @@ import (
 // change the authenticator (and its store), not database tables:
 //
 //	CREATE USER [IF NOT EXISTS] name IDENTIFIED BY 'password' [ADMIN]
-//	DROP USER [IF EXISTS] name
+//	DROP USER [IF EXISTS] name [, name ...]
+//	RENAME USER name TO new_name [, name TO new_name ...]
 //	ALTER USER name IDENTIFIED BY 'password'
 //	GRANT priv [, priv ...] | ALL [PRIVILEGES] ON target TO name
 //	REVOKE priv [, priv ...] | ALL [PRIVILEGES] ON target FROM name
@@ -24,8 +25,19 @@ import (
 
 // UserStatement is a parsed user-management statement.
 type UserStatement struct {
-	Kind        string // CREATE USER, DROP USER, ALTER USER, GRANT, REVOKE
-	Username    string
+	Kind     string // CREATE USER, DROP USER, RENAME USER, ALTER USER, GRANT, REVOKE
+	Username string
+	// Usernames are every account a DROP USER names (Username is the
+	// first), and RENAME USER's old names; NewUsernames are RENAME USER's
+	// new names. Hosts holds each name's host as written ("%" when
+	// none), for MySQL's messages.
+	Usernames    []string
+	Hosts        []string
+	NewUsernames []string
+	// Notes are MySQL's notes the statement left (IF [NOT] EXISTS of an
+	// account that exists or does not: 3163, 3162), set by
+	// ExecUserStatement as code and message.
+	Notes       []UserNote
 	Password    string
 	Admin       bool
 	IfExists    bool
@@ -33,6 +45,12 @@ type UserStatement struct {
 	Database    string // "" = all databases
 	Table       string // "" = all tables
 	Actions     []string
+}
+
+// UserNote is a note a user-management statement leaves.
+type UserNote struct {
+	Code    int
+	Message string
 }
 
 // ErrNotUserStatement reports SQL that is not a user-management statement.
@@ -53,7 +71,7 @@ func IsUserStatement(sql string) bool {
 	switch toks[0].upper() {
 	case "GRANT", "REVOKE":
 		return true
-	case "CREATE", "DROP", "ALTER":
+	case "CREATE", "DROP", "ALTER", "RENAME":
 		return len(toks) > 1 && toks[1].upper() == "USER"
 	}
 	return false
@@ -77,7 +95,7 @@ func ParseUserStatement(sql string) (*UserStatement, error) {
 		if p.acceptWords("IF", "NOT", "EXISTS") {
 			st.IfNotExists = true
 		}
-		if st.Username, err = p.userName(); err != nil {
+		if err = p.account(st); err != nil {
 			return nil, err
 		}
 		if !p.acceptWords("IDENTIFIED", "BY") {
@@ -95,13 +113,37 @@ func ParseUserStatement(sql string) (*UserStatement, error) {
 		if p.acceptWords("IF", "EXISTS") {
 			st.IfExists = true
 		}
-		if st.Username, err = p.userName(); err != nil {
-			return nil, err
+		for {
+			if err = p.account(st); err != nil {
+				return nil, err
+			}
+			if !p.acceptPunct(",") {
+				break
+			}
+		}
+	case "RENAME":
+		p.next() // USER
+		st.Kind = "RENAME USER"
+		for {
+			if err = p.account(st); err != nil {
+				return nil, err
+			}
+			if !p.acceptWords("TO") {
+				return nil, errors.New("RENAME USER requires TO <user>")
+			}
+			name, _, err := p.userNameHost()
+			if err != nil {
+				return nil, err
+			}
+			st.NewUsernames = append(st.NewUsernames, name)
+			if !p.acceptPunct(",") {
+				break
+			}
 		}
 	case "ALTER":
 		p.next() // USER
 		st.Kind = "ALTER USER"
-		if st.Username, err = p.userName(); err != nil {
+		if err = p.account(st); err != nil {
 			return nil, err
 		}
 		if !p.acceptWords("IDENTIFIED", "BY") {
@@ -128,7 +170,7 @@ func ParseUserStatement(sql string) (*UserStatement, error) {
 		if !p.acceptWords(dir) {
 			return nil, fmt.Errorf("%s requires %s <user>", st.Kind, dir)
 		}
-		if st.Username, err = p.userName(); err != nil {
+		if err = p.account(st); err != nil {
 			return nil, err
 		}
 	}
@@ -141,21 +183,66 @@ func ParseUserStatement(sql string) (*UserStatement, error) {
 
 // ExecUserStatement applies a parsed user-management statement.
 func (a *Authenticator) ExecUserStatement(st *UserStatement) error {
+	st.Notes = nil
 	switch st.Kind {
 	case "CREATE USER":
 		err := a.CreateUser(st.Username, st.Password, st.Admin)
-		if errors.Is(err, ErrUserExists) && st.IfNotExists {
-			return nil
+		if errors.Is(err, ErrUserExists) {
+			if st.IfNotExists {
+				st.Notes = append(st.Notes, UserNote{3163, "Authorization ID " + st.accountText(0) + " already exists."})
+				return nil
+			}
+			return st.operationFailed([]int{0})
 		}
 		return err
 	case "DROP USER":
-		err := a.DeleteUser(st.Username)
-		if errors.Is(err, ErrUserNotFound) && st.IfExists {
-			return nil
+		// Atomic, as in MySQL: every account must exist (IF EXISTS skips
+		// the missing ones with a note).
+		var missing []int
+		for i, name := range st.Usernames {
+			if _, err := a.GetUser(name); err != nil {
+				missing = append(missing, i)
+			}
+		}
+		if len(missing) > 0 && !st.IfExists {
+			return st.operationFailed(missing)
+		}
+		for _, i := range missing {
+			st.Notes = append(st.Notes, UserNote{3162, "Authorization ID " + st.accountText(i) + " does not exist."})
+		}
+		for i, name := range st.Usernames {
+			if containsInt(missing, i) {
+				continue
+			}
+			if err := a.DeleteUser(name); err != nil && !errors.Is(err, ErrUserNotFound) {
+				return err
+			}
+		}
+		return nil
+	case "RENAME USER":
+		var failed []int
+		for i, name := range st.Usernames {
+			if _, err := a.GetUser(name); err != nil {
+				failed = append(failed, i)
+			} else if _, err := a.GetUser(st.NewUsernames[i]); err == nil && !strings.EqualFold(name, st.NewUsernames[i]) {
+				failed = append(failed, i)
+			}
+		}
+		if len(failed) > 0 {
+			return st.operationFailed(failed)
+		}
+		for i, name := range st.Usernames {
+			if err := a.RenameUser(name, st.NewUsernames[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "ALTER USER":
+		err := a.SetUserPassword(st.Username, st.Password)
+		if errors.Is(err, ErrUserNotFound) {
+			return st.operationFailed([]int{0})
 		}
 		return err
-	case "ALTER USER":
-		return a.SetUserPassword(st.Username, st.Password)
 	case "GRANT":
 		return a.GrantPermission(st.Username, st.Database, st.Table, st.Actions)
 	case "REVOKE":
@@ -263,18 +350,83 @@ func (p *userSQLParser) acceptPunct(s string) bool {
 	return false
 }
 
-func (p *userSQLParser) userName() (string, error) {
+// userNameHost reads name[@host]; host is "%" when not given (accounts
+// are not host-scoped here: it only words messages).
+func (p *userSQLParser) userNameHost() (string, string, error) {
 	t := p.next()
 	if t.text == "" || (!t.quoted && strings.ContainsAny(t.text, ",.*@;")) {
-		return "", errors.New("expected a user name")
+		return "", "", errors.New("expected a user name")
 	}
+	host := "%"
 	if p.acceptPunct("@") {
-		p.next() // host part: accounts are not host-scoped here
+		host = p.next().text
 	}
 	if err := validateUsername(t.text); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return t.text, nil
+	return t.text, host, nil
+}
+
+// account reads an account into st: Username (the first), Usernames and
+// Hosts.
+func (p *userSQLParser) account(st *UserStatement) error {
+	name, host, err := p.userNameHost()
+	if err != nil {
+		return err
+	}
+	if st.Username == "" {
+		st.Username = name
+	}
+	st.Usernames = append(st.Usernames, name)
+	st.Hosts = append(st.Hosts, host)
+	return nil
+}
+
+// AuditTarget names the accounts a statement changes, for the audit log
+// (RENAME USER as old->new).
+func (st *UserStatement) AuditTarget() string {
+	if len(st.Usernames) <= 1 && len(st.NewUsernames) == 0 {
+		return st.Username
+	}
+	parts := make([]string, len(st.Usernames))
+	for i, name := range st.Usernames {
+		parts[i] = name
+		if i < len(st.NewUsernames) {
+			parts[i] += "->" + st.NewUsernames[i]
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+// accountText is account i as MySQL quotes it: 'name'@'host'.
+func (st *UserStatement) accountText(i int) string {
+	host := "%"
+	if i < len(st.Hosts) {
+		host = st.Hosts[i]
+	}
+	name := st.Username
+	if i < len(st.Usernames) {
+		name = st.Usernames[i]
+	}
+	return "'" + name + "'@'" + host + "'"
+}
+
+// operationFailed is MySQL's 1396 naming the accounts failed.
+func (st *UserStatement) operationFailed(failed []int) error {
+	names := make([]string, len(failed))
+	for i, f := range failed {
+		names[i] = st.accountText(f)
+	}
+	return fmt.Errorf("Operation %s failed for %s", st.Kind, strings.Join(names, ",")) //nolint:staticcheck // MySQL's message (1396)
+}
+
+func containsInt(list []int, v int) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *userSQLParser) stringLiteral() (string, error) {

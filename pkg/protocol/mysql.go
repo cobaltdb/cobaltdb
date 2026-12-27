@@ -1604,7 +1604,7 @@ func (c *MySQLClient) handleUserStatement(sql string) error {
 	if err != nil {
 		return c.sendErrorPacket(1064, err.Error())
 	}
-	auditAction := fmt.Sprintf("%s %s", st.Kind, st.Username)
+	auditAction := fmt.Sprintf("%s %s", st.Kind, st.AuditTarget())
 	if st.Kind == "GRANT" || st.Kind == "REVOKE" {
 		target := st.Table
 		if target == "" {
@@ -1621,6 +1621,13 @@ func (c *MySQLClient) handleUserStatement(sql string) error {
 	}
 	if execErr != nil {
 		return c.sendErrorPacket(1396, execErr.Error())
+	}
+	if c.session != nil {
+		notes := make([]engine.Diagnostic, len(st.Notes))
+		for i, n := range st.Notes {
+			notes[i] = engine.Diagnostic{Level: "Note", Code: n.Code, Message: n.Message}
+		}
+		c.session.RecordConditions(notes)
 	}
 	return c.sendOKPacket(0, 0)
 }

@@ -480,7 +480,9 @@ func mysqlErrorCode(err error) uint16 {
 		return 1252 // ER_SPATIAL_CANT_HAVE_NULL
 	case has("a spatial index may only contain a geometrical type column"):
 		return 1687 // ER_SPATIAL_MUST_HAVE_GEOM_COL
-	case has("too many key parts specified; max 1 parts allowed"):
+	case has("feature is disabled; you need mysql built with"):
+		return 1289 // ER_FEATURE_DISABLED
+	case has("too many key parts specified; max ") && has(" parts allowed"):
 		return 1070 // ER_TOO_MANY_KEY_PARTS
 	case has("cannot get geometry object from data you send to the geometry field"):
 		return 1416 // ER_CANT_CREATE_GEOMETRY_OBJECT
@@ -642,12 +644,13 @@ func mysqlErrorCode(err error) uint16 {
 		return 1050
 	case errors.Is(err, txn.ErrReadOnlyTxn):
 		return 1792
-	case has("in multi delete"): // a DELETE target missing from FROM
+	case has("in multi delete"), strings.HasPrefix(msg, "unknown table '") && strings.HasSuffix(msg, "' in handler"): // a DELETE target missing from FROM, a HANDLER not open
 		return 1109
 	case strings.HasPrefix(msg, "unknown table '"), isUnknownStarTable(err):
 		return 1051
 	case errors.Is(err, catalog.ErrTableNotFound), has("table not found"),
 		strings.HasPrefix(msg, "table '") && strings.HasSuffix(msg, "' not found"),
+		strings.HasPrefix(msg, "table '") && strings.HasSuffix(msg, "' doesn't exist") && !strings.Contains(msg, "\n"),
 		// a table a derived table reads, under the engine's wrapper
 		strings.HasPrefix(msg, "error in derived table '") && strings.Contains(msg, "': table '") && strings.HasSuffix(msg, "' not found"):
 		return 1146
@@ -1125,7 +1128,7 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "Incorrect usage of "); i > 0 {
 			return msg[i:] // without the parser's prefix
 		}
-	case 1284, 1800, 1801, 1308, 1309, 1310, 1319, 1330, 1407, 1641, 1646:
+	case 1284, 1289, 1800, 1801, 1308, 1309, 1310, 1319, 1330, 1407, 1641, 1646:
 		// Stored program bodies: without the parser's "parse error:
 		// error parsing procedure body: " prefixes.
 		for _, p := range []string{"parse error: ", "error parsing procedure body: "} {

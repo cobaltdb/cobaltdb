@@ -144,6 +144,12 @@ func (p *Parser) parseStatement() (Statement, error) {
 	if op, ok := p.tableMaintenanceOp(); ok {
 		return p.parseTableMaintenance(op)
 	}
+	if isKeywordIdentifier(p.current(), "HELP") && p.peek().Type == TokenString {
+		return p.parseHelp()
+	}
+	if isKeywordIdentifier(p.current(), "HANDLER") && p.peek().Type == TokenIdentifier {
+		return p.parseHandler()
+	}
 	if isKeywordIdentifier(p.current(), "CACHE") && p.peek().Type == TokenIndex {
 		return p.parseKeyCacheStmt("ASSIGN_TO_KEYCACHE")
 	}

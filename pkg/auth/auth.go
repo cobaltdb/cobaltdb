@@ -827,6 +827,7 @@ func (a *Authenticator) DeleteUser(username string) error {
 	}
 
 	delete(a.users, username)
+	delete(a.sha2Cache, username)
 
 	// Invalidate all sessions for this user
 	for token, session := range a.sessions {
@@ -835,6 +836,36 @@ func (a *Authenticator) DeleteUser(username string) error {
 		}
 	}
 
+	return a.persistLocked()
+}
+
+// RenameUser renames an account (RENAME USER), keeping its password,
+// grants and administrator flag; its sessions end.
+func (a *Authenticator) RenameUser(oldName, newName string) error {
+	if err := validateUsername(newName); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	user, exists := a.users[oldName]
+	if !exists {
+		return ErrUserNotFound
+	}
+	if oldName == newName {
+		return nil
+	}
+	if _, taken := a.users[newName]; taken {
+		return ErrUserExists
+	}
+	delete(a.users, oldName)
+	user.Username = newName
+	a.users[newName] = user
+	delete(a.sha2Cache, oldName)
+	for token, session := range a.sessions {
+		if session.Username == oldName {
+			delete(a.sessions, token)
+		}
+	}
 	return a.persistLocked()
 }
 

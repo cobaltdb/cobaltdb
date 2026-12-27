@@ -21,6 +21,9 @@ import (
 // effect, as before.
 type Session struct {
 	mu sync.Mutex
+	// handlers are the session's open HANDLERs by lower-case name
+	// (handler.go).
+	handlers map[string]*tableHandler
 	// xa is the session's XA branch before XA PREPARE (xa.go).
 	xa               *xaBranch
 	foreignKeyChecks bool

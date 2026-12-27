@@ -1156,6 +1156,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   a new lock drains it, so no write straddles the lock. Waits end after
   50 s (1205) or with the statement's context. Other FLUSH statements, and LOCK INSTANCE FOR BACKUP /
   UNLOCK INSTANCE, are accepted (`FlushStmt`).
+  HANDLER statements (`query.HandlerStmt`, `pkg/query/handler.go`;
+  `pkg/engine/handler.go`): a session's open handlers
+  (`Session.handlers`) keep the index read and the order columns' values
+  of the last row (the index's columns, then the primary key's); each
+  READ is a SELECT ordered by them past that position (NULLs first, a
+  keyless table continued by count), and a dropped table's handler
+  closes at its next READ.
   XA transactions (`pkg/engine/xa.go`, parsed by `parseXA`): a session's
   branch (`Session.xa`) is an ordinary transaction while ACTIVE/IDLE;
   `xaRefusesStatement` (in `sessionTxnPrologue`) gives MySQL's 1399 for
@@ -1464,9 +1471,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   COLUMNS and STATISTICS rows are ordered by name within each table,
   ignoring case (`sortInformationSchemaRows`), as MySQL 8 returns them
   without ORDER BY; SHOW COLUMNS orders by ORDINAL_POSITION. `COLLATIONS` and
-  `COLLATION_CHARACTER_SET_APPLICABILITY` list the common utf8mb4
-  collations plus every declared one (`reportedCollations`), so joins on
-  TABLE_COLLATION keep every table; `KEYWORDS` is MySQL 8.4's list (`query.MySQLKeywords`,
+  `COLLATION_CHARACTER_SET_APPLICABILITY` list MySQL 8.4's collations
+  (`mysqlCollations`, with `mysqlCharacterSets` for CHARACTER_SETS,
+  `catalog_mysql_charsets.go`, generated from a MySQL server) plus every
+  other declared one (`reportedCollations`), so joins on
+  TABLE_COLLATION keep every table (columns of other character sets are
+  still stored as utf8mb4); `KEYWORDS` is MySQL 8.4's list (`query.MySQLKeywords`,
   `mysql_keywords.go`, generated from a MySQL server; not the lexer's
   `query.Keywords()`).
   The *_EXTENSIONS tables, VIEW_ROUTINE_USAGE, USER_ATTRIBUTES,

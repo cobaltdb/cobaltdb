@@ -124,6 +124,17 @@ func SetConditionFormatter(f func(err error, database string) (int, string)) {
 	conditionFormatter.Store(&f)
 }
 
+// RecordConditions makes conds the session's conditions (a statement
+// the server answers itself, such as account management): none clears
+// the previous statement's.
+func (s *Session) RecordConditions(conds []Diagnostic) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.diag = append([]Diagnostic(nil), conds...)
+	s.diagCount = len(conds)
+	s.setDiagnosticVarsLocked(len(conds), 0)
+}
+
 // RecordError makes err the session's only condition (a statement that
 // failed), as MySQL's diagnostics area holds it.
 func (s *Session) RecordError(code int, msg string) {

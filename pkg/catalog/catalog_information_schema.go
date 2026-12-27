@@ -555,21 +555,25 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 	case "collations":
 		rs.columns = []string{"COLLATION_NAME", "CHARACTER_SET_NAME", "ID", "IS_DEFAULT", "IS_COMPILED", "SORTLEN", "PAD_ATTRIBUTE"}
 		utf8mb4Default := c.utf8mb4DefaultCollation()
-		for _, name := range c.reportedCollations() {
+		for _, coll := range c.reportedCollations() {
 			isDefault := ""
-			if name == utf8mb4Default || name == "utf8mb3_general_ci" {
+			if coll.isDefault && coll.charset != "utf8mb4" || coll.name == utf8mb4Default {
 				isDefault = "Yes"
 			}
-			pad := "NO PAD"
-			if !strings.Contains(name, "_0900_") {
-				pad = "PAD SPACE"
+			pad := "PAD SPACE"
+			if coll.noPad {
+				pad = "NO PAD"
 			}
-			add(name, collationCharset(name), mysqlCollationIDs[name], isDefault, "Yes", collationSortlen(name), pad)
+			var id interface{}
+			if coll.id > 0 {
+				id = coll.id
+			}
+			add(coll.name, coll.charset, id, isDefault, "Yes", coll.sortLen, pad)
 		}
 	case "collation_character_set_applicability":
 		rs.columns = []string{"COLLATION_NAME", "CHARACTER_SET_NAME"}
-		for _, name := range c.reportedCollations() {
-			add(name, collationCharset(name))
+		for _, coll := range c.reportedCollations() {
+			add(coll.name, coll.charset)
 		}
 	case "st_units_of_measure":
 		rs.columns = []string{"UNIT_NAME", "UNIT_TYPE", "CONVERSION_FACTOR", "DESCRIPTION"}
@@ -588,8 +592,13 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		}
 	case "character_sets":
 		rs.columns = []string{"CHARACTER_SET_NAME", "DEFAULT_COLLATE_NAME", "DESCRIPTION", "MAXLEN"}
-		add("utf8mb3", "utf8mb3_general_ci", "UTF-8 Unicode", int64(3))
-		add("utf8mb4", c.utf8mb4DefaultCollation(), "UTF-8 Unicode", int64(4))
+		for _, cs := range mysqlCharacterSets {
+			def := cs.defaultCollation
+			if cs.name == "utf8mb4" {
+				def = c.utf8mb4DefaultCollation()
+			}
+			add(cs.name, def, cs.description, cs.maxLen)
+		}
 	case "session_status", "global_status":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
 		if fn, _ := c.statusProvider.Load().(func() [][2]string); fn != nil {
@@ -2244,36 +2253,34 @@ var mysqlBooleanVariables = map[string]bool{
 	"xa_detach_on_prepare":                             true,
 }
 
-// mysqlCollationIDs are MySQL's ids of the collations commonly declared.
-var mysqlCollationIDs = map[string]interface{}{
-	"utf8mb4_general_ci": int64(45), "utf8mb4_bin": int64(46), "utf8mb4_unicode_ci": int64(224),
-	"utf8mb4_unicode_520_ci": int64(246), "utf8mb4_0900_ai_ci": int64(255), "utf8mb4_0900_as_ci": int64(305),
-	"utf8mb4_0900_as_cs": int64(278), "utf8mb4_0900_bin": int64(309),
-	"utf8mb4_turkish_ci": int64(233), "utf8mb4_tr_0900_ai_ci": int64(265),
-	"utf8mb3_general_ci": int64(33), "utf8mb3_bin": int64(83), "utf8mb3_unicode_ci": int64(192),
-}
-
-// reportedCollations lists the collations information_schema reports: the
-// common utf8mb4 ones and every collation a table or column declares, so
-// a join of TABLES or COLUMNS with COLLATIONS keeps every row.
-func (c *Catalog) reportedCollations() []string {
-	seen := make(map[string]bool)
-	for name := range mysqlCollationIDs {
-		seen[name] = true
+// reportedCollations lists the collations information_schema reports:
+// MySQL 8.4's, in its order, and after them any other collation a table
+// or column declares, so a join of TABLES or COLUMNS with COLLATIONS
+// keeps every row.
+func (c *Catalog) reportedCollations() []mysqlCollation {
+	out := append([]mysqlCollation(nil), mysqlCollations...)
+	known := make(map[string]bool, len(out))
+	for _, coll := range out {
+		known[coll.name] = true
 	}
-	for _, t := range c.sortedTables() {
-		seen[tableCollation(t)] = true
-		for _, col := range t.Columns {
-			if col.Collation != "" {
-				seen[col.Collation] = true
-			}
+	var extra []string
+	note := func(name string) {
+		if name != "" && !known[name] {
+			known[name] = true
+			extra = append(extra, name)
 		}
 	}
-	out := make([]string, 0, len(seen))
-	for name := range seen {
-		out = append(out, name)
+	for _, t := range c.sortedTables() {
+		note(tableCollation(t))
+		for _, col := range t.Columns {
+			note(col.Collation)
+		}
 	}
-	sort.Strings(out)
+	sort.Strings(extra)
+	for _, name := range extra {
+		out = append(out, mysqlCollation{name: name, charset: collationCharset(name), sortLen: collationSortlen(name),
+			noPad: strings.Contains(name, "_0900_")})
+	}
 	return out
 }
 

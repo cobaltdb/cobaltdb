@@ -150,6 +150,15 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		return nil, false, true
 	case *DeallocatePrepareStmt:
 		return nil, false, true
+	case *HelpStmt:
+		return nil, false, true
+	case *HandlerStmt:
+		// HANDLER OPEN needs SELECT on the table; READ and CLOSE name the
+		// session's handler, checked when it was opened.
+		if s.Op != "OPEN" {
+			return nil, false, true
+		}
+		add(s.Table, "SELECT")
 	case *TableMaintenanceStmt:
 		// MySQL: CHECK and CHECKSUM need SELECT; ANALYZE, OPTIMIZE and
 		// REPAIR need SELECT and INSERT.

@@ -756,7 +756,7 @@ func (c *ClientConn) handleUserStatement(sql string) interface{} {
 	if err != nil {
 		return wire.NewErrorMessage(10, err.Error())
 	}
-	auditAction := fmt.Sprintf("%s %s", st.Kind, st.Username)
+	auditAction := fmt.Sprintf("%s %s", st.Kind, st.AuditTarget())
 	if st.Kind == "GRANT" || st.Kind == "REVOKE" {
 		target := st.Table
 		if target == "" {
