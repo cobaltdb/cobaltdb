@@ -158,10 +158,21 @@ func (m *unionMerge) finish() error {
 
 func (m *unionMerge) start() error {
 	m.started = true
+	var static []bool
 	for i := 0; i < m.n; i++ {
 		lk, rk := m.leftKind[i], m.rightKind[i]
 		if !(lk == setOpSideText && rk == setOpSideNumber) && !(lk == setOpSideNumber && rk == setOpSideText) {
-			continue
+			if lk != setOpSideNumber && rk != setOpSideNumber {
+				continue
+			}
+			// No text value met the numbers, but a branch makes the
+			// column a string (textSetOpSides).
+			if static == nil {
+				static = m.c.setOpStaticText(m.stmt, m.n)
+			}
+			if !static[i] || (lk == setOpSideNumber && rk == setOpSideNumber) {
+				continue
+			}
 		}
 		side := m.stmt.Left
 		if rk == setOpSideNumber {

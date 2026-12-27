@@ -26,6 +26,10 @@ func setOpSideKind(r *Rows, i int) int {
 	if i < len(r.declTypes) && r.declTypes[i] != "" {
 		t := strings.ToUpper(r.declTypes[i])
 		switch {
+		case isTemporalDecl(r.declTypes[i]) || strings.HasPrefix(t, "DATE") || strings.HasPrefix(t, "TIME"):
+			// A date or time beside a number makes the column a string
+			// too (DATE UNION INT is VARCHAR).
+			return setOpText
 		case strings.Contains(t, "CHAR"), strings.Contains(t, "TEXT"),
 			strings.HasPrefix(t, "ENUM"), strings.HasPrefix(t, "SET"):
 			return setOpText

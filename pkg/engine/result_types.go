@@ -1773,6 +1773,13 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 				// makes the column DECIMAL (commonSetOpType).
 				types[i] = "BIGINT"
 			}
+			if types[i] == "" {
+				// A string literal is VARCHAR of its length, as the
+				// top-level branches type it.
+				if t, ok := stringLiteralType(expr); ok {
+					types[i] = t
+				}
+			}
 		}
 		src.types = types
 		return src, nulls, true
@@ -1792,9 +1799,9 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 			case leftNulls[i] && rightNulls[i]:
 				nulls[i] = true
 			case leftNulls[i]:
-				types[i] = right.types[i]
+				types[i] = setOpBesideNull(right.types[i])
 			case rightNulls[i]:
-				types[i] = left.types[i]
+				types[i] = setOpBesideNull(left.types[i])
 			case left.types[i] == right.types[i]:
 				types[i] = setOpSameType(left.types[i])
 			default:
@@ -1807,12 +1814,23 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 	return resultSource{}, nil, false
 }
 
+// setOpBesideNull is the type of a set operation column whose other
+// branches are NULL: t, but a TEXT type is widened as beside itself (a
+// NULL counts as a character type there: TEXT UNION NULL is MEDIUMTEXT),
+// while an ENUM or SET stays one.
+func setOpBesideNull(t string) string {
+	if k, _, _ := setOpTypeParts(t); k == "TEXT" {
+		return commonSetOpType(t, t)
+	}
+	return t
+}
+
 // setOpSameType is the type of a set operation column whose branches
 // share type t: t, but an ENUM or SET is a VARCHAR of its display length,
 // as MySQL describes and stores it (beside a NULL branch it stays one,
 // sorted by position).
 func setOpSameType(t string) string {
-	if k, _, _ := setOpTypeParts(t); k == "ENUM" {
+	if k, _, _ := setOpTypeParts(t); k == "ENUM" || k == "TEXT" {
 		return commonSetOpType(t, t)
 	}
 	return t
@@ -1831,7 +1849,7 @@ func literalDigitsBesideDecimal(operand query.Statement, i int, typ, other strin
 		if n, _, ok := setOpIntegerLiteralDigits(operand, i); ok {
 			return fmt.Sprintf("DECIMAL(%d,0)", n)
 		}
-	case "CHAR", "VARCHAR":
+	case "CHAR", "VARCHAR", "TEXT", "DATE", "DATETIME", "TIME":
 		if _, n, ok := setOpIntegerLiteralDigits(operand, i); ok {
 			return fmt.Sprintf("VARCHAR(%d)", n)
 		}
@@ -2575,6 +2593,47 @@ func commonSetOpType(a, b string) string {
 	}
 	ka, pa, sa := setOpTypeParts(a)
 	kb, pb, sb := setOpTypeParts(b)
+	// A temporal type beside a character type is a string of its display
+	// length (DATE 10, DATETIME(2) 22), CHAR beside a CHAR, as MySQL
+	// makes it: DATE UNION VARCHAR(3) is varchar(10).
+	// A YEAR beside a DATE, DATETIME or TIME makes both strings too
+	// (varchar(10)), and beside a number it merges as an integer of four
+	// digits taking the other integer's type (YEAR UNION TINYINT is
+	// tinyint).
+	if ka == "YEAR" && (kb == "DATE" || kb == "DATETIME" || kb == "TIME") || kb == "YEAR" && (ka == "DATE" || ka == "DATETIME" || ka == "TIME") {
+		ka, pa, sa = temporalAsCharacter(ka, pa, sa)
+		kb, pb, sb = temporalAsCharacter(kb, pb, sb)
+	}
+	// A number beside a character or temporal type is a string of its
+	// display length (INT 11, DECIMAL(6,2) 8, DOUBLE 22), CHAR beside a
+	// CHAR, the temporal side a string too: INT UNION VARCHAR(3) is
+	// varchar(11), FLOAT UNION DATE varchar(12).
+	if isNumberSetOpKind(ka) && (isCharacterSetOpKind(kb) || isTemporalSetOpKind(kb)) && a != intDecl && a != intUnsignedDecl {
+		ka, pa, sa = numberAsCharacter(a, ka, pa, sa)
+		kb, pb, sb = temporalAsCharacter(kb, pb, sb)
+	}
+	if isNumberSetOpKind(kb) && (isCharacterSetOpKind(ka) || isTemporalSetOpKind(ka)) && b != intDecl && b != intUnsignedDecl {
+		kb, pb, sb = numberAsCharacter(b, kb, pb, sb)
+		ka, pa, sa = temporalAsCharacter(ka, pa, sa)
+	}
+	if isCharacterSetOpKind(kb) {
+		ka, pa, sa = temporalAsCharacter(ka, pa, sa)
+	}
+	if isCharacterSetOpKind(ka) {
+		kb, pb, sb = temporalAsCharacter(kb, pb, sb)
+	}
+	switch {
+	case ka == "YEAR" && kb == "INT" && b != intDecl && b != intUnsignedDecl:
+		return yearBesideInteger(b)
+	case kb == "YEAR" && ka == "INT" && a != intDecl && a != intUnsignedDecl:
+		return yearBesideInteger(a)
+	}
+	if ka == "YEAR" {
+		ka, pa = "INT", 4
+	}
+	if kb == "YEAR" {
+		kb, pb = "INT", 4
+	}
 	switch {
 	case ka == "" || kb == "":
 		return ""
@@ -2603,12 +2662,14 @@ func commonSetOpType(a, b string) string {
 		}
 		return ""
 	case ka == "FLOAT" || kb == "FLOAT":
-		// MySQL's type merge: FLOAT stays FLOAT beside TINYINT, SMALLINT,
-		// MEDIUMINT, BIGINT and integer literals, and is DOUBLE beside an
-		// INT (signed or not) or a DECIMAL.
-		other, op := kb, pb
+		// MySQL's type merge, which depends on the order: FLOAT stays
+		// FLOAT beside TINYINT, SMALLINT and MEDIUMINT, and after it
+		// beside BIGINT and integer literals too; it is DOUBLE beside an
+		// INT (signed or not) or a DECIMAL, and after a BIGINT or an
+		// integer literal.
+		other, op, otherDecl, otherFirst := kb, pb, b, false
 		if kb == "FLOAT" {
-			other, op = ka, pa
+			other, op, otherDecl, otherFirst = ka, pa, a, true
 		}
 		switch other {
 		case "FLOAT":
@@ -2616,7 +2677,11 @@ func commonSetOpType(a, b string) string {
 		case "DECIMAL":
 			return "DOUBLE"
 		case "INT":
-			if op == 10 && a != intDecl && b != intDecl && a != intUnsignedDecl && b != intUnsignedDecl {
+			literal := otherDecl == intDecl || otherDecl == intUnsignedDecl
+			switch {
+			case op == 10 && !literal:
+				return "DOUBLE"
+			case otherFirst && (literal || op >= 19):
 				return "DOUBLE"
 			}
 			return "FLOAT"
@@ -2651,6 +2716,18 @@ func commonSetOpType(a, b string) string {
 			return b
 		}
 		return a
+	case (ka == "TEXT" || kb == "TEXT") && (ka == "CHAR" || ka == "VARCHAR" || ka == "ENUM" || ka == "TEXT") && (kb == "CHAR" || kb == "VARCHAR" || kb == "ENUM" || kb == "TEXT"):
+		// A TEXT type beside character types: the text type holding the
+		// longest length in utf8mb4's four bytes a character (TEXT UNION
+		// TEXT is MEDIUMTEXT, TINYTEXT UNION VARCHAR(5) TEXT), as MySQL
+		// makes it.
+		switch bytes := int64(maxInt(pa, pb)) * 4; {
+		case bytes <= 65535:
+			return "TEXT"
+		case bytes <= 16777215:
+			return "MEDIUMTEXT"
+		}
+		return "LONGTEXT"
 	case (ka == "CHAR" || ka == "VARCHAR" || ka == "ENUM") && (kb == "CHAR" || kb == "VARCHAR" || kb == "ENUM"):
 		// Character types make the longer length, CHAR only when both
 		// are, an ENUM or SET (kind ENUM, its display length) counting as
@@ -2671,6 +2748,88 @@ func commonSetOpType(a, b string) string {
 		return fmt.Sprintf("DECIMAL(%d,%d)", p, scale)
 	}
 	return ""
+}
+
+// yearBesideInteger is the type of a set operation column with a YEAR
+// beside integer type t: t, as MySQL makes it, but none for a TINYINT
+// (MySQL clips the years to 127 then; the column is typed by its values).
+func yearBesideInteger(t string) string {
+	if level, _ := integerTypeLevel(t); level == 1 {
+		return ""
+	}
+	return t
+}
+
+// isNumberSetOpKind reports a number kind of setOpTypeParts.
+func isNumberSetOpKind(k string) bool {
+	return k == "INT" || k == "DECIMAL" || k == "FLOAT" || k == "DOUBLE"
+}
+
+// isTemporalSetOpKind reports a date or time kind of setOpTypeParts.
+func isTemporalSetOpKind(k string) bool {
+	return k == "DATE" || k == "DATETIME" || k == "TIME"
+}
+
+// numberAsCharacter is a number of declared type t (kind k, precision p,
+// scale s from setOpTypeParts) as the character kind ENUM (CHAR beside
+// CHAR, VARCHAR otherwise) of its display length, as MySQL counts it
+// beside a string: integers by their digits and sign (TINYINT 4, INT
+// UNSIGNED 10), DECIMAL(p,s) p plus a point and a sign, FLOAT 12,
+// DOUBLE 22.
+func numberAsCharacter(t, k string, p, s int) (string, int, int) {
+	unsigned := strings.Contains(strings.ToUpper(t), "UNSIGNED")
+	switch k {
+	case "INT":
+		if level, uns := integerTypeLevel(t); level > 0 {
+			signed := []int{4, 6, 9, 11, 20}
+			if uns {
+				return "ENUM", []int{3, 5, 8, 10, 20}[level-1], 0
+			}
+			return "ENUM", signed[level-1], 0
+		}
+		return "ENUM", 20, 0
+	case "DECIMAL":
+		n := p
+		if s > 0 {
+			n++
+		}
+		if !unsigned {
+			n++
+		}
+		return "ENUM", n, 0
+	case "FLOAT":
+		return "ENUM", 12, 0
+	case "DOUBLE":
+		return "ENUM", 22, 0
+	}
+	return k, p, s
+}
+
+// isCharacterSetOpKind reports a character kind of setOpTypeParts.
+func isCharacterSetOpKind(k string) bool {
+	return k == "CHAR" || k == "VARCHAR" || k == "ENUM" || k == "TEXT"
+}
+
+// temporalAsCharacter is a temporal kind of setOpTypeParts as the
+// character kind ENUM (CHAR beside CHAR, VARCHAR otherwise) of its
+// display length; other kinds are returned unchanged.
+func temporalAsCharacter(k string, p, s int) (string, int, int) {
+	switch k {
+	case "YEAR":
+		return "ENUM", 4, 0
+	case "DATE":
+		return "ENUM", 10, 0
+	case "DATETIME", "TIME":
+		n := 19
+		if k == "TIME" {
+			n = 10
+		}
+		if s > 0 {
+			n += s + 1
+		}
+		return "ENUM", n, 0
+	}
+	return k, p, s
 }
 
 // integerLevelNames are the integer types by size.
@@ -2750,13 +2909,29 @@ func setOpTypeParts(t string) (kind string, precision, scale int) {
 		case u == "DOUBLE" || u == "REAL" || u == "DOUBLE PRECISION" || u == "DOUBLE UNSIGNED":
 			return "DOUBLE", 0, 0
 		}
-		if n := nums(); len(n) == 1 && base == "FLOAT" {
+		switch n := nums(); {
+		case len(n) == 1 && base == "FLOAT":
 			if n[0] <= 24 {
+				return "FLOAT", 0, 0
+			}
+			return "DOUBLE", 0, 0
+		case len(n) == 2 && strings.HasSuffix(u, ")"):
+			// FLOAT(M,D) beside another type merges as a FLOAT
+			// (FLOAT UNION FLOAT(5,2) is float).
+			if base == "FLOAT" {
 				return "FLOAT", 0, 0
 			}
 			return "DOUBLE", 0, 0
 		}
 		return "", 0, 0
+	case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT":
+		// Only the plain types, by their length in characters (a
+		// character set or collation of its own leaves the column to its
+		// values). LONGTEXT's length passes an int on 32 bits: capped.
+		if u != base {
+			return "", 0, 0
+		}
+		return "TEXT", map[string]int{"TINYTEXT": 255, "TEXT": 65535, "MEDIUMTEXT": 16777215, "LONGTEXT": 1 << 30}[base], 0
 	case "ENUM", "SET":
 		// A VARCHAR of its display length (ENUM('a','bb') UNION v2 is
 		// varchar(2)), unless it names a collation of its own.
@@ -2771,6 +2946,8 @@ func setOpTypeParts(t string) (kind string, precision, scale int) {
 		return "", 0, 0
 	case "DATE":
 		return "DATE", 0, 0
+	case "YEAR":
+		return "YEAR", 4, 0
 	case "DATETIME", "TIMESTAMP":
 		if n := nums(); len(n) == 1 {
 			return "DATETIME", 0, n[0]

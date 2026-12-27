@@ -247,6 +247,9 @@ func setOpWidthsAgree(s query.Statement, width, depth int) bool {
 	}
 	switch x := s.(type) {
 	case *query.SelectStmt:
+		if inner := parenthesizedQueryOf(x); inner != nil {
+			return setOpWidthsAgree(inner, width, depth+1)
+		}
 		for _, col := range x.Columns {
 			if _, star := col.(*query.StarExpr); star {
 				return false
@@ -255,7 +258,15 @@ func setOpWidthsAgree(s query.Statement, width, depth int) bool {
 		return width < 0 || len(x.Columns) == width
 	case *query.UnionStmt:
 		if width < 0 {
-			if first := firstSetOpBranch(x); first != nil {
+			first := firstSetOpBranch(x)
+			for i := 0; first != nil && i < 32; i++ {
+				inner, ok := parenthesizedQueryOf(first).(*query.SelectStmt)
+				if !ok {
+					break
+				}
+				first = inner
+			}
+			if first != nil {
 				width = len(first.Columns)
 			}
 		}
@@ -264,6 +275,22 @@ func setOpWidthsAgree(s query.Statement, width, depth int) bool {
 		return setOpWidthsAgree(x.Select, width, depth+1)
 	}
 	return false
+}
+
+// parenthesizedQueryOf is the query of a parenthesized query block, which
+// the parser wraps as SELECT * FROM (query) AS __derived_n, or nil.
+func parenthesizedQueryOf(s *query.SelectStmt) query.Statement {
+	if s == nil || len(s.Columns) != 1 || s.From == nil || len(s.Joins) > 0 || s.Where != nil ||
+		!strings.HasPrefix(s.From.Alias, "__derived_") {
+		return nil
+	}
+	if star, ok := s.Columns[0].(*query.StarExpr); !ok || star.Table != "" {
+		return nil
+	}
+	if s.From.Subquery != nil {
+		return s.From.Subquery
+	}
+	return s.From.SubqueryStmt
 }
 
 // statementBlocks lists the query blocks of a set operation or WITH

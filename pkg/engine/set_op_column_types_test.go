@@ -1,6 +1,9 @@
 package engine
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // Set operation columns take MySQL 8.4's types: character types the
 // longer length (CHAR only beside CHAR), an integer literal beside a
@@ -71,5 +74,105 @@ func TestSetOpFloatAndTimeColumns(t *testing.T) {
 		if got := queryRowsText(t, db, ctx, q); got != want {
 			t.Errorf("%s: %q, want %q", q, got, want)
 		}
+	}
+}
+
+// TEXT types beside character types take the text type holding the
+// longest length in four bytes a character (TEXT UNION TEXT is
+// MEDIUMTEXT, also beside a NULL), and temporal types beside character
+// types are strings of their display length, as MySQL makes them.
+func TestSetOpTextAndTemporalCharacterColumns(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE stc (t TEXT, v VARCHAR(5), e ENUM('x','b'), c CHAR(20), tt TINYTEXT, mt MEDIUMTEXT, dt DATE, ts DATETIME(2), t3 TIME(3))",
+		"CREATE TABLE stc1 AS SELECT t AS a, t AS b, tt AS d, tt AS e2, t AS f, NULL AS g, t AS j, t AS m FROM stc UNION SELECT t, v, v, tt, mt, t, e, 5 FROM stc",
+		"CREATE TABLE stc2 AS SELECT dt AS a, ts AS b, t3 AS c, dt AS d, dt AS h, t AS i FROM stc UNION SELECT v, v, 'abc', c, 5, dt FROM stc")
+	for table, want := range map[string]string{
+		"stc1": "a,mediumtext b,mediumtext d,text e2,text f,longtext g,mediumtext j,mediumtext m,mediumtext",
+		"stc2": "a,varchar(10) b,varchar(22) c,varchar(14) d,char(20) h,varchar(10) i,mediumtext",
+	} {
+		if got := queryRowsText(t, db, ctx, "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = '"+table+"' ORDER BY ORDINAL_POSITION"); got != want {
+			t.Errorf("%s columns %q, want %q", table, got, want)
+		}
+	}
+}
+
+// FLOAT merges depend on the branch order (BIGINT then FLOAT is double,
+// FLOAT then BIGINT float), FLOAT(M,D) merges as a FLOAT, and a YEAR
+// merges as a four-digit integer taking the other integer's type, as a
+// string of four characters beside a character type and with a date.
+func TestSetOpFloatOrderAndYearColumns(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE sfy (y YEAR, ti TINYINT, si SMALLINT, i INT, b BIGINT, d DECIMAL(5,2), f FLOAT, f52 FLOAT(5,2), v VARCHAR(3), dt DATE)",
+		"CREATE TABLE sfy1 AS SELECT b AS a, ti AS b2, i AS e, 5 AS j, f AS k, f AS m, f AS o FROM sfy UNION SELECT f, f, f, f, b, 5, f52 FROM sfy",
+		"CREATE TABLE sfy2 AS SELECT y AS b2, y AS c, y AS f2, y AS g, y AS h, y AS j, y AS l FROM sfy UNION SELECT si, i, d, f, v, dt, NULL FROM sfy")
+	for table, want := range map[string]string{
+		"sfy1": "a,double b2,float e,double j,double k,float m,float o,float",
+		"sfy2": "b2,smallint c,int f2,decimal(6,2) g,float h,varchar(4) j,varchar(10) l,year",
+	} {
+		if got := queryRowsText(t, db, ctx, "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = '"+table+"' ORDER BY ORDINAL_POSITION"); got != want {
+			t.Errorf("%s columns %q, want %q", table, got, want)
+		}
+	}
+}
+
+// A number beside a character or temporal type is a string of its
+// display length, CHAR beside a CHAR, as MySQL makes it.
+func TestSetOpNumberBesideCharacterColumns(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE snc (ti TINYINT, i INT, u INT UNSIGNED, d DECIMAL(6,2), f FLOAT, g DOUBLE, v VARCHAR(3), c CHAR(2), t TEXT, e ENUM('x','yy'), dt DATE)",
+		"INSERT INTO snc VALUES (1, 2, 4, 1.25, 0.5, 2.5, 'ab', 'C', 'tt', 'yy', '2024-01-02')",
+		"CREATE TABLE snc1 AS SELECT ti AS a, i AS b, u AS c2, d AS d2, f AS h, g AS j, i AS k, i AS l, 2.5 AS p, i AS q, f AS r FROM snc UNION SELECT v, v, v, v, v, v, c, t, v, e, dt FROM snc")
+	if got, want := queryRowsText(t, db, ctx, "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'snc1' ORDER BY ORDINAL_POSITION"),
+		"a,varchar(4) b,varchar(11) c2,varchar(10) d2,varchar(8) h,varchar(12) j,varchar(22) k,char(11) l,mediumtext p,varchar(4) q,varchar(11) r,varchar(12)"; got != want {
+		t.Errorf("snc1 columns %q, want %q", got, want)
+	}
+	if got, want := queryRowsText(t, db, ctx, "SELECT i FROM snc UNION SELECT v FROM snc ORDER BY 1"), "2 ab"; got != want {
+		t.Errorf("INT UNION VARCHAR: %q, want %q", got, want)
+	}
+}
+
+// A derived set operation column whose text branch has no rows is still
+// a string column: the numbers of the other branch come back as text.
+func TestDerivedSetOpNumbersBesideEmptyTextBranch(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE sne (id INT PRIMARY KEY, d DECIMAL(6,2), f DOUBLE, c CHAR(3))",
+		"INSERT INTO sne VALUES (1, 1.5, 2.5, 'a')")
+	for q, want := range map[string]string{
+		"WITH w AS (SELECT d AS c1 FROM sne UNION SELECT c FROM sne WHERE id > 100) SELECT * FROM w":             "1.50",
+		"SELECT * FROM (SELECT f FROM sne INTERSECT SELECT f FROM sne UNION SELECT c FROM sne WHERE id > 100) w": "2.5",
+		"SELECT * FROM (SELECT id FROM sne EXCEPT ALL SELECT 'abc' FROM sne) w":                                  "1",
+	} {
+		rows, err := db.Query(ctx, q)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		var got []string
+		for rows.Next() {
+			var v interface{}
+			if err := rows.Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, fmt.Sprintf("%T %v", v, v))
+		}
+		rows.Close()
+		if len(got) != 1 || got[0] != "string "+want {
+			t.Errorf("%s: %v, want string %s", q, got, want)
+		}
+	}
+}
+
+// A top-level set operation of a date beside numbers is a string column:
+// the numbers come back as text and sort as text, as in MySQL.
+func TestSetOpDateBesideNumbersSortsAsText(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE sdn (id INT PRIMARY KEY, i INT, dt DATE)",
+		"INSERT INTO sdn VALUES (1, -1, '2024-01-02'), (2, -3, NULL), (3, 1, NULL)")
+	if got, want := queryRowsText(t, db, ctx, "SELECT dt FROM sdn WHERE dt IS NOT NULL UNION SELECT i FROM sdn ORDER BY 1"), "-1 -3 1 2024-01-02"; got != want {
+		t.Errorf("DATE UNION INT: %q, want %q", got, want)
 	}
 }

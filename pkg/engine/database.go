@@ -2024,9 +2024,9 @@ func setOpDeclTypes(stmt *query.UnionStmt, columns []string, leftRows, rightRows
 		case l == r:
 			t = setOpSameType(l)
 		case setOpColumnIsNull(stmt.Left, i):
-			t = r
+			t = setOpBesideNull(r)
 		case setOpColumnIsNull(stmt.Right, i):
-			t = l
+			t = setOpBesideNull(l)
 		default:
 			// An untyped side of integers (a literal) next to a DECIMAL
 			// makes the column DECIMAL, as in MySQL: 1.50 UNION

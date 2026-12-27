@@ -27,6 +27,8 @@ func TestSetOpBranchesOnlyFullGroupBy(t *testing.T) {
 		"WITH w AS (SELECT a, MAX(b) FROM gb) SELECT * FROM w",
 		"INSERT INTO gb SELECT 5, 5, 5 UNION SELECT a, MAX(b), 1 FROM gb",
 		"CREATE TABLE gb2 AS SELECT 5, 5 UNION SELECT a, MAX(b) FROM gb",
+		"WITH w AS ((SELECT id, b FROM gb ORDER BY 1 LIMIT 2) UNION SELECT a, MAX(b) FROM gb) SELECT * FROM w",
+		"CREATE TABLE gb3 AS (SELECT id, b FROM gb LIMIT 2) UNION ALL SELECT a, MAX(b) FROM gb",
 	} {
 		var err error
 		if strings.HasPrefix(q, "INSERT") || strings.HasPrefix(q, "CREATE") {

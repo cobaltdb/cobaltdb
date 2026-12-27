@@ -67,9 +67,28 @@ func setOpNumberToText(v interface{}, scale int) interface{} {
 // textSetOpSides converts the number side of each text/number column to
 // text (copying the rows it changes).
 func (c *Catalog) textSetOpSides(stmt *query.UnionStmt, n int, left, right [][]interface{}) ([][]interface{}, [][]interface{}) {
+	var static []bool
 	for i := 0; i < n; i++ {
 		lk, rk := setOpValueKind(left, i), setOpValueKind(right, i)
 		if !(lk == setOpSideText && rk == setOpSideNumber) && !(lk == setOpSideNumber && rk == setOpSideText) {
+			if lk != setOpSideNumber && rk != setOpSideNumber {
+				continue
+			}
+			// No text values met the numbers, but a branch makes the
+			// column a string (a text column or a string literal whose
+			// rows an INTERSECT dropped): MySQL's numbers are text then.
+			if static == nil {
+				static = c.setOpStaticText(stmt, n)
+			}
+			if !static[i] || (lk == setOpSideNumber && rk == setOpSideNumber) {
+				continue
+			}
+			if lk == setOpSideNumber {
+				left = c.setOpSideToText(stmt.Left, left, i)
+			}
+			if rk == setOpSideNumber {
+				right = c.setOpSideToText(stmt.Right, right, i)
+			}
 			continue
 		}
 		rows, side := left, stmt.Left
@@ -96,6 +115,101 @@ func (c *Catalog) textSetOpSides(stmt *query.UnionStmt, n int, left, right [][]i
 		}
 	}
 	return left, right
+}
+
+// setOpSideToText is rows, side's rows, with column i's numbers as text
+// (copying the rows it changes).
+func (c *Catalog) setOpSideToText(side query.Statement, rows [][]interface{}, i int) [][]interface{} {
+	scale := literalDecimalScale(side, i)
+	if colls := c.resultCollations(side); i < len(colls) && strings.HasPrefix(colls[i], decimalMarker) {
+		_, s := decimalPrecisionScaleOf(strings.TrimPrefix(colls[i], decimalMarker))
+		scale = s
+	}
+	converted := make([][]interface{}, len(rows))
+	for j, row := range rows {
+		copied := append([]interface{}(nil), row...)
+		if i < len(copied) && copied[i] != nil {
+			copied[i] = setOpNumberToText(copied[i], scale)
+		}
+		converted[j] = copied
+	}
+	return converted
+}
+
+// setOpStaticText reports, per column of stmt, a branch whose column is
+// a string by its definition: a text column (it has a collation) or a
+// string literal.
+func (c *Catalog) setOpStaticText(stmt *query.UnionStmt, n int) []bool {
+	out := make([]bool, n)
+	for _, b := range statementBlocks(stmt, 0) {
+		colls := c.resultCollations(b)
+		for i := 0; i < n; i++ {
+			if i < len(colls) && colls[i] != "" && !isResultMarker(colls[i]) {
+				out[i] = true
+			}
+			if i < len(b.Columns) && (isTextLiteralItem(b.Columns[i]) || c.characterColumnItem(b, b.Columns[i])) {
+				out[i] = true
+			}
+		}
+	}
+	return out
+}
+
+// characterColumnItem reports a select item of s naming a CHAR, VARCHAR,
+// TEXT, ENUM or SET column of one of its base tables.
+func (c *Catalog) characterColumnItem(s *query.SelectStmt, item query.Expression) bool {
+	var qualifier, name string
+	switch e := unaliased(item).(type) {
+	case *query.Identifier:
+		name = e.Name
+	case *query.QualifiedIdentifier:
+		qualifier, name = e.Table, e.Column
+	default:
+		return false
+	}
+	refs := []*query.TableRef{s.From}
+	for _, j := range s.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	found := 0
+	character := false
+	for _, ref := range refs {
+		if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JSONTable != nil || ref.JoinGroup != nil {
+			continue
+		}
+		alias := ref.Alias
+		if alias == "" {
+			alias = ref.Name
+		}
+		if qualifier != "" && !strings.EqualFold(qualifier, alias) {
+			continue
+		}
+		t, ok := c.tables[ref.Name]
+		if !ok {
+			continue
+		}
+		for _, col := range t.Columns {
+			if strings.EqualFold(col.Name, name) {
+				found++
+				character = characterSQLType(col.SQLType)
+			}
+		}
+	}
+	return found == 1 && character
+}
+
+// characterSQLType reports a declared character type: CHAR, VARCHAR,
+// TEXT, ENUM or SET (not BINARY or BLOB).
+func characterSQLType(sqlType string) bool {
+	t := strings.ToUpper(strings.TrimSpace(sqlType))
+	for _, p := range []string{"CHAR", "VARCHAR", "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT", "ENUM", "SET", "NCHAR", "NVARCHAR"} {
+		if t == p || strings.HasPrefix(t, p+"(") || strings.HasPrefix(t, p+" ") {
+			return true
+		}
+	}
+	return false
 }
 
 // decimalPrecisionScaleOf reads DECIMAL(p,s) (scale 0 without one).

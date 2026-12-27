@@ -3951,6 +3951,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the column is DECIMAL, counting the literal's own digits there and its
   text length beside a character type, `literalDigitsBesideDecimal`;
   a TIME beside a date DATETIME(fsp), FLOAT/DOUBLE by MySQL's merge,
+  TEXT types beside character types the text type of the longest
+  length at four bytes a character, temporal types beside character
+  types strings of their display length (`temporalAsCharacter`), and
+  numbers beside them too (`numberAsCharacter`), YEAR a four-digit
+  integer (`yearBesideInteger`),
   integers of different signedness the smallest signed type holding
   both, `integerTypeLevel`; top-level ones read untyped
   integer values the same way, `integerValues`); BIT(n) columns are sent as
