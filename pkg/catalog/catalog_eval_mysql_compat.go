@@ -100,7 +100,8 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		}
 		n, err := boundedStringSizeArg(args[0], "SPACE", maxStringResultLen)
 		if err != nil {
-			return nil, nil // past the size limit: NULL, as MySQL past max_allowed_packet
+			packetOverflow("space")
+			return nil, nil // past max_allowed_packet: NULL, as in MySQL
 		}
 		if n <= 0 {
 			return "", nil

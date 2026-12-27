@@ -15,7 +15,16 @@ import (
 	"time"
 )
 
-const maxStringResultLen = 10 * 1024 * 1024 // 10 MB cap for string functions
+// maxStringResultLen caps string function results at MySQL's default
+// max_allowed_packet (64 MiB, @@max_allowed_packet): past it a function
+// returns NULL with warning 1301 (packetOverflow), as in MySQL.
+const maxStringResultLen = 64 << 20
+
+// packetOverflow records MySQL's warning 1301 for fn's result past
+// max_allowed_packet; the result is NULL.
+func packetOverflow(fn string) {
+	noteWarning(fmt.Errorf("Result of %s() was larger than max_allowed_packet (%d) - truncated", strings.ToLower(fn), maxStringResultLen)) //nolint:staticcheck // MySQL's message (1301)
+}
 
 // functionHandler is a helper type for function dispatch
 type functionHandler func(args []interface{}) (interface{}, error)
@@ -1891,6 +1900,14 @@ func (ctx *EvalContext) EvalIsNull(val interface{}, not bool) (bool, error) {
 }
 
 func (ctx *EvalContext) EvalFunctionCall(name string, args []interface{}, distinct bool) (interface{}, error) {
+	v, err := ctx.evalFunctionCall(name, args, distinct)
+	if err == nil && v != nil {
+		v = packetCappedResult(name, args, v)
+	}
+	return v, err
+}
+
+func (ctx *EvalContext) evalFunctionCall(name string, args []interface{}, distinct bool) (interface{}, error) {
 	funcName := name
 
 	if val, handled := evalBooleanTestFunction(funcName, args); handled {
@@ -3933,7 +3950,8 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 			}
 			sb.WriteString(ValueToStringKey(a))
 			if sb.Len() > maxStringResultLen {
-				return nil, fmt.Errorf("CONCAT result exceeds maximum length")
+				packetOverflow("concat")
+				return nil, nil
 			}
 		}
 		return sb.String(), nil
@@ -3986,11 +4004,11 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 			return str, nil
 		}
 		newStr := ValueToStringKey(evalArgs[2])
-		result := strings.ReplaceAll(str, old, newStr)
-		if len(result) > maxStringResultLen {
-			return nil, fmt.Errorf("REPLACE result exceeds maximum length")
+		if replacedLen(str, old, newStr) > maxStringResultLen {
+			packetOverflow("replace")
+			return nil, nil
 		}
-		return result, nil
+		return strings.ReplaceAll(str, old, newStr), nil
 	case "INSTR":
 		if len(evalArgs) >= 2 && evalArgs[0] != nil && evalArgs[1] != nil {
 			str := ValueToStringKey(evalArgs[0])
@@ -4125,7 +4143,8 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 			}
 			n, err := boundedStringSizeArg(evalArgs[1], "REPEAT", maxCount)
 			if err != nil {
-				return nil, nil // past the size limit: NULL, as MySQL past max_allowed_packet
+				packetOverflow("repeat")
+				return nil, nil // past max_allowed_packet: NULL, as in MySQL
 			}
 			if n <= 0 {
 				return "", nil

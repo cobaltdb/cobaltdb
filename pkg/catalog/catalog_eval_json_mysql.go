@@ -435,6 +435,13 @@ func jsonMemberOfHandler(args []interface{}) (interface{}, error) {
 	}
 	var value interface{}
 	switch v := args[0].(type) {
+	case query.JSONText:
+		// A JSON-typed value: CAST('[1]' AS JSON) MEMBER OF ('[[1]]') is 1.
+		doc, ok, err := jsonDoc("MEMBER OF", []interface{}{string(v)}, 0)
+		if err != nil || !ok {
+			return nil, err
+		}
+		value = doc
 	case string:
 		value = v
 	case StringBox:

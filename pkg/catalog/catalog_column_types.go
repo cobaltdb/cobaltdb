@@ -482,6 +482,9 @@ func (e *jsonColumnTextError) Error() string {
 
 // errJSONFromBinary is MySQL's 3144 for a binary string written to a JSON
 // column.
+// errJSONNullMemberName is MySQL's 3158 (JSON_OBJECTAGG of a NULL key).
+var errJSONNullMemberName = errors.New("JSON documents may not contain NULL member names.") //nolint:staticcheck // MySQL's message (3158)
+
 var errJSONFromBinary = errors.New("Cannot create a JSON value from a string with CHARACTER SET 'binary'.") //nolint:staticcheck // MySQL's message (3144)
 
 // mysqlMessage is MySQL's 3140 text for column col of table.

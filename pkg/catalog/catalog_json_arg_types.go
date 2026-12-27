@@ -17,6 +17,15 @@ import (
 // read from the syntax as refuseJSONNumber reads them; embedded sessions
 // keep reading such values as JSON text.
 func (ctx *EvalContext) CheckJSONArguments(name string, exprs []query.Expression, args []interface{}) error {
+	if name == "JSON_OBJECT" && updateSetSequential() {
+		// A key is a string: a binary one is 3144, as in MySQL.
+		for i := 0; i < len(args) && i < len(exprs); i += 2 {
+			if args[i] != nil && jsonArgumentKind(exprs[i], args[i], ctx) == jsonArgBinary {
+				return errors.New("Cannot create a JSON value from a string with CHARACTER SET 'binary'.") //nolint:staticcheck // MySQL's message (3144)
+			}
+		}
+		return nil
+	}
 	quoting := name == "JSON_QUOTE" || name == "JSON_UNQUOTE"
 	positions, ok := jsonDocumentArgs[name]
 	if !ok && !quoting || !updateSetSequential() {

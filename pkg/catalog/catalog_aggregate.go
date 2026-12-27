@@ -1357,6 +1357,9 @@ func reduceBasicAggregateScaled(funcName string, values []interface{}, groupSize
 		}
 		obj := make(map[string]interface{})
 		for _, v := range values {
+			if f, failed := v.(aggregateFailure); failed {
+				return f // a NULL (3158) or binary (3144) member name
+			}
 			pair, ok := v.(jsonObjectAggPair)
 			if !ok {
 				continue
@@ -1428,8 +1431,14 @@ func (c *Catalog) collectAggregateInput(ci selectColInfo, row []interface{}, col
 			return nil, false
 		}
 		key, err := evaluateExpression(c, row, columns, ci.aggregateArgs[0], args)
-		if err != nil || key == nil {
+		if err != nil {
 			return nil, false
+		}
+		if key == nil {
+			return aggregateFailure{errJSONNullMemberName}, true
+		}
+		if updateSetSequential() && jsonArgumentKind(ci.aggregateArgs[0], key, &EvalContext{Catalog: c, Columns: columns}) == jsonArgBinary {
+			return aggregateFailure{errJSONFromBinary}, true
 		}
 		val, err := evaluateJSONValueArg(c, row, columns, ci.aggregateArgs[1], args)
 		if err != nil {

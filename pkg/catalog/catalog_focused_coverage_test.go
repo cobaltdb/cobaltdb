@@ -790,11 +790,11 @@ func TestCollectAggregateInput(t *testing.T) {
 			ok:   true,
 		},
 		{
-			name: "JSON_OBJECTAGG nil key",
+			name: "JSON_OBJECTAGG nil key", // MySQL's 3158
 			ci:   selectColInfo{aggregateType: "JSON_OBJECTAGG", aggregateArgs: []query.Expression{&query.Identifier{Name: "a"}, &query.Identifier{Name: "b"}}},
 			row:  []interface{}{nil, "v1"},
-			want: nil,
-			ok:   false,
+			want: aggregateFailure{errJSONNullMemberName},
+			ok:   true,
 		},
 		{
 			name: "JSON_ARRAYAGG",

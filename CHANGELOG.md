@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- String function results go up to max_allowed_packet (64 MiB), as in MySQL 8.4. Past it, REPEAT, SPACE, LPAD, RPAD, CONCAT, CONCAT_WS, REPLACE, INSERT, QUOTE, TO_BASE64, EXPORT_SET (by MySQL's length estimate) and the JSON functions that build documents return NULL with warning 1301, and LPAD/RPAD count the padded characters at four bytes. Results were cut at 10 MiB: REPEAT/SPACE/LPAD/RPAD returned NULL without a warning, and CONCAT/CONCAT_WS/REPLACE failed with 1105.
+- MEMBER OF compares a JSON-typed value as a document (CAST('[1]' AS JSON) MEMBER OF ('[[1]]') is 1, it was 0) and a binary string as MySQL's opaque value. CAST(binary AS JSON) MEMBER OF (...) failed with 1105.
+- JSON_OBJECTAGG of a NULL key fails with 3158 and of a binary key with 3144, and JSON_OBJECT of a binary key with 3144, as in MySQL 8.4. Such rows were skipped or their keys read as text.
 - A binary string embedded in JSON (JSON_ARRAY, JSON_OBJECT, JSON_SET and friends, JSON_ARRAYAGG/JSON_OBJECTAGG, CAST AS JSON) is MySQL's opaque value, written "base64:typeN:..." with the value's field type (15 VARBINARY and binary expressions, 254 BINARY, 249-252 the BLOB types, 16 BIT). A geometry is embedded as its GeoJSON. The bytes were embedded as text, and a geometry as plain base64.
 - Columns of derived tables, views, CTEs and set operations that read a BINARY/VARBINARY/BLOB column, a hex literal or CAST AS BINARY stay binary strings. Bit operators, BIT_COUNT, LIKE and the JSON embedding read their bytes, which were read as numbers.
 - ST_X, ST_Y, ST_Latitude, ST_Longitude, ST_Distance, ST_Area, ST_Length and the other spatial measurements are DOUBLEs: ROUND of them rounds half to even (ROUND(ST_X(POINT(2.5, 2))) is 2), and JSON writes whole ones as 1.0.

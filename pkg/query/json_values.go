@@ -154,6 +154,13 @@ func embedJSONArguments(name string, exprs []Expression, args []interface{}, ev 
 		first, step = 0, 1
 	case "JSON_OBJECT":
 		first, step = 1, 2
+	case "MEMBER_OF":
+		// The value: a JSON-typed one is a document, a binary string
+		// MySQL's opaque value (0x41 MEMBER OF ('["A"]') is 0).
+		if len(args) > 0 && len(exprs) > 0 {
+			args[0] = JSONArgument(exprs[0], args[0], ev)
+		}
+		return
 	case "JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_ARRAY_APPEND", "JSON_ARRAY_INSERT":
 		// The values of (path, value) pairs: a JSON-typed value is
 		// embedded as JSON, a string stays a JSON string.

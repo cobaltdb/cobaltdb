@@ -24,13 +24,6 @@ import (
 // ColumnTypeHints reports it for temporal and JSON columns whose values
 // all have that form.
 
-// declaredResultTypes returns the declared type of each result column of
-// stmt that names a table column ("" for others), or nil when the result
-// columns cannot be matched to the select list.
-func (db *DB) declaredResultTypes(stmt *query.SelectStmt, columns []string) []string {
-	return db.declaredResultTypesWith(stmt, columns, nil)
-}
-
 // resultSource is a table, derived table or CTE a SELECT reads, with the
 // declared types of its columns.
 type resultSource struct {
@@ -39,7 +32,9 @@ type resultSource struct {
 	invisible   []bool // INVISIBLE columns, left out of *
 }
 
-// declaredResultTypesWith is declaredResultTypes where ctes holds the
+// declaredResultTypesWith returns the declared type of each result column
+// of stmt that names a table column ("" for others), or nil when the
+// result columns cannot be matched to the select list; ctes holds the
 // columns of the statement's CTEs (by lower-case name). Derived tables and
 // CTEs whose body is a plain SELECT are typed by their own result columns,
 // so SUM(price) read through them keeps its DECIMAL scale.
@@ -2758,7 +2753,7 @@ const (
 	paramTypesKey  = "\x00params"
 )
 
-// declaredResultTypesForArgs is declaredResultTypes with the statement's
+// declaredResultTypesForArgs is declaredResultTypesWith with the statement's
 // bound arguments: integer arguments type their placeholders.
 func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []string, args []interface{}) declaredResult {
 	var ctes map[string]resultSource

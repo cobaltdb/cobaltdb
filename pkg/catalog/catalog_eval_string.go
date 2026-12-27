@@ -292,7 +292,8 @@ func evalStringConcat(evalArgs []interface{}) funcResult {
 		}
 		result.WriteString(ValueToStringKey(arg))
 		if result.Len() > maxStringResultLen {
-			return funcResult{nil, fmt.Errorf("CONCAT result exceeds maximum length")}
+			packetOverflow("concat")
+			return funcResult{nil, nil}
 		}
 	}
 	return funcResult{result.String(), nil}
@@ -314,7 +315,8 @@ func evalStringConcatWS(evalArgs []interface{}) funcResult {
 	}
 	result := strings.Join(parts, separator)
 	if len(result) > maxStringResultLen {
-		return funcResult{nil, fmt.Errorf("CONCAT_WS result exceeds maximum length")}
+		packetOverflow("concat_ws")
+		return funcResult{nil, nil}
 	}
 	return funcResult{result, nil}
 }
@@ -332,11 +334,11 @@ func evalStringReplace(evalArgs []interface{}) funcResult {
 		return funcResult{str, nil}
 	}
 	newStr, _ := argString(evalArgs, 2)
-	result := strings.ReplaceAll(str, old, newStr)
-	if len(result) > maxStringResultLen {
-		return funcResult{nil, fmt.Errorf("REPLACE result exceeds maximum length")}
+	if replacedLen(str, old, newStr) > maxStringResultLen {
+		packetOverflow("replace")
+		return funcResult{nil, nil}
 	}
-	return funcResult{result, nil}
+	return funcResult{strings.ReplaceAll(str, old, newStr), nil}
 }
 
 func evalStringInstr(evalArgs []interface{}) funcResult {
@@ -821,7 +823,8 @@ func evalStringRepeat(evalArgs []interface{}) funcResult {
 	}
 	count, err := boundedStringSizeArg(evalArgs[1], "REPEAT", maxCount)
 	if err != nil {
-		return funcResult{nil, nil} // past the size limit: NULL, as MySQL past max_allowed_packet
+		packetOverflow("repeat")
+		return funcResult{nil, nil} // past max_allowed_packet: NULL, as in MySQL
 	}
 	if count <= 0 {
 		return funcResult{"", nil}
@@ -904,10 +907,17 @@ func evalStringLPad(evalArgs []interface{}) funcResult {
 	}
 	ti, err := boundedStringSizeArg(evalArgs[1], "LPAD", maxStringResultLen)
 	if err != nil {
-		return funcResult{nil, nil} // past the size limit: NULL, as MySQL past max_allowed_packet
+		packetOverflow("lpad")
+		return funcResult{nil, nil} // past max_allowed_packet: NULL, as in MySQL
 	}
 	if ti <= 0 {
 		return funcResult{"", nil}
+	}
+	if ti > utf8.RuneCountInString(str) && ti > maxStringResultLen/4 {
+		// MySQL counts the padded result's characters at four bytes
+		// (utf8mb4's longest) against max_allowed_packet.
+		packetOverflow("lpad")
+		return funcResult{nil, nil}
 	}
 	// Character-based (MySQL): len, truncation, and padding count runes, not
 	// bytes, so the result is always valid UTF-8 and the padded length is in
@@ -950,10 +960,17 @@ func evalStringRPad(evalArgs []interface{}) funcResult {
 	}
 	ti, err := boundedStringSizeArg(evalArgs[1], "RPAD", maxStringResultLen)
 	if err != nil {
-		return funcResult{nil, nil} // past the size limit: NULL, as MySQL past max_allowed_packet
+		packetOverflow("rpad")
+		return funcResult{nil, nil} // past max_allowed_packet: NULL, as in MySQL
 	}
 	if ti <= 0 {
 		return funcResult{"", nil}
+	}
+	if ti > utf8.RuneCountInString(str) && ti > maxStringResultLen/4 {
+		// MySQL counts the padded result's characters at four bytes
+		// (utf8mb4's longest) against max_allowed_packet.
+		packetOverflow("rpad")
+		return funcResult{nil, nil}
 	}
 	// Character-based (MySQL): len, truncation, and padding count runes, not
 	// bytes, so the result is always valid UTF-8 and the padded length is in
