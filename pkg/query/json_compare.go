@@ -492,10 +492,39 @@ func jsonLogicalOperand(ev Evaluator, e Expression, v interface{}) (int64, bool)
 	if kind == 0 && v != nil {
 		kind = jsonColumnKind(ev, e)
 	}
+	if kind == 0 && v != nil && jsonChoice(ev, e) {
+		kind = 1
+	}
 	if t, ok := jsonConditionValueKind(kind, v); ok {
 		return t, true
 	}
 	return temporalTruth(ev, e, v)
+}
+
+// jsonChoice reports COALESCE/IFNULL whose arguments are all JSON or
+// NULL, whose result MySQL types JSON: WHERE COALESCE(j, NULL) holds for
+// any document but the number 0.
+func jsonChoice(ev Evaluator, e Expression) bool {
+	fc, ok := e.(*FunctionCall)
+	if !ok {
+		return false
+	}
+	switch strings.ToUpper(fc.Name) {
+	case "COALESCE", "IFNULL":
+	default:
+		return false
+	}
+	found := false
+	for _, a := range fc.Args {
+		if _, null := a.(*NullLiteral); null {
+			continue
+		}
+		if jsonOperandKind(a) == 0 && jsonColumnKind(ev, a) == 0 && !jsonChoice(ev, a) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // temporalTruth reads a DATE/DATETIME/TIME-typed operand of a condition
@@ -680,4 +709,9 @@ func jsonCastNumber(v interface{}) interface{} {
 		return t
 	}
 	return v
+}
+
+// JSONChoice is jsonChoice for the catalog's WHERE.
+func JSONChoice(ev Evaluator, e Expression) bool {
+	return jsonChoice(ev, e)
 }

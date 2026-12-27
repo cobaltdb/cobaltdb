@@ -196,3 +196,37 @@ func TestXorIsATruthValue(t *testing.T) {
 	_, check := dfuzzSemanticsDB(t)
 	check("SELECT JSON_ARRAY(1 XOR 0, 1 XOR NULL, s XOR 1), (1 XOR 0) + 0 FROM t1 WHERE id = 1", "[true, null, true],1")
 }
+
+// A character column IN a list with a DATE/DATETIME column compares
+// date-times; a hex literal IN a list mixing numbers and strings compares
+// each item by its type; CASE/IF of TRUE embed in JSON as 1.
+func TestInListMixedTypesAndChoosingFunctionsInJSON(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT id, s IN (d, 0x41), s IN (d, 'x'), s IN (d), s IN (d, NULL) FROM t1 ORDER BY id",
+		"1,true,true,false,<nil> 2,true,true,<nil>,<nil> 3,true,true,false,<nil> 4,true,true,false,<nil>")
+	check("SELECT 0x41 IN ('2024-01-31', 0), 0x41 IN ('A', 0), 0x41 IN (65, 'x'), 0x41 IN (NULL, 0)", "false,true,true,<nil>")
+	check("SELECT JSON_ARRAY(CASE WHEN b THEN TRUE ELSE 1 END, IF(a, 1 = 1, 0), TRUE, 1 = 1) FROM t1 WHERE id = 1", "[1, 1, true, true]")
+}
+
+// A string IN a list mixing numbers with a DATETIME column compares the
+// column's text as a string, a number compares with its number, and
+// COALESCE of JSON values is a JSON condition.
+func TestInListDateColumnPairsAndJSONCoalesceCondition(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT '2024-01-31' IN (d, 1), '2024-01-31' IN (d, 'x'), '2024-01-31 00:00:00' IN (d, 1), 20240131000000 IN (d, 'x'), 20240131 IN (d, 1) FROM t1 WHERE id = 1",
+		"false,true,true,true,false")
+	check("SELECT id FROM t1 WHERE COALESCE(j, NULL) ORDER BY id", "1 3 4")
+	check("SELECT id, COALESCE(j, NULL) IS TRUE, IFNULL(j, 0) IS TRUE FROM t1 ORDER BY id",
+		"1,true,false 2,false,false 3,true,false 4,true,false")
+}
+
+// JSON embeds an IF/CASE of JSON values as JSON and a DECIMAL branch's
+// value with that branch's scale.
+func TestJSONOfChosenBranches(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT JSON_ARRAYAGG(CASE WHEN d THEN j ELSE NULL END) FROM t1",
+		`[{"a": [1, 2], "k": 1}, null, [1], {"k": "v"}]`)
+	check("SELECT JSON_ARRAYAGG(CASE WHEN id THEN b ELSE -1 END) FROM t1", "[1.50, null, -3.00, 0.25]")
+	check("SELECT id, JSON_ARRAY(IF(a, 1, 2.50)), JSON_ARRAY(IF(a, 0, 2.5)) FROM t1 ORDER BY id",
+		"1,[1],[0] 2,[1],[0] 3,[2.50],[2.5] 4,[1],[0]")
+}

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- JSON functions embed an IF/CASE/IFNULL/COALESCE of JSON values as JSON, not as strings, and an IF/CASE value with the scale of the DECIMAL branch it came from (`JSON_ARRAYAGG(CASE WHEN id THEN b ELSE -1 END)` writes -3.00)
+- A string IN a list mixing numbers with a DATETIME column compares the column's text as a string (`'2024-01-31' IN (d, 1)` is false), a number IN such a list compares with the column's number, and COALESCE/IFNULL of JSON values counts as a JSON condition (`WHERE COALESCE(j, NULL)`)
+- A character column IN a list holding a DATE/DATETIME column compares the list as date-times, text naming no date being the zero date (`s IN (d, 'x')` holds for 'abc', as in MySQL)
+- A hex literal IN a list mixing numbers and strings compares with each item by its type (`0x41 IN ('x', 0)` is false)
+- CASE/IF/IFNULL/COALESCE/NULLIF/GREATEST/LEAST of TRUE embed in JSON as 1, as MySQL types them as integers (`JSON_ARRAY(CASE WHEN b THEN TRUE ELSE 1 END)` is `[1]`)
 - XOR is a truth value like AND/OR (`JSON_ARRAY(1 XOR 0)` is `[true]`), and CREATE TABLE ... SELECT makes an XOR of NOT NULL operands NOT NULL
 - A DATE/DATETIME column next to a DECIMAL or in a division keeps MySQL's DECIMAL digits (`CONCAT(d % b)` is `1.00`, `d / 1` has four decimals), and SUM/AVG of DATE_ADD/DATE_SUB of a string add its date-time number as a DOUBLE
 - BETWEEN aggregates its three operands' collations, so a binary or JSON column wins over a case-insensitive one (`s BETWEEN j AND '~'` compares bytes), and reads a JSON extraction as its JSON text next to text bounds (`j->'$.k' BETWEEN 'a' AND 'z'` is false for "v")

@@ -1486,7 +1486,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`jsonIntCondition` in `evalConditionOperand`: true 1, false/null/
   arrays/objects 0), while WHERE/NOT/AND/OR/IS TRUE count every JSON value
   but the number 0 as true (`JSONConditionValue`, `jsonLogicalOperand`,
-  JSON columns included). A DATE/DATETIME/TIME-typed condition is its
+  JSON columns and COALESCE/IFNULL of JSON values, `jsonChoice`,
+  included). A DATE/DATETIME/TIME-typed condition is its
   number (`temporalTruth`; WHERE through `TemporalNumber` in
   `evaluateWhere`): '00:00:05' is true. Otherwise a condition's value is true when it is a non-zero
   number; a string counts by the number at its start (`stringTruthy`:
@@ -1503,7 +1504,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   bounds, `noDateBetweenBound`; a text value BETWEEN such a column and
   text or NULL compares date-times too, `textBetweenDateColumns`, and
   another column's text compared with one that names no date is the zero
-  date, `noDateTextComparand`: s >= d is false for 'abc'; next to text
+  date, `noDateTextComparand`: s >= d is false for 'abc'; a character
+  column IN a list with such a column compares the list as date-times,
+  `textInDateColumnList`: s IN (d, 'x') holds for 'abc'; a string IN a
+  list mixing numbers with one compares its text as a string,
+  `mixedInWithDateColumn`, and a number its number; next to text
   bounds a JSON extraction is its JSON text, `betweenExtractionTexts`:
   '"v"' BETWEEN 'a' AND 'z' is false; the three operands' collations
   aggregate, a binary or JSON column, `DeclaredBinaryColumn`, winning
@@ -1979,7 +1984,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     copy whose conditions are the truth values they gave, so none runs
     twice; arithmetic reads the chosen literal as a DOUBLE,
     `chosenHexAsDouble`, and a bytewise bit operator, `bitOpBytewise`,
-    the IF/CASE's bytes through CAST AS BINARY, `branchAsBinary`; NULLIF
+    the IF/CASE's bytes through CAST AS BINARY, `branchAsBinary`; a hex
+    literal IN a list mixing numbers and strings compares each item by its
+    type; NULLIF
     of a hex literal is the literal when it is not NULL); date functions read an IF/CASE argument through its chosen
     branch (`chosenBranchDateArgs`, MySQL's get_date; TIME() only for a
     DATE branch, which is midnight, `isChoice`). A CTE's main query may be a set
@@ -3990,7 +3997,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`EvalContext.TemporalJSONValue`, typed by `temporalExprBase`, which
   `TemporalNumber` shares; aggregates substituted in grouped rows are
   not typed; GREATEST/LEAST with a non-temporal argument keep their own
-  digits, JSON_ARRAY(GREATEST(d, 0)) has none). Scanned text is `catalog.StringBox`, so anything passed to
+  digits, JSON_ARRAY(GREATEST(d, 0)) has none); a Go bool from CASE/IF/IFNULL/COALESCE/
+  NULLIF/GREATEST/LEAST is 1/0 there, `choosesValue`, as they are no
+  boolean functions; an IF/CASE value takes its chosen
+  DECIMAL branch's scale, `chosenBranchDecimalJSON`, and an IF/CASE/
+  IFNULL/COALESCE of JSON values is JSON-typed, `jsonTypedExpr`). Scanned text is `catalog.StringBox`, so anything passed to
   json.Marshal must handle it (it has MarshalJSON).
 - Column types: `ColumnDef.Type` is the storage class (INTEGER, TEXT, REAL,
   ...); `ColumnDef.SQLType` keeps the declared type (DATETIME(6),

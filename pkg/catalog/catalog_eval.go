@@ -4209,6 +4209,11 @@ func evaluateWhere(c *Catalog, row []interface{}, columns []ColumnDef, where que
 			return t != 0, nil // WHERE j: a JSON document is true unless the number 0
 		}
 	}
+	if result != nil && query.JSONChoice(ctx, where) {
+		if t, ok := query.JSONDocumentConditionValue(result); ok {
+			return t != 0, nil // WHERE COALESCE(j, NULL): its JSON document
+		}
+	}
 
 	// Convert result to boolean
 	// Note: result can be nil for IS NULL expressions - this is handled below

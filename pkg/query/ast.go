@@ -3807,6 +3807,9 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if r, ok, err := textInDateColumnList(ev, e, val); ok || err != nil {
+		return r, err
+	}
 	if e.Subquery == nil && (jsonOperandKind(e.Expr) != 0 || jsonColumnsInUse(ev) && (jsonColumnKind(ev, e.Expr) != 0 || jsonColumnListItem(ev, e.List)) || jsonListItem(e.List)) {
 		// A JSON value IN (list): JSON equality with each item (a JSON
 		// column's too: j IN (1, 'x') matches the JSON string "x"). A
@@ -3906,9 +3909,21 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if h, ok := IsHexLiteral(item); ok && isNumericValue(val) {
 			list[i] = h.HexNumber() // a hex literal compared with a number is its number
 		}
+		if isGoNumber(val) && v != nil && isColumnRef(item) {
+			// 20240131000000 IN (d): a number compares with a temporal
+			// column's number, as = d does.
+			if te, ok := ev.(TemporalNumberEvaluator); ok {
+				if n, ok := te.TemporalNumber(item, v); ok {
+					list[i] = n
+				}
+			}
+		}
 		if collated && fold == nil {
 			fold = comparisonFold(ev, e.Expr, item)
 		}
+	}
+	if res, ok, err := mixedInWithDateColumn(ev, e, val, list); ok || err != nil {
+		return res, err
 	}
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && val != nil && isColumnRef(e.Expr) {
 		list = temporalInList(tc, e.Expr, val, list, e.List)
@@ -3924,6 +3939,41 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if h, ok := IsHexLiteral(e.Expr); ok && allNumericValues(list) {
 		val = h.HexNumber()
+	} else if ok && val != nil {
+		// A list mixing numbers and strings: the hex literal compares
+		// with each number as its number and with each string as its
+		// bytes (0x41 IN ('x', 0) is false, 0x41 IN (65, 'x') true).
+		mixed := false
+		for _, v := range list {
+			if isNumericValue(v) {
+				mixed = true
+			}
+		}
+		if mixed {
+			sawNull := false
+			for _, v := range list {
+				left := val
+				if isNumericValue(v) {
+					left = h.HexNumber()
+				}
+				eq, err := ev.EvalBinaryExpr(left, v, TokenEq)
+				if err != nil {
+					return nil, err
+				}
+				switch b := eq.(type) {
+				case nil:
+					sawNull = true
+				case bool:
+					if b {
+						return !e.Not, nil
+					}
+				}
+			}
+			if sawNull {
+				return nil, nil
+			}
+			return e.Not, nil
+		}
 	}
 	if isEnum && !allNumberLiterals(e.List) {
 		// Placeholders and expressions: an ENUM compares with each number
@@ -4288,6 +4338,156 @@ type BinaryCollationColumnEvaluator interface {
 func explicitCollationOperand(e Expression) bool {
 	fc, ok := e.(*FunctionCall)
 	return ok && strings.EqualFold(fc.Name, CollateFunction)
+}
+
+// mixedInWithDateColumn is a string IN a list mixing numbers with a
+// DATE/DATETIME/TIMESTAMP column: MySQL compares each pair by its own
+// types there, and a string with a temporal column's value as strings
+// ('2024-01-31' IN (d, 1) is false for d = '2024-01-31 00:00:00', which
+// '2024-01-31' IN (d) and = d match).
+func mixedInWithDateColumn(ev Evaluator, e *InExpr, val interface{}, list []interface{}) (interface{}, bool, error) {
+	if val == nil || !isTextValue(val) || len(list) != len(e.List) {
+		return nil, false, nil
+	}
+	if _, hex := IsHexLiteral(e.Expr); hex || temporalTyped(ev, e.Expr, val) {
+		return nil, false, nil
+	}
+	tt, ok := ev.(TemporalTypeEvaluator)
+	if !ok {
+		return nil, false, nil
+	}
+	dateColumn := func(x Expression) bool {
+		if !isColumnRef(x) {
+			return false
+		}
+		typ := tt.TemporalType(x, "")
+		return typ == "DATE" || typ == "DATETIME" || typ == "TIMESTAMP"
+	}
+	number, date := false, false
+	for i, item := range e.List {
+		if dateColumn(item) {
+			date = true
+		} else if isNumericValue(list[i]) {
+			number = true
+		}
+	}
+	if !number || !date {
+		return nil, false, nil
+	}
+	left, _ := textArgument(val)
+	sawNull := false
+	for i, item := range e.List {
+		v := list[i]
+		if v == nil {
+			sawNull = true
+			continue
+		}
+		var eq interface{}
+		if dateColumn(item) {
+			right, _ := textArgument(v)
+			eq = left == right
+		} else {
+			var err error
+			eq, err = ev.EvalBinaryExpr(val, v, TokenEq)
+			if err != nil {
+				return nil, true, err
+			}
+		}
+		switch b := eq.(type) {
+		case nil:
+			sawNull = true
+		case bool:
+			if b {
+				return !e.Not, true, nil
+			}
+		}
+	}
+	if sawNull {
+		return nil, true, nil
+	}
+	return e.Not, true, nil
+}
+
+// textInDateColumnList is a character column IN a list holding a
+// DATE/DATETIME/TIMESTAMP column and otherwise strings or NULL: MySQL
+// compares the whole list as date-times, text naming no date being the
+// zero date, so s IN (d, 'x') holds for s = 'abc' ('abc' and 'x' both
+// read as the zero date).
+func textInDateColumnList(ev Evaluator, e *InExpr, val interface{}) (interface{}, bool, error) {
+	if e.Subquery != nil || e.Compare != 0 || len(e.List) == 0 || !characterColumn(e.Expr, ev) || jsonColumnKind(ev, e.Expr) != 0 {
+		return nil, false, nil
+	}
+	tt, ok := ev.(TemporalTypeEvaluator)
+	cast, ok2 := ev.(TemporalCastEvaluator)
+	if !ok || !ok2 {
+		return nil, false, nil
+	}
+	dateColumn := func(x Expression) bool {
+		if !isColumnRef(x) {
+			return false
+		}
+		typ := tt.TemporalType(x, "")
+		return typ == "DATE" || typ == "DATETIME" || typ == "TIMESTAMP"
+	}
+	sawDate := false
+	for _, item := range e.List {
+		switch {
+		case dateColumn(item):
+			sawDate = true
+		case characterColumn(item, ev) && jsonColumnKind(ev, item) == 0:
+		default:
+			switch item.(type) {
+			case *StringLiteral, *NullLiteral:
+			default:
+				return nil, false, nil
+			}
+		}
+	}
+	if !sawDate {
+		return nil, false, nil
+	}
+	if val == nil {
+		return nil, true, nil
+	}
+	asDatetime := func(v interface{}) interface{} {
+		if !isTextValue(v) {
+			return v
+		}
+		d, err := cast.EvalTemporalCast(v, "DATETIME", 6)
+		if err != nil {
+			return v
+		}
+		if d == nil {
+			return zeroDatetimeText
+		}
+		return d
+	}
+	left := asDatetime(val)
+	sawNull := false
+	for _, item := range e.List {
+		iv, err := item.Evaluate(ev)
+		if err != nil {
+			return nil, true, err
+		}
+		if iv == nil {
+			sawNull = true
+			continue
+		}
+		if !dateColumn(item) {
+			iv = asDatetime(iv)
+		}
+		eq, err := ev.EvalBinaryExpr(left, iv, TokenEq)
+		if err != nil {
+			return nil, true, err
+		}
+		if b, isBool := eq.(bool); isBool && b {
+			return !e.Not, true, nil
+		}
+	}
+	if sawNull {
+		return nil, true, nil
+	}
+	return e.Not, true, nil
 }
 
 // textBetweenDateColumns compares a text value BETWEEN bounds of which
