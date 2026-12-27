@@ -3022,6 +3022,24 @@ func setOpTypeParts(t string) (kind string, precision, scale int) {
 	return "", 0, 0
 }
 
+// withoutTextColumns is types with the columns text marks left out
+// (types itself when text marks none of them), for widenSetOpDates.
+func withoutTextColumns(types []string, text []bool) []string {
+	var out []string
+	for i := range types {
+		if i < len(text) && text[i] && types[i] != "" {
+			if out == nil {
+				out = append([]string(nil), types...)
+			}
+			out[i] = ""
+		}
+	}
+	if out == nil {
+		return types
+	}
+	return out
+}
+
 // widenSetOpDates rewrites DATE values of a set operation column typed
 // DATETIME(fsp) to date-times ('1972-10-22' is '1972-10-22 00:00:00'), as
 // MySQL converts the DATE branch, and pads the date-times and times of a

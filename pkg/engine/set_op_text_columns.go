@@ -88,10 +88,15 @@ type setOpConv struct {
 	col   int
 	scale int  // the number side's DECIMAL scale (-1: none)
 	right bool // the right side is the number side
+	// stored is the text MySQL stores for a value of the number side's
+	// item (catalog.SetOpStoredText: SUM(d) keeps d's scale, AVG and
+	// quotients nine digits), nil when none.
+	stored func(interface{}) (string, bool)
 }
 
-// textSetOpConversions lists the text/number columns of a set operation.
-func textSetOpConversions(left, right *Rows) []setOpConv {
+// textSetOpConversions lists the text/number columns of stmt, a set
+// operation whose sides read left and right.
+func (db *DB) textSetOpConversions(stmt *query.UnionStmt, left, right *Rows) []setOpConv {
 	var out []setOpConv
 	for i := range left.columns {
 		lk, rk := setOpSideKind(left, i), setOpSideKind(right, i)
@@ -108,6 +113,13 @@ func textSetOpConversions(left, right *Rows) []setOpConv {
 				cv.scale = s
 			}
 		}
+		if stmt != nil {
+			branch := stmt.Left
+			if cv.right {
+				branch = stmt.Right
+			}
+			cv.stored = db.catalog.SetOpStoredText(branch, i)
+		}
 		out = append(out, cv)
 	}
 	return out
@@ -116,14 +128,23 @@ func textSetOpConversions(left, right *Rows) []setOpConv {
 // convertRow applies cv to row in place.
 func (cv setOpConv) convertRow(row []interface{}) {
 	if cv.col < len(row) && row[cv.col] != nil {
+		if cv.stored != nil {
+			switch row[cv.col].(type) {
+			case int64, float64, query.Decimal:
+				if text, ok := cv.stored(row[cv.col]); ok {
+					row[cv.col] = text
+					return
+				}
+			}
+		}
 		row[cv.col] = setOpNumberText(row[cv.col], cv.scale)
 	}
 }
 
 // textSetOpColumns converts the number side of each text/number column
 // of a set operation to text (copying the rows it changes).
-func textSetOpColumns(left, right *Rows) (*Rows, *Rows) {
-	for _, cv := range textSetOpConversions(left, right) {
+func (db *DB) textSetOpColumns(stmt *query.UnionStmt, left, right *Rows) (*Rows, *Rows) {
+	for _, cv := range db.textSetOpConversions(stmt, left, right) {
 		side := left
 		if cv.right {
 			side = right

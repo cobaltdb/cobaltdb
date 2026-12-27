@@ -24,6 +24,8 @@ func TestCoveringIndexScanOrder(t *testing.T) {
 		"CREATE VIEW vv AS SELECT id, g FROM cv",
 		"CREATE TABLE c4 (k INT PRIMARY KEY, a INT, KEY ka (a))",
 		"INSERT INTO c4 VALUES (1,5),(2,3),(3,9),(4,1),(5,NULL)",
+		"CREATE TABLE c5 (id INT PRIMARY KEY, c0 INT NOT NULL, c1 SMALLINT, c2 BIGINT NOT NULL, c3 TINYINT, KEY k0 (c1), KEY k1 (c3, c2), KEY k2 (c3, c1))",
+		"INSERT INTO c5 VALUES (1, 0, 4, -3, 0), (2, 1, 2, 1, 0), (3, 1, 1, 9, 1), (4, -1, 4, -3, 0), (5, -1, NULL, 1, 1), (6, 3, 2, 1, 0), (7, 100, 4, 9, 1), (8, 1, 1, 1, -1)",
 		"CREATE TABLE ci (n INT AUTO_INCREMENT PRIMARY KEY, v INT)",
 		// An INSERT ... SELECT source reads in the covering order too,
 		// streamed (no triggers) or not (ON DUPLICATE KEY UPDATE).
@@ -56,6 +58,10 @@ func TestCoveringIndexScanOrder(t *testing.T) {
 		{"SELECT * FROM c4", "5,<nil> 4,1 2,3 1,5 3,9"},                      // ka holds every column with the key
 		{"SELECT * FROM cv", "1,3,a,0.1 2,1,b,0.2 3,<nil>,c,0.3 4,2,d,0.001 5,1,e,7 6,3,f,<nil> 7,2,g,0.7 8,1,h,2.5"},
 		{"SELECT GROUP_CONCAT(v ORDER BY n) FROM ci", "1,3,5,9,5,4,2,1,3"},
+		// Of two keys leading with c3, the range of the one covering the
+		// statement.
+		{"SELECT GROUP_CONCAT(c2) FROM c5 WHERE c3 < 1", "1,-3,-3,1,1"},
+		{"SELECT GROUP_CONCAT(c1) FROM c5 WHERE c3 < 1", "1,2,2,4,4"},
 		// Query blocks of their own read through the index too: derived
 		// tables, CTEs, set operation branches, scalar subqueries.
 		{"SELECT * FROM (SELECT id FROM cv) d", "3 2 5 8 4 7 1 6"},

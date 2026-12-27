@@ -39,6 +39,9 @@ type subqueryCache struct {
 	adhoc   map[string]*adhocProbe            // statement indexes (catalog_adhoc_index.go)
 	exists  map[*query.SelectStmt]*existsPlan // EXISTS semi-joins (catalog_exists_semijoin.go)
 	fts     map[string]*ftsStats              // MATCH relevance statistics (catalog_fulltext_match.go)
+	// setOpText: the text columns of each set operation's whole tree
+	// (catalog_set_op_text_dates.go).
+	setOpText map[*query.UnionStmt][]bool
 	// readOnly: the call is a SELECT, which writes no tree.
 	readOnly bool
 	// limited: the SELECT has a LIMIT and no grouping or aggregate, so it

@@ -112,6 +112,7 @@ func (db *DB) claimUnionStreamer(ctx context.Context, stmt *query.UnionStmt, arg
 type unionNode struct {
 	convs     []setOpConv
 	declTypes []string
+	widen     []string // declTypes without the tree's text columns (withoutTextColumns)
 	stmt      *query.UnionStmt
 	set       *catalog.RowKeySet // UNION (distinct): the keys of the rows passed
 }
@@ -146,7 +147,7 @@ func (b *unionBranch) convert(row []interface{}) (keep bool, err error) {
 				cv.convertRow(row)
 			}
 		}
-		widenSetOpDates([][]interface{}{row}, step.node.declTypes)
+		widenSetOpDates([][]interface{}{row}, step.node.widen)
 		if step.node.stmt.Op != query.SetOpUnion {
 			return true, nil
 		}
@@ -234,7 +235,7 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 			}
 		}
 	}
-	meta, ok, err := unionStreamMeta(stmt, samples, nodeOf)
+	meta, ok, err := db.unionStreamMeta(stmt, samples, nodeOf)
 	if err != nil {
 		return nil, err
 	}
@@ -531,7 +532,8 @@ func (s *setOpStream) close() {
 // unionStreamMeta combines the branches' sample rows into the result's
 // metadata, filling each node's conversions and types; ok is false when a
 // node's types depend on the values (an untyped side that is not NULL).
-func unionStreamMeta(stmt *query.UnionStmt, samples map[*query.SelectStmt]*Rows, nodeOf map[*query.UnionStmt]*unionNode) (*Rows, bool, error) {
+func (db *DB) unionStreamMeta(stmt *query.UnionStmt, samples map[*query.SelectStmt]*Rows, nodeOf map[*query.UnionStmt]*unionNode) (*Rows, bool, error) {
+	text := db.catalog.SetOpTextColumns(stmt)
 	var walk func(s query.Statement) (*Rows, bool, error)
 	walk = func(s query.Statement) (*Rows, bool, error) {
 		switch x := s.(type) {
@@ -561,15 +563,16 @@ func unionStreamMeta(stmt *query.UnionStmt, samples map[*query.SelectStmt]*Rows,
 				}
 			}
 			node := nodeOf[x]
-			node.convs = textSetOpConversions(left, right)
-			left, right = textSetOpColumns(left, right)
+			node.convs = db.textSetOpConversions(x, left, right)
+			left, right = db.textSetOpColumns(x, left, right)
 			// An untyped column of this node is typed by its values for
 			// the client (as a streamed SELECT's are, from the first rows);
 			// a node above it would decide by them, which the check of its
 			// sides refuses.
 			node.declTypes = setOpDeclTypes(x, left.columns, left, right)
 			rows := append(append([][]interface{}(nil), left.rows...), right.rows...)
-			widenSetOpDates(rows, node.declTypes)
+			node.widen = withoutTextColumns(node.declTypes, text)
+			widenSetOpDates(rows, node.widen)
 			return &Rows{columns: left.columns, declTypes: node.declTypes, rows: rows}, true, nil
 		}
 		return nil, false, nil

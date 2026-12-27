@@ -435,6 +435,7 @@ func (c *Catalog) executeDerivedTableRows(ref *query.TableRef, args []interface{
 }
 
 func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]string, [][]interface{}, error) {
+	c.noteSetOpRoot(stmt)
 	// INTERSECT and EXCEPT hold the right side's keys, not its rows
 	// (catalog_set_op_stream.go).
 	if (stmt.Op == query.SetOpIntersect || stmt.Op == query.SetOpExcept) && !unionStreamOff.Load() {

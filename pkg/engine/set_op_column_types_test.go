@@ -227,3 +227,65 @@ func TestSetOpIntegerLiteralBesideChar(t *testing.T) {
 		t.Errorf("slc1 columns %q, want %q", got, want)
 	}
 }
+
+// A DECIMAL branch item beside text is stored as MySQL stores the value
+// in the string column: with its digits (SUM(d) of a DECIMAL(6,2) is
+// '-3.50', d * 2 '-7.00'), an AVG or a quotient with nine-digit words,
+// truncated, aliased or not, at the top level and in derived tables.
+func TestSetOpDecimalItemsBesideText(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE sdt (id INT PRIMARY KEY, d DECIMAL(6,2))",
+		"INSERT INTO sdt VALUES (1, -3.5), (2, 1.25)")
+	for q, want := range map[string]string{
+		"SELECT SUM(d) s FROM sdt GROUP BY id UNION SELECT 'B'":                             "-3.50 1.25 B",
+		"SELECT * FROM (SELECT SUM(d) c FROM sdt GROUP BY id UNION SELECT 'B') x":           "-3.50 1.25 B",
+		"SELECT * FROM (SELECT d * 2 c FROM sdt UNION SELECT 'B') x":                        "-7.00 2.50 B",
+		"SELECT AVG(d) FROM sdt GROUP BY id UNION ALL SELECT 'B'":                           "-3.500000000 1.250000000 B",
+		"SELECT d / 3 FROM sdt UNION SELECT 'B'":                                            "-1.166666666 0.416666666 B",
+		"SELECT AVG(d) FROM sdt UNION SELECT 'B'":                                           "-1.125000000 B",
+		"WITH w AS (SELECT AVG(d) a FROM sdt GROUP BY id UNION SELECT 'B') SELECT * FROM w": "-3.500000000 1.250000000 B",
+	} {
+		if got := queryRowsText(t, db, ctx, q); got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+}
+
+// MySQL types a set operation's columns over all branches at once: a
+// DATE beside a DATETIME stays its text when a CHAR branch anywhere in
+// the operation makes the column a string, so '2023-05-05' and
+// '2023-05-05 00:00:00' are two rows (the inner UNION ALL widened the
+// DATE first), at the top level, streamed, in derived tables and CTEs.
+func TestSetOpDatesBesideTextBranchStayText(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE swd (id INT PRIMARY KEY, dt DATE, ts DATETIME, tm TIME, c CHAR(3))",
+		"INSERT INTO swd VALUES (1, '2023-05-05', '2023-05-05 00:00:00', '10:00:00', 'ab')",
+		"CREATE TABLE swd2 (id INT PRIMARY KEY, dt DATE)")
+	for q, want := range map[string]string{
+		"SELECT dt FROM swd UNION ALL SELECT ts FROM swd UNION SELECT c FROM swd ORDER BY 1":                             "2023-05-05 2023-05-05 00:00:00 ab",
+		"SELECT tm FROM swd UNION ALL SELECT dt FROM swd UNION SELECT c FROM swd ORDER BY 1":                             "10:00:00 2023-05-05 ab",
+		"SELECT dt FROM swd UNION SELECT ts FROM swd EXCEPT SELECT c FROM swd ORDER BY 1":                                "2023-05-05 2023-05-05 00:00:00",
+		"SELECT dt FROM swd INTERSECT SELECT ts FROM swd UNION SELECT c FROM swd":                                        "ab",
+		"SELECT * FROM (SELECT dt FROM swd UNION ALL SELECT ts FROM swd UNION SELECT c FROM swd) x ORDER BY 1":           "2023-05-05 2023-05-05 00:00:00 ab",
+		"WITH w AS (SELECT dt FROM swd UNION SELECT ts FROM swd UNION ALL SELECT c FROM swd) SELECT * FROM w ORDER BY 1": "2023-05-05 2023-05-05 00:00:00 ab",
+		// A number branch makes the column a string too.
+		"SELECT dt FROM swd UNION ALL SELECT ts FROM swd UNION SELECT id + 1 FROM swd ORDER BY 1": "2 2023-05-05 2023-05-05 00:00:00",
+		// Without a text branch the DATE still meets the DATETIME.
+		"SELECT dt FROM swd UNION SELECT ts FROM swd UNION SELECT NULL FROM swd ORDER BY 1": "<nil> 2023-05-05 00:00:00",
+	} {
+		if got := queryRowsText(t, db, ctx, q); got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+	// Streamed: more rows than the probe reads.
+	var vals []string
+	for i := 1; i <= 5000; i++ {
+		vals = append(vals, fmt.Sprintf("(%d, '2023-05-05')", i))
+	}
+	execAll(t, db, ctx, "INSERT INTO swd2 VALUES "+strings.Join(vals, ", "))
+	if got, want := queryRowsText(t, db, ctx, "SELECT dt FROM swd2 UNION ALL SELECT ts FROM swd UNION SELECT c FROM swd"), "2023-05-05 2023-05-05 00:00:00 ab"; got != want {
+		t.Errorf("streamed = %q, want %q", got, want)
+	}
+}

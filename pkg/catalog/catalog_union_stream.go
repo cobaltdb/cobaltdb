@@ -86,13 +86,14 @@ type unionMerge struct {
 	convertLeft  []int // columns whose left values become text
 	convertRight []int // columns whose right values become text
 	scale        map[int]int
-	widen        []int // DATE columns read as DATETIME (setOpDateWidening)
+	stored       map[int]func(interface{}) (string, bool) // branchStoredText per converted column
+	widen        []int                                    // DATE columns read as DATETIME (setOpDateWidening)
 	put          func(row []interface{}) error
 	putRight     func(row []interface{}) error // set: right rows go here, left rows wait for eachLeft
 }
 
 func newUnionMerge(c *Catalog, stmt *query.UnionStmt, n int, hold *unionHold, put func([]interface{}) error) *unionMerge {
-	m := &unionMerge{c: c, stmt: stmt, n: n, leftKind: make([]int, n), rightKind: make([]int, n), hold: hold, scale: map[int]int{}, put: put, widen: c.setOpDateWidening(stmt)}
+	m := &unionMerge{c: c, stmt: stmt, n: n, leftKind: make([]int, n), rightKind: make([]int, n), hold: hold, scale: map[int]int{}, stored: map[int]func(interface{}) (string, bool){}, put: put, widen: c.setOpDateWidening(stmt)}
 	for i := range m.leftKind {
 		m.leftKind[i] = -1
 	}
@@ -193,6 +194,7 @@ func (m *unionMerge) start() error {
 			scale = s
 		}
 		m.scale[i] = scale
+		m.stored[i] = m.c.branchStoredText(side, i)
 		if rk == setOpSideNumber {
 			m.convertRight = append(m.convertRight, i)
 		} else {
@@ -239,7 +241,7 @@ func (m *unionMerge) convert(row []interface{}, cols []int) []interface{} {
 	row = append([]interface{}(nil), row...)
 	for _, i := range cols {
 		if i < len(row) && row[i] != nil {
-			row[i] = setOpNumberToText(row[i], m.scale[i])
+			row[i] = storedNumberText(row[i], m.scale[i], m.stored[i])
 		}
 	}
 	return row

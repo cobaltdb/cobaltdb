@@ -269,6 +269,21 @@ func (c *Catalog) derivedDecimalScale(col query.Expression, refs []*query.TableR
 	if !hasAvgOrDivision(e) {
 		return 0, false
 	}
+	ev := &EvalContext{Catalog: c, Columns: c.sourceColumnDefs(refs, sources)}
+	if query.ApproximateExpr(e, ev) {
+		return 0, false
+	}
+	sc, ok := query.DecimalScale(e, ev)
+	if !ok || sc > 30 {
+		return 0, false
+	}
+	return sc, true
+}
+
+// sourceColumnDefs is the columns of a query over refs, as an EvalContext
+// reads them (declared types of base tables, the result types of derived
+// sources); sources has one entry per non-nil ref.
+func (c *Catalog) sourceColumnDefs(refs []*query.TableRef, sources []collationSource) []ColumnDef {
 	var cols []ColumnDef
 	i := -1 // sources has one entry per non-nil ref
 	for _, ref := range refs {
@@ -296,15 +311,65 @@ func (c *Catalog) derivedDecimalScale(col query.Expression, refs []*query.TableR
 			}
 		}
 	}
-	ev := &EvalContext{Catalog: c, Columns: cols}
-	if query.ApproximateExpr(e, ev) {
-		return 0, false
+	return cols
+}
+
+// branchStoredText returns how a number that is item i of side becomes
+// the text of a set operation's string column: MySQL stores a DECIMAL
+// value with its internal fraction digits (query.StoredDecimalText:
+// SUM(d) of a DECIMAL(6,2) is '-3.50', d / 3 and AVG(d) nine digits,
+// truncated), or nil when side is no plain query block. Callers hold
+// c.mu; the function returned needs no lock.
+func (c *Catalog) branchStoredText(side query.Statement, i int) func(interface{}) (string, bool) {
+	sel, ok := side.(*query.SelectStmt)
+	if !ok || sel == nil || i >= len(sel.Columns) {
+		return nil
 	}
-	sc, ok := query.DecimalScale(e, ev)
-	if !ok || sc > 30 {
-		return 0, false
+	for _, col := range sel.Columns {
+		if _, star := col.(*query.StarExpr); star {
+			return nil
+		}
 	}
-	return sc, true
+	item := unaliased(sel.Columns[i])
+	switch x := item.(type) {
+	case *query.CaseExpr:
+		return nil // the chosen branch's own digits (scaledBranchValue)
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "IF", "IFNULL", "COALESCE", "NULLIF":
+			// MySQL stores the chosen argument's digits (IFNULL(e, 0)
+			// is '0' or '1.5'), which the value no longer tells.
+			return nil
+		}
+	}
+	var sources []collationSource
+	refs := []*query.TableRef{sel.From}
+	for _, j := range sel.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	for _, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		alias := ref.Alias
+		if alias == "" {
+			alias = ref.Name
+		}
+		sources = append(sources, collationSource{alias, c.refColumnCollations(ref, 0)})
+	}
+	ev := &EvalContext{Columns: c.sourceColumnDefs(refs, sources)}
+	return func(v interface{}) (string, bool) {
+		return query.StoredDecimalText(item, v, ev)
+	}
+}
+
+// SetOpStoredText is branchStoredText for the engine's set operations.
+func (c *Catalog) SetOpStoredText(side query.Statement, i int) func(interface{}) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.branchStoredText(side, i)
 }
 
 // hasAvgOrDivision reports an AVG call or a / operator in e, outside

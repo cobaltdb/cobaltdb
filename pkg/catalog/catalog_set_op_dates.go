@@ -48,8 +48,12 @@ const maxTemporalTypeDepth = 32
 func (c *Catalog) setOpDateWidening(stmt *query.UnionStmt) []int {
 	left := c.statementTemporalTypes(stmt.Left, 1)
 	right := c.statementTemporalTypes(stmt.Right, 1)
+	text := c.setOpTextOf(stmt) // a string column over the whole tree
 	var out []int
 	for i := 0; i < len(left) && i < len(right); i++ {
+		if i < len(text) && text[i] {
+			continue
+		}
 		t := combineTemporal(left[i], right[i])
 		w := 0
 		switch {

@@ -100,11 +100,12 @@ func (c *Catalog) textSetOpSides(stmt *query.UnionStmt, n int, left, right [][]i
 			_, s := decimalPrecisionScaleOf(strings.TrimPrefix(colls[i], decimalMarker))
 			scale = s
 		}
+		stored := c.branchStoredText(side, i)
 		converted := make([][]interface{}, len(rows))
 		for j, row := range rows {
 			copied := append([]interface{}(nil), row...)
 			if i < len(copied) && copied[i] != nil {
-				copied[i] = setOpNumberToText(copied[i], scale)
+				copied[i] = storedNumberText(copied[i], scale, stored)
 			}
 			converted[j] = copied
 		}
@@ -125,15 +126,30 @@ func (c *Catalog) setOpSideToText(side query.Statement, rows [][]interface{}, i 
 		_, s := decimalPrecisionScaleOf(strings.TrimPrefix(colls[i], decimalMarker))
 		scale = s
 	}
+	stored := c.branchStoredText(side, i)
 	converted := make([][]interface{}, len(rows))
 	for j, row := range rows {
 		copied := append([]interface{}(nil), row...)
 		if i < len(copied) && copied[i] != nil {
-			copied[i] = setOpNumberToText(copied[i], scale)
+			copied[i] = storedNumberText(copied[i], scale, stored)
 		}
 		converted[j] = copied
 	}
 	return converted
+}
+
+// storedNumberText is v as the text of a string column: the branch's
+// stored DECIMAL text when stored gives one, else setOpNumberToText.
+func storedNumberText(v interface{}, scale int, stored func(interface{}) (string, bool)) interface{} {
+	if stored != nil {
+		switch v.(type) {
+		case int64, float64, query.Decimal:
+			if text, ok := stored(v); ok {
+				return text
+			}
+		}
+	}
+	return setOpNumberToText(v, scale)
 }
 
 // setOpStaticText reports, per column of stmt, a branch whose column is
@@ -170,6 +186,13 @@ func (c *Catalog) setOpStaticText(stmt *query.UnionStmt, n int) []bool {
 // characterColumnItem reports a select item of s naming a CHAR, VARCHAR,
 // TEXT, ENUM or SET column of one of its base tables.
 func (c *Catalog) characterColumnItem(s *query.SelectStmt, item query.Expression) bool {
+	t, ok := c.baseColumnItemType(s, item)
+	return ok && characterSQLType(t)
+}
+
+// baseColumnItemType is the declared type of a select item of s naming
+// one column of one of its base tables.
+func (c *Catalog) baseColumnItemType(s *query.SelectStmt, item query.Expression) (string, bool) {
 	var qualifier, name string
 	switch e := unaliased(item).(type) {
 	case *query.Identifier:
@@ -177,7 +200,7 @@ func (c *Catalog) characterColumnItem(s *query.SelectStmt, item query.Expression
 	case *query.QualifiedIdentifier:
 		qualifier, name = e.Table, e.Column
 	default:
-		return false
+		return "", false
 	}
 	refs := []*query.TableRef{s.From}
 	for _, j := range s.Joins {
@@ -186,7 +209,7 @@ func (c *Catalog) characterColumnItem(s *query.SelectStmt, item query.Expression
 		}
 	}
 	found := 0
-	character := false
+	sqlType := ""
 	for _, ref := range refs {
 		if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JSONTable != nil || ref.JoinGroup != nil {
 			continue
@@ -205,11 +228,11 @@ func (c *Catalog) characterColumnItem(s *query.SelectStmt, item query.Expression
 		for _, col := range t.Columns {
 			if strings.EqualFold(col.Name, name) {
 				found++
-				character = characterSQLType(col.SQLType)
+				sqlType = col.SQLType
 			}
 		}
 	}
-	return found == 1 && character
+	return sqlType, found == 1 && sqlType != ""
 }
 
 // characterSQLType reports a declared character type: CHAR, VARCHAR,

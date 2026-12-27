@@ -331,7 +331,7 @@ func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, has
 			}
 		}
 	}
-	best, leaders := c.coveringScanIndex(table, read)
+	best, leaders, covering := c.coveringScanIndex(table, read)
 	if best == nil {
 		return nil
 	}
@@ -349,6 +349,12 @@ func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, has
 				continue
 			}
 			name := strings.ToLower(table.Columns[i].Name)
+			// Of keys leading with the chosen index's first column,
+			// MySQL reads the range of the one covering the statement
+			// (the others need a row lookup per entry).
+			if name == lead && covering[name] == 1 {
+				continue
+			}
 			if n := leaders[name]; n > 1 || (n == 1 && name != lead) {
 				return nil
 			}
@@ -684,7 +690,7 @@ func (c *Catalog) groupIndexRowOrder(table *TableDef, stmt *query.SelectStmt, sp
 // order of equal ones (InnoDB's find_shortest_key); nil when none does or
 // the clustered primary key holds them as well and no index is narrower
 // than the table. leaders counts the keys each column leads.
-func (c *Catalog) coveringScanIndex(table *TableDef, read []bool) (*IndexDef, map[string]int) {
+func (c *Catalog) coveringScanIndex(table *TableDef, read []bool) (*IndexDef, map[string]int, map[string]int) {
 	inPK := func(name string) bool {
 		for _, k := range table.PrimaryKey {
 			if strings.EqualFold(k, name) {
@@ -702,8 +708,10 @@ func (c *Catalog) coveringScanIndex(table *TableDef, read []bool) (*IndexDef, ma
 	sortTableIndexes(table, indexes)
 	// The keys MySQL could read: the primary key leads too.
 	leaders := map[string]int{}
+	covering := map[string]int{} // the keys among them that cover the statement
 	if len(table.PrimaryKey) > 0 {
 		leaders[strings.ToLower(table.PrimaryKey[0])]++
+		covering[strings.ToLower(table.PrimaryKey[0])]++
 	}
 	var best *IndexDef
 	bestLen := -1
@@ -745,12 +753,15 @@ func (c *Catalog) coveringScanIndex(table *TableDef, read []bool) (*IndexDef, ma
 				break
 			}
 		}
+		if covered {
+			covering[strings.ToLower(idx.Columns[0])]++
+		}
 		if covered && (best == nil || n < bestLen) {
 			best, bestLen = idx, n
 		}
 	}
 	if best == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if len(table.PrimaryKey) > 0 {
 		pkCovers := true
@@ -761,10 +772,10 @@ func (c *Catalog) coveringScanIndex(table *TableDef, read []bool) (*IndexDef, ma
 			}
 		}
 		if pkCovers && len(best.Columns) >= len(table.Columns) {
-			return nil, nil // the clustered primary key: table order
+			return nil, nil, nil // the clustered primary key: table order
 		}
 	}
-	return best, leaders
+	return best, leaders, covering
 }
 
 // groupingRemoved reports a GROUP BY MySQL drops: no aggregate or HAVING,

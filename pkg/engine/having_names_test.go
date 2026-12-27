@@ -53,6 +53,9 @@ func TestHavingNamesSelectOrGroupColumns(t *testing.T) {
 		{"SELECT a, b x FROM hv HAVING b > 5", "2,6"},
 		{"SELECT a FROM hv HAVING (SELECT b) > 5", "2"},
 		{"SELECT a, COUNT(*) FROM hv GROUP BY a HAVING COUNT(b) > 0 AND a > 1", "2,1"},
+		// In a join a bare name reads the select item of that column.
+		{"SELECT x.a FROM hv x JOIN hv y ON x.id = y.id HAVING a > 1", "2"},
+		{"SELECT x.*, y.id FROM hv x JOIN hv y ON x.id = y.id HAVING a > 1", "2,2,6,2"},
 		// An outer query's column.
 		{"SELECT a FROM hv WHERE id IN (SELECT id FROM hv HAVING a > 1)", "2"},
 	} {

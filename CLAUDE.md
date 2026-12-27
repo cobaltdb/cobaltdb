@@ -1777,7 +1777,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     column references, CAST, NULL, and temporal expressions through the
     engine's `staticTemporalType`, `catalog.SetTemporalExprTyper`; at the
     top level `commonSetOpType` reads a `temporalDecl`'s static type;
-    `TestSetOpDatesCompareAsDatetime`). Sides of DATETIME/TIME types of
+    `TestSetOpDatesCompareAsDatetime`); not when a branch anywhere in the
+    operation makes the column a string, since MySQL types the columns
+    over all branches at once (`setOpTextColumns`,
+    `catalog_set_op_text_dates.go`: recorded for each inner node in the
+    call's subquery cache by `noteSetOpRoot`; the engine passes them down,
+    `unionOfIn`, `unionNode.widen`; a parenthesized branch run on its own
+    still widens). Sides of DATETIME/TIME types of
     different fractional digits are padded to the wider type's
     (`PadTemporalDigits`): DATETIME UNION DATETIME(3) keeps
     '... 00:00:00.000' once. The engine's set operation sort orders TIME

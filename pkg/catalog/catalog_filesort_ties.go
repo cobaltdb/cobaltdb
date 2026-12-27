@@ -255,7 +255,7 @@ func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, 
 		if covered && !forced && inputCols == nil && !pkWhere {
 			// MySQL scans the shortest covering index (or the table) and
 			// sorts what it read.
-			best, _ := c.coveringScanIndex(table, read)
+			best, _, _ := c.coveringScanIndex(table, read)
 			if best == nil {
 				break // the table, in primary key order
 			}
