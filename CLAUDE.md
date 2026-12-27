@@ -721,7 +721,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **ORDER BY resolution** — an ORDER BY item that is not a plain result
   column gets a hidden result column that is stripped before returning:
   `addHiddenOrderByCols` (single table, including window functions),
-  `resolveHiddenJoinOrderByCols` (JOINs, evaluated on the joined row) and
+  `resolveHiddenJoinOrderByCols` (JOINs, evaluated on the joined row; an
+  unqualified joined table's column by name) and
   `addHiddenGroupOrderByExprs` (grouped queries, evaluated per group like a
   SELECT expression with embedded aggregates). A resolver that cannot find a
   column must never skip the item silently — that returned unsorted rows.
@@ -1486,6 +1487,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   still stored as utf8mb4); `KEYWORDS` is MySQL 8.4's list (`query.MySQLKeywords`,
   `mysql_keywords.go`, generated from a MySQL server; not the lexer's
   `query.Keywords()`).
+  InnoDB's tables are `innodbTableResult`
+  (`catalog_information_schema_innodb.go`, columns and INNODB_METRICS
+  rows generated from a MySQL server in `catalog_innodb_tables_data.go`;
+  ST_SPATIAL_REFERENCE_SYSTEMS from the embedded
+  `st_spatial_reference_systems.tsv.gz`, `catalog_spatial_srs_table.go`).
+  performance_schema tables without instrumentation are
+  `query.PerformanceSchemaTables` (columns only), read through
+  information_schema by `stripSchemaQualifiers`.
   The *_EXTENSIONS tables, VIEW_ROUTINE_USAGE, USER_ATTRIBUTES,
   INNODB_FT_DEFAULT_STOPWORD and the empty role, PROFILING and
   OPTIMIZER_TRACE tables are `informationSchemaMoreResult`
@@ -1532,7 +1541,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `checkSourceColumnRefs`, `checkOrdinalRefsOver`; a SELECT alias there
   is no name for its WHERE or select list, 1054 as in MySQL, worded
   'window partition by' / 'window order by' inside a window,
-  `windowClauseNaming`); a USING
+  `windowClauseNaming`, while a nested query of a later item, HAVING or
+  ORDER BY reads it as its expression, `substituteNestedAliasRefs`); a USING
   column missing on either side of its join is 1054 'from clause'
   (`usingColumnMissing`); elsewhere names
   resolve per row (so an unknown name with no row read is not reported).

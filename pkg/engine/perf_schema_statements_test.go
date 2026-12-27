@@ -86,8 +86,9 @@ func TestPerfSchemaProcesslistAndStatementSummary(t *testing.T) {
 	).Scan(&tblName, &nCols, &rowFmt); err != nil {
 		t.Fatalf("query INNODB_TABLES: %v", err)
 	}
-	if nCols != 2 || rowFmt != "Dynamic" {
-		t.Fatalf("INNODB_TABLES row = (%q, %d, %q), want (*ps_items, 2, Dynamic)", tblName, nCols, rowFmt)
+	// N_COLS counts InnoDB's three hidden columns, as MySQL 8.4 does.
+	if nCols != 5 || rowFmt != "Dynamic" {
+		t.Fatalf("INNODB_TABLES row = (%q, %d, %q), want (*ps_items, 5, Dynamic)", tblName, nCols, rowFmt)
 	}
 
 	idxRows, err := db.Query(mctx, `SELECT NAME, TYPE FROM information_schema.INNODB_INDEXES`)

@@ -752,11 +752,35 @@ func (c *Catalog) resolveHiddenJoinOrderByCols(stmt *query.SelectStmt, selectCol
 						}
 					}
 				} else {
+					added := false
 					for ci, cc := range mainTableCols {
 						if strings.EqualFold(cc.Name, colName) {
 							selectCols = append(selectCols, selectColInfo{name: colName, tableName: mainAlias, index: ci})
 							hiddenOrderByCols++
+							added = true
 							break
+						}
+					}
+					if !added {
+						// A joined table's column the select list lacks
+						// (SELECT a.x FROM a JOIN b ... ORDER BY y): read on
+						// the joined row by name. Without it the key was
+						// skipped and the rows came back unsorted.
+						for _, to := range tableOffsets {
+							if to.offset < 0 || to.offset+to.count > len(combinedColumns) {
+								continue
+							}
+							for _, cc := range combinedColumns[to.offset : to.offset+to.count] {
+								if toLowerFast(cc.Name) == colLower {
+									added = true
+									break
+								}
+							}
+							if added {
+								selectCols = append(selectCols, selectColInfo{name: "__orderby_" + strconv.Itoa(obIdx), index: -1, originalExpr: ob.Expr, orderByKey: obIdx + 1})
+								hiddenOrderByCols++
+								break
+							}
 						}
 					}
 				}

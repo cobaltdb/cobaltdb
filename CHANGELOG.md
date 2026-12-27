@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A join's ORDER BY of an unqualified column of a joined table that the select list lacks (`SELECT a.x FROM a JOIN b ... ORDER BY y`) sorts the rows; it was skipped, returning them in join order
+- A subquery in a SELECT item reads the aliases of earlier items, and one in HAVING or ORDER BY every alias, as MySQL resolves them (`SELECT x + 1 AS q, (SELECT q) ...`); an aggregate's alias read there is 1247 and a window function's alias read there or by HAVING 3594
+- information_schema has MySQL 8.4's InnoDB tables: INNODB_FOREIGN/INNODB_FOREIGN_COLS list the foreign keys with InnoDB's action bits, INNODB_TABLESTATS the tables, INNODB_METRICS MySQL's 314 counters, INNODB_BUFFER_POOL_STATS, INNODB_CMP* and RESOURCE_GROUPS MySQL's rows, ST_SPATIAL_REFERENCE_SYSTEMS MySQL's 5238 systems, and the buffer page, tablespace and full-text cache tables answer with MySQL's columns instead of 1146; INNODB_TABLES.N_COLS counts InnoDB's hidden columns, information_schema.TABLES lists MySQL's 78 tables, and an unknown information_schema table is 1109; performance_schema's other 104 tables (digests, waits, stages, replication, data locks, ...) answer with MySQL's columns and no rows
 - A missing table named through a database qualifier is 1049 "Unknown database 'x'" when the qualifier names no database, else 1146 naming the qualifier written ("Table 'sys.version' doesn't exist"), and a missing function or procedure called through one names it (FUNCTION nosuch.f does not exist), as in MySQL; the session's database was named instead
 - FORMAT_BYTES and FORMAT_PICO_TIME write values from 100000 units up in exponent form (8.67e+11 EiB), as MySQL does
 - SHOW WARNINGS, SHOW ERRORS and their COUNT(*) forms keep the conditions but count none of their own in OK/EOF packets, as MySQL's do (clients printed "1 row in set, 1 warning" for SHOW WARNINGS)

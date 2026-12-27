@@ -65,7 +65,7 @@ func (db *DB) qualifiedMissingTable(ctx context.Context, sql string, err error) 
 		}
 		qual := q.Literal
 		if strings.EqualFold(qual, "information_schema") {
-			return err
+			return &CodedError{Code: 1109, Msg: "Unknown table '" + strings.ToUpper(t.Literal) + "' in information_schema", Err: err}
 		}
 		if !db.namesDatabase(ctx, qual) {
 			return &CodedError{Code: 1049, Msg: "Unknown database '" + qual + "'", Err: err}

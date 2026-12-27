@@ -1655,6 +1655,10 @@ func stripSchemaQualifiers(tokens []Token) []Token {
 				"processlist", "events_statements_summary_global_by_event_name", "setup_consumers",
 				"session_connect_attrs", "session_account_connect_attrs":
 				tokens[i].Literal = "information_schema"
+			default:
+				if _, ok := PerformanceSchemaTables[strings.ToLower(tokens[i+2].Literal)]; ok {
+					tokens[i].Literal = "information_schema"
+				}
 			}
 		}
 	}

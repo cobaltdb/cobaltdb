@@ -184,13 +184,16 @@ var ServerPlugins = []ServerPlugin{
 }
 
 // informationSchemaTableNames lists the information_schema tables served.
+// The status, variable and thread tables are performance_schema's in MySQL
+// 8.4 (served under information_schema for it), so TABLES does not list
+// them here.
 var informationSchemaTableNames = []string{
 	"character_sets", "check_constraints", "collation_character_set_applicability", "collations",
-	"column_statistics", "columns", "engines", "events", "files", "global_status", "global_variables",
-	"innodb_trx", "key_column_usage", "keywords",
+	"column_statistics", "columns", "engines", "events", "files",
+	"innodb_indexes", "innodb_tables", "innodb_trx", "key_column_usage", "keywords",
 	"parameters", "partitions", "plugins", "processlist", "referential_constraints", "routines",
-	"schemata", "session_status", "session_variables", "st_geometry_columns", "st_units_of_measure", "statistics",
-	"table_constraints", "tables", "threads", "triggers", "view_table_usage", "views",
+	"schemata", "st_geometry_columns", "st_units_of_measure", "statistics",
+	"table_constraints", "tables", "triggers", "view_table_usage", "views",
 	"user_privileges", "schema_privileges", "table_privileges", "column_privileges",
 }
 
@@ -690,7 +693,9 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				rowFmt = "Dynamic"
 			}
 			add(
-				int64(i+1), schema+"/"+t.Name, int64(33), int64(len(t.Columns)), int64(i+1),
+				// N_COLS counts InnoDB's three hidden columns (DB_ROW_ID,
+				// DB_TRX_ID, DB_ROLL_PTR), as MySQL reports it.
+				int64(i+1), schema+"/"+t.Name, int64(33), int64(len(t.Columns)+3), int64(i+1),
 				rowFmt, int64(0), "Single", int64(0), int64(0),
 			)
 		}

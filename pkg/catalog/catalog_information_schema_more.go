@@ -119,6 +119,9 @@ func (c *Catalog) informationSchemaMoreResult(table, schema string, only map[str
 	case "optimizer_trace":
 		rs.columns = []string{"QUERY", "TRACE", "MISSING_BYTES_BEYOND_MAX_MEM_SIZE", "INSUFFICIENT_PRIVILEGES"}
 	default:
+		if rs, ok := c.innodbTableResult(table, schema, c.sortedTables()); ok {
+			return rs, true, nil
+		}
 		return nil, false, nil
 	}
 	return rs, true, nil

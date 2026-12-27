@@ -310,6 +310,14 @@ func mysqlErrorCode(err error) uint16 {
 	if errors.As(err, &forward) {
 		return 1247 // ER_ILLEGAL_REFERENCE (catalog_forward_alias.go)
 	}
+	var groupRef *catalog.GroupFunctionReferenceError
+	if errors.As(err, &groupRef) {
+		return 1247 // ER_ILLEGAL_REFERENCE (catalog_nested_alias_refs.go)
+	}
+	var windowAlias *catalog.WindowAliasError
+	if errors.As(err, &windowAlias) {
+		return 3594 // ER_WINDOW_INVALID_WINDOW_FUNC_ALIAS
+	}
 	var wrongTemporal *catalog.WrongTemporalValueError
 	if errors.As(err, &wrongTemporal) {
 		return 1525 // ER_WRONG_VALUE: d = 'abc'
@@ -1018,6 +1026,10 @@ func mysqlErrorText(err error, database string) (uint16, string) {
 		var forward *catalog.ForwardReferenceError
 		if errors.As(err, &forward) {
 			msg = forward.Error()
+		}
+		var groupRef *catalog.GroupFunctionReferenceError
+		if errors.As(err, &groupRef) {
+			msg = groupRef.Error()
 		}
 	case 1051:
 		// A qualified star naming no source: the table as written, no

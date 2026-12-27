@@ -1541,6 +1541,12 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// ORDER BY standing for the order keeps it from streaming, and its rows
 	// are inserted at the end (streamInsertSelect).
 	whole := canReleaseLock || isWholeStatement(stmt)
+	// SELECT aliases read by nested queries (catalog_nested_alias_refs.go).
+	if replaced, err := cat.substituteNestedAliasRefs(stmt); err != nil {
+		return nil, nil, err
+	} else {
+		stmt = replaced
+	}
 	// The source a qualified reference of a nested query may name to read
 	// this statement's row (catalog_qualified_outer.go).
 	defer cat.pushOuterSource(stmt)()
