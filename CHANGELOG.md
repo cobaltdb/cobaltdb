@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- CREATE TABLE ... AS SELECT types integer arithmetic over UNSIGNED columns by MySQL's display lengths (`a + 1` of a TINYINT UNSIGNED is int unsigned, not bigint unsigned; a signed column beside an unsigned operand counts its digits, `i + c` is int unsigned) and `-u` of an UNSIGNED column as a signed integer (it was text)
+- MIN/MAX of a TIME column keep its type in date functions, casts and interval arithmetic, also in grouped rows (`CAST(MAX(tm) AS DATETIME)` is today plus the time and `MAX(tm) + INTERVAL 1 HOUR` a TIME; both were NULL)
+- Two strings shaped like dates of different lengths compare as strings when neither operand is a DATE/DATETIME/TIME (`'2024-01-02' = '2024-01-02 00:00:00'` is false, as in MySQL); a date still equals the midnight date-time against a temporal operand
+- ORDER BY of MAX/MIN of an ENUM column in a grouped query sorts by the members' positions, as MySQL's temporary table keeps the ENUM type
+- Numeric aggregates read a hex literal as its number and an IF/CASE choosing one as a DOUBLE (`SUM(0x41)` over four rows is 260, `AVG(IF(a, id, 0x41))` 18), also inside CAST, and an outer aggregate in a subquery reads a DATE/DATETIME column as its number (`(SELECT SUM(t1.d) FROM t2 ...)`)
+- GREATEST/LEAST of a DATE/DATETIME column and a non-temporal argument are a string, read in arithmetic, IN lists with numbers and BETWEEN with a number bound as the chosen date's DOUBLE, 0 for a value that names no date (`LEAST(2.5, d) + 0` is 0, `GREATEST(2.5, d) + 0` is 20240131000000), as in MySQL
+
 ## [0.14.0] - 2026-12-27
 
 ### Added

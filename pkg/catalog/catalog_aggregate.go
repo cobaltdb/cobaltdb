@@ -2598,8 +2598,11 @@ func aggregateLiteral(call *query.FunctionCall, v interface{}) query.Expression 
 		}
 	}
 	lit := valueToLiteral(v)
-	if nl, ok := lit.(*query.NumberLiteral); ok {
-		nl.Source = call
+	switch l := lit.(type) {
+	case *query.NumberLiteral:
+		l.Source = call
+	case *query.StringLiteral:
+		l.Source = call
 	}
 	return lit
 }

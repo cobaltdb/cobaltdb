@@ -290,6 +290,9 @@ func (ctx *EvalContext) TemporalNumber(e query.Expression, v interface{}) (inter
 	default:
 		return v, false
 	}
+	if n, ok := ctx.mixedExtremeNumber(e, s); ok {
+		return n, true
+	}
 	base := ctx.temporalExprBase(e, s)
 	if base == "" {
 		return v, false
@@ -298,6 +301,54 @@ func (ctx *EvalContext) TemporalNumber(e query.Expression, v interface{}) (inter
 		return n, true
 	}
 	return v, false
+}
+
+// mixedExtremeNumber is the number of GREATEST/LEAST of a DATE/DATETIME
+// argument and a non-temporal one, whose value s is the chosen argument
+// as written: MySQL compares them as date-times and reads the result as
+// a DOUBLE, a value that names no date being 0 (LEAST(2.5, d) + 0 is 0,
+// GREATEST(2.5, d) + 0 the date's 20240131000000 without the 2.5's
+// digit).
+func (ctx *EvalContext) mixedExtremeNumber(e query.Expression, s string) (interface{}, bool) {
+	fc, ok := e.(*query.FunctionCall)
+	if !ok || !(strings.EqualFold(fc.Name, "GREATEST") || strings.EqualFold(fc.Name, "LEAST")) {
+		return nil, false
+	}
+	date, other := false, false
+	for _, a := range fc.Args {
+		if _, null := a.(*query.NullLiteral); null {
+			continue
+		}
+		switch ctx.temporalExprBase(a, s) {
+		case "DATE", "DATETIME", "TIMESTAMP":
+			date = true
+		case "TIME":
+			return nil, false
+		default:
+			other = true
+		}
+	}
+	if !date || !other {
+		return nil, false
+	}
+	if temporalShapeBase(s) == "" {
+		return float64(0), true
+	}
+	n, ok := temporalTextNumber(s, false)
+	if !ok {
+		return float64(0), true
+	}
+	switch x := n.(type) {
+	case int64:
+		return float64(x), true
+	case float64:
+		return x, true
+	case query.Decimal:
+		if f, err := strconv.ParseFloat(string(x), 64); err == nil {
+			return f, true
+		}
+	}
+	return n, true
 }
 
 // temporalTextNumber is the number MySQL reads a DATE, DATETIME,
@@ -342,6 +393,17 @@ func (ctx *EvalContext) temporalExprBase(e query.Expression, s string) string {
 	var col *ColumnDef
 	base := ""
 	switch x := e.(type) {
+	case *query.StringLiteral:
+		// MIN/MAX/ANY_VALUE of a TIME column substituted into a grouped
+		// row keep the column's type (DATE/DATETIME values are dates as
+		// text already).
+		if y := x.Source; y != nil && len(y.Args) == 1 && extremeAggregates[strings.ToUpper(y.Name)] && !x.Hex {
+			if ctx.temporalExprBase(y.Args[0], s) == "TIME" {
+				return "TIME"
+			}
+		}
+		return ""
+
 	case *query.SubqueryExpr:
 		// (SELECT d FROM t ...) has d's type: compared with a number or
 		// in arithmetic it is its number.

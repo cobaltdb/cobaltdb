@@ -786,15 +786,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the primary key as tie-breakers (`coveringOrderTies`,
   `TestOrderByCoveringIndexTies`), except one item with LIMIT, which
   keeps the ordered index walk (`orderedLimitShape`). An ENUM
-  column sorts by declaration position and a SET column by its bit mask
-  (`selectColInfo.enum` from `orderValues`,
+  column sorts by declaration position and a SET column by its bit mask,
+  as MIN/MAX of an ENUM column do in a grouped ORDER BY
+  (`markEnumSelectCols`; `selectColInfo.enum` from `orderValues`,
   `catalog_enum.go`; single-table and grouped queries, not joins). In a
   number context an ENUM is its position (`query.EnumEvaluator`,
   `EvalContext.EnumOrdinal`: arithmetic, comparisons with numbers, IN
   lists of number literals (a list mixing numbers and strings compares
   per item, `enumMixedIn`), BETWEEN numbers, INTERVAL amounts and numeric
   function arguments, `enumArgsAsNumbers`/`enumNumberArgs`; SUM/AVG/STD/VARIANCE arguments are rewritten to
-  `col + 0` by `enumAggregatesAsNumbers`, `catalog_enum_aggregate.go`), and a number written to it
+  `col + 0` by `enumAggregatesAsNumbers`, `catalog_enum_aggregate.go`,
+  which also reads hex literals and IF/CASE choosing one,
+  `query.HexValued`, and outer aggregates in subqueries,
+  `FunctionCall.OuterAggregate`), and a number written to it
   stores the value at that position (`enumValueForNumber`; a numeric
   DEFAULT must name a member and stores the member at its position,
   `numericListDefault`; a whole-number
@@ -1524,7 +1528,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   that is no date LEAST compares the texts, while GREATEST compares the
   dates, that argument the zero date, and writes the result with the
   function's digits: six for a string or DOUBLE argument, a DECIMAL's
-  scale); of TIME values only they are a TIME
+  scale; of a date column and a non-temporal argument they are a
+  string whose number, in arithmetic, IN lists with numbers and BETWEEN
+  with a number bound, is the chosen date's DOUBLE or 0,
+  `mixedTemporalExtreme`, `mixedExtremeNumber`, the engine's
+  `mixedTemporalExtremeDecl`); of TIME values only they are a TIME
   (`temporalExprBase`, `temporalExpr`); with a DOUBLE argument they compare numbers as
   doubles (`doubleExtremeArguments`); with a JSON argument they compare
   every argument as text, a JSON one as its JSON text (`jsonExtreme`:
@@ -2043,8 +2051,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `doubleAggregate`; float arguments are DOUBLE params);
   integer + - * by MySQL's display lengths (`integerArithmeticLength`,
   int up to 11; temporal columns by their number's digits,
-  `arithmeticOperandLength`; BIGINT UNSIGNED with an UNSIGNED operand or
-  literal, `unsignedIntegerExpr`, `unsignedLiteral`), binary strings for CAST AS BINARY and string
+  `arithmeticOperandLength`; unsigned with an UNSIGNED operand or
+  literal, `unsignedIntegerExpr`, `unsignedLiteral`, UNSIGNED columns by
+  their digits, `unsignedColumnLength`, signed columns then without the
+  sign, `signDropped`), binary strings for CAST AS BINARY and string
   functions of a binary operand (`binaryOperand`), numeric functions and COALESCE/IF/CASE branches by
   `expression_result_types.go` (window ranking functions BIGINT UNSIGNED;
   FLOOR/CEIL of exact numbers evaluate to int64, `query.exactFloorCeil`) (`integerFunctionLength`,
@@ -2566,7 +2576,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column's fsp (`alignFraction`; other digits kept, MySQL compares at
   full precision); a string
   date compares equal to the midnight date-time (`padDateAgainstDatetime`
-  in `compareValues`), date-times of different fractional digits compare
+  in `compareValues`; two strings neither of which is temporal compare
+  as strings, `untypedDateTexts`), date-times of different fractional digits compare
   padded (`padDatetimeFractions`), and index lookups and range bounds on such columns
   normalize their value (`datetimeSearchValue`; a number is read as
   the date it names, 0 as the zero date, in the column's digits,
@@ -3931,7 +3942,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   last, 0x41 >= j; also between the non-JSON items of a JSON IN list,
   `jsonTemporalOperand`: d IN (j, '2024-02-29 10:00:00') is false); MIN/MAX and hash-join keys do not.
   A JSON aggregate's result substitutes as CAST(text AS JSON)
-  (`aggregateLiteral`). An IN list with a JSON item compares each item as
+  (`aggregateLiteral`; other values keep the call as their literal's
+  `Source`, so MIN/MAX of a TIME column stay TIME-typed,
+  `temporalExprBase`, `typedTemporalOperand`). An IN list with a JSON item compares each item as
   JSON (`jsonListItem`). ORDER BY and window ORDER BY of JSON values use
   MySQL's sort keys (`query.CompareJSONOperands`, `sortJSONValues`: arrays
   and objects by size only; base JSON columns via `columnJSONKind`, window

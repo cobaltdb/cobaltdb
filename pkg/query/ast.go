@@ -1110,6 +1110,10 @@ type StringLiteral struct {
 	// whose value the parser substituted (ParseOptions.Variables), ""
 	// otherwise: the result keeps the function's type.
 	Session string
+	// Source is the aggregate whose value this literal is in a grouped
+	// row (nil otherwise): MAX(time_col) keeps the column's type, so
+	// CAST(MAX(tm) AS DATETIME) is today plus the time.
+	Source *FunctionCall
 }
 
 // HexNumber is the unsigned big-endian number of a hex literal's bytes:
@@ -1308,8 +1312,12 @@ func intervalScale(e Expression, unit string) (int, bool) {
 // is a DATE/DATETIME/TIMESTAMP value (a column, CAST, temporal function)
 // rather than a string, whose result MySQL types with fixed decimals.
 func typedTemporalOperand(e Expression, v interface{}, ev Evaluator) bool {
-	switch e.(type) {
-	case *StringLiteral, *PlaceholderExpr, *NullLiteral:
+	switch x := e.(type) {
+	case *StringLiteral:
+		if x.Source == nil {
+			return false // MAX(tm) substituted into a grouped row is typed
+		}
+	case *PlaceholderExpr, *NullLiteral:
 		return false
 	}
 	te, ok := ev.(TemporalTypeEvaluator)
@@ -1666,6 +1674,9 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if isTemporalComparison(e.Operator) {
 		left, right = constantComparands(ev, e.Left, rightExpr, left, right)
+		if r, ok := untypedDateTexts(ev, e, rightExpr, left, right); ok {
+			return r, nil
+		}
 	}
 	v, err := ev.EvalBinaryExpr(left, right, e.Operator)
 	if err != nil {
@@ -1820,6 +1831,58 @@ func isTemporalExprShape(e Expression) bool {
 		return true
 	}
 	return false
+}
+
+// untypedDateTexts compares two strings shaped like dates of different
+// lengths ('2024-01-02' and '2024-01-02 00:00:00') when neither operand
+// is a DATE/DATETIME/TIME: MySQL compares them as strings
+// ('2024-01-02' = '2024-01-02 00:00:00' is false), while the evaluator's
+// comparison reads a date as the midnight date-time for temporal
+// columns.
+func untypedDateTexts(ev Evaluator, e *BinaryExpr, rightExpr Expression, left, right interface{}) (interface{}, bool) {
+	a, ok := textArgument(left)
+	if !ok || !isTextValue(left) {
+		return nil, false
+	}
+	b, ok := textArgument(right)
+	if !ok || !isTextValue(right) || len(a) == len(b) || !dateShapedText(a) || !dateShapedText(b) {
+		return nil, false
+	}
+	if temporalCompared(ev, e.Left, left) || temporalCompared(ev, rightExpr, right) {
+		return nil, false
+	}
+	if st, ok := ev.(StaticTemporalEvaluator); ok && (st.StaticTemporalType(e.Left) != "" || st.StaticTemporalType(rightExpr) != "") {
+		return nil, false
+	}
+	c := strings.Compare(a, b)
+	switch e.Operator {
+	case TokenEq, TokenNullSafeEq:
+		return c == 0, true
+	case TokenNeq:
+		return c != 0, true
+	case TokenLt:
+		return c < 0, true
+	case TokenGt:
+		return c > 0, true
+	case TokenLte:
+		return c <= 0, true
+	case TokenGte:
+		return c >= 0, true
+	}
+	return nil, false
+}
+
+// dateShapedText reports text starting with YYYY-MM-DD.
+func dateShapedText(s string) bool {
+	if len(s) < 10 || s[4] != '-' || s[7] != '-' {
+		return false
+	}
+	for _, i := range [...]int{0, 1, 2, 3, 5, 6, 8, 9} {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func isTemporalComparison(op TokenType) bool {
@@ -3810,6 +3873,9 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if r, ok, err := textInDateColumnList(ev, e, val); ok || err != nil {
 		return r, err
 	}
+	if r, ok, err := mixedExtremeInList(ev, e, val); ok || err != nil {
+		return r, err
+	}
 	if e.Subquery == nil && (jsonOperandKind(e.Expr) != 0 || jsonColumnsInUse(ev) && (jsonColumnKind(ev, e.Expr) != 0 || jsonColumnListItem(ev, e.List)) || jsonListItem(e.List)) {
 		// A JSON value IN (list): JSON equality with each item (a JSON
 		// column's too: j IN (1, 'x') matches the JSON string "x"). A
@@ -4142,6 +4208,13 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return nil, err
 	}
 	val, lower, upper = numericHexBetween(e, val, lower, upper)
+	if isGoNumber(lower) || isGoNumber(upper) {
+		// GREATEST(2.5, d) BETWEEN 1 AND '2024-01-31' compares numbers:
+		// the function's DOUBLE, 20240131000000.
+		if n, ok := mixedExtremeNumber(ev, e.Expr, val); ok {
+			val = n
+		}
+	}
 	if isNumberValue(lower) && isNumberValue(upper) {
 		val = lobNumber(ev, e.Expr, val) // a TEXT column BETWEEN numbers: quietly
 	}

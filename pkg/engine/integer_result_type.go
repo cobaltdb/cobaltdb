@@ -217,9 +217,20 @@ func integerArithmeticLength(e query.Expression, lookup func(qualifier, column s
 		return 0, false
 	}
 	l, lok := arithmeticOperandLength(b.Left, lookup, depth+1)
+	if !lok {
+		l, lok = unsignedColumnLength(b.Left, lookup)
+	}
 	r, rok := arithmeticOperandLength(b.Right, lookup, depth+1)
+	if !rok {
+		r, rok = unsignedColumnLength(b.Right, lookup)
+	}
 	if !lok || !rok {
 		return 0, false
+	}
+	if unsignedIntegerExpr(b, lookup, 0) {
+		// An unsigned result has no sign: a signed column counts its
+		// digits (i + c of INT and INT UNSIGNED is int unsigned).
+		l, r = signDropped(b.Left, l, lookup), signDropped(b.Right, r, lookup)
 	}
 	if b.Operator == query.TokenStar {
 		return l + r, true
@@ -258,6 +269,55 @@ func arithmeticOperandLength(e query.Expression, lookup func(qualifier, column s
 		return 7, true
 	case "YEAR":
 		return 4, true
+	}
+	return 0, false
+}
+
+// signDropped is n less the sign position of a signed integer column e.
+func signDropped(e query.Expression, n int, lookup func(qualifier, column string) string) int {
+	var typ string
+	switch x := e.(type) {
+	case *query.Identifier:
+		typ = lookup("", x.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(x.Table, x.Column)
+	default:
+		return n
+	}
+	if m, ok := signedIntegerLength(typ); ok && m == n && n > 1 {
+		return n - 1
+	}
+	return n
+}
+
+// unsignedColumnLength is the display length of an UNSIGNED integer
+// column in arithmetic (TINYINT UNSIGNED 3, INT UNSIGNED 10), or false:
+// u + 1 of a TINYINT UNSIGNED is int unsigned in MySQL's CTAS.
+func unsignedColumnLength(e query.Expression, lookup func(qualifier, column string) string) (int, bool) {
+	var typ string
+	switch x := e.(type) {
+	case *query.Identifier:
+		typ = lookup("", x.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(x.Table, x.Column)
+	default:
+		return 0, false
+	}
+	upper := strings.ToUpper(strings.TrimSpace(typ))
+	if !strings.Contains(upper, "UNSIGNED") || strings.Contains(upper, "ZEROFILL") {
+		return 0, false
+	}
+	switch hintBase(upper) {
+	case "TINYINT":
+		return 3, true
+	case "SMALLINT":
+		return 5, true
+	case "MEDIUMINT":
+		return 8, true
+	case "INT", "INTEGER":
+		return 10, true
+	case "BIGINT":
+		return 20, true
 	}
 	return 0, false
 }
@@ -345,6 +405,16 @@ func integerArithmeticType(e query.Expression, lookup func(qualifier, column str
 	case *query.UnaryExpr:
 		if x.Operator == query.TokenMinus { // -i is INT's length
 			n, ok = integerOperandLength(x, lookup, 0)
+			if !ok {
+				// -u of an UNSIGNED column is signed, one longer (-a of a
+				// TINYINT UNSIGNED is int).
+				if m, uok := unsignedColumnLength(x.Expr, lookup); uok {
+					if m+1 <= 11 {
+						return intDecl, true
+					}
+					return "BIGINT", true
+				}
+			}
 			if !ok && yearOperand(x.Expr, lookup) {
 				n, ok = 5, true // -y is int
 			}

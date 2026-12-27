@@ -1179,6 +1179,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 	if s, ok := sameScaleBranches(expr, lookup, depth); ok {
 		return s, scaleDecimal
 	}
+	if fc, ok := expr.(*query.FunctionCall); ok && mixedTemporalExtremeDecl(fc, lookup) {
+		return 0, scaleUnknown // a string, a DOUBLE in arithmetic
+	}
 	switch c := expr.(type) {
 	case *query.FunctionCall, *query.CaseExpr:
 		// A temporal expression is its number, with its fractional
@@ -1617,6 +1620,9 @@ func groupedAggregateWindowScale(e *query.WindowExpr, lookup func(qualifier, col
 // (400.00; it printed 400). A row-level CASE/IF is left alone (MySQL
 // prints each row's branch as it is). NULL branches do not count.
 func aggregateArgScale(expr query.Expression, lookup func(qualifier, column string) string, depth int) (int, scaleKind) {
+	if _, lit := query.IsHexLiteral(expr); !lit && query.HexValued(expr) {
+		return 0, scaleUnknown // an IF/CASE of a binary string: AVG(IF(c, n, 0x41)) is a DOUBLE
+	}
 	var branches []query.Expression
 	switch e := expr.(type) {
 	case *query.CaseExpr:
@@ -3702,4 +3708,41 @@ func windowValueColumnType(e *query.WindowExpr, lookup func(qualifier, column st
 		return typ, true
 	}
 	return "", false
+}
+
+// mixedTemporalExtremeDecl reports GREATEST/LEAST of a DATE/DATETIME/
+// TIMESTAMP column and a non-temporal argument: MySQL's result is a
+// string of the chosen argument, a DOUBLE in arithmetic
+// (GREATEST(2.5, d) + 0 is 20240131000000, without the 2.5's digit).
+func mixedTemporalExtremeDecl(fc *query.FunctionCall, lookup func(qualifier, column string) string) bool {
+	if n := strings.ToUpper(fc.Name); n != "GREATEST" && n != "LEAST" {
+		return false
+	}
+	date, other := false, false
+	for _, a := range fc.Args {
+		var typ string
+		switch c := a.(type) {
+		case *query.NullLiteral:
+			continue
+		case *query.Identifier:
+			typ = lookup("", c.Name)
+		case *query.QualifiedIdentifier:
+			typ = lookup(c.Table, c.Column)
+		default:
+			if temporalExpr(a, lookup) {
+				return false
+			}
+			other = true
+			continue
+		}
+		switch hintBase(strings.ToUpper(typ)) {
+		case "DATE", "DATETIME", "TIMESTAMP":
+			date = true
+		case "TIME":
+			return false
+		default:
+			other = true
+		}
+	}
+	return date && other
 }

@@ -1,6 +1,9 @@
 package engine
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // MySQL 8.4's answers for shapes a random differential run found.
 func dfuzzSemanticsDB(t *testing.T) (*DB, func(q, want string)) {
@@ -66,7 +69,7 @@ func TestJSONArgumentsCompareAsJSONText(t *testing.T) {
 func TestNumericAggregatesOfTemporalExpressions(t *testing.T) {
 	_, check := dfuzzSemanticsDB(t)
 	check("SELECT SUM(DATE(d)), SUM(d + INTERVAL 1 DAY), SUM(CAST(d AS DATE)), SUM(TIME(d)), SUM(GREATEST(d, 'abc')), SUM(COALESCE(d, d)), SUM(IFNULL(d, d)), SUM(IFNULL(d, '2000-01-01')) FROM t1",
-		"60711591,60720603335959,60711591,335959,60711591335959,60711591335959,60711591335959,8071")
+		"60711591,60720603335959,60711591,335959,6.0711591335959e+13,60711591335959,60711591335959,8071")
 	check("SELECT AVG(DATE(d)) FROM t1", "2.0237197e+07")
 }
 
@@ -229,4 +232,60 @@ func TestJSONOfChosenBranches(t *testing.T) {
 	check("SELECT JSON_ARRAYAGG(CASE WHEN id THEN b ELSE -1 END) FROM t1", "[1.50, null, -3.00, 0.25]")
 	check("SELECT id, JSON_ARRAY(IF(a, 1, 2.50)), JSON_ARRAY(IF(a, 0, 2.5)) FROM t1 ORDER BY id",
 		"1,[1],[0] 2,[1],[0] 3,[2.50],[2.5] 4,[1],[0]")
+}
+
+// GREATEST/LEAST of a DATETIME column and a number are a string, read
+// in number contexts as the chosen date's DOUBLE (0 for a non-date).
+func TestMixedTemporalExtremeNumbers(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT id, GREATEST(2.5, d), GREATEST(2.5, d) IN (2024, 1), GREATEST(2.5, d) IN (20240131000000, 'x'), GREATEST(2.5, d) BETWEEN 1 AND '2024-01-31', GREATEST(2.5, d) BETWEEN '2' AND '3', LEAST(2.5, d) BETWEEN 0 AND 1 FROM t1 WHERE id IN (1, 4) ORDER BY id",
+		"1,2024-01-31 00:00:00.0,false,true,false,true,true 4,2023-12-31 23:59:59.0,false,false,false,true,true")
+	check("SELECT CAST(GREATEST(2.5, d) + 0 AS CHAR), CAST(LEAST(2.5, d) + 0 AS CHAR) FROM t1 WHERE id = 1", "20240131000000,0")
+}
+
+// Numeric aggregates read a hex literal (or an IF/CASE choosing one) as
+// its number, and an outer aggregate in a subquery reads a date column
+// as its number.
+func TestAggregatesOfHexAndOuterDates(t *testing.T) {
+	db, check := dfuzzSemanticsDB(t)
+	execAll(t, db, context.Background(), "CREATE TABLE t2 (id INT PRIMARY KEY, a INT)", "INSERT INTO t2 VALUES (1, 1), (2, 2)")
+	check("SELECT CAST(SUM(0x41) AS CHAR), CAST(SUM(IF(a, id, 0x41)) AS CHAR), CAST(AVG(IF(a, id, 0x41)) AS CHAR), CAST(AVG(0x41) AS CHAR) FROM t1",
+		"260,72,18,65.0000")
+	check("SELECT CAST((SELECT SUM(t1.d) FROM t2 WHERE t2.a = 1) AS CHAR) FROM t1", "60711591335959")
+}
+
+// Two strings shaped like dates of different lengths compare as strings
+// unless an operand is temporal, and ORDER BY of MAX/MIN of an ENUM
+// column sorts by position.
+func TestUntypedDateTextsAndEnumExtremeOrder(t *testing.T) {
+	db, check := dfuzzSemanticsDB(t)
+	check("SELECT '2024-01-02' = '2024-01-02 00:00:00', '2024-01-02' < '2024-01-02 00:00:00', CAST('2024-01-02' AS DATE) = '2024-01-02 00:00:00', dd = '2024-01-31 00:00:00' FROM t1 WHERE id = 1",
+		"false,true,true,true")
+	execAll(t, db, context.Background(), "CREATE TABLE te (id INT PRIMARY KEY, e ENUM('x','b'))",
+		"INSERT INTO te VALUES (1, 'b'), (2, 'x'), (3, NULL), (4, 'b')")
+	check("SELECT id, MAX(e) FROM te GROUP BY id ORDER BY 2, 1", "3,<nil> 2,x 1,b 4,b")
+	check("SELECT id FROM te GROUP BY id ORDER BY MIN(e) DESC, 1", "1 4 2 3")
+}
+
+// MIN/MAX of a TIME column keep its type in date functions and interval
+// arithmetic, also when the aggregate is substituted into a grouped row.
+func TestExtremeOfTimeColumnKeepsType(t *testing.T) {
+	db, check := dfuzzSemanticsDB(t)
+	execAll(t, db, context.Background(), "CREATE TABLE tt2 (id INT PRIMARY KEY, g INT, tm TIME(2))",
+		"INSERT INTO tt2 VALUES (1, 1, '01:00:00'), (2, 1, '10:00:00.50'), (3, 2, NULL)")
+	check("SELECT MAX(tm) + INTERVAL 1 HOUR, CAST(MAX(tm) + INTERVAL 0 DAY AS CHAR) = CONCAT(CURDATE(), ' 10:00:00.50'), TIMESTAMP(MIN(tm)) = CONCAT(CURDATE(), ' 01:00:00.00') FROM tt2",
+		"11:00:00.50,true,true")
+	check("SELECT g, MAX(tm) + INTERVAL 1 HOUR, CAST(MAX(tm) AS DATETIME) IS NOT NULL FROM tt2 GROUP BY g ORDER BY g", "1,11:00:00.50,true 2,<nil>,false")
+}
+
+// CREATE TABLE ... AS SELECT types integer arithmetic over UNSIGNED
+// columns by MySQL's display lengths: a signed column drops its sign
+// position beside an unsigned operand, and -u is signed.
+func TestUnsignedArithmeticCTASTypes(t *testing.T) {
+	db, check := dfuzzSemanticsDB(t)
+	execAll(t, db, context.Background(),
+		"CREATE TABLE ut2 (a TINYINT UNSIGNED, c INT UNSIGNED, i INT, s SMALLINT, d BIGINT UNSIGNED)",
+		"CREATE TABLE sx AS SELECT i + c p1, i * a p2, s * a p3, i + a + 1 p4, -a p5, a + 1 p6, i + a p7, d + 1 p8 FROM ut2")
+	check("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'sx' ORDER BY ORDINAL_POSITION",
+		"int unsigned bigint unsigned int unsigned bigint unsigned int int unsigned int unsigned bigint unsigned")
 }

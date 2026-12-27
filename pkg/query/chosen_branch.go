@@ -624,3 +624,9 @@ func isChoice(x Expression) bool {
 	}
 	return false
 }
+
+// HexValued reports a hex or bit literal, or an IF/CASE that may choose
+// one: numeric aggregates read its number (SUM(0x41) adds 65).
+func HexValued(x Expression) bool {
+	return isHexBranch(x, 0)
+}

@@ -100,6 +100,9 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 			if name != "GREATEST" && name != "LEAST" && stringTypedBranches(args, ev) {
 				return true
 			}
+			if (name == "GREATEST" || name == "LEAST") && mixedTemporalExtreme(args, ev) {
+				return true
+			}
 			for _, a := range args {
 				if approximateExpr(a, ev, depth+1) {
 					return true

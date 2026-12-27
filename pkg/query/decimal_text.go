@@ -136,6 +136,9 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 			// The larger scale of DECIMAL and integer arguments:
 			// MD5(GREATEST(-0.75, 2.5)) hashes '2.50'.
 			best, any := 0, false
+			if mixedTemporalExtreme(x.Args, ev) {
+				return 0, false // a string of the chosen argument
+			}
 			for _, a := range x.Args {
 				if sl, ok := a.(*StringLiteral); ok && sl.Hex {
 					// A hex literal is a binary string here: the

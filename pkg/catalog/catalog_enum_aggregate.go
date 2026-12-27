@@ -25,7 +25,7 @@ var numericAggregates = map[string]bool{
 // expression evaluator reads as the position or bit mask. The statement
 // is copied before it is changed (it may be cached).
 func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectStmt {
-	if stmt == nil || stmt.From == nil || !hasNumericAggregateOfColumn(stmt) {
+	if stmt == nil || !hasNumericAggregateOfColumn(stmt) {
 		return stmt
 	}
 	sources := map[string]*TableDef{}
@@ -51,9 +51,6 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 		if j != nil {
 			add(j.Table)
 		}
-	}
-	if len(sources) == 0 {
-		return stmt
 	}
 	numericColumn := func(def *TableDef, name string) bool {
 		for i := range def.Columns {
@@ -171,6 +168,15 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 		return strings.HasPrefix(t, "DATE") || strings.HasPrefix(t, "TIME")
 	}
 	asNumber := func(e query.Expression) query.Expression {
+		if _, lit := query.IsHexLiteral(e); lit {
+			// A hex literal is its number: SUM(0x41) adds 65, AVG(0x41)
+			// is 65.0000.
+			return &query.BinaryExpr{Left: e, Operator: query.TokenPlus, Right: &query.NumberLiteral{Value: 0, Raw: "0"}}
+		}
+		if query.HexValued(e) {
+			// An IF/CASE choosing one is a binary string, a DOUBLE.
+			return &query.BinaryExpr{Left: e, Operator: query.TokenPlus, Right: &query.NumberLiteral{Value: 0, Raw: "0e0"}}
+		}
 		if fc, ok := e.(*query.FunctionCall); ok && stringDateArithmetic(fc) {
 			// A string result is a DOUBLE in number contexts: AVG of it
 			// is 20240229116666.668.
@@ -181,6 +187,7 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 	// rewrite walks e; with apply false it only reports whether a rewrite
 	// is needed.
 	var rewrite func(e query.Expression, apply bool) bool
+	nested := 0 // inside a subquery: only aggregates of this statement's rows
 	rewrite = func(e query.Expression, apply bool) bool {
 		found := false
 		visit := func(child query.Expression) {
@@ -189,8 +196,25 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 			}
 		}
 		switch x := e.(type) {
+		case *query.SubqueryExpr:
+			// (SELECT SUM(t1.d) FROM t2 ...) aggregates this statement
+			// (markNestedOuterAggregates): its argument is read the same.
+			if x.Query != nil && nested < 8 {
+				nested++
+				for _, col := range x.Query.Columns {
+					visit(col)
+				}
+				nested--
+			}
+			return found
 		case *query.FunctionCall:
-			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Name)] && (isEnumRef(x.Args[0]) || isTemporalExpr(x.Args[0], x.Distinct)) {
+			if nested > 0 && !x.OuterAggregate {
+				for _, a := range x.Args {
+					visit(a)
+				}
+				return found
+			}
+			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Name)] && (isEnumRef(x.Args[0]) || isTemporalExpr(x.Args[0], x.Distinct) || !x.Distinct && query.HexValued(x.Args[0])) {
 				if apply {
 					x.Args[0] = asNumber(x.Args[0])
 				}
@@ -200,16 +224,19 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 				visit(a)
 			}
 		case *query.WindowExpr:
-			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Function)] && (isEnumRef(x.Args[0]) || isTemporalExpr(x.Args[0], false)) {
+			if nested == 0 && len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Function)] && (isEnumRef(x.Args[0]) || isTemporalExpr(x.Args[0], false) || query.HexValued(x.Args[0])) {
 				if apply {
 					x.Args[0] = asNumber(x.Args[0])
 				}
 				return true
 			}
 		case *query.BinaryExpr:
-			if arithmeticOperator(x.Operator) {
+			_, li := x.Left.(*query.IntervalExpr)
+			_, ri := x.Right.(*query.IntervalExpr)
+			if arithmeticOperator(x.Operator) && !li && !ri {
 				// MAX(d) + 0: the extreme of a DATE/DATETIME/TIME column
-				// in arithmetic is its number (MAX(d + 0) orders the same).
+				// in arithmetic is its number (MAX(d + 0) orders the same;
+				// MAX(d) + INTERVAL 1 DAY stays date arithmetic).
 				for _, side := range []query.Expression{x.Left, x.Right} {
 					if fc, ok := side.(*query.FunctionCall); ok && len(fc.Args) == 1 && extremeAggregates[strings.ToUpper(fc.Name)] && isTemporalRef(fc.Args[0]) {
 						if apply {
@@ -222,6 +249,8 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 			visit(x.Left)
 			visit(x.Right)
 		case *query.UnaryExpr:
+			visit(x.Expr)
+		case *query.CastExpr:
 			visit(x.Expr)
 		case *query.AliasExpr:
 			visit(x.Expr)
@@ -303,12 +332,20 @@ func hasNumericAggregateOfColumn(stmt *query.SelectStmt) bool {
 		case *query.Identifier, *query.QualifiedIdentifier:
 			return true
 		case *query.FunctionCall, *query.CastExpr, *query.BinaryExpr:
-			return temporalExprTyper != nil // maybe a temporal expression
+			return temporalExprTyper != nil || query.HexValued(e) // maybe a temporal expression
 		}
-		return false
+		return query.HexValued(e)
 	}
 	visit = func(e query.Expression) bool {
 		switch x := e.(type) {
+		case *query.SubqueryExpr:
+			if x.Query != nil && x.Query.OuterAggregates {
+				for _, col := range x.Query.Columns {
+					if visit(col) {
+						return true
+					}
+				}
+			}
 		case *query.FunctionCall:
 			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Name)] && isColumn(x.Args[0]) {
 				return true
@@ -330,6 +367,8 @@ func hasNumericAggregateOfColumn(stmt *query.SelectStmt) bool {
 			}
 			return visit(x.Left) || visit(x.Right)
 		case *query.UnaryExpr:
+			return visit(x.Expr)
+		case *query.CastExpr:
 			return visit(x.Expr)
 		case *query.AliasExpr:
 			return visit(x.Expr)

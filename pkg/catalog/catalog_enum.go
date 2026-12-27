@@ -107,6 +107,27 @@ func markEnumSelectCols(cols []selectColInfo, table *TableDef) {
 	}
 	for i := range cols {
 		ci := &cols[i]
+		if ci.isAggregate && !ci.isWindow {
+			// MIN/MAX of an ENUM column keep its type: ORDER BY MAX(e)
+			// sorts by position, as MySQL's temporary table field does
+			// (the aggregate itself compares the texts).
+			if extremeAggregates[strings.ToUpper(ci.aggregateType)] {
+				name := ci.aggregateCol
+				switch a := ci.aggregateExpr.(type) {
+				case *query.Identifier:
+					name = a.Name
+				case *query.QualifiedIdentifier:
+					name = a.Column
+				case nil:
+				default:
+					name = ""
+				}
+				if j := table.GetColumnIndex(name); name != "" && j >= 0 && enumValues(table.Columns[j].SQLType) != nil {
+					ci.enum = orderValues(table.Columns[j].SQLType)
+				}
+			}
+			continue
+		}
 		if ci.isAggregate || ci.isWindow || ci.hasEmbeddedAgg || ci.index < 0 || ci.index >= len(table.Columns) {
 			continue
 		}

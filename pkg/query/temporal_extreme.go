@@ -296,3 +296,112 @@ func temporalJSONText(v interface{}) (string, bool) {
 	}
 	return `"` + s + `"`, true
 }
+
+// mixedTemporalExtreme reports GREATEST/LEAST arguments mixing a
+// DATE/DATETIME/TIMESTAMP column or cast with a non-temporal argument:
+// MySQL's result is then a string, a DOUBLE in arithmetic
+// (GREATEST(2.5, d) + 0 is 20240131000000, no DECIMAL digit).
+func mixedTemporalExtreme(args []Expression, ev Evaluator) bool {
+	tt, ok := ev.(TemporalTypeEvaluator)
+	if !ok {
+		return false
+	}
+	date, other := false, false
+	for _, a := range args {
+		if _, null := a.(*NullLiteral); null {
+			continue
+		}
+		typ := ""
+		if kind, _, isCast := temporalCastKind(a); isCast {
+			typ = kind
+		} else if isColumnRef(a) {
+			typ = tt.TemporalType(a, "")
+		}
+		switch typ {
+		case "DATE", "DATETIME", "TIMESTAMP":
+			date = true
+		case "TIME":
+			return false
+		default:
+			other = true
+		}
+	}
+	return date && other
+}
+
+// mixedExtremeNumber is the DOUBLE MySQL reads a GREATEST/LEAST of a
+// date and a non-temporal argument as (mixedTemporalExtreme): the chosen
+// date's number, 0 for a value that names no date.
+func mixedExtremeNumber(ev Evaluator, e Expression, v interface{}) (interface{}, bool) {
+	fc, ok := e.(*FunctionCall)
+	if !ok || v == nil || !isTextValue(v) {
+		return nil, false
+	}
+	if n := strings.ToUpper(fc.Name); n != "GREATEST" && n != "LEAST" {
+		return nil, false
+	}
+	if !mixedTemporalExtreme(fc.Args, ev) {
+		return nil, false
+	}
+	te, ok := ev.(TemporalNumberEvaluator)
+	if !ok {
+		return nil, false
+	}
+	return te.TemporalNumber(e, v)
+}
+
+// mixedExtremeInList is such a GREATEST/LEAST IN a list holding numbers:
+// each number compares with its DOUBLE, each string with its text
+// (GREATEST(2.5, d) IN (2024, 1) is false, IN (20240131000000, 'x')
+// true).
+func mixedExtremeInList(ev Evaluator, e *InExpr, val interface{}) (interface{}, bool, error) {
+	if e.Subquery != nil || e.Compare != 0 || len(e.List) == 0 {
+		return nil, false, nil
+	}
+	n, ok := mixedExtremeNumber(ev, e.Expr, val)
+	if !ok {
+		return nil, false, nil
+	}
+	list := make([]interface{}, len(e.List))
+	number := false
+	for i, item := range e.List {
+		v, err := item.Evaluate(ev)
+		if err != nil {
+			return nil, true, err
+		}
+		list[i] = v
+		if isGoNumber(v) {
+			number = true
+		}
+	}
+	if !number {
+		return nil, false, nil
+	}
+	sawNull := false
+	for _, v := range list {
+		if v == nil {
+			sawNull = true
+			continue
+		}
+		left := val
+		if isGoNumber(v) {
+			left = n
+		}
+		eq, err := ev.EvalBinaryExpr(left, v, TokenEq)
+		if err != nil {
+			return nil, true, err
+		}
+		switch b := eq.(type) {
+		case nil:
+			sawNull = true
+		case bool:
+			if b {
+				return !e.Not, true, nil
+			}
+		}
+	}
+	if sawNull {
+		return nil, true, nil
+	}
+	return e.Not, true, nil
+}
