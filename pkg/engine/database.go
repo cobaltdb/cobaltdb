@@ -1117,7 +1117,10 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 	case *query.SignalStmt:
 		return Result{}, db.executeSignal(s)
 	case *query.PrepareStmt:
-		return Result{}, db.executePrepare(ctx, s)
+		if err := db.executePrepare(ctx, s); err != nil {
+			return Result{}, err
+		}
+		return Result{message: "Statement prepared"}, nil
 	case *query.DeallocatePrepareStmt:
 		return Result{}, db.executeDeallocatePrepare(ctx, s)
 	case *query.ExecutePreparedStmt:
@@ -1231,6 +1234,9 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 				return Result{}, nil
 			}
 			for _, a := range s.Assignments {
+				if !isUserVariable(a.Name) && !catalog.IsSystemVariable(strings.ReplaceAll(systemVarName(strings.ReplaceAll(a.Name, " ", "")), " ", "")) {
+					return Result{}, catalog.UnknownSystemVariableError(unscopedVariableName(a.Name))
+				}
 				if kind := transactionVariable(a.Name); kind != "" {
 					if err := db.setTransactionVariable(ctx, sess, a, args, kind, explicitTxn); err != nil {
 						return Result{}, err
@@ -1249,6 +1255,11 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 				v, scale, err := db.setAssignmentValue(ctx, a, args)
 				if err != nil {
 					return Result{}, err
+				}
+				if !isUserVariable(a.Name) && v != "DEFAULT" {
+					if v, err = catalog.IntegerVariableValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
+						return Result{}, err
+					}
 				}
 				if v, err = numericCharsetValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
 					return Result{}, err
@@ -1836,6 +1847,7 @@ func (db *DB) selectResult(stmt *query.SelectStmt, columns []string, rows [][]in
 		columns:   resultColumnNames(stmt, columns, decl.slots),
 		declTypes: decl.types,
 		nullItems: decl.nulls,
+		lengths:   predicateLengths(stmt, len(columns)),
 		originsFn: func() []ColumnOrigin { return db.resultColumnOrigins(stmt, columns) },
 		rows:      rows,
 		pos:       0,

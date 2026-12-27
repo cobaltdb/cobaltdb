@@ -1050,6 +1050,57 @@ func (ctx *EvalContext) LOBColumn(e query.Expression) bool {
 	return strings.Contains(t, "TEXT") || strings.Contains(t, "BLOB")
 }
 
+// ReportedCollationName is the collation COLLATION() reports for e: a
+// character set e names (CONVERT(x USING latin1), CAST(x AS CHAR
+// CHARACTER SET utf8mb3), _latin1'a', x COLLATE latin1_bin, and
+// collation-keeping functions of them) keeps its own collation, which
+// ExprCollationName normalizes to utf8mb4's for comparisons.
+func (ctx *EvalContext) ReportedCollationName(e query.Expression) (string, bool) {
+	if name, ok := namedCharsetCollation(e); ok {
+		return name, true
+	}
+	return ctx.ExprCollationName(e)
+}
+
+// namedCharsetCollation is the collation of an expression that names its
+// character set or collation by syntax, ok false otherwise.
+func namedCharsetCollation(e query.Expression) (string, bool) {
+	switch x := e.(type) {
+	case *query.AliasExpr:
+		return namedCharsetCollation(x.Expr)
+	case *query.CastExpr:
+		if x.Charset == "" || !query.IsCharCast(x) && x.Charset != "binary" {
+			return "", false
+		}
+		return query.CharsetDefaultCollation(x.Charset), true
+	case *query.StringLiteral:
+		cs := strings.ToLower(strings.TrimPrefix(x.Introducer, "_"))
+		if cs == "" || x.Hex && cs == "binary" {
+			return "", false
+		}
+		return query.CharsetDefaultCollation(cs), true
+	case *query.FunctionCall:
+		if strings.EqualFold(x.Name, query.CollateFunction) && len(x.Args) == 2 {
+			if lit, ok := x.Args[1].(*query.StringLiteral); ok && lit.Value != "binary" {
+				name := strings.ToLower(lit.Value)
+				if rest, ok := strings.CutPrefix(name, "utf8_"); ok {
+					name = "utf8mb3_" + rest
+				}
+				return name, true
+			}
+			return "", false
+		}
+		if n := strings.ToUpper(x.Name); collationKeepingFunctions[n] || literalStringFunctions[n] {
+			for _, arg := range collationArgs(x) {
+				if name, ok := namedCharsetCollation(arg); ok {
+					return name, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
 func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 	switch x := e.(type) {
 	case *query.Identifier, *query.QualifiedIdentifier:

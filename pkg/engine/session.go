@@ -1017,3 +1017,16 @@ func (s *Session) sqlModeFlags() catalog.SQLModeFlags {
 	}
 	return f
 }
+
+// unscopedVariableName is a SET assignment's system variable name as
+// written, without @@ and its scope (MySQL's 1193 names it so).
+func unscopedVariableName(name string) string {
+	n := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "@@"))
+	for _, p := range []string{"SESSION", "LOCAL", "GLOBAL", "PERSIST_ONLY", "PERSIST"} {
+		if len(n) > len(p) && strings.EqualFold(n[:len(p)], p) && (n[len(p)] == '.' || n[len(p)] == ' ') {
+			n = strings.TrimSpace(n[len(p)+1:])
+			break
+		}
+	}
+	return strings.Trim(strings.TrimPrefix(n, "@@"), "`")
+}

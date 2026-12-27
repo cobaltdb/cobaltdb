@@ -633,6 +633,9 @@ func (l *Lexer) nextToken() Token {
 			tok.Column = l.column - len(literal) + 1
 			return tok
 		} else if isDigit(l.ch) {
+			if lit, ok := l.readZeroBLiteral(); ok {
+				return Token{Type: TokenString, Literal: lit, Line: l.line, Column: l.column, Hex: true, Bit: true}
+			}
 			tok.Type = TokenNumber
 			tok.Literal = l.readNumber()
 			tok.Line = l.line
@@ -927,6 +930,35 @@ func tokenize(input string, noBackslashEscapes bool) ([]Token, error) {
 	}
 
 	return tokens, nil
+}
+
+// readZeroBLiteral reads MySQL's 0b101 bit-value literal (lower-case b,
+// binary digits, nothing of a name after them: 0b12 and 0B1 are names);
+// ok is false, nothing consumed, otherwise.
+func (l *Lexer) readZeroBLiteral() (string, bool) {
+	if l.ch != '0' || l.peekChar() != 'b' {
+		return "", false
+	}
+	j := l.pos + 2
+	for j < len(l.input) && (l.input[j] == '0' || l.input[j] == '1') {
+		j++
+	}
+	if j == l.pos+2 || (j < len(l.input) && (isLetter(l.input[j]) || isDigit(l.input[j]))) {
+		return "", false
+	}
+	digits := l.input[l.pos+2 : j]
+	for len(digits)%8 != 0 {
+		digits = "0" + digits
+	}
+	var out []byte
+	for i := 0; i < len(digits); i += 8 {
+		v, _ := strconv.ParseUint(digits[i:i+8], 2, 8)
+		out = append(out, byte(v))
+	}
+	for l.pos < j {
+		l.readChar()
+	}
+	return string(out), true
 }
 
 // readBinaryLiteral reads x'hex' or b'bits' at the current position and

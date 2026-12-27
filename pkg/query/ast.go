@@ -1140,6 +1140,8 @@ type StringLiteral struct {
 	// row (nil otherwise): MAX(time_col) keeps the column's type, so
 	// CAST(MAX(tm) AS DATETIME) is today plus the time.
 	Source *FunctionCall
+	// SysVar: as NumberLiteral.SysVar.
+	SysVar string
 }
 
 // HexNumber is the unsigned big-endian number of a hex literal's bytes:
@@ -1222,6 +1224,9 @@ type NumberLiteral struct {
 	// whose value the parser substituted (ParseOptions.Variables), ""
 	// otherwise: the result keeps the function's type.
 	Session string
+	// SysVar is the system variable (@@autocommit) whose session value
+	// the parser substituted: the result column keeps the variable's type.
+	SysVar string
 }
 
 func (e *NumberLiteral) nodeType() string { return "NumberLiteral" }
@@ -2773,6 +2778,24 @@ type ExprCollationEvaluator interface {
 	ExprCollationName(e Expression) (string, bool)
 }
 
+// ReportedCollationEvaluator gives the collation COLLATION() and CHARSET()
+// report for an expression, which keeps character sets the engine stores
+// as utf8mb4 (CONVERT(x USING latin1) is latin1_swedish_ci).
+type ReportedCollationEvaluator interface {
+	ReportedCollationName(e Expression) (string, bool)
+}
+
+// reportedCollation is ev's reported collation of e, else its collation.
+func reportedCollation(ev Evaluator, e Expression) (string, bool) {
+	if re, ok := ev.(ReportedCollationEvaluator); ok {
+		return re.ReportedCollationName(e)
+	}
+	if ce, ok := ev.(ExprCollationEvaluator); ok {
+		return ce.ExprCollationName(e)
+	}
+	return "", false
+}
+
 func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	// Guard-style functions must evaluate their arguments lazily: an argument
 	// that the guard makes unreachable (e.g. the 1/0 in COALESCE(a, 1/0) when
@@ -2832,16 +2855,16 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	switch strings.ToUpper(e.Name) {
 	case "COLLATION":
 		// COLLATION(col) is the column's collation, not the value's.
-		if ce, ok := ev.(ExprCollationEvaluator); ok && len(e.Args) == 1 {
-			if name, ok := ce.ExprCollationName(e.Args[0]); ok {
+		if len(e.Args) == 1 {
+			if name, ok := reportedCollation(ev, e.Args[0]); ok {
 				return name, nil
 			}
 		}
 	case "CHARSET":
 		// CHARSET(col) is the character set of the column's collation:
 		// binary for a VARBINARY/BLOB column.
-		if ce, ok := ev.(ExprCollationEvaluator); ok && len(e.Args) == 1 {
-			if name, ok := ce.ExprCollationName(e.Args[0]); ok {
+		if len(e.Args) == 1 {
+			if name, ok := reportedCollation(ev, e.Args[0]); ok {
 				if cs, _, found := strings.Cut(name, "_"); found {
 					return cs, nil
 				}
@@ -4991,6 +5014,10 @@ type CastExpr struct {
 	// index: the JSON array's elements cast to type (a scalar is a
 	// one-element array).
 	Array bool
+	// ItemName is the select item name of a CAST that is a whole select
+	// item (its alias or text), which MySQL's 1264 for a clamped DECIMAL
+	// names; "" elsewhere.
+	ItemName string
 	// KeepJSON: CAST(text AS JSON) of a document the engine produced (a
 	// JSON aggregate's result substituted into its expression), kept as
 	// written: its numbers keep their DECIMAL scale, which parsing the
@@ -5097,6 +5124,9 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 				}
 			}
 		}
+		if t, ok := decimalJSONValue(e.Expr, val, ev).(JSONText); ok {
+			return t, nil // CAST(1.50 AS JSON) keeps the DECIMAL's scale: 1.50
+		}
 	case "YEAR":
 		// A DATE or DATETIME value is its year (CAST(d AS YEAR) of
 		// 2024-05-01 is 2024, its number 20240501 is no year).
@@ -5169,7 +5199,28 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if d, ok := operand.(Decimal); ok && (e.TypeName == "SIGNED" || e.TypeName == "UNSIGNED") {
 		noteDecimalIntegerClamp(ev, d, e.TypeName == "UNSIGNED")
 	}
-	v, err := e.Apply(operand, ev.EvalCast)
+	var v interface{}
+	switch e.TypeName {
+	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+		clamped := false
+		if operand == nil {
+			v = nil
+		} else {
+			v, clamped, err = e.applyDecimal(operand, ev.EvalCast)
+		}
+		if clamped && err == nil {
+			if cn, ok := ev.(ConversionNoter); ok {
+				// A warning, and in a strict data change the error.
+				name := e.ItemName
+				if name == "" {
+					name = "(null)" // a CAST inside an expression has no name in MySQL
+				}
+				cn.NoteConversion(fmt.Errorf("Out of range value for column '%s' at row 1", name)) //nolint:staticcheck // MySQL's message (1264)
+			}
+		}
+	default:
+		v, err = e.Apply(operand, ev.EvalCast)
+	}
 	if err == nil && (e.TypeName == "UNSIGNED" || e.TypeName == "SIGNED") {
 		noteIntegerCastText(ev, e.TypeName, val)
 	}
@@ -5304,81 +5355,8 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 		}
 		return v, err
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
-		scale := e.Scale
-		if scale < 0 {
-			scale = 0
-		}
-		// Exact operands stay exact (decimal_value.go).
-		var exact *big.Rat
-		switch x := val.(type) {
-		case Decimal:
-			exact = x.Rat()
-		case int64:
-			exact = new(big.Rat).SetInt64(x)
-		case uint64:
-			exact = new(big.Rat).SetInt(new(big.Int).SetUint64(x))
-		case string:
-			if d, ok := ParseExactDecimal(strings.TrimSpace(x)); ok {
-				exact = d.Rat()
-			}
-		case float64:
-			// Past float64's exact integers, f*10^scale rounding is off
-			// (CAST(2/3*3 AS DECIMAL(30,20)) printed ...0030000): MySQL
-			// converts a double through its shortest text.
-			if !math.IsInf(x, 0) && !math.IsNaN(x) && math.Abs(x)*math.Pow(10, float64(scale)) >= 1<<53 {
-				exact, _ = new(big.Rat).SetString(strconv.FormatFloat(x, 'g', -1, 64))
-			}
-		}
-		// A value past DECIMAL(p,s)'s range is clamped to its largest
-		// value, as MySQL does (CAST(99999 AS DECIMAL(4,1)) is 999.9);
-		// p defaults to 10.
-		precision := e.Length
-		if precision <= 0 {
-			precision = 10
-		}
-		if precision < scale {
-			precision = scale
-		}
-		limit := new(big.Rat).SetFrac(
-			new(big.Int).Sub(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(precision)), nil), big.NewInt(1)),
-			new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil))
-		clamp := func(r *big.Rat) *big.Rat {
-			if r.Cmp(limit) > 0 {
-				return limit
-			}
-			if neg := new(big.Rat).Neg(limit); r.Cmp(neg) < 0 {
-				return neg
-			}
-			return r
-		}
-		if exact != nil {
-			r := clamp(RoundRat(exact, scale))
-			if precision > 18 {
-				// Past BIGINT's digits the value stays an exact DECIMAL,
-				// so arithmetic on it does too (CAST(1 AS DECIMAL(30,0)) *
-				// 9223372036854775807 * 10 failed as a BIGINT overflow).
-				return DecimalFromRat(r), nil
-			}
-			return ExactFraction(r), nil
-		}
-		v, err := base(val, TokenReal)
-		f, ok := v.(float64)
-		if err != nil || !ok {
-			return v, err
-		}
-		if precision > 18 && !math.IsInf(f, 0) && !math.IsNaN(f) {
-			if r, okRat := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64)); okRat {
-				return DecimalFromRat(clamp(RoundRat(r, scale))), nil
-			}
-		}
-		f = RoundFloatDecimal(f, scale)
-		if r := new(big.Rat); !math.IsInf(f, 0) && !math.IsNaN(f) && r.SetFloat64(f) != nil {
-			if c := clamp(r); c != r {
-				lf, _ := c.Float64()
-				return lf, nil
-			}
-		}
-		return f, nil
+		v, _, err := e.applyDecimal(val, base)
+		return v, err
 	case "CHAR", "VARCHAR", "NCHAR":
 		v, err := base(val, TokenText)
 		s, ok := v.(string)
@@ -5391,6 +5369,90 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 		return s, nil
 	}
 	return base(val, e.DataType)
+}
+
+// applyDecimal is Apply for CAST AS DECIMAL(p,s); clamped reports a value
+// past the type's range, clamped to its largest value (MySQL's 1264).
+func (e *CastExpr) applyDecimal(val interface{}, base func(interface{}, TokenType) (interface{}, error)) (interface{}, bool, error) {
+	scale := e.Scale
+	if scale < 0 {
+		scale = 0
+	}
+	// Exact operands stay exact (decimal_value.go).
+	var exact *big.Rat
+	switch x := val.(type) {
+	case Decimal:
+		exact = x.Rat()
+	case int64:
+		exact = new(big.Rat).SetInt64(x)
+	case uint64:
+		exact = new(big.Rat).SetInt(new(big.Int).SetUint64(x))
+	case string:
+		if d, ok := ParseExactDecimal(strings.TrimSpace(x)); ok {
+			exact = d.Rat()
+		}
+	case float64:
+		// Past float64's exact integers, f*10^scale rounding is off
+		// (CAST(2/3*3 AS DECIMAL(30,20)) printed ...0030000): MySQL
+		// converts a double through its shortest text.
+		if !math.IsInf(x, 0) && !math.IsNaN(x) && math.Abs(x)*math.Pow(10, float64(scale)) >= 1<<53 {
+			exact, _ = new(big.Rat).SetString(strconv.FormatFloat(x, 'g', -1, 64))
+		}
+	}
+	// A value past DECIMAL(p,s)'s range is clamped to its largest
+	// value, as MySQL does (CAST(99999 AS DECIMAL(4,1)) is 999.9);
+	// p defaults to 10.
+	precision := e.Length
+	if precision <= 0 {
+		precision = 10
+	}
+	if precision < scale {
+		precision = scale
+	}
+	limit := new(big.Rat).SetFrac(
+		new(big.Int).Sub(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(precision)), nil), big.NewInt(1)),
+		new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil))
+	clamped := false
+	clamp := func(r *big.Rat) *big.Rat {
+		if r.Cmp(limit) > 0 {
+			clamped = true
+			return limit
+		}
+		if neg := new(big.Rat).Neg(limit); r.Cmp(neg) < 0 {
+			clamped = true
+			return neg
+		}
+		return r
+	}
+	if exact != nil {
+		r := clamp(RoundRat(exact, scale))
+		if precision > 18 {
+			// Past BIGINT's digits the value stays an exact DECIMAL,
+			// so arithmetic on it does too (CAST(1 AS DECIMAL(30,0)) *
+			// 9223372036854775807 * 10 failed as a BIGINT overflow).
+			return DecimalFromRat(r), clamped, nil
+		}
+		return ExactFraction(r), clamped, nil
+	}
+	v, err := base(val, TokenReal)
+	f, ok := v.(float64)
+	if err != nil || !ok {
+		return v, false, err
+	}
+	if precision > 18 && !math.IsInf(f, 0) && !math.IsNaN(f) {
+		if r, okRat := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64)); okRat {
+			d := DecimalFromRat(clamp(RoundRat(r, scale)))
+			return d, clamped, nil
+		}
+	}
+	f = RoundFloatDecimal(f, scale)
+	if r := new(big.Rat); !math.IsInf(f, 0) && !math.IsNaN(f) && r.SetFloat64(f) != nil {
+		if c := clamp(r); c != r {
+			lf, _ := c.Float64()
+			return lf, true, nil
+		}
+	}
+	return f, false, nil
 }
 
 // CaseExpr represents a CASE expression

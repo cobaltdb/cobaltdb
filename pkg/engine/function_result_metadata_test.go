@@ -29,7 +29,7 @@ func TestFunctionResultMetadataWithoutRows(t *testing.T) {
 	hints := rows.ColumnTypeHints()
 	origins := rows.ColumnOrigins()
 	_ = rows.Close()
-	if got, want := strings.Join(hints[:4], "|"), "DOUBLE|DOUBLE|BIGINT|BIGINT"; got != want {
+	if got, want := strings.Join(hints[:4], "|"), "DOUBLE|DOUBLE|BIGINT(1)|BIGINT(1)"; got != want {
 		t.Errorf("hints\n got  %s\n want %s", got, want)
 	}
 	if hints[11] != "VARCHAR(5)" {

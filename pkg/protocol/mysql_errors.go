@@ -84,6 +84,7 @@ var mysqlSQLStates = map[uint16]string{
 	1067: "42000", // ER_INVALID_DEFAULT
 	1101: "42000", // ER_BLOB_CANT_HAVE_DEFAULT
 	1582: "42000", // ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT
+	3566: "HY000", // ER_NO_ACCESS_TO_NATIVE_FCT
 	1583: "42000", // ER_WRONG_PARAMETERS_TO_NATIVE_FCT
 	1074: "42000", // ER_TOO_BIG_FIELDLENGTH
 	1063: "42000", // ER_WRONG_FIELD_SPEC
@@ -215,6 +216,7 @@ var mysqlSQLStates = map[uint16]string{
 	3105: "HY000", // ER_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN
 	3140: "22032", // ER_INVALID_JSON_TEXT
 	3159: "HY000", // ER_SECURE_TRANSPORT_REQUIRED
+	3107: "HY000", // ER_GENERATED_COLUMN_NON_PRIOR
 	3108: "HY000", // ER_DEPENDENT_BY_GENERATED_COLUMN
 	3959: "HY000", // ER_DEPENDENT_BY_CHECK_CONSTRAINT
 	1305: "42000", // ER_SP_DOES_NOT_EXIST
@@ -294,6 +296,10 @@ func mysqlErrorCode(err error) uint16 {
 	}
 	if errors.Is(err, query.VersionCommentNoSpace) {
 		return 4164 // ER_WARN_NO_SPACE_VERSION_COMMENT
+	}
+	var internalFn *query.InternalFunctionError
+	if errors.As(err, &internalFn) {
+		return 3566 // ER_NO_ACCESS_TO_NATIVE_FCT
 	}
 	var deprecated *query.DeprecationWarning
 	if errors.As(err, &deprecated) {
@@ -766,6 +772,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 3773 // ER_DEFAULT_AS_VAL_GENERATED
 	case has("frame start or end is negative, null or of non-integral type"):
 		return 3586 // ER_WINDOW_FRAME_ILLEGAL (checked by the parser)
+	case has("frame start cannot be unbounded following."):
+		return 3584 // ER_WINDOW_FRAME_START_ILLEGAL
+	case has("frame end cannot be unbounded preceding."):
+		return 3585 // ER_WINDOW_FRAME_END_ILLEGAL
 	case has("' for function uuid_to_bin", "' for function bin_to_uuid", "' for function str_to_date",
 		"' for function unhex", "' for function inet_aton", "' for function inet6_aton",
 		"' for function inet_ntoa", "' for function inet6_ntoa"):
@@ -849,6 +859,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3153
 	case has("has a generated column dependency"):
 		return 3108
+	case strings.HasPrefix(msg, "generated column can refer only to generated columns defined prior to it"):
+		return 3107 // ER_GENERATED_COLUMN_NON_PRIOR
 	case has("hence column cannot be dropped or renamed"):
 		return 3959
 	case unknownProcedure.MatchString(msg):
@@ -1293,7 +1305,11 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "Illegal double '"); i >= 0 {
 			return msg[i:] // without the parser's "parse error: " prefix
 		}
-	case 1425, 1426, 1427, 3586, 1582:
+	case 3566:
+		if i := strings.Index(msg, "Access to native function '"); i >= 0 {
+			return msg[i:] // CREATE VIEW's "failed to parse view query: " too
+		}
+	case 1425, 1426, 1427, 3586, 3584, 3585, 1582:
 		return strings.TrimPrefix(msg, "parse error: ") // CAST(x AS DECIMAL(m,d)) is checked by the parser
 	case 1136:
 		if m := valueCountRow.FindStringSubmatch(msg); m != nil {
@@ -1370,6 +1386,9 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 			return "Data too long for column '" + m[1] + "' at row " + errorRow(msg)
 		}
 	case 1264:
+		if strings.HasPrefix(msg, "Out of range value for column '") && strings.HasSuffix(msg, "' at row 1") {
+			return msg // already MySQL's text (a clamped CAST, whose name may hold quotes)
+		}
 		if m := columnNamed.FindStringSubmatch(msg); m != nil {
 			return "Out of range value for column '" + m[1] + "' at row " + errorRow(msg)
 		}

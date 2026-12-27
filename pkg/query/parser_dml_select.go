@@ -45,6 +45,7 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 	}
 	stmt.Columns = columns
 	stmt.ColumnText = texts
+	nameCastItems(columns, texts)
 
 	// SELECT ... INTO v[, v] (before FROM or at the end, as in MySQL).
 	if p.current().Type == TokenInto {
@@ -1344,6 +1345,9 @@ func (p *Parser) parseWindowExpr(funcName string, args []Expression, filter Expr
 			return nil, err
 		}
 		windowExpr.Frame = frame
+		if err := frameBoundsError(frame); err != nil {
+			return nil, err
+		}
 		if frame.Mode == "ROWS" && (frameFractional(frame.Start) || frameFractional(frame.End)) {
 			return nil, fmt.Errorf("Window '<unnamed window>': frame start or end is negative, NULL or of non-integral type") //nolint:staticcheck // MySQL's message (3586)
 		}
@@ -1357,6 +1361,28 @@ func (p *Parser) parseWindowExpr(funcName string, args []Expression, filter Expr
 	}
 
 	return windowExpr, nil
+}
+
+// frameBoundsError is MySQL's check of a frame's bounds: 3584 for a
+// start at UNBOUNDED FOLLOWING, 3585 for an end at UNBOUNDED PRECEDING
+// and 3586 for an end before the start's side (CURRENT ROW AND 1
+// PRECEDING); two offsets on one side may cross (an empty frame).
+func frameBoundsError(f *WindowFrame) error {
+	if f.Start == nil || f.End == nil {
+		return nil
+	}
+	if f.Start.Type == "UNBOUNDED_FOLLOWING" {
+		return fmt.Errorf("Window '<unnamed window>': frame start cannot be UNBOUNDED FOLLOWING.") //nolint:staticcheck // MySQL's message (3584)
+	}
+	if f.End.Type == "UNBOUNDED_PRECEDING" {
+		return fmt.Errorf("Window '<unnamed window>': frame end cannot be UNBOUNDED PRECEDING.") //nolint:staticcheck // MySQL's message (3585)
+	}
+	side := map[string]int{"UNBOUNDED_PRECEDING": 0, "PRECEDING": 1, "CURRENT_ROW": 2, "FOLLOWING": 3, "UNBOUNDED_FOLLOWING": 4}
+	s, e := side[f.Start.Type], side[f.End.Type]
+	if e < s {
+		return fmt.Errorf("Window '<unnamed window>': frame start or end is negative, NULL or of non-integral type") //nolint:staticcheck // MySQL's message (3586)
+	}
+	return nil
 }
 
 func frameFractional(b *WindowFrameBound) bool {
@@ -1392,10 +1418,19 @@ func (p *Parser) parseWindowFrame() (*WindowFrame, error) {
 		}
 		frame.End = end
 	} else {
-		// Single bound form: "ROWS <bound>" means start..CURRENT ROW.
+		// Single bound form: "ROWS <bound>" means start..CURRENT ROW; a
+		// FOLLOWING start is a syntax error in MySQL's grammar.
+		boundPos := p.pos
 		start, err := p.parseWindowFrameBound()
 		if err != nil {
 			return nil, err
+		}
+		if start.Type == "FOLLOWING" || start.Type == "UNBOUNDED_FOLLOWING" {
+			at := p.pos - 1
+			if at < boundPos {
+				at = boundPos
+			}
+			return nil, syntaxErrorAt(fmt.Errorf("syntax error: a frame of one bound cannot start FOLLOWING"), p.input, p.tokens[at])
 		}
 		frame.Start = start
 		frame.End = &WindowFrameBound{Type: "CURRENT_ROW"}
@@ -4033,4 +4068,22 @@ func (p *Parser) showRoutineCode() error {
 		return syntaxErrorAt(fmt.Errorf("unexpected %s", t.Literal), p.input, t)
 	}
 	return errors.New("The 'SHOW PROCEDURE|FUNCTION CODE' feature is disabled; you need MySQL built with '--with-debug' to have it working") //nolint:staticcheck // MySQL's message (1289)
+}
+
+// nameCastItems gives a CAST that is a whole select item its item name
+// (CastExpr.ItemName: the alias, else the text), which MySQL's warnings
+// for it name.
+func nameCastItems(columns []Expression, texts []string) {
+	for i, col := range columns {
+		switch x := col.(type) {
+		case *CastExpr:
+			if i < len(texts) {
+				x.ItemName = texts[i]
+			}
+		case *AliasExpr:
+			if c, ok := x.Expr.(*CastExpr); ok {
+				c.ItemName = x.Alias
+			}
+		}
+	}
 }

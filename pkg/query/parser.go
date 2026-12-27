@@ -2,6 +2,7 @@ package query
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -928,8 +929,7 @@ func (p *Parser) parseBegin() (*BeginStmt, error) {
 	if !p.match(TokenTransaction) && isKeywordIdentifier(p.current(), "WORK") {
 		p.advance()
 	}
-
-	for {
+	for first := true; ; first = false {
 		switch {
 		case isKeywordIdentifier(p.current(), "READ"):
 			p.advance()
@@ -951,7 +951,15 @@ func (p *Parser) parseBegin() (*BeginStmt, error) {
 			p.advance()
 			stmt.ConsistentSnapshot = true
 		default:
+			if !first {
+				// START TRANSACTION READ ONLY, (a comma before nothing)
+				return nil, syntaxErrorAt(fmt.Errorf("expected a transaction characteristic, got %s", p.current().Literal), p.input, p.current())
+			}
 			return stmt, nil
+		}
+		if stmt.ReadOnly && stmt.ReadWrite {
+			// READ ONLY and READ WRITE together: MySQL's 1064 near the end.
+			return nil, syntaxErrorAt(errors.New("READ ONLY and READ WRITE in one START TRANSACTION"), p.input, Token{Type: TokenEOF})
 		}
 		if !p.match(TokenComma) {
 			return stmt, nil

@@ -27,8 +27,11 @@ var missingRoutineName = regexp.MustCompile(`^(?:unknown function: (\S+)|procedu
 var systemSchemas = map[string]bool{"mysql": true, "performance_schema": true, "sys": true}
 
 func (db *DB) qualifiedMissingTable(ctx context.Context, sql string, err error) error {
-	if err == nil || !strings.Contains(sql, ".") {
+	if err == nil {
 		return err
+	}
+	if !strings.Contains(sql, ".") {
+		return writtenMissingFunction(ctx, sql, err)
 	}
 	var coded *CodedError
 	if errors.As(err, &coded) {
@@ -37,7 +40,10 @@ func (db *DB) qualifiedMissingTable(ctx context.Context, sql string, err error) 
 	// The catalog's "table 't' not found", wrapped or not, and
 	// ErrTableNotFound named by nameMissingObject.
 	if r := missingRoutineName.FindStringSubmatch(err.Error()); r != nil {
-		return qualifiedMissingRoutine(sql, r, err)
+		if qerr := qualifiedMissingRoutine(sql, r, err); qerr != err { //nolint:errorlint // unchanged when no qualifier names it
+			return qerr
+		}
+		return writtenMissingFunction(ctx, sql, err)
 	}
 	m := missingTableName.FindStringSubmatch(err.Error())
 	if m == nil {
@@ -71,6 +77,27 @@ func (db *DB) qualifiedMissingTable(ctx context.Context, sql string, err error) 
 			return &CodedError{Code: 1049, Msg: "Unknown database '" + qual + "'", Err: err}
 		}
 		return &CodedError{Code: 1146, Msg: "Table '" + qual + "." + t.Literal + "' doesn't exist", Err: err}
+	}
+	return writtenMissingFunction(ctx, sql, err)
+}
+
+// writtenMissingFunction is MySQL's 1305 for a function that does not
+// exist, naming it as the statement writes it (FUNCTION db.NoSuchFn):
+// the catalog's error has the upper-cased name.
+func writtenMissingFunction(ctx context.Context, sql string, err error) error {
+	m := missingRoutineName.FindStringSubmatch(err.Error())
+	if m == nil || m[1] == "" {
+		return err
+	}
+	tokens, terr := query.Tokenize(sql)
+	if terr != nil {
+		return err
+	}
+	for i := 0; i+1 < len(tokens); i++ {
+		n := tokens[i]
+		if strings.EqualFold(n.Literal, m[1]) && tokens[i+1].Type == query.TokenLParen && (i == 0 || tokens[i-1].Type != query.TokenDot) {
+			return &CodedError{Code: 1305, Msg: "FUNCTION " + schemaName(ctx) + "." + n.Literal + " does not exist", Err: err}
+		}
 	}
 	return err
 }

@@ -2181,6 +2181,9 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 		case mysqlNumericType(def.typ) && o.Computed && def.flags&mysqlColumnFlagZerofill == 0, mysqlTemporalType(def.typ) && !o.Hybrid:
 			def.flags |= mysqlColumnFlagBinary // as MySQL flags binary-collated results
 		}
+		if o.ExprItem && (def.typ == MySQLTypeVarString || def.typ == MySQLTypeJSON) {
+			def.decimals = 31 // a computed string's NOT_FIXED_DEC, as MySQL sends it
+		}
 		if o.OrgTable == "" {
 			if o.NotNull {
 				def.flags |= mysqlColumnFlagNotNull // COUNT(...)
@@ -2358,7 +2361,11 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		return MySQLTypeLong, mysqlCharsetBinary, intDisplayLength(11, unsigned), 0, unsigned
 	case "BIGINT", "INT8", "BIGSERIAL":
 		// BIGINT UNSIGNED: values past 2^63 read as negative without the
-		// flag (binary results carry the two's-complement bits).
+		// flag (binary results carry the two's-complement bits). BIGINT(n)
+		// is a system variable's length (1 for a switch, else 21).
+		if n, ok := typeLengthArg(sqlType); ok {
+			return MySQLTypeLongLong, mysqlCharsetBinary, n, 0, unsigned
+		}
 		return MySQLTypeLongLong, mysqlCharsetBinary, 20, 0, unsigned
 	case "FLOAT", "REAL", "DOUBLE":
 		// FLOAT(M,D)/DOUBLE(M,D) have D fixed decimals, which text results
@@ -2819,6 +2826,9 @@ func (c *MySQLClient) sendOKPacketInfo(affectedRows, lastInsertID uint64, info s
 func (c *MySQLClient) updateInfo(result engine.Result) string {
 	if records, duplicates, ok := result.RecordsInfo(); ok {
 		return fmt.Sprintf("Records: %d  Duplicates: %d  Warnings: %d", records, duplicates, c.warningCount())
+	}
+	if m := result.Message(); m != "" {
+		return m // PREPARE's "Statement prepared"
 	}
 	if !result.IsUpdate() {
 		return ""

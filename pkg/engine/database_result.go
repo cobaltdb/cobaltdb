@@ -37,7 +37,14 @@ type Result struct {
 	// CREATE TABLE ... SELECT (hasInfo); see RecordsInfo.
 	records, duplicates int64
 	hasInfo             bool
+	// message is another OK packet info text ("Statement prepared" for
+	// an SQL PREPARE); see Message.
+	message string
 }
+
+// Message is the OK packet info text of a statement MySQL answers with
+// one other than the record or row counts ("Statement prepared").
+func (r Result) Message() string { return r.message }
 
 // RecordsInfo is the record count and duplicate count of MySQL's OK
 // packet info ("Records: 2  Duplicates: 1  Warnings: 0"), ok false for a
@@ -78,9 +85,12 @@ type Rows struct {
 	// through Query (SELECT ... INTO OUTFILE): the MySQL protocol's OK.
 	affected  int64
 	columns   []string
-	declTypes []string       // declared types of the result columns, when known
-	nullItems []bool         // columns of bare NULL select items: MySQL's NULL type (#89)
-	origins   []ColumnOrigin // base-table columns the result columns read (resultColumnOrigins)
+	declTypes []string // declared types of the result columns, when known
+	nullItems []bool   // columns of bare NULL select items: MySQL's NULL type (#89)
+	// lengths are MySQL's display lengths of a SELECT's truth-valued
+	// items (a = b is LONGLONG of length 1), 0 for the others.
+	lengths []int
+	origins []ColumnOrigin // base-table columns the result columns read (resultColumnOrigins)
 	// originsFn computes origins on the first ColumnOrigins call: only the
 	// MySQL protocol and CREATE TABLE ... SELECT read them, and working
 	// them out was 7% of a point SELECT.
@@ -274,6 +284,11 @@ func (r *Rows) ColumnTypeHintsDeclared() ([]string, []bool) {
 		}
 		if fits {
 			hints[i], declared[i] = h, true
+		}
+	}
+	for i, n := range r.lengths {
+		if n > 0 && i < len(hints) && hints[i] == "BIGINT" {
+			hints[i] = "BIGINT(" + strconv.Itoa(n) + ")"
 		}
 	}
 	// A bare NULL select item is MySQL's NULL column type, with or

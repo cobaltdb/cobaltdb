@@ -39,7 +39,7 @@ func TestPrepareResultTypes(t *testing.T) {
 		{"SELECT AVG(DISTINCT IF(g > 1, d, f)) FROM pr", "DOUBLE"},
 		{"SELECT SUM(DISTINCT d) FROM pr", "DECIMAL(30,2)"},
 		{"SELECT 1e3", "DOUBLE"},
-		{"SELECT FALSE FROM pr", "BIGINT"},
+		{"SELECT FALSE FROM pr", "BIGINT(1)"}, // LONGLONG of length 1
 		{"SELECT EXP(g), ATAN2(g, 1) + 1 FROM pr", "DOUBLE,DOUBLE"},
 		{"SELECT NOW(), NOW(3), CURDATE(), CURTIME() FROM pr", "DATETIME,DATETIME(3),DATE,TIME"},
 		{"SELECT UNIX_TIMESTAMP(), UNIX_TIMESTAMP(dt) FROM pr", "BIGINT,BIGINT"},

@@ -29,6 +29,10 @@ type ColumnOrigin struct {
 	// temporal value that is not hybrid, with the BINARY flag (a derived
 	// table's column is never hybrid: MySQL reads it from a temporary table).
 	Computed, Hybrid bool
+	// ExprItem marks a select item of this statement that is no column
+	// reference (a derived column of a literal is not one): MySQL sends a
+	// computed string with decimals 31.
+	ExprItem bool
 	// readsColumn marks a derived table's column that reads a column
 	// (SELECT x.id FROM (SELECT id FROM t) x): CTAS gives it no implicit
 	// DEFAULT 0, as it does an expression.
@@ -186,6 +190,13 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 				known = known || len(s.cols) > 0
 			}
 		case *query.Identifier:
+			if strings.HasPrefix(e.Name, "@@") {
+				// A system variable: a nullable computed value (BINARY
+				// numbers), as MySQL describes it.
+				out = append(out, ColumnOrigin{Expression: true, Computed: true, ExprItem: true})
+				known = true
+				continue
+			}
 			o := lookup("", e.Name)
 			known = known || o.OrgTable != "" || o.NotNull || o.Computed || o.readsColumn
 			o.NotNull = o.NotNull && !correlatedAggregate
@@ -204,7 +215,7 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 			// values with it.
 			window := exprHasWindow(expr)
 			o := ColumnOrigin{NotNull: exprNotNull(expr, lookup, 0), Expression: !typeAggregatingExpr(expr),
-				Computed: !window, Hybrid: !window && hybridTypedExpr(expr)}
+				Computed: !window, Hybrid: !window && hybridTypedExpr(expr), ExprItem: true}
 			known = true
 			out = append(out, o)
 		}
@@ -249,7 +260,7 @@ func rollupColumnOrigins(stmt *query.SelectStmt, out []ColumnOrigin) {
 		nullable := star || i >= len(stmt.Columns) || readsColumnOutsideAggregates(stmt.Columns[i])
 		// A rolled-up group column is computed (MySQL's rollup group
 		// item): a number goes out with the BINARY flag.
-		out[i] = ColumnOrigin{Expression: true, NotNull: out[i].NotNull && !nullable, Computed: out[i].Computed || nullable && !star, Hybrid: out[i].Hybrid}
+		out[i] = ColumnOrigin{Expression: true, NotNull: out[i].NotNull && !nullable, Computed: out[i].Computed || nullable && !star, Hybrid: out[i].Hybrid, ExprItem: out[i].ExprItem}
 	}
 }
 
@@ -511,7 +522,11 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		return !nullable // DATABASE() is NULL without a database
 	}
 	switch x := e.(type) {
-	case *query.NumberLiteral, *query.StringLiteral, *query.BooleanLiteral, *query.IsNullExpr, *query.ExistsExpr:
+	case *query.NumberLiteral:
+		return x.SysVar == "" // @@autocommit is nullable in MySQL
+	case *query.StringLiteral:
+		return x.SysVar == ""
+	case *query.BooleanLiteral, *query.IsNullExpr, *query.ExistsExpr:
 		return true // EXISTS (...) is 1 or 0
 	case *query.Identifier:
 		return lookup("", x.Name).NotNull
@@ -566,8 +581,8 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		return all(results)
 	case *query.FunctionCall:
 		switch strings.ToUpper(x.Name) {
-		case "COUNT", "ISNULL", "BIT_AND", "BIT_OR", "BIT_XOR":
-			return true // BIT_OR over no rows is 0, BIT_AND all ones
+		case "COUNT", "ISNULL", "BIT_AND", "BIT_OR", "BIT_XOR", "IS_TRUE", "IS_FALSE", "IS_UNKNOWN":
+			return true // BIT_OR over no rows is 0, BIT_AND all ones; x IS TRUE is never NULL
 		case "NOW", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "SYSDATE", "UTC_TIMESTAMP",
 			"CURDATE", "CURRENT_DATE", "UTC_DATE", "CURTIME", "CURRENT_TIME", "UTC_TIME",
 			"CONNECTION_ID", "PI", "RAND", "COERCIBILITY", "ICU_VERSION",

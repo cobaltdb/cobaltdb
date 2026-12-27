@@ -3297,9 +3297,9 @@ func TestRegression_SystemVariables(t *testing.T) {
 	if got := scalar(t, db, "SELECT @@autocommit"); got != "1" {
 		t.Errorf("@@autocommit = %s", got)
 	}
-	// Unknown system variable resolves to NULL rather than erroring.
-	if rows := queryRows(t, db, "SELECT @@nonexistent_var x"); rows[0][0] != nil {
-		t.Errorf("@@nonexistent_var = %v, want NULL", rows[0][0])
+	// An unknown system variable is MySQL's 1193.
+	if _, err := db.Query(context.Background(), "SELECT @@nonexistent_var x"); err == nil || !strings.Contains(err.Error(), "Unknown system variable 'nonexistent_var'") {
+		t.Errorf("@@nonexistent_var: %v, want 1193", err)
 	}
 }
 

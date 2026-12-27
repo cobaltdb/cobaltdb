@@ -291,6 +291,10 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			out = append(out, typ) // DATABASE() is VARCHAR(64)
 			continue
 		}
+		if typ, ok := systemVariableDecl(expr); ok {
+			out = append(out, typ) // @@autocommit is LONGLONG(1), nullable
+			continue
+		}
 		switch e := expr.(type) {
 		case *query.StarExpr:
 			if e.Table == "" && !unknown {
@@ -933,6 +937,9 @@ func hintBase(hint string) string {
 
 // valueFitsHint reports whether a non-NULL value has the form of hint.
 func valueFitsHint(v interface{}, hint string) bool {
+	if strings.HasPrefix(hint, "BIGINT(") { // a system variable's BIGINT(n) [UNSIGNED]
+		hint = "BIGINT" + strings.TrimPrefix(hint[strings.IndexByte(hint, ')')+1:], "")
+	}
 	if hint == "BIGINT" {
 		switch v.(type) {
 		case int64, int, int32, bool:

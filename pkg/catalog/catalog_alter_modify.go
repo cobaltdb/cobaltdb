@@ -133,6 +133,15 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			}
 			newCol.Generated, newCol.generatedExpr = gen, genExpr
 			newCol.GeneratedKind = generatedKind(&stmt.Column)
+			withNew := append([]ColumnDef(nil), table.Columns...)
+			for i := range withNew {
+				if strings.EqualFold(withNew[i].Name, old.Name) {
+					withNew[i] = newCol
+				}
+			}
+			if err := generatedColumnOrderError(withNew); err != nil {
+				return err
+			}
 		}
 		if newCol.PrimaryKey || containsFold(table.PrimaryKey, old.Name) {
 			newCol.NotNull = true
@@ -673,6 +682,9 @@ func (c *Catalog) MoveColumn(tableName, name string, first bool, after string) (
 	newColumns := make([]ColumnDef, len(order))
 	for i, old := range order {
 		newColumns[i] = table.Columns[old]
+	}
+	if err := generatedColumnOrderError(newColumns); err != nil {
+		return err // MODIFY h ... FIRST before the generated column it reads
 	}
 	// Every row is rewritten, a chunk at a time while the scan goes on
 	// (catalog_alter_row_undo.go); the undo moves the values back.

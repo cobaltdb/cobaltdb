@@ -572,6 +572,9 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 	if windowStreamOff.Load() || table == nil || stmt.Distinct || len(stmt.GroupBy) > 0 || stmt.Having != nil {
 		return nil
 	}
+	if _, ok := emptyWindowsSortFirst(stmt, selectCols); ok {
+		return nil // the rows meet the windows in ORDER BY order (emptyWindowsPreSort)
+	}
 	var stages []*windowStream
 	var ws *windowStream
 	windowNames := map[string]bool{}

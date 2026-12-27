@@ -33,9 +33,9 @@ func TestPredicateResultsAreBigint(t *testing.T) {
 	for _, d := range (&MySQLClient{}).buildColumnDefinitionsForRows(rows.Columns(), rows) {
 		got = append(got, fmt.Sprintf("%#x/%d", d.typ, d.length))
 	}
-	// BOOLEAN and TINYINT(1) columns are TINY of length 1 (it was 4),
+	// Truth values are LONGLONG of length 1; BOOLEAN and TINYINT(1) columns are TINY of length 1 (it was 4),
 	// unsigned integers one shorter than signed ones, as in MySQL.
-	want := "0x8/20 0x8/20 0x8/20 0x8/20 0x8/20 0x1/1 0x1/4 0x1/3 0x1/1 0x3/10"
+	want := "0x8/1 0x8/1 0x8/1 0x8/1 0x8/1 0x1/1 0x1/4 0x1/3 0x1/1 0x3/10"
 	if g := strings.Join(got, " "); g != want {
 		t.Errorf("got  %s\nwant %s", g, want)
 	}

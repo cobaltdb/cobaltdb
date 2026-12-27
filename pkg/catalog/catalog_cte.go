@@ -211,7 +211,7 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 				if err != nil {
 					// Clean up on error
 					delete(c.cteResults, cteName)
-					return nil, nil, fmt.Errorf("recursive CTE %s: %w", cte.Name, err)
+					return nil, nil, err
 				}
 				createdCTEResults = append(createdCTEResults, cteName)
 				continue
@@ -749,7 +749,7 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 		for _, rs := range recursives {
 			_, more, err := c.selectLocked(rs, args)
 			if err != nil {
-				return fmt.Errorf("recursive member (depth %d): %w", depth, err)
+				return err // as MySQL words it (1690, 3636, ...), no CTE prefix
 			}
 			newRows = append(newRows, more...)
 		}

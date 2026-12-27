@@ -122,6 +122,9 @@ func IsNativeFunction(name string) bool {
 // written is the name as the statement spells it, which MySQL's message
 // repeats.
 func checkFunctionArity(name, written string, n int) error {
+	if internalDDFunctions[name] {
+		return &InternalFunctionError{Name: written}
+	}
 	a, ok := nativeFunctionArity[name]
 	if !ok || (n >= a.min && (a.max < 0 || n <= a.max) && (functionArityParity[name] == 0 || n%2 == functionArityParity[name]%2)) {
 		return nil
@@ -130,6 +133,73 @@ func checkFunctionArity(name, written string, n int) error {
 		return fmt.Errorf("syntax error near '%s(': wrong number of arguments", strings.ToLower(name))
 	}
 	return &ArityError{Name: written}
+}
+
+// internalDDFunctions are MySQL's data dictionary functions, which only
+// its own information_schema views may call (3566 elsewhere, before the
+// arguments are counted).
+var internalDDFunctions = map[string]bool{
+	"CAN_ACCESS_COLUMN":                        true,
+	"CAN_ACCESS_DATABASE":                      true,
+	"CAN_ACCESS_EVENT":                         true,
+	"CAN_ACCESS_RESOURCE_GROUP":                true,
+	"CAN_ACCESS_ROUTINE":                       true,
+	"CAN_ACCESS_TABLE":                         true,
+	"CAN_ACCESS_TRIGGER":                       true,
+	"CAN_ACCESS_USER":                          true,
+	"CAN_ACCESS_VIEW":                          true,
+	"GET_DD_COLUMN_PRIVILEGES":                 true,
+	"GET_DD_CREATE_OPTIONS":                    true,
+	"GET_DD_INDEX_PRIVATE_DATA":                true,
+	"GET_DD_INDEX_SUB_PART_LENGTH":             true,
+	"GET_DD_PROPERTY_KEY_VALUE":                true,
+	"GET_DD_SCHEMA_OPTIONS":                    true,
+	"GET_DD_TABLESPACE_PRIVATE_DATA":           true,
+	"INTERNAL_AUTO_INCREMENT":                  true,
+	"INTERNAL_AVG_ROW_LENGTH":                  true,
+	"INTERNAL_CHECK_TIME":                      true,
+	"INTERNAL_CHECKSUM":                        true,
+	"INTERNAL_DATA_FREE":                       true,
+	"INTERNAL_DATA_LENGTH":                     true,
+	"INTERNAL_DD_CHAR_LENGTH":                  true,
+	"INTERNAL_GET_COMMENT_OR_ERROR":            true,
+	"INTERNAL_GET_DD_COLUMN_EXTRA":             true,
+	"INTERNAL_GET_ENABLED_ROLE_JSON":           true,
+	"INTERNAL_GET_HOSTNAME":                    true,
+	"INTERNAL_GET_USERNAME":                    true,
+	"INTERNAL_GET_VIEW_WARNING_OR_ERROR":       true,
+	"INTERNAL_INDEX_COLUMN_CARDINALITY":        true,
+	"INTERNAL_INDEX_LENGTH":                    true,
+	"INTERNAL_IS_ENABLED_ROLE":                 true,
+	"INTERNAL_IS_MANDATORY_ROLE":               true,
+	"INTERNAL_KEYS_DISABLED":                   true,
+	"INTERNAL_MAX_DATA_LENGTH":                 true,
+	"INTERNAL_TABLE_ROWS":                      true,
+	"INTERNAL_TABLESPACE_AUTOEXTEND_SIZE":      true,
+	"INTERNAL_TABLESPACE_DATA_FREE":            true,
+	"INTERNAL_TABLESPACE_EXTENT_SIZE":          true,
+	"INTERNAL_TABLESPACE_EXTRA":                true,
+	"INTERNAL_TABLESPACE_FREE_EXTENTS":         true,
+	"INTERNAL_TABLESPACE_ID":                   true,
+	"INTERNAL_TABLESPACE_INITIAL_SIZE":         true,
+	"INTERNAL_TABLESPACE_LOGFILE_GROUP_NAME":   true,
+	"INTERNAL_TABLESPACE_LOGFILE_GROUP_NUMBER": true,
+	"INTERNAL_TABLESPACE_MAXIMUM_SIZE":         true,
+	"INTERNAL_TABLESPACE_ROW_FORMAT":           true,
+	"INTERNAL_TABLESPACE_STATUS":               true,
+	"INTERNAL_TABLESPACE_TOTAL_EXTENTS":        true,
+	"INTERNAL_TABLESPACE_TYPE":                 true,
+	"INTERNAL_TABLESPACE_VERSION":              true,
+	"INTERNAL_UPDATE_TIME":                     true,
+	"INTERNAL_USE_TERMINOLOGY_PREVIOUS":        true,
+}
+
+// InternalFunctionError is MySQL's 3566 for a data dictionary function
+// called by a statement.
+type InternalFunctionError struct{ Name string }
+
+func (e *InternalFunctionError) Error() string {
+	return "Access to native function '" + e.Name + "' is rejected."
 }
 
 // ArityError is MySQL's 1582: a native function called with the wrong

@@ -308,11 +308,16 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			seen[toLowerFast(pk)] = true
 		}
 		for _, pkCol := range stmt.PrimaryKey {
+			found := false
 			for _, col := range tableDef.Columns {
 				if strings.EqualFold(col.Name, pkCol) {
 					pkCol = col.Name // the declared spelling, as MySQL lists key parts
+					found = true
 					break
 				}
+			}
+			if !found && !query.IsFunctionalKeyPart(pkCol) {
+				return fmt.Errorf("Key column '%s' doesn't exist in table", pkCol) //nolint:staticcheck // MySQL's message (1072)
 			}
 			if !seen[toLowerFast(pkCol)] {
 				tableDef.PrimaryKey = append(tableDef.PrimaryKey, pkCol)
@@ -382,6 +387,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 				return unknownGeneratedColumnError(bad)
 			}
 		}
+	}
+	if err := generatedColumnOrderError(tableDef.Columns); err != nil {
+		return err
 	}
 	if err := generatedAutoIncrementError(tableDef); err != nil {
 		return err
@@ -1778,6 +1786,9 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		withNew := TableDef{Columns: append(append([]ColumnDef(nil), table.Columns...), newCol)}
 		if err := generatedAutoIncrementError(&withNew); err != nil {
 			return err
+		}
+		if err := generatedColumnOrderError(withNew.Columns); err != nil {
+			return err // ADD g INT AS (g + 1)
 		}
 		for _, fk := range table.ForeignKeys {
 			if err := storedGeneratedForeignKeyError(&withNew, fk); err != nil {

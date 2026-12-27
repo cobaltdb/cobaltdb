@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -23,6 +24,10 @@ const (
 	// yearColumnAggDecl is MIN/MAX of a YEAR column without GROUP BY: a
 	// YEAR without ZEROFILL on the wire, a year in CTAS.
 	yearColumnAggDecl = "\x00YEARC"
+	// sysVar*Decl type a system variable select item (@@autocommit) by
+	// its kind (catalog.SystemVariableKind): MySQL's nullable LONGLONG of
+	// length 1 or 21, DOUBLE(23,6) and VAR_STRING of 21845 characters.
+	sysVarDeclPrefix = "\x00SYSVAR"
 )
 
 // integerFunctionTypes maps MySQL functions whose result is always an
@@ -183,6 +188,19 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 
 // integerDeclHint is declaredHint for intDecl and intUnsignedDecl.
 func integerDeclHint(declared string) (string, bool) {
+	if kind, ok := strings.CutPrefix(declared, sysVarDeclPrefix); ok {
+		switch kind {
+		case "b":
+			return "BIGINT(1)", true
+		case "u":
+			return "BIGINT(21) UNSIGNED", true
+		case "s":
+			return "BIGINT(21)", true
+		case "d":
+			return "DOUBLE(23,6)", true
+		}
+		return "VARCHAR(21845)", true
+	}
 	switch declared {
 	case intDecl:
 		return "BIGINT", true
@@ -197,6 +215,19 @@ func integerDeclHint(declared string) (string, bool) {
 // integerDeclColumnType is the column type CTAS gives intDecl and
 // intUnsignedDecl results.
 func integerDeclColumnType(declared string) (string, bool) {
+	if kind, ok := strings.CutPrefix(declared, sysVarDeclPrefix); ok {
+		switch kind { // CREATE TABLE ... AS SELECT @@v, as MySQL types it
+		case "b":
+			return "INT", true
+		case "u":
+			return "BIGINT UNSIGNED", true
+		case "s":
+			return "BIGINT", true
+		case "d":
+			return "DOUBLE(22,6)", true
+		}
+		return "TEXT", true
+	}
 	switch declared {
 	case intDecl:
 		return "INT", true
@@ -947,4 +978,82 @@ func unsignedBranchesType(e query.Expression, lookup func(qualifier, column stri
 func yearCall(e query.Expression) bool {
 	fc, ok := e.(*query.FunctionCall)
 	return ok && strings.EqualFold(fc.Name, "YEAR") && len(fc.Args) == 1 && !fc.Extract
+}
+
+// systemVariableDecl is the declared type of a system variable select
+// item: an @@v identifier, or the literal a session's value of it was
+// substituted as.
+func systemVariableDecl(e query.Expression) (string, bool) {
+	name := ""
+	switch x := e.(type) {
+	case *query.Identifier:
+		if strings.HasPrefix(x.Name, "@@") {
+			name = x.Name
+		}
+	case *query.NumberLiteral:
+		name = x.SysVar
+	case *query.StringLiteral:
+		name = x.SysVar
+	}
+	if name == "" {
+		return "", false
+	}
+	return sysVarDeclPrefix + string(catalog.SystemVariableKind(name)), true
+}
+
+// predicateLengthFunctions are the integer functions MySQL sends with a
+// display length below BIGINT's (its max_length): truth values 1,
+// STRCMP and INTERVAL 2.
+var predicateLengthFunctions = map[string]int{
+	"ISNULL": 1, "REGEXP_LIKE": 1, "MEMBER_OF": 1, "XOR": 1, "IS_IPV4": 1,
+	"IS_IPV6": 1, "IS_IPV4_COMPAT": 1, "IS_IPV4_MAPPED": 1, "IS_UUID": 1,
+	"JSON_OVERLAPS": 1, "JSON_SCHEMA_VALID": 1, "IS_FREE_LOCK": 1,
+	"IS_TRUE": 1, "IS_FALSE": 1, "IS_UNKNOWN": 1, "STRCMP": 2, "INTERVAL": 2,
+}
+
+// predicateDisplayLength is the display length MySQL sends for a select
+// item that is a truth value (a = b, IN, LIKE, IS NULL, NOT, AND, TRUE,
+// EXISTS, ...), or 0: they are LONGLONG of length 1, not 20.
+func predicateDisplayLength(e query.Expression) int {
+	switch x := e.(type) {
+	case *query.BinaryExpr:
+		switch x.Operator {
+		case query.TokenEq, query.TokenNeq, query.TokenLt, query.TokenGt, query.TokenLte,
+			query.TokenGte, query.TokenNullSafeEq, query.TokenAnd, query.TokenOr:
+			return 1
+		}
+	case *query.InExpr, *query.BetweenExpr, *query.LikeExpr, *query.IsNullExpr, *query.ExistsExpr, *query.BooleanLiteral:
+		return 1
+	case *query.UnaryExpr:
+		if x.Operator == query.TokenNot {
+			return 1
+		}
+	case *query.FunctionCall:
+		if len(x.OrderBy) == 0 && !x.Distinct {
+			return predicateLengthFunctions[strings.ToUpper(x.Name)]
+		}
+	}
+	return 0
+}
+
+// predicateLengths is predicateDisplayLength per result column of a
+// select list without stars, or nil.
+func predicateLengths(stmt *query.SelectStmt, n int) []int {
+	if stmt == nil || len(stmt.Columns) != n {
+		return nil
+	}
+	var out []int
+	for i, col := range stmt.Columns {
+		expr := col
+		if a, ok := col.(*query.AliasExpr); ok {
+			expr = a.Expr
+		}
+		if l := predicateDisplayLength(expr); l > 0 {
+			if out == nil {
+				out = make([]int, n)
+			}
+			out[i] = l
+		}
+	}
+	return out
 }

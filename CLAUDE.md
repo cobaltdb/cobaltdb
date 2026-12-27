@@ -127,6 +127,9 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   DATE/DATETIME/TIME values as their numbers (`isBitOperator` with
   `TemporalNumber`) and DOUBLE operands half to even
   (`bitApproximateOperands`).
+  MySQL's data dictionary functions (`internalDDFunctions`) are 3566
+  when parsed; a missing function's 1305 names it as written
+  (`writtenMissingFunction`, `qualified_missing_table.go`).
   Builtins' argument counts are checked when a call is parsed
   (`checkFunctionArity`, `pkg/query/function_arity.go`: 1582, or 1064 for
   MySQL's grammar functions); CAST takes the type names in
@@ -904,7 +907,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the last sorted window's order (each window partitions the rows in the
   previous window's order; partitions by key, `windowRowOrder`,
   `permuteRows`, which also permutes fullRows in place so callers stay
-  aligned), as MySQL returns them without ORDER BY; an ORDER BY's stable
+  aligned), as MySQL returns them without ORDER BY (windows that all
+  have an empty OVER () get the rows sorted by the statement's ORDER BY
+  first, `emptyWindowsPreSort`, `catalog_window_presort.go`: not
+  grouped, no window or RAND in the ORDER BY, a join's ORDER BY of its
+  first table only; the streamed path declines them); an ORDER BY's stable
   sort then leaves tied rows in that order, as MySQL's
   (`TestWindowOrderByTiesKeepWindowOrder`); windows with an empty OVER ()
   do not reorder.
@@ -956,6 +963,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   item; a fractional n is `WindowFrameBound.Fraction`, refused for ROWS
   with 3586) and for `INTERVAL n unit PRECEDING/FOLLOWING` (`WindowFrameBound.Unit`;
   the key is a time, kept as Unix seconds, shifted by `shiftUnixSeconds`). Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w frame)`)
+  Frame bounds are checked when parsed (`frameBoundsError`: 3584, 3585,
+  3586 for an end before the start's side).
   are expanded on the token stream before parsing (`expandNamedWindows`,
   `pkg/query/parser.go`; a window starting with another's name extends it);
   window names are statement-wide. MySQL's window name errors
@@ -1008,7 +1017,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   session variables keep their value in `Session.systemVars`
   (`setSwitchLocked`'s default; ON/OFF are 1/0), SET GLOBAL/PERSIST
   leaves the session alone (`globalScope`), and `sessionReadOnlyVariables`
-  are 1621. sql_require_primary_key refuses CREATE TABLE without a primary
+  are 1621. Names outside MySQL 8.4's variables are 1193, read or SET
+  (`catalog.IsSystemVariable`, `mysqlVariableNames`, generated from a
+  MySQL server; removed ones old drivers read, `legacyVariableNames`,
+  still answer, read and SET), and integer variables check SET values against their
+  ranges (`catalog.IntegerVariableValue`, `mysqlIntegerVariables`: 1232,
+  clamped with 1292). sql_require_primary_key refuses CREATE TABLE without a primary
   key and DROP PRIMARY KEY (3750, `requirePrimaryKey`). `SELECT @...` is
   executed by the engine, not answered by the protocol.
   MySQL protocol sessions (`updateSetIsSequential`) refuse a subquery of
@@ -1745,7 +1759,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `query.CharsetCastEvaluator`, `SQLModeFlags.NotStrict`, bound for
     queries too). CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET
     cs) are a CastExpr with `Charset` (and `Using`): cs's default
-    collation (`castCharsetCollation`), characters cs lacks become '?'
+    collation (`castCharsetCollation`; COLLATION()/CHARSET() report cs's own collation,
+    `ReportedCollationName`, `namedCharsetCollation`; USING binary is CAST AS
+    BINARY), characters cs lacks become '?'
     and a binary string's bytes are read in cs (`charsetRoundTrip`,
     `pkg/charset`); storage stays UTF-8, so HEX of a latin1 or ucs2
     result shows UTF-8 bytes. Date and time functions returning NULL for an argument they
@@ -2500,7 +2516,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `restoreBinaryRowNumber`), index keys are "D:" + text, and comparisons, + - * / %, SUM/AVG,
   ROUND/TRUNCATE/FLOOR/CEIL/ABS, unary minus and CAST AS DECIMAL with a
   Decimal operand are exact (`catalog_decimal_exact.go`); CAST AS
-  DECIMAL(p,s) clamps to the type's largest value (p defaults to 10). Decimal has no
+  DECIMAL(p,s) clamps to the type's largest value (p defaults to 10;
+  1264 through `noteConversion`, naming `CastExpr.ItemName`). Decimal has no
   String method: fmt.Stringer values are read as text. Code switching on
   value types must handle Decimal (a DOUBLE column takes its float).
   A DECIMAL division (`/` of integers or DECIMAL-typed operands) is
@@ -2755,6 +2772,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `DB.TableStoredColumns` lists the other columns (used by the CLI dump).
   ALTER TABLE ADD COLUMN of a generated column computes it for the existing
   rows in the ADD COLUMN backfill.
+  A generated column reads only ordinary columns and generated columns
+  defined before it (3107, `generatedColumnOrderError`, at CREATE, ADD,
+  MODIFY and `MoveColumn`).
   A column a generated column reads cannot be dropped or renamed (3108,
   `ensureColumnNotUsedByGenerated`), nor renamed while a declared CHECK
   reads it (3959, `ensureColumnNotRenamedUnderCheck`; type-implied checks
@@ -4302,6 +4322,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the engine binds before a query reads information_schema.COLUMNS
   (`DB.bindViewColumnTypes`, `catalog.BindViewColumnTypes`: typing a
   view takes c.mu, which the build already holds).
+- System variable select items (`@@v`, or the literal a session value
+  was substituted as, `NumberLiteral.SysVar`/`StringLiteral.SysVar`)
+  are typed by `catalog.SystemVariableKind` (`mysqlVariableKinds`,
+  generated from a MySQL server; `systemVariableDecl`: hints BIGINT(1),
+  BIGINT(21) [UNSIGNED], DOUBLE(23,6), VARCHAR(21845)) and nullable; a
+  computed string (`ColumnOrigin.ExprItem`) goes out with decimals 31,
+  and a SELECT's truth-valued items with MySQL's display length 1
+  (`predicateDisplayLength`, `Rows.lengths`, set by `selectResult` only,
+  so set operations and CTAS still read `intDecl`).
 - Result column metadata: `DB.resultColumnOrigins` (`result_origin.go`)
   gives result columns that read a base table's column (plain references
   and `*`) their table, original name and key flags

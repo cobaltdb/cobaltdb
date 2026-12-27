@@ -34,7 +34,7 @@ func TestIntegerResultTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	want := []string{"BIGINT", "BIGINT", "BIGINT", "BIGINT UNSIGNED"}
+	want := []string{"BIGINT", "BIGINT(1)", "BIGINT", "BIGINT UNSIGNED"} // NULL = 1 is LONGLONG of length 1
 	hints := rows.ColumnTypeHints()
 	for i, w := range want {
 		if i >= len(hints) || hints[i] != w {

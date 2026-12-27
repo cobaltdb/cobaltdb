@@ -2936,9 +2936,20 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			if _, err := p.expect(TokenDefault); err != nil {
 				return err
 			}
+			// SET DEFAULT (expr) is an expression default, as in CREATE
+			// TABLE, but MySQL's ALTER reads a parenthesized plain literal
+			// as the literal: SET DEFAULT (5) is '5', (-2) an expression.
+			parenthesized := p.current().Type == TokenLParen
+			unsignedLiteral := p.peek().Type == TokenNumber || p.peek().Type == TokenString
 			def, err := p.parseExpression()
 			if err != nil {
 				return err
+			}
+			switch def.(type) {
+			case *NumberLiteral, *StringLiteral:
+				stmt.Column.DefaultParenthesized = parenthesized && !unsignedLiteral
+			default:
+				stmt.Column.DefaultParenthesized = parenthesized
 			}
 			stmt.Action = "SET_DEFAULT"
 			stmt.Column.Default = def

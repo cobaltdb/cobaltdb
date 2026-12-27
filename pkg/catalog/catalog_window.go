@@ -29,7 +29,7 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 	// so a query without ORDER BY returns them in the last sorted
 	// window's order: SELECT id, ROW_NUMBER() OVER (ORDER BY v DESC)
 	// lists the highest v first. order is that sequence of row indexes.
-	var order []int
+	order := c.emptyWindowsPreSort(rows, selectCols, table, stmt, args, fullRows)
 	for colIdx, ci := range selectCols {
 		if !ci.isWindow || ci.windowExpr == nil {
 			continue

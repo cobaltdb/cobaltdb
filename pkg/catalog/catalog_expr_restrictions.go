@@ -312,3 +312,39 @@ func unknownColumnIn(expr query.Expression, cols []ColumnDef, extra ...string) s
 func unknownGeneratedColumnError(column string) error {
 	return fmt.Errorf("Unknown column '%s' in 'generated column function'", column) //nolint:staticcheck // MySQL's message (1054)
 }
+
+// errGeneratedColumnOrder is MySQL's 3107.
+var errGeneratedColumnOrder = fmt.Errorf("Generated column can refer only to generated columns defined prior to it.") //nolint:staticcheck // MySQL's message (3107)
+
+// generatedColumnOrderError is 3107 when a generated column of cols reads
+// itself or a generated column defined after it (ordinary columns may be
+// read wherever they are).
+func generatedColumnOrderError(cols []ColumnDef) error {
+	pos := make(map[string]int, len(cols))
+	for i := range cols {
+		pos[strings.ToLower(cols[i].Name)] = i
+	}
+	for i := range cols {
+		expr := cols[i].generatedExpr
+		if expr == nil {
+			continue
+		}
+		bad := false
+		walkColumnRefs(expr, func(e query.Expression) {
+			name := ""
+			switch x := e.(type) {
+			case *query.Identifier:
+				name = x.Name
+			case *query.QualifiedIdentifier:
+				name = x.Column
+			}
+			if j, ok := pos[strings.ToLower(name)]; ok && j >= i && cols[j].generatedExpr != nil {
+				bad = true
+			}
+		})
+		if bad {
+			return errGeneratedColumnOrder
+		}
+	}
+	return nil
+}

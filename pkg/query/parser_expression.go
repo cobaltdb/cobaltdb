@@ -1364,6 +1364,10 @@ func (p *Parser) parseConvert() (Expression, error) {
 			// CONVERT(varbinary_col USING utf8mb4) = 'OK' compares under
 			// utf8mb4_0900_ai_ci.
 			result = &CastExpr{Expr: expr, DataType: TokenText, TypeName: "CHAR", Length: -1, Scale: -1, Charset: strings.ToLower(cs), Using: true}
+		default:
+			// CONVERT(x USING binary) is x's bytes, a binary string, as
+			// CAST(x AS BINARY) is (COLLATION() reports binary).
+			result = &CastExpr{Expr: expr, DataType: TokenIdentifier, TypeName: "BINARY", Length: -1, Scale: -1}
 		}
 	default:
 		return nil, fmt.Errorf("expected , or USING in CONVERT, got %s", p.current().Literal)
@@ -2045,7 +2049,16 @@ func (p *Parser) identifierExpr(name string) Expression {
 		v, ok := p.variables(name)
 		switch {
 		case ok:
-			return valueLiteral(v)
+			lit := valueLiteral(v)
+			if strings.HasPrefix(name, "@@") {
+				switch l := lit.(type) {
+				case *NumberLiteral:
+					l.SysVar = name
+				case *StringLiteral:
+					l.SysVar = name
+				}
+			}
+			return lit
 		case !strings.HasPrefix(name, "@@"):
 			return &NullLiteral{}
 		}
@@ -2074,6 +2087,10 @@ func valueLiteral(v interface{}) Expression {
 		return &NumberLiteral{Value: x.Value, Raw: x.Text}
 	case int64:
 		return &NumberLiteral{Value: float64(x), Raw: strconv.FormatInt(x, 10)}
+	case uint64:
+		// A BIGINT UNSIGNED value (SET @v = 18446744073709551615) reads
+		// back as the literal it was, unsigned: it was a string.
+		return &NumberLiteral{Value: float64(x), Raw: strconv.FormatUint(x, 10)}
 	case float64:
 		return &NumberLiteral{Value: x, Raw: strconv.FormatFloat(x, 'g', -1, 64)}
 	case bool:
