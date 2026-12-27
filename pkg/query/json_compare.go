@@ -66,6 +66,12 @@ func jsonComparison(ev Evaluator, op TokenType, le, re Expression, left, right i
 	} else if rk == 0 {
 		rk = jsonColumnKind(ev, re)
 	}
+	return jsonCompareKinds(op, lk, rk, left, right)
+}
+
+// jsonCompareKinds compares left and right as JSON values of kinds lk and
+// rk (0: a value converted to JSON, a boolean as true/false).
+func jsonCompareKinds(op TokenType, lk, rk int, left, right interface{}) (result interface{}, handled bool) {
 	if left == nil || right == nil {
 		if op == TokenNullSafeEq {
 			return left == nil && right == nil, true

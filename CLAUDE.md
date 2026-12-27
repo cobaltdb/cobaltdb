@@ -1500,14 +1500,26 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   temporal column an integer bound that names no date is the zero date
   (`zeroDatetimeText`), and so is a text bound next to a
   DATE/DATETIME/TIMESTAMP column (`noDateBound`; index ranges skip such
-  bounds, `noDateBetweenBound`).
+  bounds, `noDateBetweenBound`), but only when another bound converts
+  to the column's type: with none converting (numbers naming no date, 0,
+  another column, even a DATE one) and not all bounds strings the column
+  compares as its number with doubles (`dateColumnBetweenNumbers`,
+  MySQL's convert_constant_item: d BETWEEN 0 AND 99999999999999 holds).
   GREATEST/LEAST with a DATE/DATETIME/TIMESTAMP argument
   (`query.TemporalTypeEvaluator`, `EvalContext.TemporalType`) compare
   every argument converted to that type and return one
-  (`temporalExtreme`, `pkg/query/temporal_extreme.go`; a value that is no
-  date is skipped); of TIME values only they are a TIME
+  (`temporalExtreme`, `pkg/query/temporal_extreme.go`; with an argument
+  that is no date LEAST compares the texts, while GREATEST compares the
+  dates, that argument the zero date, and writes the result with the
+  function's digits: six for a string or DOUBLE argument, a DECIMAL's
+  scale); of TIME values only they are a TIME
   (`temporalExprBase`, `temporalExpr`); with a DOUBLE argument they compare numbers as
-  doubles (`doubleExtremeArguments`).
+  doubles (`doubleExtremeArguments`); with a JSON argument they compare
+  every argument as text, a JSON one as its JSON text (`jsonExtreme`:
+  LEAST(5, j->'$.k') of "v" is '"v"'). SUM/AVG/STD/BIT_* of a temporal
+  expression (DATE(d), d + INTERVAL, CAST AS DATE, GREATEST/LEAST with a
+  temporal argument, COALESCE/IFNULL of temporal values) add its number
+  as of a temporal column (`enumAggregatesAsNumbers`' `isTemporalExpr`).
 - **Text in arithmetic** — + - * with a text operand (string, StringBox,
   bytes; typed so for a string function's result or MOD() of one too,
   `approximateExpr` through `TextTypedExpression`) are DOUBLE in MySQL: no exact BIGINT/UNSIGNED result and no 1690
@@ -1766,7 +1778,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     syntax: hex and _binary literals, CAST AS BINARY, the BINARY
     operator (parsed as COLLATE 'binary'), BINARY/VARBINARY
     columns but not BLOBs, `binaryResultFunctions` and collation-keeping
-    functions of one, `catalog_regexp_charset.go`; the same test,
+    functions of one, `catalog_regexp_charset.go`; an LPAD/RPAD of a
+    constant NULL or negative length, or REPEAT of such a count, is none,
+    as MySQL folds it, `foldsToNullPad`; the same test,
     `IsBinaryString`, makes LIKE match bytes and CHARSET()/COLLATION()
     'binary'). MySQL refuses it when
     the statement is resolved; here only a call that runs fails. ORDER BY
@@ -3869,13 +3883,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`Rows.JSONStringColumns`, `formatJSONValues`); the canonical writer is
   `query.WriteMySQLJSON`. String functions (`jsonTextStringFunctions`) read
   such extractions as their JSON text (`jsonExtractionsAsText`: strings
-  quoted, as MySQL's CONCAT(j->'$.k') gives '"v"'). Comparisons, IN lists, conditions and ORDER BY
+  quoted, as MySQL's CONCAT(j->'$.k') gives '"v"'; HEX a number's text
+  too, HEX(j->'$.k') of 1 is '31'). Comparisons, IN lists, conditions and ORDER BY
   of JSON operands the syntax shows (`->`, JSON_EXTRACT, JSON functions,
   CAST AS JSON; `query.JSONOperandKind`, `pkg/query/json_compare.go`)
   follow MySQL's JSON order; a JSON column counts next to another JSON
   operand, under NOT/AND/OR/XOR (`jsonColumnKind`) and, once some table
   has a JSON column (`Catalog.jsonColumns`, `JSONColumnsInUse`), next to
-  any value in comparisons and IN lists; MIN/MAX and hash-join keys do not.
+  any value in comparisons and IN lists (an IN list with a JSON column
+  item compares every item as JSON, TRUE as JSON true: 1 IN (j, TRUE) is
+  false, `jsonColumnListItem`, `jsonCompareKinds`); MIN/MAX and
+  hash-join keys do not.
   A JSON aggregate's result substitutes as CAST(text AS JSON)
   (`aggregateLiteral`). An IN list with a JSON item compares each item as
   JSON (`jsonListItem`). ORDER BY and window ORDER BY of JSON values use

@@ -203,8 +203,13 @@ func jsonExtractionsAsText(name string, exprs []Expression, args []interface{}) 
 	if !jsonTextStringFunctions[strings.ToUpper(name)] {
 		return
 	}
+	hex := strings.EqualFold(name, "HEX")
 	for i := 0; i < len(args) && i < len(exprs); i++ {
 		args[i] = JSONExtractionText(exprs[i], args[i])
+		if n, isInt := args[i].(int64); isInt && hex && jsonOperandKind(exprs[i]) == 2 {
+			// HEX reads the JSON text too: HEX(j->'$.k') of 1 is '31'.
+			args[i] = strconv.FormatInt(n, 10)
+		}
 	}
 }
 

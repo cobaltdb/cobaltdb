@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A DATE/DATETIME column BETWEEN bounds none of which converts to the column's type (a number naming no date, 0, another column) compares the column as its number, as MySQL does: `d BETWEEN 0 AND 99999999999999` and `d BETWEEN b AND 9223372036854775807` hold (they were false)
+- GREATEST of a date and an argument that is no date returns the date with the function's digits (`GREATEST(d, 'abc')` is '2024-01-31 00:00:00.000000', `GREATEST(d, 5)` the date), as MySQL compares them; it returned the other argument
+- GREATEST/LEAST with a JSON argument compare every argument as text, the JSON one as its JSON text (`LEAST(5, j->'$.k')` of "v" is '"v"'), HEX of a JSON extraction is its text's hex (`HEX(j->'$.k')` of 1 is 31), and an IN list holding a JSON column compares every item as JSON (`1 IN (j, TRUE)` is false)
+- SUM, AVG, STD and BIT_* of a DATE/DATETIME/TIME expression (DATE(d), d + INTERVAL 1 DAY, CAST AS DATE, GREATEST(d, ...), COALESCE(d, d2)) add its number as of a temporal column: SUM(DATE(d)) added years
+- A regular expression function over an LPAD/RPAD of a constant NULL or negative length (or REPEAT of such a count) returns NULL instead of 3995, as MySQL folds the call before checking character sets.
 - An UPDATE changing a unique key writes its rows in the order MySQL reads them through the WHERE's index range, so `UPDATE t SET a = b, b = a WHERE a > 2` frees a value before the row taking it, and 1062 names the value MySQL names.
 - A strict multi-table UPDATE or DELETE fails with 1292 when its first table's own condition meets text MySQL refuses as a number (`UPDATE a JOIN b ON ... WHERE a.s = 5` over a row 'abc'), also for a row that joins nothing, when MySQL reads that table first (its filter estimate leaves about one row); the join ran it quietly.
 - A derived set operation column whose first branch is NULL takes a later branch's DECIMAL type, and two DECIMAL branches make the wider type (`SELECT * FROM (SELECT d ... UNION SELECT CAST(-3.5 AS DECIMAL(5,3))) w` gives -3.500); MIN/MAX of a date column count as dates when deciding a set operation's string columns, so `u UNION d UNION MAX(dt)` writes 5 and -3.50 as MySQL does.

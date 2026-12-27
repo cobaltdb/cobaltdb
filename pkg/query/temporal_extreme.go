@@ -103,6 +103,40 @@ func temporalExtreme(name string, exprs []Expression, args []interface{}, ev Eva
 		}
 		keys[i] = key
 	}
+	if failed && upper == "GREATEST" {
+		// GREATEST still compares the dates, an argument that is no date
+		// counting as the zero date, and writes the greatest with the
+		// function's digits: a string or DOUBLE argument has six, a
+		// DECIMAL its scale (GREATEST(d, 'abc') is '2024-01-31
+		// 00:00:00.000000', GREATEST(d, 5) the date as it is).
+		best := -1
+		for i, key := range keys {
+			if key != "" && (best < 0 || key > keys[best]) {
+				best = i
+			}
+		}
+		if best >= 0 {
+			digits := fsp
+			if kind == "DATETIME" {
+				for i, a := range args {
+					if _, hex := IsHexLiteral(exprs[i]); hex || te.TemporalType(exprs[i], a) != "" {
+						continue // a hex literal has no digits
+					}
+					if scale, ok := decimalScaleOf(exprs[i], ev); ok {
+						digits = max(digits, min(scale, 6))
+					} else if _, isString := textArgument(a); isString {
+						digits = 6
+					} else if _, isFloat := a.(float64); isFloat {
+						digits = 6
+					}
+				}
+			}
+			if v, err := cast.EvalTemporalCast(args[best], kind, digits); err == nil && v != nil {
+				return v, true
+			}
+			return keys[best], true
+		}
+	}
 	if failed {
 		for i := range args {
 			keys[i] = extremeText(exprs[i], args[i], ev)

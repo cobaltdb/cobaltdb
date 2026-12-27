@@ -170,6 +170,9 @@ func searchedArgument(name string, n int) int {
 
 // RegexpOperandCharset implements query.RegexpCharsetEvaluator.
 func (ctx *EvalContext) RegexpOperandCharset(e query.Expression) (string, bool, bool) {
+	if ctx != nil && foldsToNullPad(e, ctx) {
+		return "", false, false
+	}
 	if binaryStringExpr(e, ctx, 0, false) {
 		return "binary", true, true
 	}
@@ -188,4 +191,45 @@ func (ctx *EvalContext) IsBinaryString(e query.Expression) bool {
 		return false
 	}
 	return binaryStringExpr(e, ctx, 0, true)
+}
+
+// foldsToNullPad reports an LPAD/RPAD whose length, or a REPEAT whose
+// count, is a constant that is NULL or below zero: MySQL folds the call
+// to a constant when it resolves it, so a regular expression function
+// meets no binary operand there (REGEXP_INSTR(RPAD(0x61, -1, 'x'), 'a')
+// is NULL, not 3995).
+func foldsToNullPad(e query.Expression, ctx *EvalContext) bool {
+	fc, ok := unaliased(e).(*query.FunctionCall)
+	if !ok {
+		return false
+	}
+	switch name := strings.ToUpper(fc.Name); {
+	case (name == "LPAD" || name == "RPAD") && len(fc.Args) == 3, name == "REPEAT" && len(fc.Args) == 2:
+	default:
+		return false
+	}
+	var literal func(query.Expression) bool
+	literal = func(a query.Expression) bool {
+		switch x := a.(type) {
+		case *query.NumberLiteral, *query.StringLiteral, *query.BooleanLiteral, *query.NullLiteral:
+			return true
+		case *query.UnaryExpr:
+			return literal(x.Expr)
+		case *query.BinaryExpr:
+			return literal(x.Left) && literal(x.Right)
+		}
+		return false
+	}
+	if !literal(fc.Args[1]) {
+		return false
+	}
+	v, err := evaluateExpression(ctx.Catalog, nil, nil, fc.Args[1], nil)
+	if err != nil {
+		return false
+	}
+	if v == nil {
+		return true
+	}
+	n, ok := toFloat64(quietArithmeticOperand(v))
+	return ok && n < 0
 }

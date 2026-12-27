@@ -2703,6 +2703,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := temporalExtreme(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
+	if v, ok := jsonExtreme(e.Name, e.Args, args, ev); ok {
+		return v, nil
+	}
 	mixedExtremeText(e.Name, e.Args, args, ev)
 	doubleExtremeArguments(e, args, ev)
 	if v, ok := foldedExtreme(e.Name, e.Args, args, ev); ok && !e.BinaryCollation {
@@ -3080,6 +3083,16 @@ func jsonListItem(list []Expression) bool {
 	return false
 }
 
+// jsonColumnListItem reports whether an IN list has a JSON column item.
+func jsonColumnListItem(ev Evaluator, list []Expression) bool {
+	for _, item := range list {
+		if jsonColumnKind(ev, item) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // unquoteExtract evaluates JSON_UNQUOTE(JSON_EXTRACT(doc, path)) as
 // doc->>path, so a number keeps its JSON text (5000.00 of a DECIMAL
 // embedded with its scale; it was 5000). ok is false for other shapes.
@@ -3185,6 +3198,66 @@ func mixedExtremeText(name string, exprs []Expression, args []interface{}, ev Ev
 			args[i] = t
 		}
 	}
+}
+
+// jsonExtreme answers GREATEST/LEAST with a JSON argument: MySQL types
+// JSON as a string there, so every argument is compared as text, a JSON
+// one as its JSON text (LEAST(5, j->'$.k') of "v" is '"v"', GREATEST(2,
+// j->'$.k') of 10 is 2).
+func jsonExtreme(name string, exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {
+	upper := strings.ToUpper(name)
+	if (upper != "GREATEST" && upper != "LEAST") || len(args) < 2 || len(exprs) != len(args) {
+		return nil, false
+	}
+	columns := jsonColumnsInUse(ev)
+	isJSON := func(x Expression) bool {
+		return jsonOperandKind(x) != 0 || columns && jsonColumnKind(ev, x) != 0
+	}
+	any := false
+	for _, x := range exprs {
+		if isJSON(x) {
+			any = true
+			break
+		}
+	}
+	if !any {
+		return nil, false
+	}
+	best, found := "", false
+	for i, a := range args {
+		if a == nil {
+			return nil, true
+		}
+		var v interface{}
+		if isJSON(exprs[i]) {
+			v = JSONExtractionText(exprs[i], a)
+			if n, isInt := v.(int64); isInt {
+				v = strconv.FormatInt(n, 10)
+			}
+		} else {
+			v = StringContextText(exprs[i], a, ev)
+		}
+		var text string
+		switch x := v.(type) {
+		case string:
+			text = x
+		case []byte:
+			text = string(x)
+		case JSONText:
+			text = string(x)
+		case bool:
+			text = "0"
+			if x {
+				text = "1" // EXISTS (...), a predicate
+			}
+		default:
+			text = fmt.Sprint(x)
+		}
+		if !found || upper == "GREATEST" && text > best || upper == "LEAST" && text < best {
+			best, found = text, true
+		}
+	}
+	return best, true
 }
 
 // doubleExtremeArguments reads the numbers of a GREATEST or LEAST with a
@@ -3679,7 +3752,7 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	if e.Subquery == nil && (jsonOperandKind(e.Expr) != 0 || jsonColumnsInUse(ev) && jsonColumnKind(ev, e.Expr) != 0 || jsonListItem(e.List)) {
+	if e.Subquery == nil && (jsonOperandKind(e.Expr) != 0 || jsonColumnsInUse(ev) && (jsonColumnKind(ev, e.Expr) != 0 || jsonColumnListItem(ev, e.List)) || jsonListItem(e.List)) {
 		// A JSON value IN (list): JSON equality with each item (a JSON
 		// column's too: j IN (1, 'x') matches the JSON string "x"). A
 		// JSON item compares as JSON too: 0 IN (j->'$.k') is false for
@@ -3694,6 +3767,12 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 				return nil, err
 			}
 			eq, ok := jsonComparison(ev, TokenEq, e.Expr, item, val, iv)
+			if !ok {
+				// Two items that are no JSON still compare as JSON
+				// values, as MySQL compares every item of such a list:
+				// 1 IN (j, TRUE) is false, TRUE being JSON true.
+				eq, ok = jsonCompareKinds(TokenEq, 0, 0, val, iv)
+			}
 			if !ok {
 				eq, err = ev.EvalBinaryExpr(val, iv, TokenEq)
 				if err != nil {
@@ -3964,6 +4043,9 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			val = v
 		}
 	}
+	if v, l, u, ok := dateColumnBetweenNumbers(ev, e, val, lower, upper); ok {
+		return ev.EvalBetween(v, l, u, e.Not)
+	}
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && isColumnRef(e.Expr) && val != nil {
 		// d BETWEEN 20240101 AND 20240201 reads the bounds as dates.
 		// An integer bound that names no date is the zero date in MySQL's
@@ -4034,6 +4116,61 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		val, lower, upper = num(e.Expr, val), num(e.Lower, lower), num(e.Upper, upper)
 	}
 	return ev.EvalBetween(val, lower, upper, e.Not)
+}
+
+// dateColumnBetweenNumbers compares a DATE/DATETIME/TIMESTAMP column
+// BETWEEN bounds as numbers when no bound converts to the column's type
+// and they are not all strings, as MySQL's Item_func_between does: it
+// compares as dates only when convert_constant_item stored a constant
+// bound in the column, else by the aggregated type, a double (d BETWEEN 0
+// AND 99999999999999 and d BETWEEN b AND 9223372036854775807 hold, d
+// BETWEEN 20230101 AND 99999999999999 does not).
+func dateColumnBetweenNumbers(ev Evaluator, e *BetweenExpr, val, lower, upper interface{}) (interface{}, interface{}, interface{}, bool) {
+	if val == nil || !isColumnRef(e.Expr) || isTextValue(lower) && isTextValue(upper) {
+		return nil, nil, nil, false
+	}
+	tt, ok1 := ev.(TemporalTypeEvaluator)
+	te, ok2 := ev.(TemporalNumberEvaluator)
+	ne, ok3 := ev.(NumericOperandEvaluator)
+	tc, ok4 := ev.(TemporalComparisonEvaluator)
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		return nil, nil, nil, false
+	}
+	if typ := tt.TemporalType(e.Expr, val); typ != "DATE" && typ != "DATETIME" && typ != "TIMESTAMP" {
+		return nil, nil, nil, false
+	}
+	converts := func(x Expression, v interface{}) bool {
+		if v == nil || !constantOperand(x) {
+			return false // another column, even a DATE one: a double
+		}
+		if temporalTyped(ev, x, v) {
+			return true // CURDATE(), CAST(... AS DATE)
+		}
+		if _, isHex := IsHexLiteral(x); isHex {
+			return true // left to the hex rules
+		}
+		if isTextValue(v) {
+			cast, ok := ev.(TemporalCastEvaluator)
+			if !ok {
+				return true
+			}
+			d, err := cast.EvalTemporalCast(v, "DATETIME", 6)
+			return err != nil || d != nil
+		}
+		if f, isNum := plainFloat(v); isNum && f == 0 {
+			return false // 0 is never stored as a date here
+		}
+		col, _, ok := temporalBound(tc, e.Expr, val, v, x)
+		return !ok || sameComparand(col, val)
+	}
+	if converts(e.Lower, lower) || converts(e.Upper, upper) {
+		return nil, nil, nil, false
+	}
+	n, ok := te.TemporalNumber(e.Expr, val)
+	if !ok {
+		return nil, nil, nil, false
+	}
+	return n, ne.NumericOperand(lower), ne.NumericOperand(upper), true
 }
 
 // sameComparand reports whether a comparison kept the column value as it

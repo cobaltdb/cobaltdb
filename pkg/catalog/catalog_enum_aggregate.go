@@ -106,6 +106,54 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 		}
 		return false
 	}
+	// isTemporalExpr reports a DATE/DATETIME/TIME expression that is no
+	// column (DATE(d), d + INTERVAL 1 DAY, GREATEST(d, 5)): numeric
+	// aggregates add its number too, as MySQL does (SUM(DATE(d)) adds
+	// YYYYMMDD values; it read the year).
+	var isTemporalExpr func(e query.Expression) bool
+	isTemporalExpr = func(e query.Expression) bool {
+		switch x := e.(type) {
+		case *query.FunctionCall:
+			switch strings.ToUpper(x.Name) {
+			case "GREATEST", "LEAST":
+				// A temporal argument makes them compare dates, and
+				// in number contexts they are the date's number
+				// (SUM(GREATEST(d, 'abc'))).
+				for _, a := range x.Args {
+					if isTemporalRef(a) || isTemporalExpr(a) {
+						return true
+					}
+				}
+				return false
+			case "COALESCE", "IFNULL":
+				// COALESCE(d, d2) of temporal values only is temporal.
+				for _, a := range x.Args {
+					if _, null := a.(*query.NullLiteral); !null && !isTemporalRef(a) && !isTemporalExpr(a) {
+						return false
+					}
+				}
+				return len(x.Args) > 0
+			}
+		case *query.CastExpr, *query.BinaryExpr:
+		default:
+			return false
+		}
+		if temporalExprTyper == nil {
+			return false
+		}
+		t := strings.ToUpper(temporalExprTyper(e, func(q, name string) string {
+			for alias, def := range sources {
+				if q != "" && !strings.EqualFold(alias, q) {
+					continue
+				}
+				if i := def.GetColumnIndex(name); i >= 0 {
+					return def.Columns[i].SQLType
+				}
+			}
+			return ""
+		}))
+		return strings.HasPrefix(t, "DATE") || strings.HasPrefix(t, "TIME")
+	}
 	asNumber := func(e query.Expression) query.Expression {
 		return &query.BinaryExpr{Left: e, Operator: query.TokenPlus, Right: &query.NumberLiteral{Value: 0, Raw: "0"}}
 	}
@@ -121,7 +169,7 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 		}
 		switch x := e.(type) {
 		case *query.FunctionCall:
-			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Name)] && isEnumRef(x.Args[0]) {
+			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Name)] && (isEnumRef(x.Args[0]) || isTemporalExpr(x.Args[0])) {
 				if apply {
 					x.Args[0] = asNumber(x.Args[0])
 				}
@@ -131,7 +179,7 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 				visit(a)
 			}
 		case *query.WindowExpr:
-			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Function)] && isEnumRef(x.Args[0]) {
+			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Function)] && (isEnumRef(x.Args[0]) || isTemporalExpr(x.Args[0])) {
 				if apply {
 					x.Args[0] = asNumber(x.Args[0])
 				}
@@ -233,6 +281,8 @@ func hasNumericAggregateOfColumn(stmt *query.SelectStmt) bool {
 		switch e.(type) {
 		case *query.Identifier, *query.QualifiedIdentifier:
 			return true
+		case *query.FunctionCall, *query.CastExpr, *query.BinaryExpr:
+			return temporalExprTyper != nil // maybe a temporal expression
 		}
 		return false
 	}
