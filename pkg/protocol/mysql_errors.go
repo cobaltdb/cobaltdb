@@ -295,6 +295,10 @@ func mysqlErrorCode(err error) uint16 {
 	if errors.Is(err, query.VersionCommentNoSpace) {
 		return 4164 // ER_WARN_NO_SPACE_VERSION_COMMENT
 	}
+	var deprecated *query.DeprecationWarning
+	if errors.As(err, &deprecated) {
+		return uint16(deprecated.Code) // 1287, 1681, 3719, 3720, 3778
+	}
 	if errors.Is(err, query.ErrBitwiseOperandsSize) {
 		return 3513 // ER_INVALID_BITWISE_OPERANDS_SIZE
 	}

@@ -28,8 +28,16 @@ func (db *DB) queryCallProcedure(ctx context.Context, stmt *query.CallProcedureS
 	// A MySQL session reads OUT parameters through the user variables
 	// given for them; MySQL's CALL returns no result set for them. The
 	// embedded API (no session) gets them as one row.
-	if len(columns) == 0 || sessionFrom(ctx) != nil {
-		return &Rows{columns: []string{}, rows: [][]interface{}{}, call: true}, nil
+	if sess := sessionFrom(ctx); len(columns) == 0 || sess != nil {
+		// The OK packet reports the last body statement's row count, as
+		// MySQL's CALL does.
+		var affected int64
+		if sess != nil {
+			if n := sess.lastRowCount(); n > 0 {
+				affected = n
+			}
+		}
+		return &Rows{columns: []string{}, rows: [][]interface{}{}, call: true, affected: affected}, nil
 	}
 	return &Rows{columns: columns, rows: [][]interface{}{values}, call: true}, nil
 }

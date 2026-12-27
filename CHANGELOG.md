@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Deprecated type and character set syntax warns as MySQL 8.4's parser does: integer display widths, ZEROFILL, floating point digits and UNSIGNED DECIMAL/FLOAT columns (1681), YEAR(4) and utf8mb3 (1287), utf8 (3719), NATIONAL/NCHAR/NVARCHAR (3720) and utf8mb3 collations (3778), in DDL, SET NAMES, CONVERT ... USING and CAST
+- A CALL reports its last body statement's row count as affected rows, SELECT ... INTO in a procedure sets ROW_COUNT() to the rows it assigned, and one finding no row without a handler warns 1329, as in MySQL
 - GROUP BY an aggregate expression equal to a select item (GROUP BY SUM(v) with SUM(v) selected) is 1056 naming the item, as in MySQL (it was 1111)
 - A key repeating an earlier key of the same kind over the same key parts warns 1831 ("Duplicate index ... is deprecated"), a table's first FULLTEXT key added by ALTER TABLE or CREATE INDEX warns InnoDB's 124, and ALTER TABLE ... DISABLE/ENABLE KEYS notes 1031 with a plain OK, as MySQL does
 - COMMIT and ROLLBACK take MySQL's completion types: AND CHAIN begins a new transaction with the same access mode, RELEASE closes the connection after the answer (both were refused), and AND CHAIN RELEASE is a syntax error

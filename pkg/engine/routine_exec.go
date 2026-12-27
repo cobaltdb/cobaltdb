@@ -673,11 +673,15 @@ func (r *routineExec) selectInto(s *query.SelectStmt) error {
 		return err
 	}
 	defer rows.Close()
+	if sess := sessionFrom(r.ctx); sess != nil && len(rows.rows) <= 1 {
+		sess.recordSelectInto(int64(len(rows.rows))) // ROW_COUNT(), as in MySQL
+	}
 	switch len(rows.rows) {
 	case 0:
 		if r.handlerFor(errRoutineNotFound) != nil {
 			return errRoutineNotFound
 		}
+		catalog.NoteWarning(errRoutineNotFound) // MySQL's warning 1329
 		return nil
 	case 1:
 		return r.assignRow(s.Into, rows.rows[0])

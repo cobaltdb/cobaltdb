@@ -33,3 +33,44 @@ func TestCommitAndChain(t *testing.T) {
 		t.Fatal("ROLLBACK RELEASE did not ask once for the session's end")
 	}
 }
+
+// TestCallReportsLastRowCount: a CALL's OK packet reports its last body
+// statement's row count, and SELECT ... INTO sets ROW_COUNT() to the rows
+// it assigned (0 with warning 1329 for none), as in MySQL.
+func TestCallReportsLastRowCount(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx, "CREATE TABLE t62 (id INT PRIMARY KEY)",
+		"CREATE PROCEDURE q1() INSERT INTO t62 VALUES (1), (2)",
+		"CREATE PROCEDURE q2() BEGIN DECLARE x INT; SELECT COUNT(*) INTO x FROM t62; END",
+		"CREATE PROCEDURE q3() BEGIN DECLARE x INT; SELECT id INTO x FROM t62 WHERE id > 100; END")
+	for _, c := range []struct {
+		call     string
+		affected int64
+		rowCount string
+		warning  bool
+	}{
+		{"CALL q1()", 2, "2", false},
+		{"CALL q2()", 1, "1", false},
+		{"CALL q3()", 0, "0", true},
+	} {
+		rows, err := db.Query(ctx, c.call)
+		if err != nil {
+			t.Fatalf("%s: %v", c.call, err)
+		}
+		if got := rows.AffectedRows(); got != c.affected {
+			t.Errorf("%s: affected %d, want %d", c.call, got, c.affected)
+		}
+		_ = rows.Close()
+		warnings := queryRowsText(t, db, ctx, "SHOW WARNINGS")
+		if got := strings.Contains(warnings, "No data - zero rows fetched"); got != c.warning {
+			t.Errorf("%s: warnings %q", c.call, warnings)
+		}
+		if got := queryRowsText(t, db, ctx, "SELECT ROW_COUNT()"); got != "-1" {
+			t.Errorf("ROW_COUNT() after SHOW WARNINGS = %s", got)
+		}
+		execAll(t, db, ctx, "DELETE FROM t62 WHERE id > 1", "DELETE FROM t62", c.call)
+		if got := queryRowsText(t, db, ctx, "SELECT ROW_COUNT()"); got != c.rowCount {
+			t.Errorf("%s: ROW_COUNT() = %s, want %s", c.call, got, c.rowCount)
+		}
+	}
+}

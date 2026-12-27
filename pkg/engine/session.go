@@ -779,6 +779,8 @@ func (s *Session) recordResult(stmt query.Statement, r Result) {
 		s.systemVars = make(map[string]interface{})
 	}
 	switch stmt.(type) {
+	case *query.CallProcedureStmt:
+		// ROW_COUNT() keeps the body's last statement's count.
 	case *query.InsertStmt, *query.UpdateStmt, *query.DeleteStmt, *query.LoadDataStmt:
 		s.systemVars["ROW_COUNT"] = r.RowsAffected
 		if s.changedRows {
@@ -790,6 +792,25 @@ func (s *Session) recordResult(stmt query.Statement, r Result) {
 	if r.LastInsertID > 0 {
 		s.systemVars["LAST_INSERT_ID"] = r.LastInsertID
 	}
+}
+
+// lastRowCount is ROW_COUNT(): the last statement's row count.
+func (s *Session) lastRowCount() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, _ := s.systemVars["ROW_COUNT"].(int64)
+	return n
+}
+
+// recordSelectInto records SELECT ... INTO's row count (the rows it
+// assigned: 1, or 0 with NOT FOUND), which ROW_COUNT() reads after it.
+func (s *Session) recordSelectInto(n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.systemVars == nil {
+		s.systemVars = make(map[string]interface{})
+	}
+	s.systemVars["ROW_COUNT"] = n
 }
 
 // recordRowsReturned records a statement that returned rows (SELECT,

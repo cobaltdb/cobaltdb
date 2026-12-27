@@ -1995,7 +1995,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `1 /*!80000+1*/` is `1 +1`), and each version not followed by
     whitespace is warning 4164, added when the statement's warnings are
     collected (`withParseWarnings`, `query.VersionCommentWarnings`), so a
-    cached parse still warns.
+    cached parse still warns. Deprecated type and character set syntax
+    (display widths, ZEROFILL, float digits, YEAR(4), utf8/utf8mb3 names
+    and collations, NATIONAL types) warns the same way, from the tokens
+    (`query.DeprecationWarnings`, `DeprecationWarning` carries the code).
   - **LIKE escapes** — the default escape character is the backslash
     (`EvalLike`; ESCAPE '' turns escaping off), and the lexer keeps `\%`
     and `\_` in string literals as two characters, as MySQL does, so

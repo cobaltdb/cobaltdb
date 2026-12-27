@@ -38,7 +38,13 @@ func withParseWarnings(sql string, stmt query.Statement, collect func() ([]catal
 		delayed = fmt.Errorf("%s DELAYED is no longer supported. The statement was converted to %s.", ins.Delayed, ins.Delayed) //nolint:staticcheck // MySQL's message (3005)
 	}
 	noCache := query.NoCacheModifiers(sql)
-	if n == 0 && values == 0 && delayed == nil && noCache == 0 {
+	var declaresTypes bool
+	switch stmt.(type) {
+	case *query.CreateTableStmt, *query.AlterTableStmt, *query.CreateProcedureStmt:
+		declaresTypes = true
+	}
+	deprecated := query.DeprecationWarnings(sql, declaresTypes)
+	if n == 0 && values == 0 && delayed == nil && noCache == 0 && len(deprecated) == 0 {
 		return collect
 	}
 	valuesErr := query.ValuesFunctionNoReplacement
@@ -61,7 +67,10 @@ func withParseWarnings(sql string, stmt query.Statement, collect func() ([]catal
 		for i := 0; i < noCache; i++ {
 			out = append(out, catalog.Condition{Level: "Warning", Err: query.NoCacheDeprecated})
 		}
-		return append(out, conds...), total + n + values + noCache
+		for _, w := range deprecated {
+			out = append(out, catalog.Condition{Level: "Warning", Err: w})
+		}
+		return append(out, conds...), total + n + values + noCache + len(deprecated)
 	}
 }
 
