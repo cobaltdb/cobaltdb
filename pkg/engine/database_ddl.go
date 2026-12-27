@@ -769,6 +769,9 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		if err := db.checkAddedCheckColumns(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}
+		if err := db.checkOnlineDDL(stmt.Table, actions); err != nil {
+			return Result{}, err
+		}
 		if err := db.checkCopyAlgorithm(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}
@@ -1665,12 +1668,16 @@ func (db *DB) executeCreateProcedure(ctx context.Context, stmt *query.CreateProc
 		stmt = &cp
 	}
 	if err := db.catalog.CreateProcedureSQL(stmt, stmt.RawSQL); err != nil {
-		if stmt.IfNotExists {
-			return Result{}, nil // Silently succeed
+		if stmt.IfNotExists && strings.HasSuffix(err.Error(), " already exists") {
+			catalog.NoteNote(err) // MySQL's note 1304
+			return Result{}, nil
 		}
 		return Result{}, err
 	}
 	db.noteCreationCharset(ctx, "proc:"+catalog.RoutineKey(stmt.Name, stmt.IsFunction))
+	if stmt.IsFunction && query.IsNativeFunction(stmt.Name) {
+		catalog.NoteNote(fmt.Errorf("This function '%s' has the same name as a native function", stmt.Name)) //nolint:staticcheck // MySQL's note 1585
+	}
 	return Result{RowsAffected: 0}, nil
 }
 

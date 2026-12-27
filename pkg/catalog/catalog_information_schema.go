@@ -320,7 +320,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					}
 					add(informationSchemaCatalog, schema, name, colName, int64(i+1), def, ci.nullable, ci.dataType,
 						ci.charLen, octetLengthForCharset(ci.dataType, ci.charLen, ci.charset), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
-						"", "", "select", o.col.Comment, "", nil)
+						"", "", "select,insert,update,references", o.col.Comment, "", nil)
 					continue
 				}
 				if typed {
@@ -331,13 +331,13 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					if ci, def, ok := viewExprColumn(viewDef, item, colName, bound.Types[i], i < len(bound.NotNull) && bound.NotNull[i]); ok {
 						add(informationSchemaCatalog, schema, name, colName, int64(i+1), def, ci.nullable, ci.dataType,
 							ci.charLen, octetLengthForCharset(ci.dataType, ci.charLen, ci.charset), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
-							"", "", "select", "", "", nil)
+							"", "", "select,insert,update,references", "", "", nil)
 						continue
 					}
 				}
 				add(informationSchemaCatalog, schema, name, colName, int64(i+1), nil, "YES", "text",
 					int64(65535), int64(65535), nil, nil, nil, "utf8mb4", DefaultCollation, "text",
-					"", "", "select", "", "", nil)
+					"", "", "select,insert,update,references", "", "", nil)
 			}
 		}
 	case "statistics":
@@ -557,14 +557,14 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		utf8mb4Default := c.utf8mb4DefaultCollation()
 		for _, name := range c.reportedCollations() {
 			isDefault := ""
-			if name == utf8mb4Default {
+			if name == utf8mb4Default || name == "utf8mb3_general_ci" {
 				isDefault = "Yes"
 			}
 			pad := "NO PAD"
 			if !strings.Contains(name, "_0900_") {
 				pad = "PAD SPACE"
 			}
-			add(name, collationCharset(name), mysqlCollationIDs[name], isDefault, "Yes", int64(1), pad)
+			add(name, collationCharset(name), mysqlCollationIDs[name], isDefault, "Yes", collationSortlen(name), pad)
 		}
 	case "collation_character_set_applicability":
 		rs.columns = []string{"COLLATION_NAME", "CHARACTER_SET_NAME"}
@@ -2578,6 +2578,19 @@ func (c *Catalog) informationSchemaNamedSchema(stmt *query.SelectStmt) string {
 		}
 	}
 	return ""
+}
+
+// collationSortlen is MySQL's SORTLEN of a collation (the bytes of sort
+// key a character takes, by strnxfrm_multiply): 0 for the UCA 9.0.0
+// collations, 8 for the older UCA ones, 1 for the rest.
+func collationSortlen(name string) int64 {
+	switch {
+	case strings.Contains(name, "_0900_") && !strings.HasSuffix(name, "_bin"):
+		return 0
+	case strings.Contains(name, "_unicode_"), strings.HasSuffix(name, "_turkish_ci"):
+		return 8
+	}
+	return 1
 }
 
 // routineHeader is a CREATE FUNCTION/PROCEDURE statement before its body.

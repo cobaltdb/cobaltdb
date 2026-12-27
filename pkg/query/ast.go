@@ -826,11 +826,13 @@ func (s *CreateProcedureStmt) statementNode()   {}
 // DropProcedureStmt represents a DROP PROCEDURE statement
 // AlterRoutineStmt is ALTER PROCEDURE|FUNCTION name characteristic...
 // (COMMENT, LANGUAGE SQL, SQL SECURITY, {CONTAINS | NO | READS | MODIFIES}
-// SQL ...). Routines run with the caller's privileges and keep no
-// characteristics, so it only checks that the routine exists.
+// SQL ...). Routines run with the caller's privileges; the
+// characteristics (Characteristics, their text as written) replace the
+// routine's for SHOW CREATE and information_schema.
 type AlterRoutineStmt struct {
-	Name       string
-	IsFunction bool
+	Name            string
+	IsFunction      bool
+	Characteristics string
 }
 
 func (s *AlterRoutineStmt) nodeType() string { return "AlterRoutineStmt" }
@@ -5669,6 +5671,12 @@ type AlterTableStmt struct {
 	// Algorithm is the value of an ALGORITHM [=] x action (Action
 	// "KEYS_HINT"), upper-cased: COPY, INPLACE, INSTANT or DEFAULT.
 	Algorithm string
+	// Lock is the value of a LOCK [=] x action (Action "KEYS_HINT"):
+	// DEFAULT, NONE, SHARED or EXCLUSIVE.
+	Lock string
+	// Force marks ALTER TABLE ... FORCE (Action "KEYS_HINT"), which
+	// rebuilds the table.
+	Force bool
 	// CopyAlgorithm is set by the engine on MODIFY/CHANGE actions of a
 	// statement MySQL runs as ALGORITHM=COPY, which may not change the
 	// data of a foreign key's column (1832/1833).
@@ -5714,6 +5722,9 @@ func (s *ShowTablesStmt) statementNode()   {}
 type ShowCreateTableStmt struct {
 	Table string
 	Kind  string // "" (TABLE), VIEW, DATABASE, TRIGGER, PROCEDURE
+	// IfNotExists is SHOW CREATE DATABASE IF NOT EXISTS, whose statement
+	// then says /*!32312 IF NOT EXISTS*/.
+	IfNotExists bool
 }
 
 func (s *ShowCreateTableStmt) nodeType() string { return "ShowCreateTableStmt" }

@@ -155,7 +155,7 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		// REPAIR need SELECT and INSERT.
 		for _, t := range s.Tables {
 			add(t, "SELECT")
-			if s.Op != "CHECK" && s.Op != "CHECKSUM" {
+			if s.Op != "CHECK" && s.Op != "CHECKSUM" && s.Op != "ASSIGN_TO_KEYCACHE" && s.Op != "PRELOAD_KEYS" {
 				add(t, "INSERT")
 			}
 		}

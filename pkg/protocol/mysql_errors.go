@@ -51,6 +51,8 @@ var mysqlSQLStates = map[uint16]string{
 	1415: "0A000", // ER_SP_NO_RETSET
 	1314: "0A000", // ER_SP_BADSTATEMENT
 	1641: "42000", // ER_DUP_SIGNAL_SET
+	1330: "42000", // ER_SP_DUP_PARAM
+	1284: "HY000", // ER_UNKNOWN_KEY_CACHE
 	1336: "0A000", // ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG
 	1140: "42000", // ER_MIX_OF_GROUP_FUNC_AND_FIELDS
 	3020: "2201E", // ER_INVALID_ARGUMENT_FOR_LOGARITHM
@@ -239,6 +241,7 @@ var mysqlSQLStates = map[uint16]string{
 	3706: "22003", // ER_NONPOSITIVE_RADIUS
 	1235: "42000", // ER_NOT_SUPPORTED_YET
 	1846: "0A000", // ER_ALTER_OPERATION_NOT_SUPPORTED_REASON
+	1845: "0A000", // ER_ALTER_OPERATION_NOT_SUPPORTED
 }
 
 const mysqlErrUnknown uint16 = 1105 // ER_UNKNOWN_ERROR
@@ -444,8 +447,16 @@ func mysqlErrorCode(err error) uint16 {
 		return 1833 // ER_FK_COLUMN_CANNOT_CHANGE_CHILD
 	case strings.HasPrefix(msg, "cannot change column '") && has("used in a foreign key constraint"):
 		return 1832 // ER_FK_COLUMN_CANNOT_CHANGE
-	case strings.HasPrefix(msg, "algorithm=") && has("is not supported. reason:"):
+	case (strings.HasPrefix(msg, "algorithm=") || strings.HasPrefix(msg, "lock=")) && has("is not supported. reason:"):
 		return 1846 // ER_ALTER_OPERATION_NOT_SUPPORTED_REASON
+	case (strings.HasPrefix(msg, "algorithm=") || strings.HasPrefix(msg, "lock=")) && has("is not supported for this operation. try "):
+		return 1845 // ER_ALTER_OPERATION_NOT_SUPPORTED
+	case strings.HasPrefix(msg, "unknown algorithm '"), has("parse error: unknown algorithm '"):
+		return 1800 // ER_UNKNOWN_ALTER_ALGORITHM
+	case strings.HasPrefix(msg, "unknown lock type '"), has("parse error: unknown lock type '"):
+		return 1801 // ER_UNKNOWN_ALTER_LOCK
+	case has("incorrect usage of alter and with validation"), has("incorrect usage of alter and without validation"):
+		return 1221
 	case strings.HasPrefix(msg, "cannot drop column") && has("needed in a foreign key constraint") && has("' of table '"):
 		return 1829
 	case strings.HasPrefix(msg, "cannot drop column") && has("needed in a foreign key constraint"):
@@ -561,6 +572,12 @@ func mysqlErrorCode(err error) uint16 {
 		return 1363 // ER_TRG_NO_SUCH_ROW_IN_TRG
 	case strings.HasPrefix(msg, "referenced trigger '") && strings.HasSuffix(msg, "' for the given action time and event type does not exist."):
 		return 3011 // ER_REFERENCED_TRG_DOES_NOT_EXIST
+	case strings.HasPrefix(msg, "unknown key cache '"), has("parse error: unknown key cache '"):
+		return 1284 // ER_UNKNOWN_KEY_CACHE
+	case has("duplicate parameter: "):
+		return 1330 // ER_SP_DUP_PARAM
+	case has("has the same name as a native function"):
+		return 1585 // ER_NATIVE_FCT_NAME_COLLISION
 	case has("signal/resignal can only use a condition defined with sqlstate"):
 		return 1646 // ER_SIGNAL_BAD_CONDITION_TYPE
 	case has("duplicate condition information item '"):
@@ -809,6 +826,7 @@ func mysqlErrorCode(err error) uint16 {
 	case spArgCount.MatchString(msg):
 		return 1318
 	case strings.HasPrefix(msg, "function ") && strings.HasSuffix(msg, " does not exist"),
+		strings.HasPrefix(msg, "event ") && strings.HasSuffix(msg, " does not exist"),
 		strings.HasPrefix(msg, "unknown function: "):
 		return 1305
 	case has("is not found in the table"):
@@ -1107,7 +1125,7 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "Incorrect usage of "); i > 0 {
 			return msg[i:] // without the parser's prefix
 		}
-	case 1308, 1309, 1310, 1319, 1407, 1641, 1646:
+	case 1284, 1800, 1801, 1308, 1309, 1310, 1319, 1330, 1407, 1641, 1646:
 		// Stored program bodies: without the parser's "parse error:
 		// error parsing procedure body: " prefixes.
 		for _, p := range []string{"parse error: ", "error parsing procedure body: "} {

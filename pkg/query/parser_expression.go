@@ -1037,6 +1037,9 @@ func (p *Parser) parsePrimary() (Expression, error) {
 					return nil, fmt.Errorf("expected column name after '.'")
 				}
 				p.advance()
+				if p.current().Type == TokenLParen {
+					return p.parseFunctionCall(col.Literal) // db.f(...): a stored function of the database
+				}
 				return p.jsonPathAfter(&QualifiedIdentifier{Table: tok.Literal, Column: col.Literal})
 			}
 			// Check for function call
@@ -1402,6 +1405,9 @@ func (p *Parser) parseIdentifierOrFunction() (Expression, error) {
 			return nil, fmt.Errorf("expected IDENTIFIER, got %s", col.Literal)
 		}
 		p.advance()
+		if p.current().Type == TokenLParen {
+			return p.parseFunctionCall(col.Literal) // db.f(...): a stored function of the database
+		}
 		return p.jsonPathAfter(&QualifiedIdentifier{Table: tok.Literal, Column: col.Literal})
 	}
 

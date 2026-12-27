@@ -188,3 +188,50 @@ func TestSignalFetchAndRowCountRules(t *testing.T) {
 		t.Errorf("handler ROW_COUNT: %q", got)
 	}
 }
+
+// ALTER PROCEDURE/FUNCTION change the characteristics SHOW CREATE and
+// ROUTINES report; routine names may be qualified by the database; and
+// MySQL's definition checks and notes apply (1330, 1064 for a function
+// parameter mode or a name the lexer reads as a function token, notes
+// 1304, 1305 and 1585).
+func TestRoutineAlterAndNames(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE PROCEDURE ap1() SELECT 1",
+		"CREATE FUNCTION af1() RETURNS INT DETERMINISTIC RETURN 1",
+		"ALTER PROCEDURE ap1 COMMENT 'hi' SQL SECURITY INVOKER READS SQL DATA",
+		"ALTER FUNCTION af1 NO SQL COMMENT 'f'")
+	if got := queryRowsText(t, db, ctx, "SELECT ROUTINE_NAME, ROUTINE_COMMENT, SECURITY_TYPE, SQL_DATA_ACCESS, IS_DETERMINISTIC FROM information_schema.ROUTINES ORDER BY 1"); got != "af1,f,DEFINER,NO SQL,YES ap1,hi,INVOKER,READS SQL DATA,NO" {
+		t.Errorf("ROUTINES after ALTER: %q", got)
+	}
+	if got := queryRowsText(t, db, ctx, "SELECT cobaltdb.af1()"); got != "1" {
+		t.Errorf("qualified function call: %q", got)
+	}
+	if got := queryRowsText(t, db, ctx, "CALL cobaltdb.ap1()"); got != "1" {
+		t.Errorf("qualified CALL: %q", got)
+	}
+	for q, want := range map[string]string{
+		"ALTER PROCEDURE ap1 DETERMINISTIC":                                    "DETERMINISTIC",
+		"CREATE PROCEDURE ap2(a INT, A INT) SELECT 1":                          "Duplicate parameter: A",
+		"CREATE FUNCTION af2(a INT, a INT) RETURNS INT DETERMINISTIC RETURN 1": "Duplicate parameter: a",
+		"CREATE FUNCTION af3(OUT a INT) RETURNS INT DETERMINISTIC RETURN 1":    "takes no OUT",
+		"CREATE FUNCTION sum() RETURNS INT DETERMINISTIC RETURN 1":             "no function name",
+		"CREATE FUNCTION replace() RETURNS INT DETERMINISTIC RETURN 1":         "no function name",
+	} {
+		if _, err := db.Exec(ctx, q); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", q, err, want)
+		}
+	}
+	execAll(t, db, ctx, "CREATE FUNCTION `sum`() RETURNS INT DETERMINISTIC RETURN 1", "CREATE FUNCTION abs() RETURNS INT DETERMINISTIC RETURN 1")
+	if got := queryRowsText(t, db, ctx, "SHOW WARNINGS"); !strings.Contains(got, "This function 'abs' has the same name as a native function") {
+		t.Errorf("note 1585: %q", got)
+	}
+	execAll(t, db, ctx, "CREATE PROCEDURE IF NOT EXISTS ap1() SELECT 2")
+	if got := queryRowsText(t, db, ctx, "SHOW WARNINGS"); !strings.Contains(got, "PROCEDURE ap1 already exists") {
+		t.Errorf("note 1304: %q", got)
+	}
+	execAll(t, db, ctx, "DROP EVENT IF EXISTS nope")
+	if got := queryRowsText(t, db, ctx, "SHOW WARNINGS"); !strings.Contains(got, "Event nope does not exist") {
+		t.Errorf("note 1305: %q", got)
+	}
+}

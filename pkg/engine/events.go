@@ -202,6 +202,9 @@ func (db *DB) runEvent(ev catalog.EventDef) {
 	if ev.TimeZone != "" {
 		sess.assign("time_zone", ev.TimeZone, -1)
 	}
+	if ev.SQLMode != nil {
+		sess.enterRoutineSQLMode(ev.SQLMode) // the body runs under its creation sql_mode, as MySQL's
+	}
 	ctx := WithSession(context.Background(), sess)
 	parsed, err := query.Parse("CREATE PROCEDURE __event_body() " + ev.Body)
 	if err != nil {

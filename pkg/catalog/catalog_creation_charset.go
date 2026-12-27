@@ -1,6 +1,11 @@
 package catalog
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
 
 // Views, triggers and routines keep the character_set_client and
 // collation_connection of the session that created them, as MySQL does:
@@ -80,4 +85,85 @@ func (c *Catalog) creationCharsetLocked(key string) (client, connection string) 
 	}
 	coll := c.DatabaseCollation()
 	return collationCharset(coll), coll
+}
+
+// AlterRoutineCharacteristics is ALTER PROCEDURE/FUNCTION: chars (the
+// characteristics as written) replace the routine's own, each one given
+// overriding the stored one and the others kept, by rewriting the stored
+// definition in MySQL's layout (the characteristics are read back from
+// it, routineCharacteristics, routineCommentSecurity).
+func (c *Catalog) AlterRoutineCharacteristics(key, chars string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.invalidateSchemaCache()
+	k := c.procedureKeyLocked(key)
+	stmt, ok := c.procedures[k]
+	if !ok || stmt == nil {
+		return fmt.Errorf("procedure %s not found", key)
+	}
+	sql := c.procedureSQL[k]
+	parsed := stmt
+	if parsed.BodyText == "" {
+		p, err := query.Parse(sql)
+		if err != nil {
+			return err
+		}
+		if parsed, _ = p.(*query.CreateProcedureStmt); parsed == nil || parsed.BodyText == "" {
+			return fmt.Errorf("routine %s: its definition cannot be altered", key)
+		}
+	}
+	deterministic, access := routineCharacteristics(sql)
+	comment, security := routineCommentSecurity(sql)
+	probe := "CREATE PROCEDURE x() " + chars + " BEGIN END"
+	h := " " + strings.ToUpper(strings.Join(strings.Fields(chars), " ")) + " "
+	for _, a := range []string{"CONTAINS SQL", "NO SQL", "READS SQL DATA", "MODIFIES SQL DATA"} {
+		if strings.Contains(h, " "+a+" ") {
+			access = a
+		}
+	}
+	if strings.Contains(h, " SQL SECURITY ") {
+		_, security = routineCommentSecurity(probe)
+	}
+	if strings.Contains(h, " COMMENT ") || strings.HasPrefix(strings.TrimSpace(strings.ToUpper(chars)), "COMMENT") {
+		comment, _ = routineCommentSecurity(probe)
+	}
+	var b strings.Builder
+	if stmt.IsFunction {
+		b.WriteString("CREATE FUNCTION ")
+	} else {
+		b.WriteString("CREATE PROCEDURE ")
+	}
+	b.WriteString(mysqlQuote(stmt.Name) + "(" + parsed.ParamText + ")")
+	if stmt.IsFunction {
+		b.WriteString(" RETURNS " + parsed.ReturnType)
+	}
+	b.WriteString("\n")
+	if access != "CONTAINS SQL" {
+		b.WriteString("    " + access + "\n")
+	}
+	if deterministic == "YES" {
+		b.WriteString("    DETERMINISTIC\n")
+	}
+	if security == "INVOKER" {
+		b.WriteString("    SQL SECURITY INVOKER\n")
+	}
+	if comment != "" {
+		b.WriteString("    COMMENT '" + strings.ReplaceAll(strings.ReplaceAll(comment, "\\", "\\\\"), "'", "''") + "'\n")
+	}
+	b.WriteString(parsed.BodyText)
+	newSQL := b.String()
+	np, err := query.Parse(newSQL)
+	if err != nil {
+		return fmt.Errorf("routine %s: %w", key, err)
+	}
+	next, ok := np.(*query.CreateProcedureStmt)
+	if !ok {
+		return fmt.Errorf("routine %s: its definition cannot be altered", key)
+	}
+	next.SQLMode = stmt.SQLMode
+	next.RawSQL = newSQL
+	c.procedures[k] = next
+	c.procedureSQL[k] = newSQL
+	c.refreshStoredFunctions()
+	return c.storeProcedureDef(k, newSQL)
 }

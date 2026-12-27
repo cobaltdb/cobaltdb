@@ -90,6 +90,14 @@ func init() {
 // checkFunctionArity refuses a call of a MySQL builtin with the wrong
 // number of arguments: MySQL's 1582 for its native functions, a syntax
 // error (1064) for those its grammar spells out.
+// IsNativeFunction reports whether name (any case) is one of MySQL's
+// native functions (item_create.cc's, not grammar-spelled ones), which a
+// stored function may share a name with (MySQL's note 1585).
+func IsNativeFunction(name string) bool {
+	a, ok := nativeFunctionArity[strings.ToUpper(name)]
+	return ok && !a.grammar
+}
+
 func checkFunctionArity(name string, n int) error {
 	a, ok := nativeFunctionArity[name]
 	if !ok || (n >= a.min && (a.max < 0 || n <= a.max)) {

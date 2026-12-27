@@ -2171,6 +2171,11 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.match(TokenDot) { // db.name
+		if name, err = p.expect(TokenIdentifier); err != nil {
+			return nil, err
+		}
+	}
 	stmt.Name = name.Literal
 
 	// (parameters)
@@ -2213,6 +2218,9 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 			stmt.ParamText = p.inputBetween(open, p.tokens[p.pos-1])
 		}
 	}
+	if err := duplicateRoutineParam(stmt.Params); err != nil {
+		return nil, err
+	}
 
 	p.skipRoutineCharacteristics()
 	bodyStart := p.current()
@@ -2240,6 +2248,32 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 // lexer gave it (LANGUAGE, SQL and NO are keywords).
 func routineWord(tok Token, word string) bool {
 	return strings.EqualFold(tok.Literal, word)
+}
+
+// mysqlFunctionTokens are the names MySQL's lexer returns as function
+// tokens when '(' follows (lex.h's sql_functions).
+var mysqlFunctionTokens = map[string]bool{
+	"ADDDATE": true, "BIT_AND": true, "BIT_OR": true, "BIT_XOR": true, "CAST": true, "COUNT": true,
+	"CURDATE": true, "CURTIME": true, "DATE_ADD": true, "DATE_SUB": true, "EXTRACT": true,
+	"GROUP_CONCAT": true, "JSON_OBJECTAGG": true, "JSON_ARRAYAGG": true, "MAX": true, "MID": true,
+	"MIN": true, "NOW": true, "POSITION": true, "SESSION_USER": true, "STD": true, "STDDEV": true,
+	"STDDEV_POP": true, "STDDEV_SAMP": true, "ST_COLLECT": true, "SUBDATE": true, "SUBSTR": true,
+	"SUBSTRING": true, "SUM": true, "SYSDATE": true, "SYSTEM_USER": true, "TRIM": true,
+	"VARIANCE": true, "VAR_POP": true, "VAR_SAMP": true,
+}
+
+// duplicateRoutineParam is MySQL's 1330 for a parameter list naming one
+// parameter twice (names compare case-insensitively).
+func duplicateRoutineParam(params []*ParamDef) error {
+	seen := make(map[string]bool, len(params))
+	for _, prm := range params {
+		k := strings.ToLower(prm.Name)
+		if seen[k] {
+			return fmt.Errorf("Duplicate parameter: %s", prm.Name) //nolint:staticcheck // MySQL's message (1330)
+		}
+		seen[k] = true
+	}
+	return nil
 }
 
 // inputBetween is the input text strictly between tokens open and
@@ -2631,6 +2665,10 @@ func (p *Parser) parseAlterTable() (*AlterTableStmt, error) {
 // alterName accepts an identifier or a keyword used as a name.
 func (p *Parser) alterName(what string) (string, error) {
 	tok := p.current()
+	if tok.Type != TokenIdentifier && !tok.Quoted && mysqlKeywords[strings.ToUpper(tok.Literal)] {
+		// A reserved word names nothing unquoted (DROP INDEX IF EXISTS i).
+		return "", syntaxErrorAt(fmt.Errorf("expected %s, got %s", what, tok.Literal), p.input, tok)
+	}
 	if tok.Type == TokenIdentifier || (tok.Literal != "" && tok.Type != TokenEOF && tok.Type != TokenComma &&
 		tok.Type != TokenLParen && tok.Type != TokenSemicolon) {
 		p.advance()
@@ -3032,13 +3070,30 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			}
 			stmt.Action = "CONVERT_CHARSET"
 			stmt.TableCollation = collation
+		case word == "WITHOUT" && isKeywordIdentifier(p.peek(), "VALIDATION"):
+			// Only EXCHANGE PARTITION takes it.
+			return fmt.Errorf("Incorrect usage of ALTER and WITHOUT VALIDATION") //nolint:staticcheck // MySQL's message (1221)
 		case word == "ALGORITHM" || word == "LOCK" || word == "FORCE":
 			// Online DDL hints: ALGORITHM [=] INPLACE, LOCK [=] NONE, FORCE.
 			p.advance()
+			stmt.Force = word == "FORCE"
 			if word != "FORCE" {
 				p.match(TokenEq)
+				value := strings.ToUpper(p.current().Literal)
 				if word == "ALGORITHM" {
-					stmt.Algorithm = strings.ToUpper(p.current().Literal)
+					switch value {
+					case "DEFAULT", "INSTANT", "INPLACE", "COPY":
+					default:
+						return fmt.Errorf("Unknown ALGORITHM '%s'", p.current().Literal) //nolint:staticcheck // MySQL's message (1800)
+					}
+					stmt.Algorithm = value
+				} else {
+					switch value {
+					case "DEFAULT", "NONE", "SHARED", "EXCLUSIVE":
+					default:
+						return fmt.Errorf("Unknown LOCK type '%s'", p.current().Literal) //nolint:staticcheck // MySQL's message (1801)
+					}
+					stmt.Lock = value
 				}
 				p.advance()
 			}
@@ -3083,6 +3138,12 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			}
 		}
 
+	case TokenWith:
+		if !isKeywordIdentifier(p.peek(), "VALIDATION") {
+			return syntaxErrorAt(fmt.Errorf("unexpected WITH in ALTER TABLE"), p.input, p.current())
+		}
+		// Only EXCHANGE PARTITION takes it.
+		return fmt.Errorf("Incorrect usage of ALTER and WITH VALIDATION") //nolint:staticcheck // MySQL's message (1221)
 	case TokenOrder:
 		// ALTER TABLE t ORDER BY col [ASC | DESC], ...: MySQL reorders the
 		// rows once (InnoDB ignores it for a table with a primary key).
@@ -3093,8 +3154,26 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 		if _, err := p.expect(TokenBy); err != nil {
 			return err
 		}
-		if _, err := p.parseOrderByList(); err != nil {
-			return err
+		for {
+			// MySQL's alter_order_list: [table.]column [ASC | DESC], ...
+			if _, err := p.alterName("column name"); err != nil {
+				return err
+			}
+			for p.current().Type == TokenDot {
+				p.advance()
+				if _, err := p.alterName("column name"); err != nil {
+					return err
+				}
+			}
+			if p.current().Type == TokenAsc || p.current().Type == TokenDesc {
+				p.advance()
+			}
+			if !p.match(TokenComma) {
+				break
+			}
+		}
+		if t := p.current(); t.Type != TokenEOF && t.Type != TokenSemicolon {
+			return syntaxErrorAt(fmt.Errorf("ORDER BY must be ALTER TABLE's last action"), p.input, t)
 		}
 		stmt.Action = "KEYS_HINT"
 	default:
@@ -3195,6 +3274,11 @@ func (p *Parser) parseCall() (*CallProcedureStmt, error) {
 	name, err := p.expect(TokenIdentifier)
 	if err != nil {
 		return nil, err
+	}
+	if p.match(TokenDot) { // db.name
+		if name, err = p.expect(TokenIdentifier); err != nil {
+			return nil, err
+		}
 	}
 
 	stmt := &CallProcedureStmt{
@@ -3558,7 +3642,20 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 	if name.Literal == "" || name.Type == TokenEOF || name.Type == TokenLParen {
 		return nil, fmt.Errorf("expected a function name")
 	}
+	if !name.Quoted && p.peek().Type == TokenLParen && (mysqlKeywords[strings.ToUpper(name.Literal)] || mysqlFunctionTokens[strings.ToUpper(name.Literal)]) {
+		// A reserved word, or a name MySQL's lexer reads as a function
+		// token before '(' (SUM, NOW, TRIM, ...), is no function name.
+		return nil, syntaxErrorAt(fmt.Errorf("%s is no function name", name.Literal), p.input, name)
+	}
 	p.advance()
+	if p.current().Type == TokenDot { // db.name
+		p.advance()
+		name = p.current()
+		if name.Literal == "" || name.Type == TokenEOF || name.Type == TokenLParen {
+			return nil, fmt.Errorf("expected a function name")
+		}
+		p.advance()
+	}
 	stmt.Name = name.Literal
 	open, err := p.expect(TokenLParen)
 	if err != nil {
@@ -3568,6 +3665,10 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 		paramName := p.current()
 		if paramName.Literal == "" || paramName.Type == TokenEOF {
 			return nil, fmt.Errorf("expected a parameter name")
+		}
+		if paramName.Type == TokenIn || paramName.Type == TokenOut || paramName.Type == TokenInout {
+			// A function's parameters take no mode (MySQL's grammar).
+			return nil, syntaxErrorAt(fmt.Errorf("a function parameter takes no %s", paramName.Literal), p.input, paramName)
 		}
 		p.advance()
 		param := &ParamDef{Mode: TokenIn, Name: paramName.Literal, Type: p.current().Type}
@@ -3584,6 +3685,9 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 		return nil, err
 	}
 	stmt.ParamText = p.inputBetween(open, closing)
+	if err := duplicateRoutineParam(stmt.Params); err != nil {
+		return nil, err
+	}
 	if !routineWord(p.current(), "RETURNS") {
 		return nil, fmt.Errorf("expected RETURNS after the parameters of function %s", stmt.Name)
 	}

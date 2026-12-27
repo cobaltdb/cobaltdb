@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // Views, triggers and routines keep the session's character_set_client
@@ -50,5 +51,35 @@ func TestCreationCharsetPersists(t *testing.T) {
 	var name, text, client, connection interface{}
 	if !rows.Next() || rows.Scan(&name, &text, &client, &connection) != nil || client != "latin1" || connection != "latin1_swedish_ci" {
 		t.Errorf("SHOW CREATE VIEW: %v %v", client, connection)
+	}
+}
+
+// An event keeps its creating session's sql_mode and character sets
+// (ALTER EVENT takes the altering session's character sets, not its
+// sql_mode), and its body runs under that sql_mode.
+func TestEventKeepsSessionSettings(t *testing.T) {
+	db, err := Open(":memory:", DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sess := NewSession()
+	sess.SetSequentialUpdateSet(true)
+	ctx := WithSession(context.Background(), sess)
+	execAll(t, db, ctx,
+		"CREATE TABLE ev_t (s VARCHAR(3))",
+		"SET sql_mode = ''",
+		"SET NAMES latin1",
+		"CREATE EVENT e ON SCHEDULE EVERY 1 SECOND STARTS '2099-01-01 00:00:00' DO INSERT INTO ev_t VALUES ('abcdef')")
+	if got := queryRowsText(t, db, ctx, "SELECT SQL_MODE, CHARACTER_SET_CLIENT, COLLATION_CONNECTION FROM information_schema.EVENTS"); got != ",latin1,latin1_swedish_ci" {
+		t.Errorf("EVENTS: %q", got)
+	}
+	execAll(t, db, ctx, "SET sql_mode = 'ANSI_QUOTES'", "SET NAMES utf8mb4 COLLATE utf8mb4_bin", "ALTER EVENT e COMMENT 'x'")
+	if got := queryRowsText(t, db, ctx, "SELECT SQL_MODE, CHARACTER_SET_CLIENT, COLLATION_CONNECTION FROM information_schema.EVENTS"); got != ",utf8mb4,utf8mb4_bin" {
+		t.Errorf("EVENTS after ALTER: %q", got)
+	}
+	db.runDueEvents(time.Date(2099, 1, 1, 0, 0, 1, 0, time.UTC))
+	if got := queryRowsText(t, db, ctx, "SELECT s FROM ev_t"); got != "abc" {
+		t.Errorf("the body ran under its sql_mode: %q, want abc (cut, not refused)", got)
 	}
 }

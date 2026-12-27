@@ -140,6 +140,7 @@ func (c *Catalog) DropEvent(name string, ifExists bool) error {
 	key := strings.ToLower(name)
 	if _, ok := c.events[key]; !ok {
 		if ifExists {
+			noteNote(fmt.Errorf("Event %s does not exist", name)) //nolint:staticcheck // MySQL's note 1305
 			return nil
 		}
 		return fmt.Errorf("Unknown event '%s'", name) //nolint:staticcheck // MySQL's message (1539)

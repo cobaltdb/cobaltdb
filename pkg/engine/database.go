@@ -371,7 +371,7 @@ func isSchemaDDL(stmt query.Statement) bool {
 		// full-text/vector index created since the last checkpoint was gone
 		// after a crash.
 		*query.CreateTriggerStmt, *query.DropTriggerStmt,
-		*query.CreateProcedureStmt, *query.DropProcedureStmt,
+		*query.CreateProcedureStmt, *query.DropProcedureStmt, *query.AlterRoutineStmt,
 		*query.CreateEventStmt, *query.AlterEventStmt, *query.DropEventStmt,
 		*query.CreateMaterializedViewStmt, *query.DropMaterializedViewStmt, *query.RefreshMaterializedViewStmt,
 		*query.CreatePolicyStmt, *query.DropPolicyStmt,
@@ -901,10 +901,14 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 	case *query.CreateProcedureStmt:
 		return db.dispatchDDL(ctx, "CREATE_PROCEDURE", "", func() (Result, error) { return db.executeCreateProcedure(ctx, s) })
 	case *query.AlterRoutineStmt:
-		if _, err := db.catalog.GetProcedure(catalog.RoutineKey(s.Name, s.IsFunction)); err != nil {
+		key := catalog.RoutineKey(s.Name, s.IsFunction)
+		if _, err := db.catalog.GetProcedure(key); err != nil {
 			return Result{}, err
 		}
-		return Result{}, nil
+		if strings.TrimSpace(s.Characteristics) == "" {
+			return Result{}, nil
+		}
+		return Result{}, db.catalog.AlterRoutineCharacteristics(key, s.Characteristics)
 	case *query.DropProcedureStmt:
 		return db.dispatchDDL(ctx, "DROP_PROCEDURE", "", func() (Result, error) { return db.executeDropProcedure(ctx, s) })
 	case *query.CreatePolicyStmt:
@@ -2664,9 +2668,13 @@ func (db *DB) showCreateRows(ctx context.Context, stmt *query.ShowCreateTableStm
 	collation := db.catalog.DatabaseCollation()
 	switch stmt.Kind {
 	case "DATABASE":
+		ifNotExists := ""
+		if stmt.IfNotExists {
+			ifNotExists = "/*!32312 IF NOT EXISTS*/ "
+		}
 		return withShowCreateMetadata(&Rows{
 			columns: []string{"Database", "Create Database"},
-			rows: [][]interface{}{{stmt.Table, "CREATE DATABASE `" + strings.ReplaceAll(stmt.Table, "`", "``") +
+			rows: [][]interface{}{{stmt.Table, "CREATE DATABASE " + ifNotExists + "`" + strings.ReplaceAll(stmt.Table, "`", "``") +
 				"` /*!40100 DEFAULT CHARACTER SET " + catalog.CollationCharset(collation) + " COLLATE " + collation + " */ /*!80016 DEFAULT ENCRYPTION='N' */"}},
 		}), nil
 	case "TRIGGER":

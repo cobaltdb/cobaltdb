@@ -46,6 +46,21 @@ func (db *DB) executeTableMaintenance(ctx context.Context, stmt *query.TableMain
 			}
 			continue
 		}
+		if stmt.Op == "ASSIGN_TO_KEYCACHE" || stmt.Op == "PRELOAD_KEYS" {
+			// MyISAM's key cache: InnoDB tables answer with a note.
+			_, verr := db.catalog.GetView(t)
+			switch _, err := db.catalog.GetTable(t); {
+			case err == nil:
+				add(t, "note", "The storage engine for the table doesn't support "+op)
+			case verr == nil:
+				add(t, "Error", "'"+schema+"."+t+"' is not BASE TABLE")
+				add(t, "status", "Operation failed")
+			default:
+				add(t, "Error", "Table '"+schema+"."+t+"' doesn't exist")
+				add(t, "status", "Operation failed")
+			}
+			continue
+		}
 		if _, err := db.catalog.GetTable(t); err != nil {
 			add(t, "Error", "Table '"+schema+"."+t+"' doesn't exist")
 			add(t, "status", "Operation failed")

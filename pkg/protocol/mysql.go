@@ -1919,8 +1919,12 @@ func isExecOnlyStatement(sql string) bool {
 	case "SET", "USE", "BEGIN", "START", "COMMIT", "ROLLBACK",
 		"SAVEPOINT", "RELEASE", "CREATE", "ALTER", "DROP", "TRUNCATE",
 		"LOCK", "UNLOCK", "PREPARE", "DEALLOCATE", "DO", "FLUSH",
-		"VACUUM", "REINDEX", "RENAME", "LOAD":
+		"VACUUM", "REINDEX", "RENAME":
 		return true
+	case "LOAD":
+		// LOAD INDEX INTO CACHE returns rows; LOAD DATA/XML do not.
+		rest := strings.TrimLeft(s[end:], " \t\r\n")
+		return !(len(rest) >= 5 && strings.EqualFold(rest[:5], "INDEX"))
 	}
 	return false
 }

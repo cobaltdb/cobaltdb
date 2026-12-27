@@ -157,3 +157,68 @@ func (c *Catalog) ColumnInForeignKey(table, column string, dropped map[string]bo
 	}
 	return false
 }
+
+// ColumnAlterKind is how InnoDB changes column to sqlType (empty: kept)
+// and notNull: "copy" when the table is copied (a type change but
+// widening a VARCHAR/VARBINARY within its length byte, or adding ENUM/SET
+// members at the end within their storage size), "inplace" when it is
+// rebuilt in place (that widening, a nullability change), else
+// "instant". MySQL's ALGORITHM and LOCK clauses are checked by it.
+func (c *Catalog) ColumnAlterKind(table, column, sqlType string, notNull bool) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, ok := c.tables[table]
+	if !ok {
+		return "instant"
+	}
+	old := columnByName(t, column)
+	if old == nil {
+		return "instant"
+	}
+	kind := "instant"
+	if sqlType != "" {
+		changed := *old
+		changed.SQLType = sqlType
+		ot, nt := comparableDeclaredType(old.SQLType), comparableDeclaredType(sqlType)
+		switch {
+		case ot == nt:
+		case memberListAppended(ot, nt):
+		case columnTypeCopied(t, old, &changed):
+			return "copy"
+		default:
+			kind = "inplace"
+		}
+	}
+	if old.NotNull != notNull && !old.PrimaryKey {
+		kind = "inplace"
+	}
+	return kind
+}
+
+// memberListAppended reports whether ENUM/SET type nt is ot with members
+// added at the end, stored in as many bytes (InnoDB changes it
+// instantly).
+func memberListAppended(ot, nt string) bool {
+	for _, kw := range []string{"enum(", "set("} {
+		if !strings.HasPrefix(ot, kw) || !strings.HasPrefix(nt, kw) || !strings.HasSuffix(ot, ")") || !strings.HasSuffix(nt, ")") {
+			continue
+		}
+		oldMembers, newMembers := ot[len(kw):len(ot)-1], nt[len(kw):len(nt)-1]
+		if !strings.HasPrefix(newMembers, oldMembers+",") {
+			return false
+		}
+		on, nn := len(listTypeValues(ot)), len(listTypeValues(nt))
+		if kw == "enum(" {
+			return (on <= 255) == (nn <= 255)
+		}
+		size := func(n int) int {
+			if b := (n + 7) / 8; b > 4 {
+				return 8
+			} else {
+				return b
+			}
+		}
+		return size(on) == size(nn)
+	}
+	return false
+}

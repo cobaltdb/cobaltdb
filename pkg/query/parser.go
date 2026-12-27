@@ -144,6 +144,12 @@ func (p *Parser) parseStatement() (Statement, error) {
 	if op, ok := p.tableMaintenanceOp(); ok {
 		return p.parseTableMaintenance(op)
 	}
+	if isKeywordIdentifier(p.current(), "CACHE") && p.peek().Type == TokenIndex {
+		return p.parseKeyCacheStmt("ASSIGN_TO_KEYCACHE")
+	}
+	if isKeywordIdentifier(p.current(), "LOAD") && p.peek().Type == TokenIndex {
+		return p.parseKeyCacheStmt("PRELOAD_KEYS")
+	}
 	if stmt, ok, err := p.parsePreparedSQLStatement(); ok {
 		return stmt, err
 	}
@@ -249,8 +255,22 @@ func (p *Parser) parseStatement() (Statement, error) {
 					return nil, err
 				}
 			}
+			start, startPos := p.current(), p.pos
 			p.skipRoutineCharacteristics()
-			return &AlterRoutineStmt{Name: name.Literal, IsFunction: isFunction}, nil
+			for i := startPos; i < p.pos; i++ {
+				if t := p.tokens[i]; routineWord(t, "DETERMINISTIC") || (t.Type == TokenNot && i+1 < p.pos && routineWord(p.tokens[i+1], "DETERMINISTIC")) {
+					// MySQL's ALTER takes every characteristic but this one.
+					return nil, syntaxErrorAt(fmt.Errorf("ALTER %s does not take DETERMINISTIC", name.Literal), p.input, t)
+				}
+			}
+			stmt := &AlterRoutineStmt{Name: name.Literal, IsFunction: isFunction}
+			if p.pos > 0 && p.tokens[p.pos-1].End > 0 && start.End > 0 && p.tokens[p.pos-1].End >= start.Pos {
+				stmt.Characteristics = p.inputFrom(start)
+			}
+			if t := p.current(); t.Type != TokenEOF && t.Type != TokenSemicolon {
+				return nil, syntaxErrorAt(fmt.Errorf("unexpected %s in ALTER %s", t.Literal, name.Literal), p.input, t)
+			}
+			return stmt, nil
 		}
 		return p.parseAlterTable()
 	case TokenRename:
@@ -1296,6 +1316,90 @@ func (p *Parser) parseTableMaintenance(op string) (Statement, error) {
 			p.advance()
 		default:
 			return nil, fmt.Errorf("unexpected %s TABLE option %s", op, p.current().Literal)
+		}
+	}
+	return stmt, nil
+}
+
+// parseKeyCacheStmt parses MyISAM's key cache statements, which InnoDB
+// tables answer with a note: CACHE INDEX t [[INDEX | KEY] (i, ...)]
+// [PARTITION (p, ...)] [, ...] IN cache, and LOAD INDEX INTO CACHE t
+// [PARTITION (p, ...)] [[INDEX | KEY] (i, ...)] [IGNORE LEAVES] [, ...].
+func (p *Parser) parseKeyCacheStmt(op string) (Statement, error) {
+	p.advance() // CACHE | LOAD
+	p.advance() // INDEX
+	if op == "PRELOAD_KEYS" {
+		if p.current().Type != TokenInto || !isKeywordIdentifier(p.peek(), "CACHE") {
+			return nil, syntaxErrorAt(fmt.Errorf("expected INTO CACHE"), p.input, p.current())
+		}
+		p.advance()
+		p.advance()
+	}
+	skipList := func() error { // (name, ...)
+		if _, err := p.expect(TokenLParen); err != nil {
+			return err
+		}
+		for p.current().Type != TokenRParen {
+			if p.current().Type == TokenEOF {
+				return syntaxErrorAt(fmt.Errorf("unterminated list"), p.input, p.current())
+			}
+			p.advance()
+		}
+		p.advance()
+		return nil
+	}
+	stmt := &TableMaintenanceStmt{Op: op}
+	for {
+		name, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		table := name.Literal
+		if p.match(TokenDot) {
+			if name, err = p.expect(TokenIdentifier); err != nil {
+				return nil, err
+			}
+			table = name.Literal
+		}
+		stmt.Tables = append(stmt.Tables, table)
+		for {
+			t := p.current()
+			switch {
+			case t.Type == TokenIndex || t.Type == TokenKey:
+				p.advance()
+				if err := skipList(); err != nil {
+					return nil, err
+				}
+				continue
+			case t.Type == TokenPartition:
+				p.advance()
+				if err := skipList(); err != nil {
+					return nil, err
+				}
+				continue
+			case op == "PRELOAD_KEYS" && t.Type == TokenIgnore && isKeywordIdentifier(p.peek(), "LEAVES"):
+				p.advance()
+				p.advance()
+				continue
+			}
+			break
+		}
+		if !p.match(TokenComma) {
+			break
+		}
+	}
+	if op == "ASSIGN_TO_KEYCACHE" {
+		if p.current().Type != TokenIn {
+			return nil, syntaxErrorAt(fmt.Errorf("expected IN"), p.input, p.current())
+		}
+		p.advance()
+		cache := p.current()
+		if cache.Literal == "" || cache.Type == TokenEOF {
+			return nil, syntaxErrorAt(fmt.Errorf("expected a key cache name"), p.input, cache)
+		}
+		p.advance()
+		if !strings.EqualFold(cache.Literal, "default") {
+			return nil, fmt.Errorf("Unknown key cache '%s'", cache.Literal) //nolint:staticcheck // MySQL's message (1284)
 		}
 	}
 	return stmt, nil

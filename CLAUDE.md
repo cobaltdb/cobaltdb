@@ -1249,6 +1249,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   dropped with actions INSTANT cannot take (`checkCopyAlgorithm`; InnoDB's
   choice there also depends on rows and existing VIRTUAL columns, the
   rule is its answer for a table with rows and none).
+  ALGORITHM=INSTANT/INPLACE and LOCK=NONE are checked against InnoDB's
+  online DDL matrix for a table with rows (`checkOnlineDDL`,
+  `onlineActionLimit`, `pkg/engine/online_ddl.go`; column changes
+  classified by `Catalog.ColumnAlterKind`), before `checkCopyAlgorithm`.
   Catalog changes a failed ALTER must undo record undo entries
   (`undoIndexAttributes` for visibility and in-table renames,
   `undoIndexOrder` for `freezeIndexOrderLocked`). MODIFY/CHANGE and
@@ -3439,7 +3443,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   variables still bind as plain values). SHOW CREATE PROCEDURE/FUNCTION
   print MySQL's form from `CreateProcedureStmt.ParamText`/`BodyText`
   (the parser's input text, `inputBetween`/`inputFrom`) by
-  `mysqlRoutineCreateSQL`. Views, triggers and routines keep the creating
+  `mysqlRoutineCreateSQL`; ALTER PROCEDURE/FUNCTION rewrites the stored
+  definition in that layout with the new characteristics
+  (`Catalog.AlterRoutineCharacteristics`; characteristics are read back
+  from the stored text). Views, triggers and routines keep the creating
   session's character_set_client/collation_connection
   (`Catalog.SetCreationCharset`, keyed "view:"/"trg:"/"proc:" like their
   catalog tree entries, `catalog_creation_charset.go`; events on

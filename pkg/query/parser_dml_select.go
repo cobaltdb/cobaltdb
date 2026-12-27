@@ -2846,8 +2846,9 @@ func (p *Parser) parseShow() (Statement, error) {
 			return nil, fmt.Errorf("expected TABLE, VIEW, DATABASE, TRIGGER or PROCEDURE after SHOW CREATE")
 		}
 		p.advance()
+		ifNotExists := false
 		if kind == "DATABASE" && p.current().Type == TokenIf {
-			p.parseIfNotExists()
+			ifNotExists = p.parseIfNotExists()
 		}
 		tok := p.current()
 		if tok.Type != TokenEOF && tok.Type != TokenSemicolon {
@@ -2858,7 +2859,7 @@ func (p *Parser) parseShow() (Statement, error) {
 				name = p.current().Literal
 				p.advance()
 			}
-			return &ShowCreateTableStmt{Table: name, Kind: kind}, nil
+			return &ShowCreateTableStmt{Table: name, Kind: kind, IfNotExists: ifNotExists}, nil
 		}
 		return nil, fmt.Errorf("expected a name after SHOW CREATE")
 
@@ -2946,8 +2947,8 @@ func (p *Parser) parseShow() (Statement, error) {
 			p.advance()
 		}
 		switch upperVar {
-		case "VARIABLES", "STATUS", "WARNINGS", "ERRORS", "ENGINES", "COLLATION", "PROCESSLIST", "EVENTS":
-		case "TRIGGERS":
+		case "VARIABLES", "STATUS", "WARNINGS", "ERRORS", "ENGINES", "COLLATION", "PROCESSLIST":
+		case "TRIGGERS", "EVENTS":
 			// SHOW TRIGGERS [FROM db]: one database.
 			if p.current().Type == TokenFrom || p.current().Type == TokenIn {
 				p.advance()

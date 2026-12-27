@@ -26,7 +26,7 @@ var comCounters = []string{
 	"Com_drop_table", "Com_alter_table", "Com_create_index", "Com_drop_index",
 	"Com_create_view", "Com_drop_view", "Com_create_trigger", "Com_drop_trigger",
 	"Com_change_db", "Com_lock_tables", "Com_analyze", "Com_check",
-	"Com_optimize", "Com_explain_other",
+	"Com_optimize", "Com_explain_other", "Com_assign_to_keycache", "Com_preload_keys",
 }
 
 var comCounterIndex = func() map[string]int {
@@ -161,6 +161,10 @@ func comCounterFor(stmt query.Statement) string {
 			return "Com_check"
 		case "OPTIMIZE":
 			return "Com_optimize"
+		case "ASSIGN_TO_KEYCACHE":
+			return "Com_assign_to_keycache"
+		case "PRELOAD_KEYS":
+			return "Com_preload_keys"
 		}
 	}
 	return ""
