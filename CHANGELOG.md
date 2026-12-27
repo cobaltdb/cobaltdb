@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MySQL sessions return a single-table SELECT without ORDER BY in the order of the covering secondary index MySQL 8.4 reads it through (the covering index with the shortest key; ties by primary key): SELECT id FROM t with KEY (g) lists the ids in g order, and SELECT name FROM t with KEY (name) lists the names in order; DISTINCT and merged views follow it too. The rows came in primary key order. Ungrouped aggregates whose value depends on the order meet their rows the same way: GROUP_CONCAT without ORDER BY, JSON_ARRAYAGG, VARIANCE/STD, and SUM/AVG of a DOUBLE column (their last digits).
 - String function results go up to max_allowed_packet (64 MiB), as in MySQL 8.4. Past it, REPEAT, SPACE, LPAD, RPAD, CONCAT, CONCAT_WS, REPLACE, INSERT, QUOTE, TO_BASE64, EXPORT_SET (by MySQL's length estimate) and the JSON functions that build documents return NULL with warning 1301, and LPAD/RPAD count the padded characters at four bytes. Results were cut at 10 MiB: REPEAT/SPACE/LPAD/RPAD returned NULL without a warning, and CONCAT/CONCAT_WS/REPLACE failed with 1105.
 - MEMBER OF compares a JSON-typed value as a document (CAST('[1]' AS JSON) MEMBER OF ('[[1]]') is 1, it was 0) and a binary string as MySQL's opaque value. CAST(binary AS JSON) MEMBER OF (...) failed with 1105.
 - JSON_OBJECTAGG of a NULL key fails with 3158 and of a binary key with 3144, and JSON_OBJECT of a binary key with 3144, as in MySQL 8.4. Such rows were skipped or their keys read as text.

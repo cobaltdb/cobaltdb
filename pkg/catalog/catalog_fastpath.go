@@ -207,7 +207,9 @@ func (cat *Catalog) countRowMatches(table *TableDef, dec *prunedRowDecoder, valu
 // trySimpleAggregateFastPath handles SELECT with only simple aggregates
 // (SUM, AVG, MIN, MAX, COUNT) on a single table without GROUP BY/JOIN/subquery.
 // Computes aggregates in a single streaming pass.
-func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, bool, error) {
+// topLevel is a whole statement (selectLockedInternal's canReleaseLock),
+// which follows a covering index's order (ungroupedCoveringOrder).
+func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []interface{}, topLevel bool) ([]string, [][]interface{}, bool, error) {
 	// Requirements: no GROUP BY, no HAVING, no JOINs, no subquery, no ORDER BY, no LIMIT
 	if len(stmt.GroupBy) > 0 || stmt.Having != nil || len(stmt.Joins) > 0 {
 		return nil, nil, false, nil
@@ -277,6 +279,9 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 	}
 	if table.Partition != nil {
 		return nil, nil, false, nil
+	}
+	if topLevel && cat.ungroupedCoveringOrder(table, stmt) != nil {
+		return nil, nil, false, nil // a floating sum in a covering index's order
 	}
 	tree, exists := cat.tableTrees[stmt.From.Name]
 	if !exists {

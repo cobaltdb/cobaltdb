@@ -347,7 +347,7 @@ type selectColInfo struct {
 	argScaleOK    bool
 	// roundArg: the SUM/AVG argument is rounded to argScale before it is
 	// added, as MySQL grouping through a temporary table stores it in a
-	// field of its type (computeAggregatesWithGroupByTo).
+	// field of its type (computeAggregatesOrdered).
 	roundArg         bool
 	aggregateArgs    []query.Expression
 	aggregateSep     string           // GROUP_CONCAT separator
@@ -1039,7 +1039,8 @@ func hasViewStar(cols []query.Expression, from *query.TableRef) bool {
 	return false
 }
 
-func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (bool, []string, [][]interface{}, func(), error) {
+// whole: stmt is a whole statement (coveringScanOrder).
+func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}, whole bool) (bool, []string, [][]interface{}, func(), error) {
 	view, viewErr := cat.getViewLocked(stmt.From.Name)
 	if viewErr != nil {
 		return false, nil, nil, nil, nil
@@ -1216,6 +1217,12 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 				mergedStmt.OrderBy[i] = &cp
 			}
 		}
+	}
+	if whole {
+		// The merged statement stands for the whole statement: MySQL
+		// merges the view and reads its table through a covering index
+		// in its order (catalog_covering_order.go).
+		defer markWholeStatement(mergedStmt)()
 	}
 	cols, rows, err := cat.selectLocked(mergedStmt, args)
 	return true, cols, rows, nil, err
@@ -1522,6 +1529,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// too: the catalog's own consumers (a derived UNION's right side,
 	// catalog_union_stream.go), which scan with the lock held.
 	sink := cat.boundRowSink(stmt)
+	// whole: the statement a client sent, or one standing for it (a merged
+	// view), whose rows follow a covering index's order.
+	whole := (canReleaseLock || isWholeStatement(stmt)) && (sink == nil || sink.client || sink.probeRows > 0)
 	// The source a qualified reference of a nested query may name to read
 	// this statement's row (catalog_qualified_outer.go).
 	defer cat.pushOuterSource(stmt)()
@@ -1666,7 +1676,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 
 	// Fast path: SELECT SUM/AVG/MIN/MAX/COUNT(col) FROM table — streaming aggregates
 	if !rlsNeedsBaseRows && !isLockingRead(stmt) {
-		if cols, rows, ok, err := cat.trySimpleAggregateFastPath(stmt, args); err != nil {
+		if cols, rows, ok, err := cat.trySimpleAggregateFastPath(stmt, args, whole); err != nil {
 			return nil, nil, err
 		} else if ok {
 			return cols, rows, nil
@@ -1715,7 +1725,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 
 	// Check if it's a view first
-	handled, viewCols, viewRows, viewCleanup, viewErr := cat.tryViewSelect(stmt, args)
+	handled, viewCols, viewRows, viewCleanup, viewErr := cat.tryViewSelect(stmt, args, whole)
 	if viewCleanup != nil {
 		defer viewCleanup()
 	}
@@ -1951,7 +1961,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 				return nil, nil, err
 			}
 		}
-		cols, rows, err := cat.computeAggregatesWithGroupByTo(table, groupStmt, args, augSelectCols, returnColumns, emit)
+		var coverOrder []*query.OrderByExpr
+		if whole {
+			coverOrder = cat.ungroupedCoveringOrder(table, groupStmt)
+		}
+		cols, rows, err := cat.computeAggregatesOrdered(table, groupStmt, args, augSelectCols, returnColumns, emit, coverOrder)
 		keepGroupSpool(sink, spool, err)
 		if err != nil {
 			return nil, nil, err
@@ -1989,6 +2003,23 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			}
 		}
 		return cols, rows, nil
+	}
+
+	// Without ORDER BY, MySQL returns rows read through a covering
+	// secondary index in its order (catalog_covering_order.go).
+	if len(stmt.OrderBy) == 0 && stmt.AsOf == nil && whole {
+		windows := false
+		for _, ci := range selectCols {
+			if ci.isWindow || len(ci.embeddedWindows) > 0 {
+				windows = true
+				break
+			}
+		}
+		if order := cat.coveringScanOrder(table, stmt, windows); order != nil {
+			cp := *stmt
+			cp.OrderBy = order
+			stmt = &cp
+		}
 	}
 
 	// Add hidden ORDER BY columns not in SELECT list

@@ -743,7 +743,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the estimate being the table's or the key range's rows,
   `pkRangeRows`; `TestFilesortTiesMatchMySQL`; MySQL's own estimate lags
   after bulk changes until InnoDB's statistics catch up)
-  and substitutes SELECT aliases inside ORDER BY expressions. An ENUM
+  and substitutes SELECT aliases inside ORDER BY expressions. Without
+  ORDER BY, a whole single-table statement whose columns a secondary
+  index covers (primary key columns included) gets that index's key
+  order (columns, then the primary key) as an implicit ORDER BY, the
+  index chosen as find_shortest_key does (`coveringScanOrder`,
+  `catalog_covering_order.go`, `mysqlKeyPartLength`; a WHERE naming a
+  column that leads another key leaves it; a merged view's statement
+  counts as whole, `markWholeStatement`, an INSERT ... SELECT source
+  does not, being streamed into the table); ungrouped order-sensitive
+  aggregates read their rows in it (`ungroupedCoveringOrder`, through
+  `filesortGroupInput`; `SetCoveringScanOrder`, `TestCoveringIndexScanOrder`). An ENUM
   column sorts by declaration position and a SET column by its bit mask
   (`selectColInfo.enum` from `orderValues`,
   `catalog_enum.go`; single-table and grouped queries, not joins). In a
@@ -3492,7 +3502,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   outer query reading a derived table row by row) takes streamed groups'
   result rows a batch at a time when nothing processes them afterwards
   (no ORDER BY, DISTINCT, LIMIT/OFFSET, windows or hidden columns;
-  `emit` in selectLockedInternal, `computeAggregatesWithGroupByTo`,
+  `emit` in selectLockedInternal, `computeAggregatesOrdered`,
   `catalog_group_emit.go`; grouped joins too, through
   `executeSelectWithJoinAndGroupBy`'s emit into `streamedJoinGroupResult`): spilled groups are put in their order by an
   external sort of each row plus its placement keys (`placementSort`;

@@ -155,11 +155,14 @@ func roundedGroupArguments(selectCols []selectColInfo) []selectColInfo {
 	return selectCols
 }
 
-// computeAggregatesWithGroupByTo computes a grouped statement's result
-// rows; with emit set (a nested statement's bound sink, for a statement whose result
-// rows need no further processing) streamed groups pass their result rows
-// to it a batch at a time and return none (catalog_group_emit.go).
-func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string, emit RowSink) ([]string, [][]interface{}, error) {
+// computeAggregatesOrdered computes a grouped statement's result rows;
+// with emit set (a nested statement's bound sink, for a statement whose
+// result rows need no further processing) streamed groups pass their
+// result rows to it a batch at a time and return none
+// (catalog_group_emit.go); coverOrder
+// (ungroupedCoveringOrder, whole statements only) puts an ungrouped
+// aggregate's rows in a covering index's order.
+func (c *Catalog) computeAggregatesOrdered(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string, emit RowSink, coverOrder []*query.OrderByExpr) ([]string, [][]interface{}, error) {
 	// Check if table exists
 	// Parse GROUP BY column indices (for simple column refs) and expressions
 	groupBySpecs := groupBySpecsFor(table, stmt, stmt.GroupBy, selectCols)
@@ -169,6 +172,16 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 	if full, ok := rollupSortGroups(stmt); ok {
 		sortSpecs, rollupSort = groupBySpecsFor(table, stmt, full, selectCols), true
 		rollupIndex = c.groupIndexRead(table, stmt, sortSpecs, true) != nil
+	}
+	// An ungrouped aggregate MySQL reads through a covering index meets
+	// its rows in that index's order (catalog_covering_order.go).
+	coverSorted := false
+	if len(coverOrder) > 0 && c.wherePrefilterSafe(stmt.Where) {
+		exprs := make([]query.Expression, len(coverOrder))
+		for i, ob := range coverOrder {
+			exprs[i] = ob.Expr
+		}
+		sortSpecs, rollupIndex, coverSorted = groupBySpecsFor(table, stmt, exprs, selectCols), true, true
 	}
 	// MySQL groups rows it does not read through an index in a
 	// temporary table, which holds each SUM/AVG argument in a field of
@@ -201,7 +214,7 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 		coveringUsed := false
 		if c.limitIsZero(stmt, args) {
 			indexed = true
-		} else if stmt.Where != nil && stmt.AsOf == nil && len(stmt.Joins) == 0 && !c.selectNeedsFullRowsForRLS(table.Name) {
+		} else if stmt.Where != nil && stmt.AsOf == nil && len(stmt.Joins) == 0 && !coverSorted && !c.selectNeedsFullRowsForRLS(table.Name) {
 			if covCols, ok := collectGroupByCoveringCols(table, stmt, groupBySpecs, selectCols); ok {
 				covRows, covOK, covErr := c.tryCoveringGroupByRows(table, stmt, covCols, args)
 				if covErr != nil {
