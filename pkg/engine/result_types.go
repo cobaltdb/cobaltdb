@@ -397,6 +397,8 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				out = append(out, temporalStringDecl)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDeclFor(expr, lookup))
+			} else if typ, ok := stringBranchType(e, lookup); ok {
+				out = append(out, typ) // IF(c, s, id): VARCHAR of the longest branch
 			} else if typ, ok := stringFunctionType(e, lookup); ok {
 				// CONCAT(v, c) is VARCHAR(13): CTAS columns and metadata.
 				out = append(out, typ)
@@ -555,6 +557,8 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				out = append(out, temporalStringDecl)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDeclFor(expr, lookup))
+			} else if typ, ok := stringBranchType(expr, lookup); ok {
+				out = append(out, typ) // CASE ... THEN s ELSE id END
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
 			} else if typ, ok := integerResultType(expr, lookup); ok {

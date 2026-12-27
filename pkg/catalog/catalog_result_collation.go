@@ -374,7 +374,7 @@ func exprCollation(e query.Expression, sources []collationSource, def string) st
 				return "utf8mb4_0900_bin"
 			}
 		}
-		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
+		if n := strings.ToUpper(x.Name); collationKeepingFunctions[n] || literalStringFunctions[n] {
 			for _, arg := range collationArgs(x) {
 				if coll := exprCollation(arg, sources, def); coll != "" {
 					if coll == jsonResultMarker || coll == jsonExtractMarker {

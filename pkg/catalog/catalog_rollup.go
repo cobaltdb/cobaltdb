@@ -79,6 +79,35 @@ func (c *Catalog) selectRollup(stmt *query.SelectStmt, args []interface{}) ([]st
 		}
 		return false
 	})
+	// A rollup row reads its other items from the last group of the
+	// level below, as MySQL builds it from the row before it: a kept
+	// case-insensitive group column's spelling, ANY_VALUE and plain
+	// columns (GROUP BY h, b WITH ROLLUP over 'a' and 'A' rows shows
+	// the last one's spelling on h's subtotal).
+	if stmt.Having == nil {
+		copies := make([][]bool, n) // level -> select item -> copied
+		for k := 0; k < n; k++ {
+			rolled := map[string]bool{}
+			for _, g := range groups[k:] {
+				rolled[keys.key(g, nil)] = true
+			}
+			copies[k] = make([]bool, len(names))
+			for i := 0; i < len(names) && i < len(stmt.Columns); i++ {
+				copies[k][i] = rollupCopied(unaliased(stmt.Columns[i]), rolled, keys)
+			}
+		}
+		for i := 1; i < len(all); i++ {
+			if all[i].lvl >= n {
+				continue
+			}
+			prev := all[i-1].row
+			for j, copied := range copies[all[i].lvl] {
+				if copied && j < len(prev) && j < len(all[i].row) {
+					all[i].row[j] = prev[j]
+				}
+			}
+		}
+	}
 	rows := make([][]interface{}, len(all))
 	for i, r := range all {
 		rows[i] = r.row
@@ -116,6 +145,53 @@ func (c *Catalog) selectRollup(stmt *query.SelectStmt, args []interface{}) ([]st
 		outer.OrderBy = append(outer.OrderBy, &copied)
 	}
 	return c.selectLockedInternal(outer, args, false)
+}
+
+// rollupCopied reports whether a rollup row takes select item e from the
+// row before it: e reads no aggregate (ANY_VALUE aside), GROUPING,
+// window or subquery, nor a group expression the level rolls up.
+func rollupCopied(e query.Expression, rolled map[string]bool, keys *rollupKeyer) bool {
+	if e == nil {
+		return true
+	}
+	if rolled[keys.key(e, nil)] {
+		return false
+	}
+	switch x := e.(type) {
+	case *query.Identifier, *query.QualifiedIdentifier, *query.NumberLiteral, *query.StringLiteral,
+		*query.NullLiteral, *query.BooleanLiteral:
+		return true
+	case *query.BinaryExpr:
+		return rollupCopied(x.Left, rolled, keys) && rollupCopied(x.Right, rolled, keys)
+	case *query.UnaryExpr:
+		return rollupCopied(x.Expr, rolled, keys)
+	case *query.IsNullExpr:
+		return rollupCopied(x.Expr, rolled, keys)
+	case *query.CastExpr:
+		return rollupCopied(x.Expr, rolled, keys)
+	case *query.CaseExpr:
+		if !rollupCopied(x.Expr, rolled, keys) || !rollupCopied(x.Else, rolled, keys) {
+			return false
+		}
+		for _, w := range x.Whens {
+			if !rollupCopied(w.Condition, rolled, keys) || !rollupCopied(w.Result, rolled, keys) {
+				return false
+			}
+		}
+		return true
+	case *query.FunctionCall:
+		name := strings.ToUpper(x.Name)
+		if name == "GROUPING" || (isAggregateCall(x) && name != "ANY_VALUE") {
+			return false
+		}
+		for _, a := range x.Args {
+			if !rollupCopied(a, rolled, keys) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // rollupKeyOrder gives each group expression the sort key MySQL orders

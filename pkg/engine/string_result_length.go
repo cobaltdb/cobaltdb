@@ -304,8 +304,14 @@ func stringOperandLength(e query.Expression, lookup func(qualifier, column strin
 	case *query.StringLiteral, *query.NullLiteral, *query.FunctionCall, *query.JSONPathExpr, *query.CastExpr:
 		return operandLength(e, lookup, depth) // REPEAT(CAST(s AS CHAR(2)), 2) is VARCHAR(4)
 	case *query.Identifier:
+		if jsonColumnType(lookup("", x.Name)) {
+			return jsonTextChars, true // UPPER(j) is a LONGTEXT
+		}
 		return declaredStringOrBinaryLength(lookup("", x.Name))
 	case *query.QualifiedIdentifier:
+		if jsonColumnType(lookup(x.Table, x.Column)) {
+			return jsonTextChars, true
+		}
 		return declaredStringOrBinaryLength(lookup(x.Table, x.Column))
 	}
 	return 0, false
@@ -1276,4 +1282,64 @@ func anyStringOperand(args []query.Expression, lookup func(qualifier, column str
 		}
 	}
 	return false
+}
+
+// stringBranchType is the type of an IF, CASE or ELT whose result
+// branches mix a string column or literal with numbers: MySQL's
+// VARCHAR of the longest branch written as text (IF(c, s, id) of a
+// VARCHAR(20) and an INT is VARCHAR(20), IF(c, ch, n) of a CHAR(4) and
+// an INT VARCHAR(11)); false for other shapes, and for binary branches.
+func stringBranchType(e query.Expression, lookup func(qualifier, column string) string) (string, bool) {
+	if a, ok := e.(*query.AliasExpr); ok {
+		e = a.Expr
+	}
+	var branches []query.Expression
+	switch x := e.(type) {
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "IF":
+			if len(x.Args) != 3 {
+				return "", false
+			}
+			branches = x.Args[1:]
+		case "ELT":
+			if len(x.Args) < 2 {
+				return "", false
+			}
+			branches = x.Args[1:]
+		default:
+			return "", false
+		}
+	case *query.CaseExpr:
+		for _, w := range x.Whens {
+			branches = append(branches, w.Result)
+		}
+		if x.Else != nil {
+			branches = append(branches, x.Else)
+		}
+	default:
+		return "", false
+	}
+	for _, b := range branches {
+		if binaryOperand(b, lookup) {
+			return "", false
+		}
+	}
+	if !anyStringOperand(branches, lookup, 0) {
+		return "", false
+	}
+	longest := 0
+	for _, b := range branches {
+		n, ok := operandLength(b, lookup, 0)
+		if !ok {
+			return "", false
+		}
+		if n > longest {
+			longest = n
+		}
+	}
+	if longest > maxVarcharChars {
+		return "LONGTEXT", true
+	}
+	return "VARCHAR(" + strconv.Itoa(longest) + ")", true
 }

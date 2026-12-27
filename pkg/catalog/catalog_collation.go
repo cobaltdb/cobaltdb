@@ -331,8 +331,9 @@ func (ctx *EvalContext) operandCollation(e query.Expression) (explicit bool, fol
 		}
 		// LEFT(s, 3), UPPER(s), CONCAT(s, ...) keep their string argument's
 		// collation (MySQL's derivation): grouping or comparing them on a
-		// case-insensitive column folds too.
-		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
+		// case-insensitive column folds too, and so do SUBSTRING_INDEX,
+		// QUOTE, ELT, INSERT, REPEAT, ... of one (literalStringFunctions).
+		if n := strings.ToUpper(x.Name); collationKeepingFunctions[n] || literalStringFunctions[n] {
 			for _, arg := range collationArgs(x) {
 				if explicit, folds := ctx.operandCollation(arg); explicit || folds.on() {
 					return explicit, folds
@@ -1068,7 +1069,7 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 			// collation, as MySQL reports it (it read utf8mb4_bin).
 			return ctx.Catalog.literalCollation(), true
 		}
-		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
+		if n := strings.ToUpper(x.Name); collationKeepingFunctions[n] || literalStringFunctions[n] {
 			// UPPER(col), LEFT(col, 2): the string argument's collation.
 			for _, arg := range collationArgs(x) {
 				if name, ok := ctx.ExprCollationName(arg); ok && name != "binary" {

@@ -7,24 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.13.0] - 2026-12-26
-
-### Changed
-
-- **Breaking (MySQL 8.4 parity, `#20`):** The MySQL protocol handshake,
-  `@@default_authentication_plugin`, `SHOW CREATE USER`, and
-  `cobaltdb-server -mysql-auth-plugin` now default to
-  `caching_sha2_password` instead of `mysql_native_password`. Existing
-  clients that authenticate with `mysql_native_password` continue to be
-  accepted, and servers can opt back into the legacy default via
-  `-mysql-auth-plugin=mysql_native_password`.
-- **MySQL 8.4 parity (`#14`):** Standalone `CREATE DATABASE` (when new or
-  not `IF NOT EXISTS` on an existing name) and `ALTER DATABASE` now report
-  `1` affected row (matching MySQL 8.4 and `-multi-database` mode), and
-  `-default-collation` help text reflects the `utf8mb4_0900_ai_ci` default.
-
 ### Fixed
 
+- IF, CASE and ELT whose result branches mix a string column or literal
+  with numbers have MySQL's type, a VARCHAR of the longest branch written
+  as text (`IF(c, name, id)` of a VARCHAR(20) and an INT is VARCHAR(20),
+  of a CHAR(4) and an INT VARCHAR(11)), in CREATE TABLE ... AS SELECT
+  and result metadata; they were TEXT.
+- WITH ROLLUP subtotals meet their rows in MySQL's order when an index
+  covers part of the GROUP BY list (`GROUP BY g, b WITH ROLLUP` over
+  `KEY (g)`: the sort reads the rolled-up columns too, so the levels no
+  longer fell back to key order, which changed GROUP_CONCAT's order and
+  VARIANCE/SUM's last digits), when the WHERE is an equality on an
+  index's first column (the rows come in that index's order, as MySQL's
+  ref access reads them; JSON_ARRAYAGG too) and for an expression key
+  (`GROUP BY g % 2`); and a rollup row takes its non-aggregate items
+  from the last group below it, as MySQL builds it: the spelling of a
+  case-insensitive group (`'A'` after `'a'` rows), ANY_VALUE and plain
+  columns.
+- SUBSTRING_INDEX, QUOTE, ELT, INSERT, REPEAT, REGEXP_REPLACE,
+  REGEXP_SUBSTR, MAKE_SET and EXPORT_SET of a column keep the column's
+  collation, as MySQL derives it: `SUBSTRING_INDEX(name, ',', 1) = 'AB'`
+  over a case-insensitive column was false (compared byte-wise), and
+  their GROUP BY, DISTINCT and CREATE TABLE ... AS SELECT columns took
+  the connection's collation. String functions of a JSON column (UPPER,
+  SUBSTR, TRIM, HEX, QUOTE, ...) are LONGTEXT in CREATE TABLE ... AS
+  SELECT, as CONCAT of one already was (they were TEXT).
 - String results over numbers have MySQL's lengths: REPEAT of a number
   or temporal column counts its text (REPEAT(int_col, 2) is VARCHAR(22),
   it was LONGTEXT), IFNULL/COALESCE of a string and a number are a
@@ -58,6 +66,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   TIME column is a VARCHAR of its text's length, as MySQL's metadata and
   CREATE TABLE ... AS SELECT give them; arithmetic over such an IF reads
   a TEXT/BLOB column quietly, as the column itself is read.
+
+## [0.13.0] - 2026-12-26
+
+### Changed
+
+- **Breaking (MySQL 8.4 parity, `#20`):** The MySQL protocol handshake,
+  `@@default_authentication_plugin`, `SHOW CREATE USER`, and
+  `cobaltdb-server -mysql-auth-plugin` now default to
+  `caching_sha2_password` instead of `mysql_native_password`. Existing
+  clients that authenticate with `mysql_native_password` continue to be
+  accepted, and servers can opt back into the legacy default via
+  `-mysql-auth-plugin=mysql_native_password`.
+- **MySQL 8.4 parity (`#14`):** Standalone `CREATE DATABASE` (when new or
+  not `IF NOT EXISTS` on an existing name) and `ALTER DATABASE` now report
+  `1` affected row (matching MySQL 8.4 and `-multi-database` mode), and
+  `-default-collation` help text reflects the `utf8mb4_0900_ai_ci` default.
+
+### Fixed
+
 - GREATEST/LEAST of integers count as integers for AVG and SUM:
   AVG(GREATEST(3, 0)) is the DECIMAL 3.0000 and SUM(LEAST(n, 2)) a
   DECIMAL, as in MySQL (they were a DOUBLE 3 and a BIGINT).
