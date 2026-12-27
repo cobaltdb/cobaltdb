@@ -344,6 +344,10 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			} else if minMaxOfJSONExtraction(e) {
 				// MAX(j->'$.k') is JSON: its strings reach clients quoted.
 				out = append(out, jsonExtractDecl)
+			} else if typ, ok := minMaxColumnType(e, lookup); ok && len(stmt.GroupBy) == 0 && hintBase(strings.ToUpper(typ)) == "YEAR" && !strings.EqualFold(e.Name, "ANY_VALUE") {
+				// Of a YEAR column without GROUP BY MySQL sends a YEAR
+				// without ZEROFILL (0, not 0000); CTAS makes it a year.
+				out = append(out, yearColumnAggDecl)
 			} else if typ, ok := minMaxColumnType(e, lookup); ok && (len(stmt.GroupBy) > 0 || hintBase(strings.ToUpper(typ)) != "YEAR" || strings.EqualFold(e.Name, "ANY_VALUE")) {
 				// MIN/MAX of a column has the column's type (a DATETIME
 				// reached clients as a string). Of a YEAR column without
@@ -1663,7 +1667,7 @@ func aggregateArgScale(expr query.Expression, lookup func(qualifier, column stri
 
 // declaredScale is the scale kind of a column's declared type.
 func declaredScale(sqlType string) (int, scaleKind) {
-	if sqlType == intDecl || sqlType == intUnsignedDecl || sqlType == yearAggDecl {
+	if sqlType == intDecl || sqlType == intUnsignedDecl || sqlType == yearAggDecl || sqlType == yearColumnAggDecl {
 		// An integer literal or function: AVG over a derived column of
 		// them is a DECIMAL with scale 4 (1.6667), as in MySQL.
 		return 0, scaleInteger
@@ -2932,7 +2936,7 @@ func boolInt(b bool) int {
 // types, precision = their digits) or DECIMAL (precision, scale); "" for
 // any other type.
 func setOpTypeParts(t string) (kind string, precision, scale int) {
-	if t == intDecl || t == intUnsignedDecl || t == yearAggDecl {
+	if t == intDecl || t == intUnsignedDecl || t == yearAggDecl || t == yearColumnAggDecl {
 		// An integer literal or function (SELECT 1 UNION SELECT 2.5 is
 		// DECIMAL: 1.0 and 2.5).
 		return "INT", 10, 0
@@ -3578,17 +3582,14 @@ func floorCeilDigits(arg query.Expression, lookup func(qualifier, column string)
 // yearFunctionDecl is the declared type of a YEAR(x) select item: MySQL
 // 8.4 sends a YEAR without ZEROFILL (Connector/J reads it as a date),
 // an INT UNSIGNED when a temporary table holds the rows (DISTINCT, a
-// grouping through one, a window), and a BIGINT UNSIGNED next to
-// aggregates without GROUP BY.
+// grouping through one, a window); next to aggregates without GROUP BY
+// it stays a YEAR.
 func (db *DB) yearFunctionDecl(stmt *query.SelectStmt) string {
 	if stmt == nil {
 		return intUnsignedDecl
 	}
-	switch {
-	case db.storesInTemporaryTable(stmt):
+	if db.storesInTemporaryTable(stmt) {
 		return "INT UNSIGNED"
-	case len(stmt.GroupBy) == 0 && hasAggregates(stmt.Columns):
-		return intUnsignedDecl
 	}
 	return yearAggDecl
 }

@@ -142,3 +142,36 @@ func TestGroupByAggregateSelectItem(t *testing.T) {
 		}
 	}
 }
+
+// TestCastLengthTruncationWarns: CAST(x AS CHAR(n)) and BINARY(n) of a
+// longer value warn 1292 as MySQL does, an error in a strict data change.
+func TestCastLengthTruncationWarns(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx, "CREATE TABLE clt (s VARCHAR(9))", "INSERT INTO clt VALUES ('abcdef')")
+	rows, err := db.Query(ctx, "SELECT CAST(123 AS CHAR(2)), CAST('abcdef' AS BINARY(2)), CAST('ab' AS CHAR(5))")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	w, err := db.Query(ctx, "SHOW WARNINGS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for w.Next() {
+		var level, msg string
+		var code int64
+		if err := w.Scan(&level, &code, &msg); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, msg)
+	}
+	w.Close()
+	want := "Truncated incorrect CHAR(2) value: '123'|Truncated incorrect BINARY(2) value: 'abcdef'"
+	if strings.Join(got, "|") != want {
+		t.Errorf("warnings %q, want %q", strings.Join(got, "|"), want)
+	}
+	if _, err := db.Exec(ctx, "UPDATE clt SET s = CAST(s AS CHAR(2))"); err == nil || !strings.Contains(err.Error(), "Truncated incorrect CHAR(2) value: 'abcdef'") {
+		t.Errorf("strict UPDATE: %v", err)
+	}
+}

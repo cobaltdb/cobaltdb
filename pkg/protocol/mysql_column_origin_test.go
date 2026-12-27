@@ -48,13 +48,13 @@ func TestResultColumnOrigins(t *testing.T) {
 		{"SELECT s.rowid, s.nom, c.code FROM company s LEFT JOIN country c ON c.rowid = s.fk_pays",
 			"rowid:shop.s/company.rowid:0x4203 nom:shop.s/company.nom:0x0 code:shop.c/country.code:0x5004"},
 		{"SELECT c.rowid, COUNT(*) AS n FROM country c GROUP BY c.rowid",
-			"rowid:shop.c/country.rowid:0x5003 n:./.n:0x1"},
+			"rowid:shop.c/country.rowid:0x5003 n:./.n:0x81"},
 		{"SELECT c.rowid, c.code FROM country c GROUP BY c.rowid, c.code",
 			"rowid:shop.c/country.rowid:0x5003 code:shop.c/country.code:0x5005"},
 		{"SELECT c.code, COUNT(*) AS n FROM country c GROUP BY c.code",
-			"code:shop.c/country.code:0x5005 n:./.n:0x1"},
-		{"SELECT rowid + 1 AS r FROM country", "r:./.r:0x1"}, // NOT_NULL: rowid is NOT NULL
-		{"SELECT rowid / 2 AS r FROM country", "r:./.r:0x0"}, // NULL on a zero divisor
+			"code:shop.c/country.code:0x5005 n:./.n:0x81"},
+		{"SELECT rowid + 1 AS r FROM country", "r:./.r:0x81"}, // NOT_NULL: rowid is NOT NULL; BINARY: computed
+		{"SELECT rowid / 2 AS r FROM country", "r:./.r:0x80"}, // NULL on a zero divisor
 	} {
 		if got := describe(tc.q); got != tc.want {
 			t.Errorf("%s:\n got %s\nwant %s", tc.q, got, tc.want)

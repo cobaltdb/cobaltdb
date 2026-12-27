@@ -22,6 +22,13 @@ type ColumnOrigin struct {
 	// Expression marks a select item that is an expression (CONCAT(t, 'x')),
 	// not a column reference: MySQL types its long text by its length.
 	Expression bool
+	// Computed marks a select item that reads no column as it is (an
+	// expression, aggregates and IFNULL/CASE included), and Hybrid one
+	// whose type is its arguments' (IFNULL, IF, CASE, COALESCE, NULLIF,
+	// MIN/MAX, GREATEST/LEAST): MySQL sends a computed number, and a
+	// temporal value that is not hybrid, with the BINARY flag (a derived
+	// table's column is never hybrid: MySQL reads it from a temporary table).
+	Computed, Hybrid bool
 	// readsColumn marks a derived table's column that reads a column
 	// (SELECT x.id FROM (SELECT id FROM t) x): CTAS gives it no implicit
 	// DEFAULT 0, as it does an expression.
@@ -180,19 +187,24 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 			}
 		case *query.Identifier:
 			o := lookup("", e.Name)
-			known = known || o.OrgTable != "" || o.NotNull
+			known = known || o.OrgTable != "" || o.NotNull || o.Computed || o.readsColumn
 			o.NotNull = o.NotNull && !correlatedAggregate
 			out = append(out, o)
 		case *query.QualifiedIdentifier:
 			o := lookup(e.Table, e.Column)
-			known = known || o.OrgTable != "" || o.NotNull
+			known = known || o.OrgTable != "" || o.NotNull || o.Computed || o.readsColumn
 			o.NotNull = o.NotNull && !correlatedAggregate
 			out = append(out, o)
 		default:
 			// COUNT(*), a + 1 of NOT NULL columns, literals, ...: MySQL marks
 			// an expression NOT NULL when it cannot be NULL
 			// (exprNotNull).
-			o := ColumnOrigin{NotNull: exprNotNull(expr, lookup, 0), Expression: !typeAggregatingExpr(expr)}
+			// An item with a window function is read from MySQL's window
+			// temporary table: numbers without the BINARY flag, temporal
+			// values with it.
+			window := exprHasWindow(expr)
+			o := ColumnOrigin{NotNull: exprNotNull(expr, lookup, 0), Expression: !typeAggregatingExpr(expr),
+				Computed: !window, Hybrid: !window && hybridTypedExpr(expr)}
 			known = true
 			out = append(out, o)
 		}
@@ -206,6 +218,14 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 	}
 	if !known || columns != nil && len(out) != len(columns) {
 		return nil
+	}
+	if db.storesInTemporaryTable(stmt) {
+		// Items read back from MySQL's temporary table (DISTINCT, a
+		// grouping through one, windows) are its fields: numbers without
+		// the BINARY flag, temporal values with it.
+		for i := range out {
+			out[i].Computed, out[i].Hybrid = false, false
+		}
 	}
 	if stmt.Rollup {
 		rollupColumnOrigins(stmt, out)
@@ -227,8 +247,26 @@ func rollupColumnOrigins(stmt *query.SelectStmt, out []ColumnOrigin) {
 	}
 	for i := range out {
 		nullable := star || i >= len(stmt.Columns) || readsColumnOutsideAggregates(stmt.Columns[i])
-		out[i] = ColumnOrigin{Expression: true, NotNull: out[i].NotNull && !nullable}
+		// A rolled-up group column is computed (MySQL's rollup group
+		// item): a number goes out with the BINARY flag.
+		out[i] = ColumnOrigin{Expression: true, NotNull: out[i].NotNull && !nullable, Computed: out[i].Computed || nullable && !star, Hybrid: out[i].Hybrid}
 	}
+}
+
+// exprHasWindow reports a window function in e outside subqueries.
+func exprHasWindow(e query.Expression) bool {
+	found := false
+	walkUpsertColumns(reflect.ValueOf(&e).Elem(), func(v reflect.Value) bool {
+		switch v.Interface().(query.Expression).(type) {
+		case *query.WindowExpr:
+			found = true
+			return true
+		case *query.SubqueryExpr, *query.ExistsExpr:
+			return true
+		}
+		return found
+	})
+	return found
 }
 
 // readsColumnOutsideAggregates reports whether e reads a column other
@@ -313,7 +351,7 @@ func (db *DB) derivedColumnOrigins(sub *query.SelectStmt) ([]ColumnOrigin, bool)
 	}
 	cols := make([]ColumnOrigin, len(inner))
 	for i, o := range inner {
-		cols[i] = ColumnOrigin{OrgName: names[i], NotNull: o.NotNull, readsColumn: reads[i]}
+		cols[i] = ColumnOrigin{OrgName: names[i], NotNull: o.NotNull, readsColumn: reads[i], Computed: o.Computed}
 	}
 	return cols, true
 }
@@ -430,6 +468,21 @@ func typeAggregatingExpr(e query.Expression) bool {
 	case *query.FunctionCall:
 		switch strings.ToUpper(x.Name) {
 		case "IFNULL", "COALESCE", "IF", "IIF", "NULLIF":
+			return true
+		}
+	}
+	return false
+}
+
+// hybridTypedExpr reports expressions MySQL types from their arguments'
+// types, temporal ones included (ColumnOrigin.Hybrid).
+func hybridTypedExpr(e query.Expression) bool {
+	if typeAggregatingExpr(e) {
+		return true
+	}
+	if f, ok := e.(*query.FunctionCall); ok {
+		switch strings.ToUpper(f.Name) {
+		case "MIN", "MAX", "GREATEST", "LEAST":
 			return true
 		}
 	}

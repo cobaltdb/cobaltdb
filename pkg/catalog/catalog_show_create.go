@@ -453,10 +453,18 @@ func (c *Catalog) MySQLCreateView(name string) (string, bool) {
 		body = text // MySQL's canonical form (catalog_view_definition.go)
 	}
 	if columns != "" {
-		columns += " "
+		columns = viewColumnListSQL(columns) + " "
+	}
+	check := ""
+	if viewCheckOptionRe.MatchString(c.viewSQL[name]) {
+		if viewLocalCheckOptionRe.MatchString(c.viewSQL[name]) {
+			check = " WITH LOCAL CHECK OPTION"
+		} else {
+			check = " WITH CASCADED CHECK OPTION"
+		}
 	}
 	return "CREATE ALGORITHM=" + viewAlgorithm(c.viewSQL[name]) + " DEFINER=`root`@`localhost` SQL SECURITY " + viewSecurity(c.viewSQL[name]) + " VIEW " +
-		mysqlQuote(name) + " " + columns + "AS " + body, true
+		mysqlQuote(name) + " " + columns + "AS " + body + check, true
 }
 
 // catalogEpoch stands in for creation times the catalog does not keep.

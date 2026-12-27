@@ -29,6 +29,8 @@ func TestDeprecationWarnings(t *testing.T) {
 		{"SELECT CONVERT('a' USING utf8), CAST(1 AS NCHAR), YEAR(4), 1 AS nchar", false, "'utf8'/3719 NATIONAL/NCHAR/NVARCHAR/3720"},
 		{"SELECT INT(11), 'utf8', _utf8'x' FROM t JOIN u USING (a)", false, ""},
 		{"SHOW CHARACTER SET LIKE 'utf8%'", false, ""},
+		{"SELECT BINARY('a'), CONVERT('a', BINARY), CAST('a' AS BINARY(2)), x'41' = BINARY x'41'", false, "'BINARY/1287 'BINARY/1287"},
+		{"CREATE TABLE t (c CHAR(3) BINARY, d VARCHAR(3) CHARACTER SET binary, e TEXT BINARY, f BINARY(3))", true, "'BINARY/1287 'BINARY/1287"},
 	} {
 		if got := codes(c.sql, c.types); got != c.want {
 			t.Errorf("%s:\n got %s\nwant %s", c.sql, got, c.want)

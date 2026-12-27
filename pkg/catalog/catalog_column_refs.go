@@ -123,11 +123,12 @@ func checkSourceColumnRefs(stmt *query.SelectStmt, ref *query.TableRef, columns 
 	if err := check(stmt.Having, "having clause", true); err != nil {
 		return err
 	}
-	// ORDER BY's bare names may name select items; its resolver reports
-	// them. Qualified names are checked here.
+	// ORDER BY's bare names may name select items (their aliases are
+	// known); others are the source's columns or MySQL's 1054 of the
+	// order clause (the resolver added them to the field list).
 	for _, ob := range stmt.OrderBy {
 		if ob != nil {
-			if err := check(ob.Expr, "order clause", false); err != nil {
+			if err := check(ob.Expr, "order clause", true); err != nil {
 				return err
 			}
 		}

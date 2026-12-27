@@ -42,3 +42,46 @@ func TestRecordsInfo(t *testing.T) {
 		}
 	}
 }
+
+// TestVirtualColumnAlterCopies: whether an ALTER adding or dropping a
+// VIRTUAL column copies the table follows MySQL 8.4 (checked against it
+// for a table with two rows): INPLACE takes non-unique indexes and CHECKs
+// needing no validation next to it, INSTANT column defaults and
+// visibility; a dropped indexed column, a VIRTUAL column dropped while
+// ordinary ones are only added, and table options copy.
+func TestVirtualColumnAlterCopies(t *testing.T) {
+	for _, c := range []struct {
+		actions string
+		copies  bool
+	}{
+		{"DROP CHECK ck, DROP COLUMN gen", false},
+		{"ADD CONSTRAINT c2 CHECK (q > 0) NOT ENFORCED, DROP COLUMN gen", false},
+		{"ALTER CHECK ck NOT ENFORCED, DROP COLUMN gen", false},
+		{"ADD INDEX (q), DROP COLUMN gen", false},
+		{"DROP INDEX iq, DROP COLUMN gen", false},
+		{"DROP INDEX us, DROP COLUMN gen", true},
+		{"ADD UNIQUE INDEX (q), DROP COLUMN gen", true},
+		{"COMMENT 'x', DROP COLUMN gen", true},
+		{"RENAME INDEX iq TO iq2, DROP COLUMN gen", true},
+		{"ADD z INT, DROP COLUMN gen", true},
+		{"ADD z INT AS (q) VIRTUAL, ADD y INT", false},
+		{"ADD INDEX (q), ADD z INT AS (q) VIRTUAL, ADD y INT", true},
+		{"ALTER s SET DEFAULT 'a', DROP COLUMN gen", false},
+		{"ALTER s SET INVISIBLE, DROP COLUMN gen", false},
+		{"RENAME COLUMN s TO s2, DROP COLUMN gen", true},
+		{"DROP COLUMN s, DROP COLUMN gen", true},
+		{"ADD y INT, DROP COLUMN t, DROP COLUMN gen", false},
+	} {
+		db, ctx := mysqlWriteSession(t)
+		execAll(t, db, ctx, "CREATE TABLE vv (id INT PRIMARY KEY, q INT, s VARCHAR(9), t INT, gen INT AS (id * 2) VIRTUAL, "+
+			"CONSTRAINT ck CHECK (q > 0), KEY iq (q), UNIQUE KEY us (s))", "INSERT INTO vv (id, q) VALUES (1, 1), (2, 2)")
+		res, err := db.Exec(ctx, "ALTER TABLE vv "+c.actions)
+		if err != nil {
+			t.Fatalf("%s: %v", c.actions, err)
+		}
+		if records, _, _ := res.RecordsInfo(); (records == 2) != c.copies {
+			t.Errorf("%s: %d records, want copies %v", c.actions, records, c.copies)
+		}
+		db.Close()
+	}
+}

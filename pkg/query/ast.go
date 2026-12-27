@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Node is the base interface for all AST nodes
@@ -5048,6 +5049,9 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		b := binaryCastText(val)
 		if e.Length > 0 {
 			if len(b) > e.Length {
+				if cn, ok := ev.(ConversionNoter); ok {
+					cn.NoteConversion(fmt.Errorf("Truncated incorrect BINARY(%d) value: '%s'", e.Length, b)) //nolint:staticcheck // MySQL's message (1292)
+				}
 				b = b[:e.Length]
 			} else if len(b) < e.Length {
 				b += strings.Repeat("\x00", e.Length-len(b))
@@ -5169,7 +5173,33 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err == nil && (e.TypeName == "UNSIGNED" || e.TypeName == "SIGNED") {
 		noteIntegerCastText(ev, e.TypeName, val)
 	}
+	if err == nil && e.Length >= 0 && v != nil {
+		e.noteLengthTruncation(ev, operand)
+	}
 	return v, err
+}
+
+// noteLengthTruncation records MySQL's 1292 for CAST(x AS CHAR(n)) of a
+// longer value (an error in strict data changes; BINARY(n) notes its own).
+func (e *CastExpr) noteLengthTruncation(ev Evaluator, operand interface{}) {
+	cn, ok := ev.(ConversionNoter)
+	if !ok {
+		return
+	}
+	var name string
+	var n int
+	switch strings.ToUpper(e.TypeName) {
+	case "CHAR", "VARCHAR", "NCHAR":
+		t, err := ev.EvalCast(operand, TokenText)
+		s, isText := t.(string)
+		if err != nil || !isText {
+			return
+		}
+		name, n = "CHAR", utf8.RuneCountInString(s)
+		if n > e.Length {
+			cn.NoteConversion(fmt.Errorf("Truncated incorrect %s(%d) value: '%s'", name, e.Length, s)) //nolint:staticcheck // MySQL's message (1292)
+		}
+	}
 }
 
 // TemporalCastNoter records the warnings of CAST(x AS DATE | DATETIME |

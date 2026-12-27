@@ -21,6 +21,8 @@ const (
 	msgYear4         = "'YEAR(4)' is deprecated and will be removed in a future release. Please use YEAR instead"
 	msgUTF8Alias     = "'utf8' is currently an alias for the character set UTF8MB3, but will be an alias for UTF8MB4 in a future release. Please consider using UTF8MB4 in order to be unambiguous."
 	msgUTF8MB3       = "'utf8mb3' is deprecated and will be removed in a future release. Please use utf8mb4 instead"
+	msgBinaryExpr    = "'BINARY expr' is deprecated and will be removed in a future release. Please use CAST instead"
+	msgBinaryAttr    = "'BINARY as attribute of a type' is deprecated and will be removed in a future release. Please use a CHARACTER SET clause with _bin collation instead"
 	msgNational      = "NATIONAL/NCHAR/NVARCHAR implies the character set UTF8MB3, which will be replaced by UTF8MB4 in a future release. Please consider using CHAR(x) CHARACTER SET UTF8MB4 in order to be unambiguous."
 )
 
@@ -37,19 +39,46 @@ var (
 		"DEFAULT": true, "IF": true, "WHILE": true, "UNTIL": true, "ALL": true, "ANY": true, "SOME": true}
 )
 
+// textTypeWords are the character types BINARY may follow as an
+// attribute.
+var textTypeWords = map[string]bool{"CHAR": true, "VARCHAR": true, "TEXT": true, "TINYTEXT": true,
+	"MEDIUMTEXT": true, "LONGTEXT": true}
+
+// binaryOperator reports whether toks[i], BINARY, is the BINARY operator:
+// it starts an operand (after SELECT, an operator, a comma or an opening
+// parenthesis) and is not a type name (CONVERT(x, BINARY)).
+func binaryOperator(toks []Token, i int) bool {
+	if i == 0 || i+1 >= len(toks) || toks[i+1].Type == TokenRParen || toks[i+1].Type == TokenComma || toks[i+1].Type == TokenEOF {
+		return false
+	}
+	p := toks[i-1]
+	if p.Type == TokenString || p.Quoted {
+		return false
+	}
+	switch strings.ToUpper(p.Literal) {
+	case "(", ",", "=", "<", ">", "<=", ">=", "<>", "!=", "<=>", "+", "-", "*", "/", "%", "||", "&&", "|", "&", "^", "!", "~",
+		"SELECT", "WHERE", "AND", "OR", "NOT", "XOR", "ON", "WHEN", "THEN", "ELSE", "BY", "HAVING", "DISTINCT",
+		"LIKE", "BETWEEN", "IN", "RETURN", "DO", "CASE", "IS", "ALL":
+		return true
+	}
+	return false
+}
+
 // DeprecationWarnings lists the deprecation warnings MySQL's parser gives
 // for sql, in statement order: character set utf8/utf8mb3 names and
-// utf8mb3 collations anywhere (3719, 1287, 3778), and, when types is set
-// (statements declaring columns, parameters or variables), NATIONAL
-// types (3720), ZEROFILL, integer display widths, floating point digits,
-// UNSIGNED on DECIMAL and floating point types (1681) and YEAR(4) (1287).
+// utf8mb3 collations and the BINARY operator anywhere (3719, 1287, 3778),
+// and, when types is set (statements declaring columns, parameters or
+// variables), BINARY as a type attribute (1287), NATIONAL types (3720),
+// ZEROFILL, integer display widths, floating point digits, UNSIGNED on
+// DECIMAL and floating point types (1681) and YEAR(4) (1287).
 // Computed from the text, so a cached parse still warns.
 func DeprecationWarnings(sql string, types bool) []error {
 	if len(sql) > maxSQLInputBytes {
 		return nil
 	}
 	upper := strings.ToUpper(sql)
-	charsets := strings.Contains(upper, "UTF8") || strings.Contains(upper, "NCHAR") || strings.Contains(upper, "NATIONAL")
+	charsets := strings.Contains(upper, "UTF8") || strings.Contains(upper, "NCHAR") || strings.Contains(upper, "NATIONAL") ||
+		strings.Contains(upper, "BINARY")
 	typeHints := types && (strings.Contains(upper, "(") || strings.Contains(upper, "ZEROFILL") ||
 		strings.Contains(upper, "UNSIGNED") || strings.Contains(upper, "NATIONAL") || strings.Contains(upper, "NCHAR") ||
 		strings.Contains(upper, "NVARCHAR"))
@@ -161,6 +190,10 @@ func DeprecationWarnings(sql string, types bool) []error {
 		case (w == "NATIONAL" || w == "NCHAR") && word(i-1) == "AS" && word(i-2) != "" && i+1 < len(toks) &&
 			(toks[i+1].Type == TokenRParen || toks[i+1].Type == TokenLParen || word(i+1) == "CHAR"):
 			add(3720, msgNational) // CAST(x AS NCHAR)
+		case w == "BINARY" && binaryOperator(toks, i):
+			add(1287, msgBinaryExpr)
+		case w == "BINARY" && types && i > 0 && (toks[i-1].Type == TokenRParen || textTypeWords[word(i-1)]):
+			add(1287, msgBinaryAttr) // CHAR(3) BINARY, TEXT BINARY
 		case !typeHints:
 		case (w == "NATIONAL" || w == "NCHAR" || w == "NVARCHAR") && columnNameBefore(i-1):
 			add(3720, msgNational)

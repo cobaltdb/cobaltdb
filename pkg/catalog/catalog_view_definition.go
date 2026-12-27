@@ -50,11 +50,70 @@ func (c *Catalog) mysqlViewDefinitionLocked(name, schema string) (string, bool) 
 	if sel == nil {
 		return "", false
 	}
+	if body, ok := viewBodyBeforeColumnList(c.viewSQL[name]); ok {
+		sel = body
+	}
 	w := &viewWriter{c: c, schema: schema, viewName: name}
 	if u := wrappedSetOp(sel); u != nil {
 		return w.setOpText(u)
 	}
 	return w.selectText(sel, nil, true)
+}
+
+// viewBodyBeforeColumnList is the query of a view created with a column
+// list, CREATE VIEW v (a, b) AS ..., parsed again from its stored text:
+// MySQL writes the query's own item names, which the parse of the whole
+// statement replaced by the list's.
+func viewBodyBeforeColumnList(sql string) (*query.SelectStmt, bool) {
+	m := viewBodyPattern.FindStringSubmatch(sql)
+	if m == nil || m[1] == "" {
+		return nil, false
+	}
+	body := viewCheckOptionRe.ReplaceAllString(m[2], "")
+	stmt, err := query.Parse(body)
+	if err != nil {
+		return nil, false
+	}
+	sel, ok := stmt.(*query.SelectStmt)
+	return sel, ok
+}
+
+// viewColumnListSQL writes a view's column list, (a, `b c`), as MySQL
+// does: `a`,`b c`.
+func viewColumnListSQL(list string) string {
+	inner := strings.TrimSpace(list)
+	inner = strings.TrimSuffix(strings.TrimPrefix(inner, "("), ")")
+	var names []string
+	var cur strings.Builder
+	var quote byte
+	for i := 0; i < len(inner); i++ {
+		ch := inner[i]
+		switch {
+		case quote != 0:
+			if ch == quote {
+				if i+1 < len(inner) && inner[i+1] == quote {
+					cur.WriteByte(ch)
+					i++
+					continue
+				}
+				quote = 0
+				continue
+			}
+			cur.WriteByte(ch)
+		case ch == '`' || ch == '"':
+			quote = ch
+		case ch == ',':
+			names = append(names, strings.TrimSpace(cur.String()))
+			cur.Reset()
+		default:
+			cur.WriteByte(ch)
+		}
+	}
+	names = append(names, strings.TrimSpace(cur.String()))
+	for i, n := range names {
+		names[i] = mysqlQuote(n)
+	}
+	return "(" + strings.Join(names, ",") + ")"
 }
 
 // wrappedSetOp is the set operation a view over one is stored as

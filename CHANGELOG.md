@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- YEAR(x) next to aggregates without GROUP BY is sent as a YEAR, as MySQL 8.4 sends it (it went out as BIGINT UNSIGNED)
+- A view no longer exposes its table's other columns: an outer query naming a column the view leaves out is 1054 (an inlined view read the table's column), ORDER BY over a view or derived table reports an unknown name as the order clause's, and SHOW CREATE VIEW writes the column list quoted, the query's own item names and WITH CASCADED/LOCAL CHECK OPTION as MySQL does
+- CAST(x AS CHAR(n)) and CAST(x AS BINARY(n)) of a longer value warn 1292 (an error in strict data changes), and the BINARY operator and BINARY as a type attribute warn 1287, as MySQL 8.4 does
+- Result column metadata carries MySQL's BINARY flag: on computed numbers and on temporal values other than MIN/MAX, IFNULL and similar hybrid results, not on numbers read back from a temporary table (DISTINCT, grouping without an index, windows); MIN/MAX of a YEAR column without GROUP BY is a YEAR (no ZEROFILL; year in CTAS), and MIN/MAX of a column in arithmetic is typed over no rows
+- A failing statement keeps the warnings it raised before its error in SHOW WARNINGS, as MySQL's diagnostics area does
+- ALTER TABLE adding or dropping a VIRTUAL column reports copied rows as MySQL 8.4 decides the copy: non-unique indexes and CHECKs needing no validation (in place) and column defaults and visibility (instant) no longer count as a copy, while a dropped indexed column and a VIRTUAL column dropped next to only added columns do
 - Deprecated type and character set syntax warns as MySQL 8.4's parser does: integer display widths, ZEROFILL, floating point digits and UNSIGNED DECIMAL/FLOAT columns (1681), YEAR(4) and utf8mb3 (1287), utf8 (3719), NATIONAL/NCHAR/NVARCHAR (3720) and utf8mb3 collations (3778), in DDL, SET NAMES, CONVERT ... USING and CAST
 - A CALL reports its last body statement's row count as affected rows, SELECT ... INTO in a procedure sets ROW_COUNT() to the rows it assigned, and one finding no row without a handler warns 1329, as in MySQL
 - GROUP BY an aggregate expression equal to a select item (GROUP BY SUM(v) with SUM(v) selected) is 1056 naming the item, as in MySQL (it was 1111)

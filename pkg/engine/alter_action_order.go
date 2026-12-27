@@ -606,7 +606,7 @@ func (db *DB) checkAlterKeyNames(table string, actions []*query.AlterTableStmt) 
 // columns among other actions; addsForeignKey and the ALGORITHM clause
 // decide the rest (checkCopyAlgorithm, alterCopies).
 func (db *DB) alterCopyDecision(table string, actions []*query.AlterTableStmt) (copies, addsForeignKey bool, algorithm string) {
-	virtual, plainAdds, renames, others := 0, 0, 0, 0
+	addVirtual, dropVirtual, plainAdds, plainDrops, renames, inplace, others := 0, 0, 0, 0, 0, 0, 0
 	for _, a := range actions {
 		switch {
 		case a.Action == "KEYS_HINT":
@@ -614,15 +614,18 @@ func (db *DB) alterCopyDecision(table string, actions []*query.AlterTableStmt) (
 			if a.Column.GeneratedStored {
 				copies = true // a STORED column is computed by copying the table
 			} else {
-				virtual++
+				addVirtual++
 			}
 		case a.Action == "ADD":
 			plainAdds++ // INSTANT on a table with rows, wherever it goes
 		case a.Action == "DROP":
-			if db.virtualColumn(table, a) {
-				virtual++
-			} else {
-				plainAdds++
+			switch {
+			case db.virtualColumn(table, a):
+				dropVirtual++
+			case db.columnIndexed(table, droppedColumnName(a)):
+				others++ // its indexes change, which INSTANT does not take
+			default:
+				plainDrops++
 			}
 		case a.Action == "MODIFY" || a.Action == "CHANGE":
 			// A generated column changed, or an ordinary one made STORED
@@ -635,8 +638,12 @@ func (db *DB) alterCopyDecision(table string, actions []*query.AlterTableStmt) (
 				copies = true
 			}
 			others++
-		case a.Action == "RENAME_COLUMN" || a.Action == "SET_VISIBILITY" || a.Action == "SET_DEFAULT" || a.Action == "DROP_DEFAULT":
-			renames++ // INSTANT takes them as it takes a rename
+		case a.Action == "RENAME_COLUMN":
+			renames++
+		case a.Action == "SET_VISIBILITY" || a.Action == "SET_DEFAULT" || a.Action == "DROP_DEFAULT":
+			// INSTANT takes them with VIRTUAL columns added or dropped
+		case db.inplaceWithVirtualColumns(table, a):
+			inplace++
 		default:
 			others++
 		}
@@ -654,11 +661,15 @@ func (db *DB) alterCopyDecision(table string, actions []*query.AlterTableStmt) (
 		}
 	}
 	// Adding or dropping a VIRTUAL column with other actions is a copy,
-	// unless INSTANT takes them all: columns added or dropped, renames,
-	// and column visibility and default changes. (InnoDB's choice also
-	// depends on whether the table has rows and VIRTUAL columns already;
-	// this is its answer for a table with rows and none.)
-	if virtual > 0 && (others > 0 || renames > 0 && plainAdds == 0) {
+	// unless INSTANT or INPLACE takes them all: MySQL 8.4's answers for a
+	// table with rows. INSTANT takes columns added or dropped (but not a
+	// VIRTUAL column dropped while ordinary ones are only added), renames
+	// next to ordinary columns, and column visibility and default
+	// changes; INPLACE takes non-unique indexes and CHECKs that need no
+	// validation, but not next to ordinary columns.
+	plain := plainAdds + plainDrops
+	if addVirtual+dropVirtual > 0 && (others > 0 || renames > 0 && plain == 0 ||
+		dropVirtual > 0 && plainAdds > 0 && plainDrops == 0 || inplace > 0 && plain > 0) {
 		copies = true
 	}
 	return copies, addsForeignKey, algorithm
@@ -719,14 +730,71 @@ func (db *DB) checkCopyAlgorithm(table string, actions []*query.AlterTableStmt) 
 	return nil
 }
 
+// inplaceWithVirtualColumns reports whether InnoDB runs action in place
+// next to VIRTUAL columns added or dropped: a non-unique ordinary index
+// added or dropped, or a CHECK dropped, added NOT ENFORCED or made NOT
+// ENFORCED.
+func (db *DB) inplaceWithVirtualColumns(table string, a *query.AlterTableStmt) bool {
+	switch a.Action {
+	case "ADD_INDEX":
+		return a.ConstraintType == "INDEX" && !a.Spatial
+	case "DROP_INDEX":
+		name, ok := db.indexToDrop(table, a.ConstraintName)
+		if !ok {
+			return false
+		}
+		idx, err := db.catalog.GetIndex(name)
+		return err == nil && !idx.Unique && !idx.Spatial
+	case "ADD_CONSTRAINT":
+		return a.ConstraintType == "CHECK" && a.ConstraintNotEnforced
+	case "ALTER_CHECK":
+		return a.ConstraintNotEnforced
+	case "DROP_CONSTRAINT":
+		return db.dropsCheck(table, a)
+	}
+	return false
+}
+
+// columnIndexed reports whether an index of table has column.
+func (db *DB) columnIndexed(table, column string) bool {
+	for _, idx := range db.catalog.GetTableIndexes(table) {
+		for _, c := range idx.Columns {
+			if strings.EqualFold(c, column) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dropsCheck reports whether a DROP_CONSTRAINT action drops a CHECK (DROP
+// CHECK, or DROP CONSTRAINT of a name no foreign key or index has).
+func (db *DB) dropsCheck(table string, a *query.AlterTableStmt) bool {
+	if a.ConstraintType != "" {
+		return a.ConstraintType == "CHECK"
+	}
+	if def, err := db.catalog.GetTable(table); err == nil {
+		for _, fk := range def.ForeignKeys {
+			if strings.EqualFold(fk.Name, a.ConstraintName) {
+				return false
+			}
+		}
+	}
+	return !db.tableHasIndexNamed(table, a.ConstraintName)
+}
+
 // virtualColumn reports whether a DROP action drops a VIRTUAL generated
 // column of table.
 func (db *DB) virtualColumn(table string, a *query.AlterTableStmt) bool {
-	name := a.Column.Name
-	if name == "" {
-		name = a.NewName
+	return db.generatedKind(table, droppedColumnName(a)) == "VIRTUAL"
+}
+
+// droppedColumnName is the column a DROP action names.
+func droppedColumnName(a *query.AlterTableStmt) string {
+	if a.Column.Name != "" {
+		return a.Column.Name
 	}
-	return db.generatedKind(table, name) == "VIRTUAL"
+	return a.NewName
 }
 
 // generatedKind is VIRTUAL or STORED for a generated column of table,

@@ -715,7 +715,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   over a join rewrites the outer query's references to its columns
   (unqualified, or qualified by the view's name or alias) to the view's
   column expressions and keeps the view's own table aliases
-  (`rewriteViewRefs`); a view whose columns are not plain column
+  (`rewriteViewRefs`); an outer query naming a column the view leaves out
+  evaluates the view as a derived table, so it fails with 1054
+  (`outerReadsHiddenViewColumn`); a view whose columns are not plain column
   references, or an outer query with a subquery, is evaluated as a derived
   table instead.
 - **ORDER BY resolution** — an ORDER BY item that is not a plain result
@@ -976,7 +978,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   bind a collector for session statements and store the conditions in the
   session (`pkg/engine/diagnostics.go`), except for SHOW WARNINGS/ERRORS/
   COUNT, which read them. The protocol records errors
-  (`Session.RecordError`), words conditions with its error mapping
+  (`Session.RecordError`, after the warnings the failed statement
+  raised, `recordFailureConditions`), words conditions with its error mapping
   (`SetConditionFormatter`, `mysqlErrorText`) and sends the count in OK/EOF
   packets. A new lenient path (a value changed instead of an error)
   should call `noteWarning` with the strict error. Conversions used only
@@ -1268,9 +1271,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `AlterTableStmt.CopyAlgorithm`); a CHECK dropped twice is dropped once
   (`dropRepeatedCheckDrops`). Generated columns make it a copy too: a
   STORED one added, a generated one changed, a VIRTUAL one added or
-  dropped with actions INSTANT cannot take (`checkCopyAlgorithm`; InnoDB's
-  choice there also depends on rows and existing VIRTUAL columns, the
-  rule is its answer for a table with rows and none).
+  dropped with actions neither INSTANT nor INPLACE takes
+  (`checkCopyAlgorithm`, `inplaceWithVirtualColumns`: non-unique indexes
+  and unvalidated CHECKs are in place, but not next to ordinary columns;
+  a dropped indexed column and a VIRTUAL drop next to only added columns
+  copy; InnoDB's choice also depends on rows, the rule is its answer for
+  a table with rows).
   ALGORITHM=INSTANT/INPLACE and LOCK=NONE are checked against InnoDB's
   online DDL matrix for a table with rows (`checkOnlineDDL`,
   `onlineActionLimit`, `pkg/engine/online_ddl.go`; column changes
@@ -2272,6 +2278,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   OVER form with a frame always as BETWEEN, `viewWriter.windowText`) and
   the stored text for shapes it does not write (USING/NATURAL, RANGE
   INTERVAL frames, ...);
+  a view with a column list is written from its query parsed again
+  without it (`viewBodyBeforeColumnList`: MySQL keeps the items' own
+  names), the list quoted (`viewColumnListSQL`) and the check option
+  appended;
   ALGORITHM and SQL SECURITY are read back from the stored text
   (`viewAlgorithm`, `viewSecurity`, `catalog_view.go`). An inlined view's
   references by its table's name follow the alias the merge gives it
@@ -4297,7 +4307,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   and `*`) their table, original name and key flags
   (`Catalog.ColumnKeyInfos`); `MySQLClient.applyColumnOrigins` writes
   them into column definitions (schema = the session database), text and
-  binary. Outer-joined tables' columns lose NOT NULL. A WITH query
+  binary. Outer-joined tables' columns lose NOT NULL. The BINARY flag
+  follows MySQL: computed numbers and non-hybrid temporal results
+  (`ColumnOrigin.Computed`, `Hybrid`), none for numbers read back from a
+  temporary table (`storesInTemporaryTable`). A WITH query
   reads a plain CTE (not recursive, one SELECT) as a derived table of
   its query (`cteOriginStatement`; a set operation body as SELECT * of
   it), and a derived query's one star takes the inner query's column

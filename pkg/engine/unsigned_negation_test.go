@@ -114,8 +114,8 @@ func TestYearAndCRC32ResultTypes(t *testing.T) {
 	}
 	hints := strings.Join(rows.ColumnTypeHints(), "|")
 	_ = rows.Close()
-	if !strings.HasPrefix(hints, "BIGINT UNSIGNED|") || strings.Contains(hints, "YEAR") {
-		t.Errorf("hints %s: want YEAR(dt) unsigned and an ungrouped MAX(y) no YEAR", hints)
+	if hints != "YEAR UNSIGNED|YEAR UNSIGNED" {
+		t.Errorf("hints %s: want YEAR(dt) and an ungrouped MAX(y) a YEAR, as MySQL 8.4 sends them", hints)
 	}
 	// MIN/MAX of YEAR(d) are sent as a YEAR without ZEROFILL, and
 	// arithmetic over one is unsigned: CTAS bigint unsigned, int unsigned.

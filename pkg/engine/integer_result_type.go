@@ -20,6 +20,9 @@ const (
 	// yearAggDecl is MIN/MAX of YEAR(d): MySQL sends a YEAR without
 	// ZEROFILL (0 is 0, not 0000), while CTAS makes it bigint unsigned.
 	yearAggDecl = "\x00YEARU"
+	// yearColumnAggDecl is MIN/MAX of a YEAR column without GROUP BY: a
+	// YEAR without ZEROFILL on the wire, a year in CTAS.
+	yearColumnAggDecl = "\x00YEARC"
 )
 
 // integerFunctionTypes maps MySQL functions whose result is always an
@@ -185,7 +188,7 @@ func integerDeclHint(declared string) (string, bool) {
 		return "BIGINT", true
 	case intUnsignedDecl:
 		return "BIGINT UNSIGNED", true
-	case yearAggDecl:
+	case yearAggDecl, yearColumnAggDecl:
 		return "YEAR UNSIGNED", true // no ZEROFILL, unlike a YEAR column
 	}
 	return "", false
@@ -201,6 +204,8 @@ func integerDeclColumnType(declared string) (string, bool) {
 		return "INT UNSIGNED", true
 	case yearAggDecl:
 		return "BIGINT UNSIGNED", true
+	case yearColumnAggDecl:
+		return "YEAR", true
 	}
 	return "", false
 }
@@ -249,6 +254,7 @@ func arithmeticOperandLength(e query.Expression, lookup func(qualifier, column s
 	if n, ok := integerOperandLength(e, lookup, depth); ok {
 		return n, true
 	}
+	e = minMaxColumnOperand(e)
 	var typ string
 	switch x := e.(type) {
 	case *query.Identifier:
@@ -296,6 +302,7 @@ func signDropped(e query.Expression, n int, lookup func(qualifier, column string
 // column in arithmetic (TINYINT UNSIGNED 3, INT UNSIGNED 10), or false:
 // u + 1 of a TINYINT UNSIGNED is int unsigned in MySQL's CTAS.
 func unsignedColumnLength(e query.Expression, lookup func(qualifier, column string) string) (int, bool) {
+	e = minMaxColumnOperand(e)
 	var typ string
 	switch x := e.(type) {
 	case *query.Identifier:
@@ -327,6 +334,7 @@ func unsignedColumnLength(e query.Expression, lookup func(qualifier, column stri
 // integerOperandLength is the display length of a signed integer-valued
 // operand (MySQL's: INT 11, TINYINT 4, a literal its digits), or false.
 func integerOperandLength(e query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	e = minMaxColumnOperand(e)
 	switch x := e.(type) {
 	case *query.NumberLiteral:
 		if strings.ContainsAny(x.Raw, ".eExX") {
@@ -363,6 +371,21 @@ func integerOperandLength(e query.Expression, lookup func(qualifier, column stri
 		return integerFunctionLength(x, lookup, depth+1)
 	}
 	return 0, false
+}
+
+// minMaxColumnOperand is col for MIN(col) or MAX(col), which arithmetic
+// types as the column (MAX(i) + 0 is BIGINT, also over no rows), else e.
+func minMaxColumnOperand(e query.Expression) query.Expression {
+	fc, ok := e.(*query.FunctionCall)
+	if !ok || len(fc.Args) != 1 || fc.Distinct || len(fc.OrderBy) > 0 ||
+		!strings.EqualFold(fc.Name, "MIN") && !strings.EqualFold(fc.Name, "MAX") {
+		return e
+	}
+	switch fc.Args[0].(type) {
+	case *query.Identifier, *query.QualifiedIdentifier:
+		return fc.Args[0]
+	}
+	return e
 }
 
 // signedIntegerLength is the display length of a declared signed integer
@@ -535,6 +558,9 @@ func unsignedIntegerExpr(e query.Expression, lookup func(qualifier, column strin
 			// UNSIGNED; EXTRACT(YEAR FROM d) is signed.
 			return len(x.Args) == 1 && !x.Extract
 		case "MIN", "MAX":
+			if c := minMaxColumnOperand(x); c != x {
+				return unsignedIntegerExpr(c, lookup, depth+1) // MAX(u) + 0 is BIGINT UNSIGNED
+			}
 			return len(x.Args) == 1 && yearCall(x.Args[0]) // MAX(YEAR(d)) + 0 is int unsigned
 		case "CRC32":
 			return len(x.Args) == 1 // CRC32(s) + 1 is int unsigned

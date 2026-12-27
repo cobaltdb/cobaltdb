@@ -89,6 +89,10 @@ type Session struct {
 	diag      []Diagnostic
 	diagCount int
 	diagRead  bool // the last statement read them (WarningCount)
+	// failedDiag are the conditions a failing statement raised before its
+	// error, which RecordError keeps ahead of it (failedCount counts them).
+	failedDiag  []Diagnostic
+	failedCount int
 }
 
 // SetReportChangedRows makes ROW_COUNT() report the rows an UPDATE

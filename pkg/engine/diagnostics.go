@@ -150,11 +150,22 @@ func (s *Session) RecordConditions(conds []Diagnostic) {
 func (s *Session) RecordError(code int, msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.diag = []Diagnostic{{Level: "Error", Code: code, Message: msg}}
-	s.diagCount = 1
+	s.diag = append(s.failedDiag, Diagnostic{Level: "Error", Code: code, Message: msg})
+	s.diagCount = s.failedCount + 1
+	s.failedDiag, s.failedCount = nil, 0
 	s.diagRead = false
-	s.setDiagnosticVarsLocked(1, 1)
+	s.setDiagnosticVarsLocked(s.diagCount, 1)
 	s.recordFailedLocked()
+}
+
+// recordFailureConditions keeps the conditions a statement raised before
+// it failed for RecordError, which puts its error after them, as MySQL's
+// diagnostics area holds a failed statement's warnings.
+func (s *Session) recordFailureConditions(conds []catalog.Condition, total int) {
+	diag := s.formatConditions(conds)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failedDiag, s.failedCount = diag, total
 }
 
 // rowCount is what ROW_COUNT() reports: the last statement's count (it
@@ -181,6 +192,21 @@ func (s *Session) recordFailedLocked() {
 // recordConditions replaces the session's conditions with a successful
 // statement's (none clears them).
 func (s *Session) recordConditions(conds []catalog.Condition, total int) {
+	diag := s.formatConditions(conds)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failedDiag, s.failedCount = nil, 0
+	s.diagRead = false
+	if total == 0 && len(s.diag) == 0 && s.diagCount == 0 {
+		return
+	}
+	s.diag = diag
+	s.diagCount = total
+	s.setDiagnosticVarsLocked(total, 0)
+}
+
+// formatConditions words conds as the session's diagnostics.
+func (s *Session) formatConditions(conds []catalog.Condition) []Diagnostic {
 	var diag []Diagnostic
 	if len(conds) > 0 {
 		db := s.Database()
@@ -205,15 +231,7 @@ func (s *Session) recordConditions(conds []catalog.Condition, total int) {
 			diag[i] = d
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.diagRead = false
-	if total == 0 && len(s.diag) == 0 && s.diagCount == 0 {
-		return
-	}
-	s.diag = diag
-	s.diagCount = total
-	s.setDiagnosticVarsLocked(total, 0)
+	return diag
 }
 
 func (s *Session) setDiagnosticVarsLocked(warnings, errors int) {

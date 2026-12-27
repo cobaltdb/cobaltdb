@@ -1082,6 +1082,13 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}, wh
 		}
 	}
 
+	// A view hides its table's other columns: an outer reference to one
+	// is evaluated over the view's result instead, which fails it with
+	// 1054 as MySQL does (inlined, it read the table's column).
+	if !viewIsComplex && outerReadsHiddenViewColumn(stmt, view) {
+		viewIsComplex = true
+	}
+
 	// A view over a join is inlined only when its outer references can be
 	// rewritten to the view's own column expressions: an unqualified `id`
 	// in the outer WHERE or ORDER BY is ambiguous in the view's join (both
@@ -1232,6 +1239,80 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}, wh
 	}
 	cols, rows, err := cat.selectLocked(mergedStmt, args)
 	return true, cols, rows, nil, err
+}
+
+// outerReadsHiddenViewColumn reports whether stmt, reading view, names a
+// column (unqualified, or qualified by the view's name or alias) that is
+// none of the view's columns nor a select alias of stmt.
+func outerReadsHiddenViewColumn(stmt, view *query.SelectStmt) bool {
+	names := make(map[string]bool, len(view.Columns))
+	for _, col := range view.Columns {
+		switch x := col.(type) {
+		case *query.Identifier:
+			names[strings.ToLower(x.Name)] = true
+		case *query.QualifiedIdentifier:
+			names[strings.ToLower(x.Column)] = true
+		case *query.AliasExpr:
+			names[strings.ToLower(x.Alias)] = true
+		default:
+			return false // a star or an unnamed expression: not checked here
+		}
+	}
+	aliases := map[string]bool{}
+	for _, col := range stmt.Columns {
+		if a, ok := col.(*query.AliasExpr); ok {
+			aliases[strings.ToLower(a.Alias)] = true
+		}
+	}
+	hidden := false
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if hidden {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if v.IsNil() {
+				return
+			}
+			switch x := v.Interface().(type) {
+			case *query.SelectStmt, *query.UnionStmt, *query.SelectStmtWithCTE:
+				return // a subquery's names are resolved in its own scope first
+			case *query.Identifier:
+				n := strings.ToLower(x.Name)
+				hidden = !names[n] && !aliases[n] && !strings.HasPrefix(n, "@")
+				return
+			case *query.QualifiedIdentifier:
+				if strings.EqualFold(x.Table, stmt.From.Name) || stmt.From.Alias != "" && strings.EqualFold(x.Table, stmt.From.Alias) {
+					hidden = !names[strings.ToLower(x.Column)]
+				}
+				return
+			}
+			walk(v.Elem())
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	for _, col := range stmt.Columns {
+		walk(reflect.ValueOf(&col).Elem())
+	}
+	walk(reflect.ValueOf(&stmt.Where).Elem())
+	walk(reflect.ValueOf(&stmt.Having).Elem())
+	for i := range stmt.GroupBy {
+		walk(reflect.ValueOf(&stmt.GroupBy[i]).Elem())
+	}
+	for _, ob := range stmt.OrderBy {
+		walk(reflect.ValueOf(&ob.Expr).Elem())
+	}
+	return hidden
 }
 
 // expressionType is the reflect type of query.Expression, for rewrites

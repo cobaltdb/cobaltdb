@@ -5,8 +5,8 @@ import "testing"
 // A YEAR(x) select item is sent as MySQL 8.4 sends it: a YEAR without
 // ZEROFILL when no temporary table holds the rows (Connector/J reads it
 // as a date), an INT UNSIGNED with DISTINCT, a grouping through a
-// temporary table or a window, and a BIGINT UNSIGNED next to aggregates
-// without GROUP BY.
+// temporary table or a window; next to aggregates without GROUP BY it
+// stays a YEAR.
 func TestYearFunctionWireType(t *testing.T) {
 	db, ctx := mysqlWriteSession(t)
 	execAll(t, db, ctx, "CREATE TABLE yw (id INT PRIMARY KEY, dt DATE)", "INSERT INTO yw VALUES (1, '0005-03-04')")
@@ -17,7 +17,8 @@ func TestYearFunctionWireType(t *testing.T) {
 		{"SELECT DISTINCT YEAR(dt) FROM yw", "INT UNSIGNED"},
 		{"SELECT YEAR(dt) FROM yw GROUP BY YEAR(dt)", "INT UNSIGNED"},
 		{"SELECT YEAR(dt), ROW_NUMBER() OVER () FROM yw", "INT UNSIGNED"},
-		{"SELECT YEAR(dt), MAX(id) FROM yw", "BIGINT UNSIGNED"},
+		{"SELECT YEAR(dt), MAX(id) FROM yw", "YEAR UNSIGNED"},
+		{"SELECT YEAR(dt), COUNT(*) FROM yw", "YEAR UNSIGNED"},
 	} {
 		rows, err := db.Query(ctx, c.q)
 		if err != nil {

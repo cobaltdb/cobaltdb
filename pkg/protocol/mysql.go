@@ -2177,6 +2177,10 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 	}
 	for i, o := range origins {
 		def := &defs[i]
+		switch {
+		case mysqlNumericType(def.typ) && o.Computed && def.flags&mysqlColumnFlagZerofill == 0, mysqlTemporalType(def.typ) && !o.Hybrid:
+			def.flags |= mysqlColumnFlagBinary // as MySQL flags binary-collated results
+		}
 		if o.OrgTable == "" {
 			if o.NotNull {
 				def.flags |= mysqlColumnFlagNotNull // COUNT(...)
@@ -2223,6 +2227,25 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 			def.zerofill, def.length = o.Zerofill, uint32(o.Zerofill)
 		}
 	}
+}
+
+// mysqlNumericType reports the numeric column types (YEAR included).
+func mysqlNumericType(t byte) bool {
+	switch t {
+	case MySQLTypeTiny, MySQLTypeShort, MySQLTypeInt24, MySQLTypeLong, MySQLTypeLongLong,
+		MySQLTypeFloat, MySQLTypeDouble, MySQLTypeDecimal, MySQLTypeNewDecimal, MySQLTypeYear:
+		return true
+	}
+	return false
+}
+
+// mysqlTemporalType reports DATE, DATETIME, TIMESTAMP and TIME.
+func mysqlTemporalType(t byte) bool {
+	switch t {
+	case MySQLTypeDate, MySQLTypeDateTime, MySQLTypeTimestamp, MySQLTypeTime:
+		return true
+	}
+	return false
 }
 
 func defaultMySQLColumnDefinition(name string) mysqlColumnDefinition {

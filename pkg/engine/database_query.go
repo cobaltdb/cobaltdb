@@ -660,6 +660,8 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 		} else {
 			sess.noteDiagnosticsRead()
 		}
+	} else if sess != nil && !readsDiagnostics(stmt) {
+		sess.recordFailureConditions(collectWarnings())
 	}
 	return result, err
 }
@@ -710,6 +712,13 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 		collectWarnings, releaseWarnings = catalog.BindWarnings()
 		defer releaseWarnings()
 		collectWarnings = withParseWarnings(sql, stmt, collectWarnings)
+		// A failing query's warnings stay ahead of its error (RecordError);
+		// a statement that is no query runs again through Exec.
+		defer func() {
+			if sess := sessionFrom(runCtx); sess != nil && err != nil && !errors.Is(err, errNotAQuery) && !readsDiagnostics(stmt) {
+				sess.recordFailureConditions(collectWarnings())
+			}
+		}()
 	}
 	if sess := sessionFrom(runCtx); sess != nil {
 		wasActive := db.catalog.IsTransactionActive()
