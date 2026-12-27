@@ -30,6 +30,7 @@ func cloneTableDef(table *TableDef) *TableDef {
 		Comment:     table.Comment,
 		RowFormat:   table.RowFormat,
 		Options:     cloneTableOptions(table.Options),
+		Histograms:  cloneTableOptions(table.Histograms),
 
 		PrimaryKeyOptions: cloneStringSlice(table.PrimaryKeyOptions),
 	}

@@ -52,6 +52,7 @@ var mysqlSQLStates = map[uint16]string{
 	1314: "0A000", // ER_SP_BADSTATEMENT
 	1641: "42000", // ER_DUP_SIGNAL_SET
 	1330: "42000", // ER_SP_DUP_PARAM
+	1133: "42000", // ER_PASSWORD_NO_MATCH
 	1284: "HY000", // ER_UNKNOWN_KEY_CACHE
 	1336: "0A000", // ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG
 	1140: "42000", // ER_MIX_OF_GROUP_FUNC_AND_FIELDS
@@ -472,7 +473,8 @@ func mysqlErrorCode(err error) uint16 {
 	case has("all parts of a primary key must be not null"):
 		return 1171 // ER_PRIMARY_CANT_HAVE_NULL
 	case has("double value is out of range", "bigint value is out of range", "bigint unsigned value is out of range"),
-		has("value is out of range in 'json_value'"), has("distance value is out of range in 'st_"):
+		has("value is out of range in 'json_value'"), has("distance value is out of range in 'st_"),
+		has("number of buckets value is out of range in 'analyze table'"):
 		return 1690
 	case has("no value was found by 'json_value' on the specified path"):
 		return 3966 // ER_MISSING_JSON_VALUE

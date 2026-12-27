@@ -3619,6 +3619,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   calls the last two in reverse. Loading skips a trigger whose table is
   missing rather than failing the open. A new object keyed by table name
   must be handled in all three places.
+- **Histograms** — `ANALYZE TABLE t UPDATE|DROP HISTOGRAM ON ...`
+  (`TableMaintenanceStmt.Histogram`, `parseHistogramClause`;
+  `DB.histogramStatement`, `pkg/engine/table_maintenance.go`) build
+  MySQL 8.4's histograms from the column's values
+  (`catalog_histogram.go`: `BuildHistogram`, singleton when the buckets
+  hold every distinct value, else equi-height by MySQL's
+  FindBucketMaxValues port, `equiHeightBuckets`; strings base64 of their
+  first 42 characters, `HistogramColumn` for the per-column refusals)
+  and keep the JSON in `TableDef.Histograms`, persisted like DDL and read
+  by information_schema.COLUMN_STATISTICS; MODIFY/CHANGE, RENAME COLUMN,
+  DROP COLUMN and a single-column UNIQUE index drop it
+  (`dropColumnHistogram`). The optimizer does not read them.
 - **Table maintenance statements** — `ANALYZE/OPTIMIZE/CHECK/CHECKSUM/
   REPAIR TABLE` parse to `query.TableMaintenanceStmt` and run in
   `executeTableMaintenance` (`pkg/engine/table_maintenance.go`), which
@@ -4387,7 +4399,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   administrator (`query.RoutineAccess`): bodies run unchecked. Add new statement types there (unknown types
   are admin-only).
 - SQL user management (`pkg/auth/usersql.go`): `CREATE USER … IDENTIFIED BY
-  '…' [ADMIN]`, `DROP USER`, `ALTER USER … IDENTIFIED BY`, `GRANT/REVOKE
+  '…' [ADMIN]`, `DROP USER`, `RENAME USER`, `ALTER USER … IDENTIFIED BY`,
+  `SET PASSWORD [FOR …] = '…'` (own password: no privilege needed,
+  `UserStatement.BindCurrentUser`), `GRANT/REVOKE
   privs ON table|* TO|FROM user` are intercepted by both protocols before the
   engine, are admin-only, and persist through `Authenticator.OpenUserStore`
   (`<data>/users.json`, hashes only). The `-admin-user` account is created

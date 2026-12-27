@@ -95,7 +95,11 @@ type TableDef struct {
 	RowFormat string `json:"row_format,omitempty"` // ROW_FORMAT table option, display only
 	// Options are the other display-only table options (MAX_ROWS,
 	// PACK_KEYS, KEY_BLOCK_SIZE, ...; catalog_table_options.go).
-	Options    map[string]string `json:"table_options,omitempty"`
+	Options map[string]string `json:"table_options,omitempty"`
+	// Histograms are the columns' histogram statistics as MySQL's JSON,
+	// by column name (ANALYZE TABLE ... UPDATE HISTOGRAM,
+	// catalog_histogram.go).
+	Histograms map[string]string `json:"histograms,omitempty"`
 	Type       string            `json:"type"` // "table" or "collection"
 	Columns    []ColumnDef       `json:"columns"`
 	PrimaryKey []string          `json:"primary_key"` // Supports composite PK

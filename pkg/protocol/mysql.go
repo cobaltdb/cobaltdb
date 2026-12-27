@@ -1592,15 +1592,18 @@ func (c *MySQLClient) handleUserStatement(sql string) error {
 	if !enabled {
 		return c.sendErrorPacket(1227, "user management requires authentication to be enabled")
 	}
+	// SET PASSWORD of the session's own account needs no privilege.
+	parsed, parseErr := auth.ParseUserStatement(sql)
+	self := parseErr == nil && parsed.BindCurrentUser(c.username)
 	user, err := authenticator.GetUser(c.username)
-	if err != nil || !user.IsAdmin {
+	if !self && (err != nil || !user.IsAdmin) {
 		denyErr := fmt.Errorf("access denied for user '%s' (user management requires an administrator)", c.username)
 		if db := c.engineDB(); db != nil {
 			db.LogAdminEvent(c.username, "USER_MANAGEMENT_DENIED", clientIP, denyErr)
 		}
 		return c.sendErrorPacket(1227, denyErr.Error())
 	}
-	st, err := auth.ParseUserStatement(sql)
+	st, err := parsed, parseErr
 	if err != nil {
 		return c.sendErrorPacket(1064, err.Error())
 	}
@@ -1618,6 +1621,9 @@ func (c *MySQLClient) handleUserStatement(sql string) error {
 	execErr := authenticator.ExecUserStatement(st)
 	if db := c.engineDB(); db != nil {
 		db.LogAdminEvent(c.username, auditAction, clientIP, execErr)
+	}
+	if errors.Is(execErr, auth.ErrNoMatchingUser) {
+		return c.sendErrorPacket(1133, execErr.Error())
 	}
 	if execErr != nil {
 		return c.sendErrorPacket(1396, execErr.Error())

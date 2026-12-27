@@ -40,6 +40,15 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 	if err != nil {
 		return err
 	}
+	if stmt.Unique && len(stmt.Columns) == 1 {
+		// A single-part unique index covers the column: MySQL drops its
+		// histogram.
+		defer func() {
+			if err == nil {
+				dropColumnHistogram(table, stmt.Columns[0])
+			}
+		}()
+	}
 
 	// Verify all index columns exist in the table; key parts take the
 	// column's declared spelling, as MySQL lists them.

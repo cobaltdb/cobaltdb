@@ -745,14 +745,17 @@ func (c *ClientConn) handleUserStatement(sql string) interface{} {
 	if !c.Server.auth.IsEnabled() {
 		return wire.NewErrorMessage(8, "user management requires authentication to be enabled")
 	}
+	// SET PASSWORD of the session's own account needs no privilege.
+	parsed, parseErr := auth.ParseUserStatement(sql)
+	self := c.authed && parseErr == nil && parsed.BindCurrentUser(c.username)
 	user, err := c.Server.auth.GetUser(c.username)
-	if !c.authed || err != nil || !user.IsAdmin {
+	if !self && (!c.authed || err != nil || !user.IsAdmin) {
 		if c.Server.prodServer != nil && c.Server.prodServer.db != nil {
 			c.Server.prodServer.db.LogAdminEvent(c.username, "USER_MANAGEMENT_DENIED", clientIP, fmt.Errorf("permission denied"))
 		}
 		return wire.NewErrorMessage(8, "permission denied: user management requires an administrator")
 	}
-	st, err := auth.ParseUserStatement(sql)
+	st, err := parsed, parseErr
 	if err != nil {
 		return wire.NewErrorMessage(10, err.Error())
 	}

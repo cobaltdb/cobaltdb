@@ -73,8 +73,28 @@ func IsUserStatement(sql string) bool {
 		return true
 	case "CREATE", "DROP", "ALTER", "RENAME":
 		return len(toks) > 1 && toks[1].upper() == "USER"
+	case "SET":
+		return len(toks) > 1 && toks[1].upper() == "PASSWORD"
 	}
 	return false
+}
+
+// ErrNoMatchingUser is MySQL's 1133, SET PASSWORD FOR an unknown account.
+var ErrNoMatchingUser = errors.New("Can't find any matching row in the user table") //nolint:staticcheck // MySQL's message (1133)
+
+// BindCurrentUser names the session's account in a SET PASSWORD without
+// FOR, and reports whether the statement changes only that account's
+// password, which MySQL lets any user do.
+func (st *UserStatement) BindCurrentUser(name string) bool {
+	if st.Kind != "SET PASSWORD" {
+		return false
+	}
+	if st.Username == "" {
+		st.Username = name
+		st.Usernames = []string{name}
+		st.Hosts = []string{"%"}
+	}
+	return strings.EqualFold(st.Username, name)
 }
 
 // ParseUserStatement parses a user-management statement.
@@ -152,6 +172,31 @@ func ParseUserStatement(sql string) (*UserStatement, error) {
 		if st.Password, err = p.stringLiteral(); err != nil {
 			return nil, err
 		}
+	case "SET":
+		// SET PASSWORD [FOR user] = 'password' [REPLACE 'current']
+		// [RETAIN CURRENT PASSWORD]
+		p.next() // PASSWORD
+		st.Kind = "SET PASSWORD"
+		if p.acceptWords("FOR") {
+			if err = p.account(st); err != nil {
+				return nil, err
+			}
+		}
+		if p.acceptWords("TO", "RANDOM") {
+			return nil, errors.New("SET PASSWORD ... TO RANDOM is not supported")
+		}
+		if !p.acceptPunct("=") {
+			return nil, errors.New("SET PASSWORD requires = 'password'")
+		}
+		if st.Password, err = p.stringLiteral(); err != nil {
+			return nil, err
+		}
+		if p.acceptWords("REPLACE") {
+			if _, err = p.stringLiteral(); err != nil {
+				return nil, err
+			}
+		}
+		p.acceptWords("RETAIN", "CURRENT", "PASSWORD")
 	case "GRANT", "REVOKE":
 		st.Kind = p.toks[0].upper()
 		if st.Actions, err = p.privileges(); err != nil {
@@ -243,6 +288,12 @@ func (a *Authenticator) ExecUserStatement(st *UserStatement) error {
 			return st.operationFailed([]int{0})
 		}
 		return err
+	case "SET PASSWORD":
+		err := a.SetUserPassword(st.Username, st.Password)
+		if errors.Is(err, ErrUserNotFound) {
+			return ErrNoMatchingUser
+		}
+		return err
 	case "GRANT":
 		return a.GrantPermission(st.Username, st.Database, st.Table, st.Actions)
 	case "REVOKE":
@@ -292,12 +343,12 @@ func tokenizeUserSQL(sql string) ([]userToken, error) {
 			}
 			toks = append(toks, userToken{text: b.String(), quoted: true})
 			i = j + 1
-		case c == ',' || c == '.' || c == '*' || c == '@' || c == ';':
+		case c == ',' || c == '.' || c == '*' || c == '@' || c == ';' || c == '=':
 			toks = append(toks, userToken{text: string(c)})
 			i++
 		default:
 			j := i
-			for j < len(sql) && !strings.ContainsRune(" \t\n\r'\"`,.*@;", rune(sql[j])) {
+			for j < len(sql) && !strings.ContainsRune(" \t\n\r'\"`,.*@;=", rune(sql[j])) {
 				j++
 			}
 			toks = append(toks, userToken{text: sql[i:j]})

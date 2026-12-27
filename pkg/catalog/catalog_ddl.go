@@ -2076,6 +2076,7 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	remaining := make([]ColumnDef, 0, len(table.Columns)-1)
 	remaining = append(remaining, table.Columns[:colIdx]...)
 	table.Columns = append(remaining, table.Columns[colIdx+1:]...)
+	dropColumnHistogram(table, colName)
 	table.buildColumnIndexCache()
 
 	// Drop any indexes on the dropped column
@@ -2326,7 +2327,7 @@ func renameTriggerTableSQL(sql, newName string) string {
 	return ""
 }
 
-func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) error {
+func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) (err error) {
 	// Exclusive against DML statements and commits (see schemaSeq); lock
 	// order forUpdateMu -> c.mu.
 	c.forUpdateMu.Lock()
@@ -2343,6 +2344,14 @@ func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) error {
 	// Validate old column name
 	if err := validateColumnName(stmt.OldName); err != nil {
 		return err
+	}
+
+	if t, ok := c.tables[stmt.Table]; ok {
+		defer func() {
+			if err == nil {
+				dropColumnHistogram(t, stmt.OldName) // MySQL drops it
+			}
+		}()
 	}
 
 	// Validate new column name

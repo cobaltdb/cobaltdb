@@ -5490,6 +5490,20 @@ func (s *VacuumStmt) statementNode()   {}
 type TableMaintenanceStmt struct {
 	Op     string // ANALYZE, OPTIMIZE, CHECK, CHECKSUM, REPAIR
 	Tables []string
+	// Histogram is ANALYZE TABLE's UPDATE or DROP HISTOGRAM ON Columns,
+	// WITH Buckets BUCKETS (default 100), AUTO UPDATE, USING DATA 'json'
+	// (UsingData set).
+	Histogram  string
+	Columns    []string
+	Buckets    int
+	AutoUpdate bool
+	UsingData  *string
+	// DuplicateColumn is a column the histogram clause names twice (MySQL's
+	// 1060); Buckets is 0 for a count past 1..1024 (1690).
+	DuplicateColumn string
+	// Quick: CHECKSUM TABLE ... QUICK (a live checksum, which InnoDB has
+	// none of).
+	Quick bool
 }
 
 func (s *TableMaintenanceStmt) nodeType() string { return "TableMaintenanceStmt" }

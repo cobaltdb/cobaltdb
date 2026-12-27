@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ANALYZE TABLE ... UPDATE HISTOGRAM ON cols [WITH n BUCKETS] [MANUAL|AUTO UPDATE] [USING DATA 'json'] and DROP HISTOGRAM build MySQL 8.4's singleton and equi-height histograms (its bucket algorithm, value encodings and per-column messages, 1060/1690 errors) and keep them with the table; information_schema.COLUMN_STATISTICS lists them, so mysqldump's ANALYZE ... UPDATE HISTOGRAM statements round-trip; MODIFY/CHANGE/RENAME/DROP COLUMN and a single-column UNIQUE index drop a column's histogram (they were a syntax error and COLUMN_STATISTICS was empty)
+- `->`/`->>` read a JSON-typed result column such as COLUMN_STATISTICS.HISTOGRAM (they returned NULL)
+- CHECKSUM TABLE ... QUICK is NULL, as InnoDB keeps no live checksum
+- SET PASSWORD [FOR user] = 'password' changes the account's password (it was accepted as a session variable and did nothing); any user may set its own, an unknown account is 1133
 - HELP 'topic' answers MySQL's empty help result instead of a syntax error, and SHOW PROCEDURE|FUNCTION CODE gives MySQL release builds' 1289
 - information_schema.CHARACTER_SETS and COLLATIONS (and SHOW CHARACTER SET / SHOW COLLATION) list MySQL 8.4's 41 character sets and 286 collations with their ids, defaults, SORTLEN and pad attributes, in MySQL's row order
 - HANDLER statements (OPEN [AS alias], READ by index with FIRST/NEXT/PREV/LAST or = <= >= < > key values, WHERE and LIMIT, READ FIRST/NEXT in table order, CLOSE) run as in MySQL, with its 1109/1066/1176/1070/1347 errors and Com_ha_* counters

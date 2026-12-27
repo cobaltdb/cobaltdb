@@ -1316,9 +1316,15 @@ func (p *Parser) parseTableMaintenance(op string) (Statement, error) {
 			break
 		}
 	}
+	if op == "ANALYZE" && (p.current().Type == TokenUpdate || p.current().Type == TokenDrop) && isKeywordIdentifier(p.peek(), "HISTOGRAM") {
+		return stmt, p.parseHistogramClause(stmt)
+	}
 	for p.current().Type == TokenIdentifier || p.current().Type == TokenFor {
 		switch toUpperFast(p.current().Literal) {
 		case "QUICK", "FAST", "MEDIUM", "EXTENDED", "CHANGED", "USE_FRM", "FOR", "UPGRADE":
+			if toUpperFast(p.current().Literal) == "QUICK" {
+				stmt.Quick = true
+			}
 			p.advance()
 		default:
 			return nil, fmt.Errorf("unexpected %s TABLE option %s", op, p.current().Literal)
@@ -1823,4 +1829,78 @@ func (p *Parser) parseFlush() (Statement, error) {
 		return &LockTablesStmt{Global: true}, nil
 	}
 	return &FlushStmt{}, nil
+}
+
+// parseHistogramClause parses ANALYZE TABLE's {UPDATE | DROP} HISTOGRAM ON
+// col [, col] [WITH n BUCKETS] [MANUAL UPDATE | AUTO UPDATE] [USING DATA
+// 'json'].
+func (p *Parser) parseHistogramClause(stmt *TableMaintenanceStmt) error {
+	stmt.Histogram = "UPDATE"
+	if p.current().Type == TokenDrop {
+		stmt.Histogram = "DROP"
+	}
+	p.advance() // UPDATE | DROP
+	p.advance() // HISTOGRAM
+	if _, err := p.expect(TokenOn); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for {
+		name, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return err
+		}
+		if seen[strings.ToLower(name.Literal)] && stmt.DuplicateColumn == "" {
+			stmt.DuplicateColumn = name.Literal // 1060 when it runs
+		}
+		seen[strings.ToLower(name.Literal)] = true
+		stmt.Columns = append(stmt.Columns, name.Literal)
+		if !p.match(TokenComma) {
+			break
+		}
+	}
+	stmt.Buckets = 100
+	if stmt.Histogram == "UPDATE" {
+		if p.match(TokenWith) {
+			tok := p.current()
+			if tok.Type != TokenNumber {
+				return syntaxErrorAt(fmt.Errorf("expected a bucket count"), p.input, tok)
+			}
+			p.advance()
+			if strings.ContainsAny(tok.Literal, ".eE") {
+				return syntaxErrorAt(fmt.Errorf("expected an integer bucket count"), p.input, tok)
+			}
+			n, err := strconv.ParseInt(tok.Literal, 10, 64)
+			if err != nil || n < 1 || n > 1024 {
+				n = 0 // out of range: 1690 when it runs
+			}
+			stmt.Buckets = int(n)
+			if !isKeywordIdentifier(p.current(), "BUCKETS") {
+				return syntaxErrorAt(fmt.Errorf("expected BUCKETS"), p.input, p.current())
+			}
+			p.advance()
+		}
+		if (isKeywordIdentifier(p.current(), "MANUAL") || isKeywordIdentifier(p.current(), "AUTO")) && p.peek().Type == TokenUpdate {
+			stmt.AutoUpdate = isKeywordIdentifier(p.current(), "AUTO")
+			p.advance()
+			p.advance()
+		}
+		if isKeywordIdentifier(p.current(), "USING") || p.current().Type == TokenUsing {
+			p.advance()
+			if !isKeywordIdentifier(p.current(), "DATA") {
+				return syntaxErrorAt(fmt.Errorf("expected DATA"), p.input, p.current())
+			}
+			p.advance()
+			tok, err := p.expect(TokenString)
+			if err != nil {
+				return err
+			}
+			data := tok.Literal
+			stmt.UsingData = &data
+		}
+	}
+	if t := p.current(); t.Type != TokenEOF && t.Type != TokenSemicolon {
+		return syntaxErrorAt(fmt.Errorf("unexpected %s", t.Literal), p.input, t)
+	}
+	return nil
 }

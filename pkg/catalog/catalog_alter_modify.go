@@ -61,6 +61,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	}
 	c.freezeIndexOrderLocked(table)
 	old := table.Columns[idx]
+	if stmt.Column.Name != "" {
+		dropColumnHistogram(table, old.Name) // MODIFY/CHANGE drop it in MySQL, SET/DROP DEFAULT do not
+	}
 	if stmt.Action == "CHANGE" && !strings.EqualFold(stmt.Column.Name, old.Name) {
 		// SET/DROP DEFAULT leave stmt.Column.Name empty: they keep the
 		// name, and MySQL allows them on a column a generated one reads.

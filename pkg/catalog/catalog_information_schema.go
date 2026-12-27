@@ -761,8 +761,22 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			"AVG_ROW_LENGTH", "DATA_LENGTH", "MAX_DATA_LENGTH", "INDEX_LENGTH", "DATA_FREE", "CREATE_TIME",
 			"UPDATE_TIME", "CHECK_TIME", "CHECKSUM", "STATUS", "EXTRA"}
 	case "column_statistics":
-		// No histograms: mysqldump reads it unless --column-statistics=0.
+		// mysqldump reads it unless --column-statistics=0 and dumps each
+		// histogram as ANALYZE TABLE ... USING DATA.
 		rs.columns = []string{"SCHEMA_NAME", "TABLE_NAME", "COLUMN_NAME", "HISTOGRAM"}
+		for _, t := range c.sortedTables() {
+			if t.Temporary || len(t.Histograms) == 0 {
+				continue
+			}
+			names := make([]string, 0, len(t.Histograms))
+			for name := range t.Histograms {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				add(schema, t.Name, name, query.JSONText(t.Histograms[name]))
+			}
+		}
 	case "events":
 		rs.columns = []string{"EVENT_CATALOG", "EVENT_SCHEMA", "EVENT_NAME", "DEFINER", "TIME_ZONE", "EVENT_BODY",
 			"EVENT_DEFINITION", "EVENT_TYPE", "EXECUTE_AT", "INTERVAL_VALUE", "INTERVAL_FIELD", "SQL_MODE", "STARTS",

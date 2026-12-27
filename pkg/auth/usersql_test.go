@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -159,5 +160,53 @@ func TestUserStatementsAsMySQL(t *testing.T) {
 		if _, err := a.GetUser(name); err == nil {
 			t.Errorf("%s not dropped", name)
 		}
+	}
+}
+
+// TestSetPassword: SET PASSWORD [FOR user] = 'pw' changes the password
+// (it was parsed as a session variable and did nothing); without FOR it
+// names the session's account; an unknown account is MySQL's 1133.
+func TestSetPassword(t *testing.T) {
+	a := NewAuthenticator()
+	defer a.Stop()
+	a.Enable()
+	if err := a.CreateUser("pu", "Fir5t-Pass!", false); err != nil {
+		t.Fatal(err)
+	}
+	if !IsUserStatement("SET PASSWORD='Sec0nd-Pass!'") || IsUserStatement("SET password_history = 5") {
+		t.Fatal("IsUserStatement")
+	}
+	st, err := ParseUserStatement("SET PASSWORD='Sec0nd-Pass!'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.BindCurrentUser("pu") || st.Username != "pu" {
+		t.Fatalf("BindCurrentUser: %+v", st)
+	}
+	if err := a.ExecUserStatement(st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Authenticate("pu", "Sec0nd-Pass!"); err != nil {
+		t.Errorf("new password refused: %v", err)
+	}
+	st, err = ParseUserStatement("SET PASSWORD FOR 'pu'@'%' = 'Th1rd-Pass!' REPLACE 'Sec0nd-Pass!' RETAIN CURRENT PASSWORD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.BindCurrentUser("other") {
+		t.Error("FOR pu is not other's own password")
+	}
+	if err := a.ExecUserStatement(st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Authenticate("pu", "Th1rd-Pass!"); err != nil {
+		t.Errorf("third password refused: %v", err)
+	}
+	st, err = ParseUserStatement("SET PASSWORD FOR nouser = 'x'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ExecUserStatement(st); !errors.Is(err, ErrNoMatchingUser) {
+		t.Errorf("unknown account: %v", err)
 	}
 }

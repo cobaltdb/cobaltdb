@@ -2352,6 +2352,9 @@ func (ctx *EvalContext) JSONNumberText(doc interface{}, path string) (string, bo
 }
 
 func (ctx *EvalContext) EvalJSONPath(jsonVal interface{}, path string, asText bool) (interface{}, error) {
+	if t, isJSON := jsonVal.(query.JSONText); isJSON {
+		jsonVal = string(t) // a JSON-typed result column (COLUMN_STATISTICS.HISTOGRAM)
+	}
 	jsonStr, ok := toString(jsonVal)
 	if !ok {
 		return nil, nil
