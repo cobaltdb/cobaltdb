@@ -327,21 +327,31 @@ func (db *DB) setOpColumnOrigins(stmt query.Statement, topLevel bool) []ColumnOr
 	// top is the operator chain MySQL makes the result's own node of: the
 	// outermost set operation and its left operands of the same operator
 	// (a UNION b UNION c is one node); nested ones are materialized.
-	var walk func(s query.Statement, top bool) ([]ColumnOrigin, bool)
-	walk = func(s query.Statement, top bool) ([]ColumnOrigin, bool) {
+	var walk func(s query.Statement, top, flat bool) ([]ColumnOrigin, bool)
+	walk = func(s query.Statement, top, flat bool) ([]ColumnOrigin, bool) {
 		switch x := s.(type) {
 		case *query.SelectStmt:
+			if inner := parenthesizedBranch(x); inner != nil {
+				if _, isSetOp := inner.(*query.UnionStmt); isSetOp {
+					return walk(inner, top, flat) // (a INTERSECT b) EXCEPT c
+				}
+			}
 			return db.derivedColumnOrigins(x)
 		case *query.UnionStmt:
-			leftTop := false
+			// Under a top-level INTERSECT or EXCEPT every nested
+			// operation counts as its branches do (NOT NULL only where
+			// all are); under a top-level UNION a nested one follows its
+			// operator, as MySQL's result metadata says.
+			flat = flat || top && x.Op != query.SetOpUnion
+			leftTop := flat
 			if l, ok := x.Left.(*query.UnionStmt); ok && top && l.Op == x.Op {
 				leftTop = true
 			}
-			left, ok := walk(x.Left, leftTop)
+			left, ok := walk(x.Left, leftTop, flat)
 			if !ok {
 				return nil, false
 			}
-			right, ok := walk(x.Right, false)
+			right, ok := walk(x.Right, flat, flat)
 			if !ok || len(right) != len(left) {
 				return nil, false
 			}
@@ -368,7 +378,7 @@ func (db *DB) setOpColumnOrigins(stmt query.Statement, topLevel bool) []ColumnOr
 		}
 		return nil, false
 	}
-	cols, ok := walk(stmt, topLevel)
+	cols, ok := walk(stmt, topLevel, false)
 	if !ok {
 		return nil
 	}

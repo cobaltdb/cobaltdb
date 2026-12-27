@@ -111,9 +111,18 @@ func (m *unionMerge) left(row []interface{}) error {
 
 // endLeft follows the last left row.
 func (m *unionMerge) endLeft() {
+	var static []bool
 	for i := range m.leftKind {
 		if m.leftKind[i] < 0 {
 			m.leftKind[i] = setOpSideOther
+			// A left side without values whose column is a string by
+			// its definition still makes the right side's numbers text.
+			if static == nil {
+				static = m.c.setOpStaticText(m.stmt, m.n)
+			}
+			if static[i] {
+				m.leftKind[i] = setOpSideText
+			}
 		}
 		m.rightKind[i] = -1
 		if m.leftKind[i] == setOpSideText || m.leftKind[i] == setOpSideNumber {

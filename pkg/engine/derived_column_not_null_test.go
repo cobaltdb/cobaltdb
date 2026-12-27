@@ -104,6 +104,15 @@ func TestSetOpColumnNotNull(t *testing.T) {
 		"SELECT a FROM so UNION SELECT b FROM so INTERSECT SELECT a FROM so": "1",
 		"SELECT * FROM (SELECT a FROM so INTERSECT SELECT b FROM so) d":      "1",
 		"SELECT * FROM (SELECT b FROM so EXCEPT SELECT a FROM so) d":         "0",
+		// Under a top-level INTERSECT or EXCEPT every nested operation
+		// counts as its branches do, parenthesized or not.
+		"SELECT a FROM so EXCEPT (SELECT a FROM so INTERSECT SELECT b FROM so)":                        "0",
+		"SELECT a FROM so INTERSECT (SELECT a FROM so EXCEPT SELECT b FROM so)":                        "0",
+		"SELECT b FROM so INTERSECT SELECT a FROM so EXCEPT SELECT a FROM so":                          "0",
+		"(SELECT b FROM so INTERSECT SELECT a FROM so) EXCEPT SELECT a FROM so":                        "0",
+		"SELECT a FROM so UNION (SELECT a FROM so INTERSECT SELECT b FROM so) EXCEPT SELECT a FROM so": "0",
+		"SELECT a FROM so UNION (SELECT a FROM so EXCEPT SELECT b FROM so)":                            "1",
+		"SELECT a FROM so EXCEPT (SELECT a FROM so UNION SELECT a FROM so)":                            "1",
 	} {
 		rows, err := db.Query(ctx, q)
 		if err != nil {

@@ -1753,6 +1753,11 @@ func (db *DB) setOpResultSource(u *query.UnionStmt, ctes map[string]resultSource
 func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSource) (resultSource, []bool, bool) {
 	switch s := stmt.(type) {
 	case *query.SelectStmt:
+		if inner := parenthesizedBranch(s); inner != nil {
+			// A parenthesized branch, (SELECT -5 ... LIMIT 2), is typed
+			// by its query, literals included.
+			return db.setOpBranchTypes(inner, ctes)
+		}
 		src, ok := db.derivedResultSource(s, ctes)
 		if !ok {
 			return resultSource{}, nil, false
@@ -1851,6 +1856,9 @@ func literalDigitsBesideDecimal(operand query.Statement, i int, typ, other strin
 		}
 	case "CHAR", "VARCHAR", "TEXT", "DATE", "DATETIME", "TIME":
 		if _, n, ok := setOpIntegerLiteralDigits(operand, i); ok {
+			if k == "CHAR" {
+				return fmt.Sprintf("CHAR(%d)", n) // 1 UNION CHAR(3) is char(3)
+			}
 			return fmt.Sprintf("VARCHAR(%d)", n)
 		}
 	}
@@ -1863,6 +1871,9 @@ func literalDigitsBesideDecimal(operand query.Statement, i int, typ, other strin
 func setOpIntegerLiteralDigits(operand query.Statement, i int) (digits, text int, ok bool) {
 	switch s := operand.(type) {
 	case *query.SelectStmt:
+		if inner := parenthesizedBranch(s); inner != nil {
+			return setOpIntegerLiteralDigits(inner, i)
+		}
 		if i >= len(s.Columns) {
 			return 0, 0, false
 		}
@@ -1905,6 +1916,26 @@ func setOpIntegerLiteralDigits(operand query.Statement, i int) (digits, text int
 }
 
 // integerLiteral reports an integer number literal, possibly negated.
+// parenthesizedBranch is the query of a parenthesized query block, which
+// the parser wraps as SELECT * FROM (query) AS __derived_n, or nil.
+func parenthesizedBranch(s *query.SelectStmt) query.Statement {
+	if s == nil || len(s.Columns) != 1 || s.From == nil || len(s.Joins) > 0 || s.Where != nil ||
+		s.GroupBy != nil || s.Having != nil || len(s.OrderBy) > 0 || s.Limit != nil || s.Offset != nil ||
+		!strings.HasPrefix(s.From.Alias, "__derived_") {
+		return nil
+	}
+	if star, ok := s.Columns[0].(*query.StarExpr); !ok || star.Table != "" {
+		return nil
+	}
+	if s.From.Subquery != nil {
+		return s.From.Subquery
+	}
+	if s.From.SubqueryStmt != nil {
+		return s.From.SubqueryStmt
+	}
+	return nil
+}
+
 func integerLiteral(e query.Expression) bool {
 	switch x := e.(type) {
 	case *query.NumberLiteral:
@@ -2608,11 +2639,11 @@ func commonSetOpType(a, b string) string {
 	// display length (INT 11, DECIMAL(6,2) 8, DOUBLE 22), CHAR beside a
 	// CHAR, the temporal side a string too: INT UNION VARCHAR(3) is
 	// varchar(11), FLOAT UNION DATE varchar(12).
-	if isNumberSetOpKind(ka) && (isCharacterSetOpKind(kb) || isTemporalSetOpKind(kb)) && a != intDecl && a != intUnsignedDecl {
+	if isNumberSetOpKind(ka) && (isCharacterSetOpKind(kb) || isTemporalSetOpKind(kb)) {
 		ka, pa, sa = numberAsCharacter(a, ka, pa, sa)
 		kb, pb, sb = temporalAsCharacter(kb, pb, sb)
 	}
-	if isNumberSetOpKind(kb) && (isCharacterSetOpKind(ka) || isTemporalSetOpKind(ka)) && b != intDecl && b != intUnsignedDecl {
+	if isNumberSetOpKind(kb) && (isCharacterSetOpKind(ka) || isTemporalSetOpKind(ka)) {
 		kb, pb, sb = numberAsCharacter(b, kb, pb, sb)
 		ka, pa, sa = temporalAsCharacter(ka, pa, sa)
 	}
@@ -2778,6 +2809,12 @@ func isTemporalSetOpKind(k string) bool {
 // DOUBLE 22.
 func numberAsCharacter(t, k string, p, s int) (string, int, int) {
 	unsigned := strings.Contains(strings.ToUpper(t), "UNSIGNED")
+	switch {
+	case t == intDecl:
+		return "ENUM", 11, 0 // an INT function: IFNULL(id, 0)
+	case t == intUnsignedDecl:
+		return "ENUM", 10, 0
+	}
 	switch k {
 	case "INT":
 		if level, uns := integerTypeLevel(t); level > 0 {

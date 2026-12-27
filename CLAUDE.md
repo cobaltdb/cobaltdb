@@ -4013,8 +4013,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   names (`derivedColumnOrigins`). A UNION column is NOT NULL when both
   sides' are, an INTERSECT column when either side's is, an EXCEPT
   column when its left side's is, except a top-level result's own
-  operator chain, NOT NULL where every operand is, as MySQL's result
-  metadata (`setOpColumnOrigins`' topLevel; top-level results
+  operator chain, NOT NULL where every operand is, and below a
+  top-level INTERSECT/EXCEPT every nested operation too (`flat`), as
+  MySQL's result metadata (`setOpColumnOrigins`' topLevel; top-level results
   through `withSetOpOrigins`, held and streamed, derived ones as a
   source).
 - Status variables (`SHOW STATUS`, `information_schema.GLOBAL_STATUS`)

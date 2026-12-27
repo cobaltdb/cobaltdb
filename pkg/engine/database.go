@@ -2073,6 +2073,9 @@ func integerValues(rows [][]interface{}, i int) bool {
 func setOpColumnIsNull(stmt query.Statement, i int) bool {
 	switch s := stmt.(type) {
 	case *query.SelectStmt:
+		if inner := parenthesizedBranch(s); inner != nil {
+			return setOpColumnIsNull(inner, i)
+		}
 		if i >= len(s.Columns) {
 			return false
 		}

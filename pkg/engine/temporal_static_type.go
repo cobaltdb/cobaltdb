@@ -101,6 +101,17 @@ func temporalArithmetic(base, unit string) string {
 			fsp = 6
 		}
 		return withFSP("DATETIME", fsp)
+	case "TIME":
+		// A TIME with a unit of days or more is a DATETIME on the
+		// statement's day (tm + INTERVAL 1 DAY), else a TIME.
+		u := strings.ToUpper(unit)
+		if strings.Contains(u, "MICROSECOND") {
+			fsp = 6
+		}
+		if dayOrLargerUnit(u) || strings.HasPrefix(u, "DAY_") {
+			return withFSP("DATETIME", fsp)
+		}
+		return withFSP("TIME", fsp)
 	}
 	return ""
 }

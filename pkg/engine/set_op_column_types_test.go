@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -145,6 +146,8 @@ func TestDerivedSetOpNumbersBesideEmptyTextBranch(t *testing.T) {
 		"WITH w AS (SELECT d AS c1 FROM sne UNION SELECT c FROM sne WHERE id > 100) SELECT * FROM w":             "1.50",
 		"SELECT * FROM (SELECT f FROM sne INTERSECT SELECT f FROM sne UNION SELECT c FROM sne WHERE id > 100) w": "2.5",
 		"SELECT * FROM (SELECT id FROM sne EXCEPT ALL SELECT 'abc' FROM sne) w":                                  "1",
+		"SELECT * FROM (SELECT CONCAT(c, 'x') FROM sne WHERE id > 100 UNION SELECT id FROM sne) w":               "1",
+		"WITH w AS ((SELECT c FROM sne WHERE id > 100 LIMIT 1) UNION SELECT d FROM sne) SELECT * FROM w":         "1.50",
 	} {
 		rows, err := db.Query(ctx, q)
 		if err != nil {
@@ -174,5 +177,53 @@ func TestSetOpDateBesideNumbersSortsAsText(t *testing.T) {
 		"INSERT INTO sdn VALUES (1, -1, '2024-01-02'), (2, -3, NULL), (3, 1, NULL)")
 	if got, want := queryRowsText(t, db, ctx, "SELECT dt FROM sdn WHERE dt IS NOT NULL UNION SELECT i FROM sdn ORDER BY 1"), "-1 -3 1 2024-01-02"; got != want {
 		t.Errorf("DATE UNION INT: %q, want %q", got, want)
+	}
+}
+
+// A parenthesized branch is typed by its query: (SELECT -5 ... LIMIT 2)
+// beside a VARCHAR(9) is varchar(9), and (SELECT NULL ...) takes the
+// other branch's type.
+func TestSetOpParenthesizedLiteralBranch(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE spl (id INT PRIMARY KEY, v VARCHAR(9), dt DATETIME)",
+		"INSERT INTO spl VALUES (1, 'a', '2024-01-02 10:00:00')",
+		"CREATE TABLE spl1 AS SELECT v AS a, dt AS b FROM spl UNION (SELECT -5, NULL FROM spl LIMIT 2)")
+	if got, want := queryRowsText(t, db, ctx, "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'spl1' ORDER BY ORDINAL_POSITION"), "a,varchar(9) b,datetime"; got != want {
+		t.Errorf("spl1 columns %q, want %q", got, want)
+	}
+}
+
+// TIME + INTERVAL of days or more is a DATETIME of the TIME's digits,
+// smaller units a TIME, as MySQL types it: a set operation of it with a
+// DATE column is DATETIME(2).
+func TestTimePlusIntervalStaticType(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE tpi (id INT PRIMARY KEY, tm TIME(2), ts DATE)",
+		"INSERT INTO tpi VALUES (1, '10:00:00.5', '2024-01-02')",
+		"CREATE TABLE tpi1 AS SELECT tm + INTERVAL 1 DAY AS a FROM tpi UNION ALL SELECT ts FROM tpi",
+		"CREATE TABLE tpi2 AS SELECT tm + INTERVAL '1 1' DAY_HOUR AS a, tm + INTERVAL 1 HOUR AS b, tm + INTERVAL 1 MICROSECOND AS c FROM tpi WHERE 0")
+	for table, want := range map[string]string{
+		"tpi1": "a,datetime(2)",
+		"tpi2": "a,datetime(2) b,time(2) c,time(6)",
+	} {
+		if got := queryRowsText(t, db, ctx, "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = '"+table+"' ORDER BY ORDINAL_POSITION"); got != want {
+			t.Errorf("%s columns %q, want %q", table, got, want)
+		}
+	}
+	if got, want := queryRowsText(t, db, ctx, "SELECT a FROM tpi1 ORDER BY 1"), "2024-01-02 00:00:00.00 "; !strings.HasPrefix(got, want) {
+		t.Errorf("tpi1 rows %q, want prefix %q", got, want)
+	}
+}
+
+// An integer literal beside a CHAR column is CHAR of its text length.
+func TestSetOpIntegerLiteralBesideChar(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE slc (c CHAR(3), d DATE)",
+		"CREATE TABLE slc1 AS SELECT 1 AS a, -12345 AS b, 2.5 AS c2, d AS e FROM slc UNION SELECT c, c, c, 7 FROM slc")
+	if got, want := queryRowsText(t, db, ctx, "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'slc1' ORDER BY ORDINAL_POSITION"), "a,char(3) b,char(6) c2,char(4) e,varchar(10)"; got != want {
+		t.Errorf("slc1 columns %q, want %q", got, want)
 	}
 }

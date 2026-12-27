@@ -137,17 +137,29 @@ func (c *Catalog) setOpSideToText(side query.Statement, rows [][]interface{}, i 
 }
 
 // setOpStaticText reports, per column of stmt, a branch whose column is
-// a string by its definition: a text column (it has a collation) or a
-// string literal.
+// a string by its definition: a text column (a collation or a character
+// type), a string literal or a string function (LEFT(t, 1)).
 func (c *Catalog) setOpStaticText(stmt *query.UnionStmt, n int) []bool {
 	out := make([]bool, n)
-	for _, b := range statementBlocks(stmt, 0) {
+	var blocks []*query.SelectStmt
+	var add func(s query.Statement, depth int)
+	add = func(s query.Statement, depth int) {
+		for _, b := range statementBlocks(s, depth) {
+			if inner := parenthesizedQueryOf(b); inner != nil && depth < 32 {
+				add(inner, depth+1) // (SELECT c ... LIMIT 1)
+				continue
+			}
+			blocks = append(blocks, b)
+		}
+	}
+	add(stmt, 0)
+	for _, b := range blocks {
 		colls := c.resultCollations(b)
 		for i := 0; i < n; i++ {
 			if i < len(colls) && colls[i] != "" && !isResultMarker(colls[i]) {
 				out[i] = true
 			}
-			if i < len(b.Columns) && (isTextLiteralItem(b.Columns[i]) || c.characterColumnItem(b, b.Columns[i])) {
+			if i < len(b.Columns) && (query.TextTypedExpression(unaliased(b.Columns[i])) || c.characterColumnItem(b, b.Columns[i])) {
 				out[i] = true
 			}
 		}
