@@ -1070,6 +1070,7 @@ func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where qu
 	for i, c := range tdef.PrimaryKey {
 		cols[i] = &query.Identifier{Name: c}
 	}
+	unbind := catalog.BindRowPick()
 	rows, err := db.query(withinDataChange(ctx), "", &query.SelectStmt{
 		Columns: cols,
 		From:    &query.TableRef{Name: table, Alias: alias},
@@ -1077,6 +1078,7 @@ func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where qu
 		OrderBy: orderBy,
 		Limit:   limit,
 	}, args)
+	unbind()
 	if err != nil {
 		return nil, err
 	}

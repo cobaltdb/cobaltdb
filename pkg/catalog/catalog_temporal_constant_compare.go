@@ -320,9 +320,8 @@ func (c *Catalog) checkTemporalConstant(col *ColumnDef, e query.Expression) erro
 			return nil
 		}
 	}
-	if lit.Hex {
-		return nil
-	}
+	// A hex literal is read as its bytes, as MySQL reads a binary
+	// string: d = 0x31 is 1525 ('1'), d = 0x323032342D30312D3031 a date.
 	l := declaredLimitsFor(col.SQLType)
 	var typ string
 	switch l.temporal {
@@ -392,9 +391,6 @@ func (c *Catalog) constantStringCall(e query.Expression) *query.StringLiteral {
 		switch x := a.(type) {
 		case *query.NumberLiteral:
 		case *query.StringLiteral:
-			if x.Hex {
-				return nil
-			}
 		case *query.FunctionCall:
 			if c.constantStringCall(x) == nil {
 				return nil // RIGHT(RIGHT('10:30:00', 0), -1) folds too
@@ -407,11 +403,13 @@ func (c *Catalog) constantStringCall(e query.Expression) *query.StringLiteral {
 	if err != nil {
 		return nil
 	}
-	text, ok := v.(string)
-	if !ok {
-		return nil
+	switch x := v.(type) {
+	case string:
+		return &query.StringLiteral{Value: x}
+	case []byte:
+		return &query.StringLiteral{Value: string(x)} // CONCAT(0x31)
 	}
-	return &query.StringLiteral{Value: text}
+	return nil
 }
 
 // stringConstantSyntax reports an operand checkTemporalConstant may find

@@ -751,7 +751,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_covering_order.go`, `mysqlKeyPartLength`; a WHERE naming a
   column that leads another key leaves it; a merged view's statement
   counts as whole, `markWholeStatement`, an INSERT ... SELECT source
-  does not, being streamed into the table); ungrouped order-sensitive
+  does not, being streamed into the table; the row picks of UPDATE/DELETE
+  ... LIMIT and UPDATE IGNORE, `catalog.BindRowPick`, follow it only when
+  their WHERE names the index's first column, else key order:
+  `TestDataChangeRowPickOrder`); ungrouped order-sensitive
   aggregates read their rows in it (`ungroupedCoveringOrder`, through
   `filesortGroupInput`; `SetCoveringScanOrder`, `TestCoveringIndexScanOrder`).
   GROUP BY follows the same reads (`TestGroupByIndexReadOrder`): one

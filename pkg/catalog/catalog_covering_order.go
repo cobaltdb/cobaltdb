@@ -18,6 +18,34 @@ func SetCoveringScanOrder(on bool) func() {
 	return func() { coveringOrderOff = old }
 }
 
+// rowPicks holds goroutines picking the rows of a data change
+// (BindRowPick).
+var rowPicks sync.Map
+
+// BindRowPick marks the calling goroutine's queries as the row pick of a
+// data change (the rows an UPDATE/DELETE ... LIMIT or an UPDATE IGNORE
+// changes) until the returned function runs. A data change reads whole
+// rows, so MySQL reads them through a range of the index its WHERE names,
+// or else through the table in key order, never by scanning a covering
+// index: such a query follows coveringScanOrder only when its WHERE names
+// the chosen index's first column (DELETE FROM t LIMIT 2 deletes the
+// first two rows in key order, not the first two of a covering index).
+func BindRowPick() func() {
+	gid := goroutineID()
+	_, had := rowPicks.Load(gid)
+	rowPicks.Store(gid, true)
+	return func() {
+		if !had {
+			rowPicks.Delete(gid)
+		}
+	}
+}
+
+func rowPickBound() bool {
+	_, ok := rowPicks.Load(goroutineID())
+	return ok
+}
+
 // coveringScanOrder returns the ORDER BY standing for the order in which
 // MySQL 8.4 reads a single-table SELECT without one through a covering
 // secondary index, or nil. When a secondary index holds every column the
@@ -174,12 +202,20 @@ func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, has
 	if best == nil {
 		return nil
 	}
+	if rowPickBound() && stmt.Where == nil {
+		return nil // the change reads the whole table in key order
+	}
 	if stmt.Where != nil {
 		where := joinReadColumns(&query.SelectStmt{From: stmt.From, Where: stmt.Where}, alias, table.Columns)
 		if where == nil {
 			return nil
 		}
 		lead := strings.ToLower(best.Columns[0])
+		if rowPickBound() {
+			if k := table.GetColumnIndex(best.Columns[0]); k < 0 || !where[k] {
+				return nil // no range of the index: a table scan in key order
+			}
+		}
 		if isNullTestOf(stmt.Where, lead) {
 			return nil // ref_or_null reads the value's entries before the NULLs
 		}

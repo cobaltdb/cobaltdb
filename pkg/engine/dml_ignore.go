@@ -45,7 +45,9 @@ func (db *DB) ignoreRowKeys(ctx context.Context, table, alias string, where quer
 		OrderBy: orderBy,
 		Limit:   limit,
 	}
+	unbind := catalog.BindRowPick() // the rows in the order the change reads them
 	rows, err := db.query(ctx, "", sel, args)
+	unbind()
 	if err != nil {
 		return nil, nil, false, err
 	}
