@@ -2093,6 +2093,16 @@ func (p *Parser) parseCreateTrigger() (*CreateTriggerStmt, error) {
 			return nil, err
 		}
 	}
+	// FOLLOWS | PRECEDES other_trigger
+	if isKeywordIdentifier(p.current(), "FOLLOWS") || isKeywordIdentifier(p.current(), "PRECEDES") {
+		stmt.Order = strings.ToUpper(p.current().Literal)
+		p.advance()
+		other, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		stmt.OrderTrigger = other.Literal
+	}
 
 	// WHEN condition (optional)
 	if p.match(TokenWhen) {
@@ -3580,10 +3590,19 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 func (p *Parser) typeTextFrom(start int) string {
 	parts := make([]string, 0, p.pos-start)
 	for _, tok := range p.tokens[start:p.pos] {
-		parts = append(parts, tok.Literal)
+		parts = append(parts, typeTokenText(tok))
 	}
 	text := strings.ReplaceAll(strings.ReplaceAll(strings.Join(parts, " "), "( ", "("), " )", ")")
 	return strings.ReplaceAll(strings.ReplaceAll(text, " , ", ","), " (", "(")
+}
+
+// typeTokenText is a type token as written: ENUM/SET members and
+// CHARSET names keep their quotes (ENUM('a','b'), not ENUM(a,b)).
+func typeTokenText(tok Token) string {
+	if tok.Type == TokenString {
+		return "'" + strings.ReplaceAll(tok.Literal, "'", "''") + "'"
+	}
+	return tok.Literal
 }
 
 // skipTypeText consumes a column type: its name, a parenthesized size and

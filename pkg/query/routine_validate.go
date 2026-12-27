@@ -235,7 +235,92 @@ func (v *routineValidator) stmt(st Statement) error {
 	case *SelectStmt, *UnionStmt, *SelectStmtWithCTE:
 		return v.queryResult(st, false)
 	}
+	return v.restricted(st)
+}
+
+// restricted refuses the statements MySQL does not take in a stored
+// program: LOCK, UNLOCK, LOAD DATA, USE and CHECK anywhere (1314), and in a
+// function or trigger statements that commit (1422), dynamic SQL and FLUSH
+// (1336), SET autocommit (1445) and statements returning a result set
+// (1415).
+func (v *routineValidator) restricted(st Statement) error {
+	notInProcedure := func(what string) error {
+		return fmt.Errorf("%s is not allowed in stored procedures", what) //nolint:staticcheck // MySQL's message (1314)
+	}
+	switch x := st.(type) {
+	case *LockTablesStmt:
+		if x.Unlock {
+			return notInProcedure("UNLOCK")
+		}
+		if !x.Global {
+			return notInProcedure("LOCK")
+		}
+	case *LoadDataStmt:
+		return notInProcedure("LOAD DATA")
+	case *UseStmt:
+		return notInProcedure("USE")
+	case *TableMaintenanceStmt:
+		if strings.EqualFold(x.Op, "CHECK") {
+			return notInProcedure("CHECK")
+		}
+	}
+	if !v.noResults {
+		return nil
+	}
+	if routineImplicitCommit(st) {
+		return fmt.Errorf("Explicit or implicit commit is not allowed in stored function or trigger.") //nolint:staticcheck // MySQL's message (1422)
+	}
+	switch x := st.(type) {
+	case *PrepareStmt, *ExecutePreparedStmt, *DeallocatePrepareStmt:
+		return fmt.Errorf("Dynamic SQL is not allowed in stored function or trigger") //nolint:staticcheck // MySQL's message (1336)
+	case *FlushStmt:
+		if !x.Instance {
+			return fmt.Errorf("FLUSH is not allowed in stored function or trigger") //nolint:staticcheck // MySQL's message (1336)
+		}
+	case *LockTablesStmt:
+		// FLUSH TABLES WITH READ LOCK
+		return fmt.Errorf("FLUSH is not allowed in stored function or trigger") //nolint:staticcheck // MySQL's message (1336)
+	case *SetVarStmt:
+		names := []string{x.Variable}
+		for _, a := range x.Assignments {
+			names = append(names, a.Name)
+		}
+		for _, n := range names {
+			n = strings.ToLower(strings.TrimLeft(n, "@"))
+			n = strings.TrimPrefix(strings.TrimPrefix(n, "session."), "local.")
+			if n == "autocommit" {
+				return fmt.Errorf("Not allowed to set autocommit from a stored function or trigger") //nolint:staticcheck // MySQL's message (1445)
+			}
+		}
+	case *ShowTablesStmt, *ShowCreateTableStmt, *ShowColumnsStmt, *ShowDatabasesStmt, *ShowIndexStmt,
+		*ShowInfoStmt, *DescribeStmt, *ExplainStmt, *TableMaintenanceStmt:
+		return v.queryResult(st, false)
+	}
 	return nil
+}
+
+// routineImplicitCommit reports a statement that commits the transaction
+// (MySQL's implicit-commit list), which functions and triggers refuse.
+func routineImplicitCommit(st Statement) bool {
+	switch s := st.(type) {
+	case *CreateTableStmt:
+		return !s.Temporary
+	case *DropTableStmt:
+		return !s.Temporary
+	case *CreateViewStmt:
+		return !s.Temporary
+	case *RollbackStmt:
+		return s.ToSavepoint == ""
+	case *DeleteStmt:
+		return s.Truncate
+	case *BeginStmt, *CommitStmt, *AlterTableStmt, *CreateIndexStmt, *DropIndexStmt, *DropViewStmt,
+		*CreateProcedureStmt, *DropProcedureStmt, *AlterRoutineStmt, *CreateTriggerStmt, *DropTriggerStmt,
+		*CreateEventStmt, *AlterEventStmt, *DropEventStmt,
+		*CreateDatabaseStmt, *AlterDatabaseStmt, *DropDatabaseStmt,
+		*CreateFTSIndexStmt, *CreateVectorIndexStmt, *CreateMaterializedViewStmt, *DropMaterializedViewStmt:
+		return true
+	}
+	return false
 }
 
 func (v *routineValidator) cursor(name string) error {

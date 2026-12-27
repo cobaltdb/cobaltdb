@@ -406,6 +406,14 @@ func (r *routineExec) runHandler(h *activeHandler) error {
 
 // run executes one statement.
 func (r *routineExec) run(stmt query.Statement) error {
+	switch stmt.(type) {
+	case *query.BlockStmt, *query.GetDiagnosticsStmt, *query.DeclareHandlerStmt, *query.DeclareCursorStmt:
+	default:
+		// Each statement of a body starts a new diagnostics area, as in
+		// MySQL: the CALL reports the conditions of the last statement it
+		// ran (a warning followed by SET x = 1 leaves none).
+		catalog.ResetWarnings()
+	}
 	if n := len(r.handling); n > 0 {
 		if _, block := stmt.(*query.BlockStmt); !block {
 			if _, get := stmt.(*query.GetDiagnosticsStmt); !get {
@@ -694,7 +702,14 @@ func (r *routineExec) statement(stmt query.Statement) error {
 	if err != nil {
 		return err
 	}
-	if isProcedureResultStatement(stmt) {
+	resultSet := isProcedureResultStatement(stmt)
+	if ex, ok := sub.(*query.ExecutePreparedStmt); ok {
+		// EXECUTE of a prepared SELECT is a result set of the CALL too.
+		if _, inner, _, err := r.db.preparedExecution(r.ctx, ex); err == nil && isProcedureResultStatement(inner) {
+			resultSet = true
+		}
+	}
+	if resultSet {
 		rows, err := r.db.query(r.ctx, "", sub, nil)
 		if err != nil {
 			return err

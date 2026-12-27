@@ -290,7 +290,7 @@ func (p *Parser) parseStatement() (Statement, error) {
 			for p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
 				p.advance()
 			}
-			return &FlushStmt{}, nil
+			return &FlushStmt{Instance: true}, nil
 		}
 		return nil, fmt.Errorf("unexpected token: %s", p.current().Literal)
 	}

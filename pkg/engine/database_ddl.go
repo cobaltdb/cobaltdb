@@ -1586,6 +1586,22 @@ func (db *DB) executeCreateTrigger(ctx context.Context, stmt *query.CreateTrigge
 	if err := query.RoutineDefinitionError(stmt.Body, kind, schemaName(ctx), stmt.Name); err != nil {
 		return Result{}, err
 	}
+	// A temporary table takes no trigger (1361), and a missing table is
+	// MySQL's 1146.
+	if stmt.Table != "" {
+		if sess := sessionFrom(ctx); sess != nil {
+			for given, internal := range sess.tempTableNames() {
+				if strings.EqualFold(internal, stmt.Table) || strings.EqualFold(given, stmt.Table) {
+					return Result{}, fmt.Errorf("Trigger's '%s' is view or temporary table", given) //nolint:staticcheck // MySQL's message (1361)
+				}
+			}
+		}
+		if _, isTable := db.catalog.ColumnExists(stmt.Table, ""); !isTable {
+			if v, err := db.catalog.GetView(stmt.Table); err != nil || v == nil {
+				return Result{}, fmt.Errorf("table '%s' not found: %w", stmt.Table, catalog.ErrTableNotFound)
+			}
+		}
+	}
 	// A BEFORE/AFTER trigger needs a base table (1347 for a view, as in
 	// MySQL); INSTEAD OF triggers are for views.
 	if t := strings.ToUpper(stmt.Time); (t == "BEFORE" || t == "AFTER") && stmt.Table != "" {

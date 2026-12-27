@@ -748,6 +748,7 @@ type Catalog struct {
 	triggers             map[string]*query.CreateTriggerStmt                   // Triggers store their definition
 	triggerSQL           map[string]string                                     // Original CREATE TRIGGER SQL for persistence
 	triggerCreated       map[string]int64                                      // creation time (Unix nanoseconds) of each trigger, by name
+	triggerOrder         map[string]int64                                      // firing order key of each trigger, by name (triggerOrderKey)
 	procedures           map[string]*query.CreateProcedureStmt                 // Procedures store their definition
 	storedFunctions      atomic.Pointer[map[string]*query.CreateProcedureStmt] // functions among procedures, for evaluation (refreshStoredFunctions)
 	procedureSQL         map[string]string                                     // Original CREATE PROCEDURE SQL for persistence

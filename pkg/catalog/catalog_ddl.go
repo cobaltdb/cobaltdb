@@ -2787,9 +2787,17 @@ func (c *Catalog) CreateTriggerSQL(stmt *query.CreateTriggerStmt, sql string) er
 	}
 
 	if _, exists := c.triggers[stmt.Name]; exists {
-		return fmt.Errorf("trigger %s already exists", stmt.Name)
+		return fmt.Errorf("Trigger already exists") //nolint:staticcheck // MySQL's message (1359)
 	}
-	if err := validateTriggerBody(stmt); err != nil {
+	var columns []ColumnDef
+	if t := c.tables[stmt.Table]; t != nil {
+		columns = t.Columns
+	}
+	if err := validateTriggerBody(stmt, columns); err != nil {
+		return err
+	}
+	orderKey, err := c.newTriggerOrderKey(stmt)
+	if err != nil {
 		return err
 	}
 	if c.triggerSQL == nil {
@@ -2805,6 +2813,7 @@ func (c *Catalog) CreateTriggerSQL(stmt *query.CreateTriggerStmt, sql string) er
 		c.triggerCreated = make(map[string]int64)
 	}
 	c.triggerCreated[stmt.Name] = time.Now().UnixNano()
+	c.setTriggerOrder(stmt, orderKey)
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
 			action:      undoCreateTrigger,
@@ -2880,6 +2889,7 @@ func (c *Catalog) dropTriggerLocked(name string) error {
 	}
 	delete(c.triggers, name)
 	delete(c.triggerSQL, name)
+	delete(c.triggerOrder, name)
 	return nil
 }
 
@@ -2903,9 +2913,15 @@ func (c *Catalog) getTriggersForTableLocked(tableName string, event string) []*q
 			result = append(result, cloneCreateTriggerStmt(trigger))
 		}
 	}
-	// Go map iteration is randomized; sort by trigger name so multiple triggers
-	// on the same table/event fire in a deterministic order (run-to-run stable).
-	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
+	// Triggers fire in their action order (creation order, or where
+	// FOLLOWS/PRECEDES placed them), as in MySQL; names break ties.
+	sort.Slice(result, func(i, j int) bool {
+		oi, oj := c.triggerOrderKey(result[i].Name), c.triggerOrderKey(result[j].Name)
+		if oi != oj {
+			return oi < oj
+		}
+		return result[i].Name < result[j].Name
+	})
 	return result
 }
 
@@ -2943,7 +2959,7 @@ func (c *Catalog) executeTriggers(ctx context.Context, tableName string, event s
 			}
 		}
 
-		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.SQLMode, trigger.Body, newRow, oldRow, columns); err != nil {
+		if err := c.executeTriggerBody(withTriggerTable(ctx, trigger.Table), trigger.Name, trigger.SQLMode, trigger.Body, newRow, oldRow, columns); err != nil {
 			return err
 		}
 	}
@@ -3015,7 +3031,49 @@ func (c *Catalog) rollbackTriggerBodyEffects(ts *catalogTxnState, undoStart int,
 	return rollbackErr
 }
 
+// triggerTablesKey holds, in a trigger body's context, the tables whose
+// statements fired the triggers running: MySQL refuses a body that writes
+// one of them (1442), in MySQL sessions (updateSetSequential); the
+// embedded API keeps SQLite's recursive triggers, bounded by depth.
+type triggerTablesKey struct{}
+
+func withTriggerTable(ctx context.Context, table string) context.Context {
+	if table == "" {
+		return ctx
+	}
+	tables, _ := ctx.Value(triggerTablesKey{}).([]string)
+	next := append(append([]string(nil), tables...), table)
+	return context.WithValue(ctx, triggerTablesKey{}, next)
+}
+
+// triggerTableInUse is MySQL's 1442 for a trigger body statement writing
+// a table a statement that fired the trigger uses.
+func triggerTableInUse(ctx context.Context, table string) error {
+	if !updateSetSequential() {
+		return nil
+	}
+	tables, _ := ctx.Value(triggerTablesKey{}).([]string)
+	for _, t := range tables {
+		if strings.EqualFold(t, table) {
+			return fmt.Errorf("Can't update table '%s' in stored function/trigger because it is already used by statement which invoked this stored function/trigger.", table) //nolint:staticcheck // MySQL's message (1442)
+		}
+	}
+	return nil
+}
+
 func (c *Catalog) executeTriggerStatement(ctx context.Context, stmt query.Statement) error {
+	var target string
+	switch s := stmt.(type) {
+	case *query.InsertStmt:
+		target = s.Table
+	case *query.UpdateStmt:
+		target = s.Table
+	case *query.DeleteStmt:
+		target = s.Table
+	}
+	if err := triggerTableInUse(ctx, target); err != nil {
+		return err
+	}
 	switch s := stmt.(type) {
 	case *query.InsertStmt:
 		_, _, err := c.insertLocked(ctx, s, nil)
@@ -3881,4 +3939,82 @@ func containsInt(list []int, v int) bool {
 		}
 	}
 	return false
+}
+
+// triggerOrderKey is the key triggers of one table, timing and event fire
+// in: the order FOLLOWS/PRECEDES gave, else the creation time.
+func (c *Catalog) triggerOrderKey(name string) int64 {
+	if k, ok := c.triggerOrder[name]; ok {
+		return k
+	}
+	return c.triggerCreated[name]
+}
+
+// newTriggerOrderKey places a new trigger among the triggers of its table,
+// timing and event: last, or next to the trigger FOLLOWS/PRECEDES names
+// (3011 when there is no such trigger of that timing and event).
+func (c *Catalog) newTriggerOrderKey(stmt *query.CreateTriggerStmt) (int64, error) {
+	now := time.Now().UnixNano()
+	if stmt.Order == "" {
+		return now, nil
+	}
+	var group []string
+	for name, t := range c.triggers {
+		if strings.EqualFold(t.Table, stmt.Table) && strings.EqualFold(t.Time, stmt.Time) && strings.EqualFold(t.Event, stmt.Event) {
+			group = append(group, name)
+		}
+	}
+	sort.Slice(group, func(i, j int) bool {
+		oi, oj := c.triggerOrderKey(group[i]), c.triggerOrderKey(group[j])
+		if oi != oj {
+			return oi < oj
+		}
+		return group[i] < group[j]
+	})
+	at := -1
+	for i, name := range group {
+		if strings.EqualFold(name, stmt.OrderTrigger) {
+			at = i
+		}
+	}
+	if at < 0 {
+		return 0, fmt.Errorf("Referenced trigger '%s' for the given action time and event type does not exist.", stmt.OrderTrigger) //nolint:staticcheck // MySQL's message (3011)
+	}
+	// Space the group's keys out so there is room next to every trigger.
+	const gap = int64(1) << 20
+	for i, name := range group {
+		if c.triggerOrder == nil {
+			c.triggerOrder = make(map[string]int64)
+		}
+		c.triggerOrder[name] = int64(i+1) * gap * 2
+	}
+	k := c.triggerOrder[group[at]]
+	if stmt.Order == "FOLLOWS" {
+		return k + gap, nil
+	}
+	return k - gap, nil
+}
+
+// setTriggerOrder records a trigger's order key. Triggers created without
+// FOLLOWS/PRECEDES in a group that holds none keep their creation time.
+func (c *Catalog) setTriggerOrder(stmt *query.CreateTriggerStmt, key int64) {
+	if stmt.Order == "" {
+		ordered := false
+		for name, t := range c.triggers {
+			if _, ok := c.triggerOrder[name]; ok && name != stmt.Name && strings.EqualFold(t.Table, stmt.Table) &&
+				strings.EqualFold(t.Time, stmt.Time) && strings.EqualFold(t.Event, stmt.Event) {
+				ordered = true
+				if k := c.triggerOrder[name]; k >= key {
+					key = k + 1<<21
+				}
+			}
+		}
+		if !ordered {
+			return
+		}
+	}
+	if c.triggerOrder == nil {
+		c.triggerOrder = make(map[string]int64)
+	}
+	c.triggerOrder[stmt.Name] = key
 }

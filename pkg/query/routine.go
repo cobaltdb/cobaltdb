@@ -456,7 +456,7 @@ func (p *Parser) declaredTypeText() string {
 			}
 			depth--
 		}
-		parts = append(parts, tok.Literal)
+		parts = append(parts, typeTokenText(tok))
 		p.advance()
 	}
 	text := strings.Join(parts, " ")

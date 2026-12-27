@@ -170,6 +170,9 @@ type persistedSQLDef struct {
 	// Created is a routine's creation time (Unix seconds; a trigger's in
 	// nanoseconds): ROUTINES' CREATED/LAST_ALTERED, TRIGGERS' CREATED.
 	Created int64 `json:"created,omitempty"`
+	// Order is a trigger's firing order key when FOLLOWS/PRECEDES placed
+	// it or a trigger of its group (triggerOrderKey); absent otherwise.
+	Order int64 `json:"order,omitempty"`
 	// SQLMode is the sql_mode the definition was created under (present
 	// even when empty); absent for definitions that kept none.
 	SQLMode *string `json:"sql_mode,omitempty"`
@@ -188,7 +191,7 @@ func (c *Catalog) storeViewDef(name string, sql string) error {
 }
 
 func (c *Catalog) storeTriggerDef(name string, sql string) error {
-	def := persistedSQLDef{Name: name, SQL: strings.TrimSpace(sql), Created: c.triggerCreated[name]}
+	def := persistedSQLDef{Name: name, SQL: strings.TrimSpace(sql), Created: c.triggerCreated[name], Order: c.triggerOrder[name]}
 	if t := c.triggers[name]; t != nil {
 		def.SQLMode = t.SQLMode
 	}
@@ -700,6 +703,12 @@ func (c *Catalog) Load() error {
 				c.triggerCreated = make(map[string]int64)
 			}
 			c.triggerCreated[name] = def.Created
+		}
+		if def.Order != 0 {
+			if c.triggerOrder == nil {
+				c.triggerOrder = make(map[string]int64)
+			}
+			c.triggerOrder[name] = def.Order
 		}
 	}
 

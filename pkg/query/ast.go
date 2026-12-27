@@ -778,6 +778,10 @@ type CreateTriggerStmt struct {
 	// under which its body runs (MySQL stores it with the trigger); nil
 	// for definitions created without a session or before it was kept.
 	SQLMode *string
+	// Order is FOLLOWS or PRECEDES (MySQL's trigger order clause) and
+	// OrderTrigger the trigger named there; empty without one.
+	Order        string
+	OrderTrigger string
 }
 
 func (s *CreateTriggerStmt) nodeType() string { return "CreateTriggerStmt" }
@@ -5510,7 +5514,11 @@ type LockedTable struct {
 // FlushStmt is a MySQL FLUSH statement other than FLUSH TABLES WITH READ
 // LOCK (FLUSH TABLES, PRIVILEGES, LOGS, STATUS, ...): accepted, nothing to
 // do (tables have no cache to close, grants apply at once).
-type FlushStmt struct{}
+type FlushStmt struct {
+	// Instance is LOCK INSTANCE FOR BACKUP / UNLOCK INSTANCE, which stored
+	// functions and triggers may run (FLUSH they may not).
+	Instance bool
+}
 
 func (s *FlushStmt) nodeType() string { return "FlushStmt" }
 func (s *FlushStmt) statementNode()   {}

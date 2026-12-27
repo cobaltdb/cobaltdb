@@ -3412,8 +3412,25 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   declarations per block, declaration order, labels, RETURN, cursors,
   SQLSTATE '00', result sets in functions and triggers); a DECLARE ...
   CONDITION parses to a `BlockStmt` with `Condition` set, kept for the
-  order checks. A session's CALL refuses a non-variable OUT/INOUT
-  argument (1414, `runCallProcedure`).
+  order checks. Statements a stored program may not hold are refused
+  there too (`routineValidator.restricted`: 1314 anywhere, and in
+  functions and triggers 1422 for `routineImplicitCommit`, 1336, 1445,
+  1415). A session's CALL refuses a non-variable OUT/INOUT
+  argument (1414, `runCallProcedure`). Each statement of a procedure body
+  starts a new diagnostics area (`routineExec.run` resets the warnings),
+  and EXECUTE of a prepared SELECT there is a result set of the CALL.
+  CREATE TRIGGER checks NEW/OLD references against the event, timing
+  and table columns (`validateTriggerBody`, a reflection walk: 1362,
+  1363, 1054). Triggers fire by `triggerOrderKey` (creation time, or the
+  key FOLLOWS/PRECEDES gave, `newTriggerOrderKey`, persisted as
+  `persistedSQLDef.Order`), which ACTION_ORDER counts. A trigger body
+  statement writing a table whose statement fired it is 1442 in MySQL
+  sessions (`triggerTableInUse`, tables carried in the context by
+  `withTriggerTable`); the embedded API keeps SQLite's recursive
+  triggers. Stored functions refuse recursion (1424,
+  `EvalContext.routineStack`) and fit RETURN values to RETURNS
+  (`FitToDeclaredType`; ENUM non-members 1265); routine type texts keep
+  ENUM/SET members quoted (`typeTokenText`).
 - **Stored programs** — compound statements (`pkg/query/routine.go`:
   DeclareVar/Cursor/Handler, Open/Fetch/Close, Block, While, Repeat, Loop,
   Leave, Iterate, Return, the CASE statement; `SelectStmt.Into`; labels

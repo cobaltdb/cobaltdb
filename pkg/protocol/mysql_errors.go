@@ -49,6 +49,8 @@ var mysqlSQLStates = map[uint16]string{
 	1413: "42000", // ER_SP_DUP_HANDLER
 	1414: "42000", // ER_SP_NOT_VAR_ARG
 	1415: "0A000", // ER_SP_NO_RETSET
+	1314: "0A000", // ER_SP_BADSTATEMENT
+	1336: "0A000", // ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG
 	1140: "42000", // ER_MIX_OF_GROUP_FUNC_AND_FIELDS
 	3020: "2201E", // ER_INVALID_ARGUMENT_FOR_LOGARITHM
 	1040: "08004", // ER_CON_COUNT_ERROR
@@ -552,6 +554,26 @@ func mysqlErrorCode(err error) uint16 {
 		return 1415 // ER_SP_NO_RETSET
 	case has("undefined cursor: "):
 		return 1324 // ER_SP_CURSOR_MISMATCH
+	case has("updating of new row is not allowed in after trigger"), has("updating of old row is not allowed in trigger"):
+		return 1362 // ER_TRG_CANT_CHANGE_ROW
+	case strings.HasPrefix(msg, "there is no new row in on "), strings.HasPrefix(msg, "there is no old row in on "):
+		return 1363 // ER_TRG_NO_SUCH_ROW_IN_TRG
+	case strings.HasPrefix(msg, "referenced trigger '") && strings.HasSuffix(msg, "' for the given action time and event type does not exist."):
+		return 3011 // ER_REFERENCED_TRG_DOES_NOT_EXIST
+	case msg == "trigger already exists":
+		return 1359 // ER_TRG_ALREADY_EXISTS
+	case has("in stored function/trigger because it is already used by statement which invoked this stored function/trigger"):
+		return 1442 // ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG
+	case strings.HasPrefix(msg, "trigger's '") && strings.HasSuffix(msg, "' is view or temporary table"):
+		return 1361 // ER_TRG_ON_VIEW_OR_TEMP_TABLE
+	case has(" is not allowed in stored procedures"):
+		return 1314 // ER_SP_BADSTATEMENT
+	case has("explicit or implicit commit is not allowed in stored function or trigger"):
+		return 1422 // ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG
+	case has("dynamic sql is not allowed in stored function or trigger"), has("flush is not allowed in stored function or trigger"):
+		return 1336 // ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG
+	case has("not allowed to set autocommit from a stored function or trigger"):
+		return 1445 // ER_SP_CANT_SET_AUTOCOMMIT
 	case (strings.HasPrefix(msg, "procedure ") || strings.HasPrefix(msg, "function ")) && strings.HasSuffix(msg, " already exists") && !strings.Contains(msg, "'"):
 		return 1304 // ER_SP_ALREADY_EXISTS
 	case strings.HasPrefix(msg, "duplicate condition: "):
@@ -894,8 +916,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1329
 	case has("case not found for case statement"):
 		return 1339
-	case strings.HasPrefix(msg, "no return found in function "):
-		return 1321
+	case strings.HasPrefix(msg, "function ") && strings.HasSuffix(msg, " ended without return"):
+		return 1321 // ER_SP_NORETURNEND
+	case has("recursive stored functions and triggers are not allowed"):
+		return 1424 // ER_SP_NO_RECURSION
 	case has("the used select statements have a different number of columns"):
 		return 1222
 	}
@@ -1085,6 +1109,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 			msg = strings.TrimPrefix(msg, p)
 		}
 		return msg
+	case 1442:
+		if i := strings.Index(msg, "Can't update table '"); i > 0 {
+			return msg[i:] // without the trigger wrappers
+		}
 	case 3573, 3575:
 		if i := strings.Index(msg, "Recursive Common Table Expression '"); i > 0 {
 			return msg[i:] // without the engine's "recursive CTE r: "

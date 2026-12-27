@@ -469,7 +469,8 @@ type triggerDefinition struct {
 }
 
 // triggerBodyPattern finds the action of a CREATE TRIGGER statement.
-var triggerBodyPattern = regexp.MustCompile(`(?is)\bFOR\s+EACH\s+ROW\s+(.*?)\s*;?\s*$`)
+// (A FOLLOWS/PRECEDES clause is not part of it.)
+var triggerBodyPattern = regexp.MustCompile(`(?is)\bFOR\s+EACH\s+ROW\s+(?:(?:FOLLOWS|PRECEDES)\s+(?:` + "`[^`]*`" + `|\S+)\s+)?(.*?)\s*;?\s*$`)
 
 // triggerDefinitions lists the triggers on tables the session may see, by
 // table then name.
@@ -654,7 +655,11 @@ func (c *Catalog) TriggerCreateInfo(name string) (sql, created string, ok bool) 
 			if tr.created > 0 {
 				created = time.Unix(0, tr.created).UTC().Format("2006-01-02 15:04:05.00")
 			}
-			return tr.sql, created, true
+			// MySQL's form: definer, quoted names, the body as written
+			// (without FOLLOWS/PRECEDES, which only placed the trigger).
+			sql = "CREATE DEFINER=`root`@`localhost` TRIGGER " + mysqlQuote(tr.name) + " " +
+				tr.timing + " " + tr.event + " ON " + mysqlQuote(tr.table) + " FOR EACH ROW " + tr.body
+			return sql, created, true
 		}
 	}
 	return "", "", false

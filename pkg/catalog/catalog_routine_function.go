@@ -52,7 +52,7 @@ func (ctx *EvalContext) runFunctionBody(fn *query.CreateProcedureStmt) (interfac
 	if err != nil {
 		return nil, err
 	}
-	return nil, fmt.Errorf("No RETURN found in FUNCTION %s", fn.Name) //nolint:staticcheck // MySQL's message (1321)
+	return nil, fmt.Errorf("FUNCTION %s ended without RETURN", fn.Name) //nolint:staticcheck // MySQL's message (1321)
 }
 
 func (f *fnFrame) find(name string) int {

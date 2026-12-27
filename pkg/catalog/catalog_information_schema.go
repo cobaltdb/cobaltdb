@@ -633,11 +633,14 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			"ACTION_REFERENCE_NEW_TABLE", "ACTION_REFERENCE_OLD_ROW", "ACTION_REFERENCE_NEW_ROW", "CREATED", "SQL_MODE", "DEFINER",
 			"CHARACTER_SET_CLIENT", "COLLATION_CONNECTION", "DATABASE_COLLATION"}
 		// ACTION_ORDER counts a table's triggers of one timing and event
-		// in creation order; CREATED has MySQL's two fractional digits.
+		// in firing order (triggerOrderKey); CREATED has MySQL's two fractional digits.
 		trs := c.triggerDefinitions()
 		sort.SliceStable(trs, func(i, j int) bool {
 			if trs[i].table != trs[j].table {
 				return trs[i].table < trs[j].table
+			}
+			if oi, oj := c.triggerOrderKey(trs[i].name), c.triggerOrderKey(trs[j].name); oi != oj {
+				return oi < oj
 			}
 			return trs[i].created < trs[j].created
 		})
@@ -781,6 +784,17 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			"NUMERIC_PRECISION", "NUMERIC_SCALE", "DATETIME_PRECISION", "CHARACTER_SET_NAME", "COLLATION_NAME",
 			"DTD_IDENTIFIER", "ROUTINE_TYPE"}
 		addParam := func(routine, kind string, pos int64, mode, name interface{}, typeText string) {
+			// A CHARSET/COLLATE clause is not part of DTD_IDENTIFIER: it
+			// names CHARACTER_SET_NAME and COLLATION_NAME.
+			declCharset, declCollation := "", ""
+			for _, m := range routineTypeCharset.FindAllStringSubmatch(typeText, -1) {
+				if strings.EqualFold(m[1], "COLLATE") {
+					declCollation = strings.ToLower(m[2])
+				} else {
+					declCharset = strings.ToLower(m[2])
+				}
+			}
+			typeText = strings.TrimSpace(routineTypeCharset.ReplaceAllString(typeText, ""))
 			d, ok := mysqlDeclaredColumnType(typeText)
 			if !ok {
 				d = declaredColumnType{dataType: strings.ToLower(typeText), columnType: strings.ToLower(typeText)}
@@ -788,6 +802,12 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			var charset, collation interface{}
 			if d.charLen != nil {
 				charset, collation = "utf8mb4", DefaultCollation
+				if declCharset != "" {
+					charset, collation = declCharset, query.CharsetDefaultCollation(declCharset)
+				}
+				if declCollation != "" {
+					collation = declCollation
+				}
 			}
 			add(informationSchemaCatalog, schema, routine, pos, mode, name, d.dataType, d.charLen, octetLengthFor(d.dataType, d.charLen),
 				d.precision, d.scale, d.datetimePrecision, charset, collation, d.columnType, kind)
@@ -2707,3 +2727,7 @@ func ForeignKeyNames(t *TableDef) []string {
 	}
 	return names
 }
+
+// routineTypeCharset matches the CHARSET, CHARACTER SET and COLLATE
+// clauses of a routine parameter's or RETURNS type.
+var routineTypeCharset = regexp.MustCompile(`(?i)\s+(CHARSET|CHARACTER\s+SET|COLLATE)\s+'?([A-Za-z0-9_]+)'?`)

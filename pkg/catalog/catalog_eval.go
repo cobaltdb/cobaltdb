@@ -1026,6 +1026,9 @@ type EvalContext struct {
 	// routineDepth counts the stored function calls this evaluation is
 	// nested in (callStoredFunction).
 	routineDepth int
+	// routineStack names the stored functions this evaluation runs in:
+	// MySQL refuses a recursive call (1424).
+	routineStack []string
 }
 
 func scalarMinMax(args []interface{}, max bool) interface{} {
@@ -2005,6 +2008,10 @@ func storageClassOf(sqlType string) string {
 	return "TEXT"
 }
 
+// errRecursiveRoutine is MySQL's 1424: a stored function may not call
+// itself, directly or through others.
+var errRecursiveRoutine = errors.New("Recursive stored functions and triggers are not allowed.") //nolint:staticcheck // MySQL's message
+
 // maxRoutineDepth bounds stored function calls nested in each other (a
 // function calling itself).
 const maxRoutineDepth = 64
@@ -2018,6 +2025,11 @@ func (ctx *EvalContext) callStoredFunction(fn *query.CreateProcedureStmt, args [
 	}
 	if ctx.routineDepth >= maxRoutineDepth {
 		return nil, fmt.Errorf("recursive stored function call too deep: %s", fn.Name)
+	}
+	for _, name := range ctx.routineStack {
+		if strings.EqualFold(name, fn.Name) {
+			return nil, errRecursiveRoutine
+		}
 	}
 	cols := make([]ColumnDef, len(fn.Params))
 	row := append([]interface{}(nil), args...)
@@ -2038,7 +2050,8 @@ func (ctx *EvalContext) callStoredFunction(fn *query.CreateProcedureStmt, args [
 			row[i] = fitted
 		}
 	}
-	sub := &EvalContext{Catalog: ctx.Catalog, Row: row, Columns: cols, routineDepth: ctx.routineDepth + 1, Args: ctx.Args}
+	sub := &EvalContext{Catalog: ctx.Catalog, Row: row, Columns: cols, routineDepth: ctx.routineDepth + 1, Args: ctx.Args,
+		routineStack: append(ctx.routineStack[:len(ctx.routineStack):len(ctx.routineStack)], fn.Name)}
 	// The body groups under the function's creation sql_mode; its
 	// arguments were evaluated under the caller's.
 	defer bindRoutineGroupMode(fn.SQLMode)()
@@ -2052,12 +2065,7 @@ func (ctx *EvalContext) callStoredFunction(fn *query.CreateProcedureStmt, args [
 	if err != nil || v == nil || fn.ReturnType == "" {
 		return v, err
 	}
-	ret := &TableDef{Name: fn.Name, Columns: []ColumnDef{{Name: "return", Type: storageClassOf(fn.ReturnType), SQLType: fn.ReturnType}}}
-	out := []interface{}{v}
-	if err := enforceColumnTypes(ret, out); err != nil {
-		return nil, err
-	}
-	return out[0], nil
+	return FitToDeclaredType(v, fn.ReturnType, "return")
 }
 
 func (ctx *EvalContext) EvalAlias(inner interface{}) (interface{}, error) {
