@@ -16,7 +16,7 @@ func TestIntroducedHexLiteralIsText(t *testing.T) {
 		{"SELECT _latin1 0xE7", "ç", false},
 		{"SELECT _sjis 0x955C", "表", false},
 		{"SELECT _utf8 0x41", "A", false},
-		{"SELECT _binary 0xE7", "\xe7", true},
+		{"SELECT _binary 0xE7", "\xe7", false},  // a binary string, no hex literal
 		{"SELECT _utf16 0x0061", "\x00a", true}, // the wide sets stay binary
 		{"SELECT 0xC3A7", "ç", true},
 		{"SELECT CONVERT(0xC3A7 USING utf8mb4)", "ç", false},

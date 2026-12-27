@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `_binary X'..'` (and `_binary 0x..`) is a binary string, not a hex literal, as in MySQL: `_binary X'31' + 1` is 2, `_binary X'40404040' | X'01020304'` works on bytes ('ABCD') and `>>`/`~` keep its length; items written with an introducer are named as written (`_binary X'41'`, `_utf8mb4'a' = 'a'`), and SHOW CREATE TABLE prints binary literals as MySQL does (`_binary'?\0'`)
 - CREATE TABLE ... AS SELECT types integer arithmetic over UNSIGNED columns by MySQL's display lengths (`a + 1` of a TINYINT UNSIGNED is int unsigned, not bigint unsigned; a signed column beside an unsigned operand counts its digits, `i + c` is int unsigned) and `-u` of an UNSIGNED column as a signed integer (it was text)
 - MIN/MAX of a TIME column keep its type in date functions, casts and interval arithmetic, also in grouped rows (`CAST(MAX(tm) AS DATETIME)` is today plus the time and `MAX(tm) + INTERVAL 1 HOUR` a TIME; both were NULL)
 - Two strings shaped like dates of different lengths compare as strings when neither operand is a DATE/DATETIME/TIME (`'2024-01-02' = '2024-01-02 00:00:00'` is false, as in MySQL); a date still equals the midnight date-time against a temporal operand

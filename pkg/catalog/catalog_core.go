@@ -4599,6 +4599,11 @@ func exprToSQL(expr query.Expression) string {
 		if e.Hex {
 			return fmt.Sprintf("X'%X'", e.Value)
 		}
+		if strings.EqualFold(e.Introducer, "_binary") {
+			// A binary string's bytes need not be UTF-8: written in hex,
+			// it stays a binary string (no hex literal) when read back.
+			return fmt.Sprintf("_binary X'%X'", e.Value)
+		}
 		// Backslashes are escaped: the text is parsed again (stored
 		// DEFAULT, CHECK and generated expressions), and a DEFAULT
 		// 'OCA\\Work' (Nextcloud) read back as 'OCAWork' after a restart.

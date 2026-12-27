@@ -538,7 +538,11 @@ func (l *Lexer) nextToken() Token {
 				// set introducer is dropped (mysqldump writes them in
 				// generated column and view definitions and binary data).
 				// The string keeps it for MySQL's canonical view text.
+				start := l.tokStart
 				next := l.NextToken()
+				// The item text keeps the introducer: _binary X'41' + 1 is
+				// named as written, as MySQL names it.
+				defer func() { l.tokStart = start }()
 				if next.Type == TokenNumber && len(next.Literal) > 2 && next.Literal[0] == '0' && next.Literal[1]|0x20 == 'x' {
 					// _utf8mb4 0xC3A7: the hex number form as a string.
 					digits := next.Literal[2:]
@@ -554,8 +558,12 @@ func (l *Lexer) nextToken() Token {
 					if next.Hex {
 						// _utf8mb4 0xC3A7 is the text 'ç', not a binary
 						// string: its bytes read in the introduced
-						// character set (_binary keeps them binary).
-						if text, ok := introducedHexText(literal[1:], next.Literal); ok {
+						// character set. _binary X'31' is a binary string,
+						// no hex literal: + 1 is 2, | 0 reads it as text and
+						// ~ inverts its bytes, as in MySQL.
+						if strings.EqualFold(literal, "_binary") {
+							next.Hex, next.Bit = false, false
+						} else if text, ok := introducedHexText(literal[1:], next.Literal); ok {
 							next.Literal, next.Hex = text, false
 						}
 					}

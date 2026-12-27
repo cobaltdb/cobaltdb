@@ -2003,7 +2003,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     real table named dual usable in joins); `REGEXP_SUBSTR`/`REGEXP_INSTR`
     live in `catalog_eval_regexp_mysql.go` (character positions, match
     types c/i/m/n/u). Hex and bit-value literals (`0x41`, `x'41'`,
-    `b'1'`) parse to a `*query.StringLiteral` with `Hex` set: a binary
+    `b'1'`) parse to a `*query.StringLiteral` with `Hex` set (not
+    `_binary X'41'`, a binary string with `Introducer` "_binary", which
+    `exprToSQL` stores as `_binary X'..'`): a binary
     string, read as an unsigned number (`HexNumber`) only by arithmetic and
     numeric comparisons (`query.NumericHexOperands`), numeric columns
     (`hexForColumn` on INSERT/UPDATE/DEFAULT/PK keys) and numeric CASTs

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -288,4 +289,26 @@ func TestUnsignedArithmeticCTASTypes(t *testing.T) {
 		"CREATE TABLE sx AS SELECT i + c p1, i * a p2, s * a p3, i + a + 1 p4, -a p5, a + 1 p6, i + a p7, d + 1 p8 FROM ut2")
 	check("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'sx' ORDER BY ORDINAL_POSITION",
 		"int unsigned bigint unsigned int unsigned bigint unsigned int int unsigned int unsigned bigint unsigned")
+}
+
+// _binary X'..' is a binary string, no hex literal: arithmetic and
+// comparisons read its text, bit operators work on its bytes, and items
+// are named with the introducer as written.
+func TestBinaryIntroducedHexIsBinaryString(t *testing.T) {
+	db, check := dfuzzSemanticsDB(t)
+	check("SELECT _binary X'31' + 1, X'31' + 1, _binary X'31' = 49, CAST(_binary X'31' AS UNSIGNED), _binary X'4142' | 0, HEX(~_binary X'0F'), CAST(_binary X'40404040' | X'01020304' AS CHAR), HEX(_binary X'00FF00FF00FF' >> 8)",
+		"2,50,false,1,0,F0,ABCD,0000FF00FF00")
+	rows, err := db.Query(context.Background(), "SELECT _binary X'41', _binary X'31' + 1, _utf8mb4 X'41', _binary 'a', _utf8mb4'a' = 'a'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if got, want := strings.Join(rows.Columns(), "|"), "_binary X'41'|_binary X'31' + 1|_utf8mb4 X'41'|a|_utf8mb4'a' = 'a'"; got != want {
+		t.Errorf("columns: got %q, want %q", got, want)
+	}
+	execAll(t, db, context.Background(), "CREATE TABLE bx (id INT, b VARBINARY(4) DEFAULT (_binary X'FF00'), CHECK (b <> _binary X'EE'))", "INSERT INTO bx (id) VALUES (1)")
+	check("SELECT id, HEX(b) FROM bx", "1,FF00")
+	if _, err := db.Exec(context.Background(), "INSERT INTO bx (id, b) VALUES (2, _binary X'EE')"); err == nil {
+		t.Error("CHECK with a binary string passed")
+	}
 }

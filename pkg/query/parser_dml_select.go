@@ -357,6 +357,24 @@ func (p *Parser) parseSelectListWithText() ([]Expression, []string, error) {
 // expr parsed from tokens [from, to): its text as written (a string
 // literal's value), or "" when the item is aliased, a column reference or a
 // star, or its tokens do not map to the input.
+// introducedHex reports the token at i written as an introduced hex or
+// bit literal (_binary X'41', _utf8mb4 0x41).
+func (p *Parser) introducedHex(i int) bool {
+	if p.input == "" || i >= len(p.tokens) {
+		return false
+	}
+	t := p.tokens[i]
+	if t.Introducer == "" || t.End <= t.Pos || t.End > len(p.input) {
+		return false
+	}
+	rest := strings.TrimLeft(p.input[t.Pos+len(t.Introducer):t.End], " \t\r\n")
+	if len(rest) < 2 {
+		return false
+	}
+	c0, c1 := rest[0]|0x20, rest[1]|0x20
+	return (c0 == 'x' || c0 == 'b') && rest[1] == '\'' || rest[0] == '0' && (c1 == 'x' || c1 == 'b')
+}
+
 func (p *Parser) selectItemText(expr Expression, from, to int) string {
 	switch e := expr.(type) {
 	case *Identifier:
@@ -371,7 +389,7 @@ func (p *Parser) selectItemText(expr Expression, from, to int) string {
 	case *AliasExpr, *QualifiedIdentifier, *StarExpr:
 		return ""
 	case *StringLiteral:
-		if to == from+1 && !e.Hex { // X'41' is named as written
+		if to == from+1 && !e.Hex && !p.introducedHex(from) { // X'41' and _binary X'41' are named as written
 			return e.Value
 		}
 	}
