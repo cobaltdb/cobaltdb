@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-27
+
+### Added
+
+- **MySQL 8.4 parity (`#20`):** Exposed `@@authentication_policy` (`*,,`) in
+  server variables and `information_schema.GLOBAL_VARIABLES`.
+
+### Changed
+
+- **Breaking (MySQL 8.4 parity, `#15–18`):** `DefaultTransactionIsolation`
+  (`@@GLOBAL.transaction_isolation`) is now `REPEATABLE-READ` instead of
+  `READ-COMMITTED`, so plain `START TRANSACTION` pins a consistent read view
+  on first read by default. Servers can opt back into `READ-COMMITTED` via
+  `-transaction-isolation=READ-COMMITTED` or `SET GLOBAL/SESSION TRANSACTION
+  ISOLATION LEVEL READ COMMITTED`.
+- **Breaking (MySQL 8.4 parity, `#32`):** `QUALIFY` and `TABLESAMPLE` are
+  now reserved keywords (backtick-quoting continues to work), `MASTER_BIND`
+  is non-reserved as in MySQL 8.4, and unquoted identifiers starting with
+  `$` that contain another `$` (such as `$a$` or `$$`) are rejected with a
+  syntax error (`1064`).
+
 ### Fixed
 
 - JSON functions embed an IF/CASE/IFNULL/COALESCE of JSON values as JSON, not as strings, and an IF/CASE value with the scale of the DECIMAL branch it came from (`JSON_ARRAYAGG(CASE WHEN id THEN b ELSE -1 END)` writes -3.00)
