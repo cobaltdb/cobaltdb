@@ -7,7 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-27
+
+### Added
+
+- **MySQL v4 binlog decoder & GTID-idempotent ROW applier (`P06.2`):**
+  - `pkg/binlog`: Added `DecodeQueryBody`, `DecodeTableMapBody`,
+    `DecodeRowsV2Body`, `ParseGTIDSet`, and `Applier` (`ApplyEvent`,
+    `ApplySegment`, `ApplyIndex`) for GTID-idempotent replay of MySQL v4
+    ROW-format binlogs.
+  - `pkg/engine`: Added `DB.ApplyBinlogDir` and `DB.ApplyBinlogSegment` to
+    replay verified binlog segments directly into a CobaltDB database.
+  - `cmd/cobaltdb-cli`: Added `binlog-apply` subcommand
+    (`-binlog-dir <dir> | -segment <file> [-base binlog] [-start-pos N] [-executed-gtid <set>]`)
+    for offline PITR and binlog replay.
+
 ### Fixed
+
+- `pkg/binlog`: Encoded `VARCHAR` length prefixes in `WRITE`/`UPDATE`/`DELETE_ROWS_EVENTv2`
+  according to `TABLE_MAP` column metadata (`maxLen >= 256` -> 2-byte length),
+  matching the MySQL v4 binlog wire specification.
 
 - A key naming a column twice (`KEY (a, a)`, `PRIMARY KEY (a, A)`, FULLTEXT too) is 1060 as in MySQL; it was created with the column repeated
 - Rows compared with values of another width are 1241 ("Operand should contain N column(s)") as in MySQL, not a syntax error, and rows nested in rows compare as rows: `(1, (2, 3)) = (1, (2, 3))` failed
