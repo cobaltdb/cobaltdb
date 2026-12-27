@@ -416,6 +416,10 @@ func integerOperand(e Expression, ev Evaluator) bool {
 		case TokenBitAnd, TokenBitOr, TokenBitXor, TokenShiftLeft, TokenShiftRight,
 			TokenAnd, TokenOr, TokenEq, TokenNeq, TokenLt, TokenGt, TokenLte, TokenGte, TokenNullSafeEq:
 			return true
+		case TokenPlus, TokenMinus, TokenStar, TokenPercent:
+			// Integer arithmetic stays an integer: (100 * 100) % b is an
+			// exact DECIMAL remainder, not fmod of doubles.
+			return integerOperand(x.Left, ev) && integerOperand(x.Right, ev)
 		}
 		return false
 	case *FunctionCall:
@@ -425,6 +429,11 @@ func integerOperand(e Expression, ev Evaluator) bool {
 		switch strings.ToUpper(x.Name) {
 		case "COUNT":
 			return true
+		case "ROUND", "TRUNCATE", "ABS":
+			// Of an integer, an integer: ROUND(100 * 100, 2) % b is exact.
+			return len(x.Args) >= 1 && integerOperand(x.Args[0], ev)
+		case "MOD":
+			return len(x.Args) == 2 && integerOperand(x.Args[0], ev) && integerOperand(x.Args[1], ev)
 		case "FLOOR", "CEIL", "CEILING":
 			// FLOOR/CEIL of an exact number is an integer in MySQL
 			// (FLOOR(price) / 100 is a DECIMAL of scale 4).
@@ -449,7 +458,8 @@ func integerOperand(e Expression, ev Evaluator) bool {
 	case *UnaryExpr:
 		// ~x is BIGINT UNSIGNED and NOT x an integer: ~1 * 2.0 is the
 		// DECIMAL 36893488147419103228.0, no BIGINT UNSIGNED overflow.
-		return x.Operator == TokenBitNot || x.Operator == TokenNot
+		return x.Operator == TokenBitNot || x.Operator == TokenNot ||
+			x.Operator == TokenMinus && integerOperand(x.Expr, ev)
 	}
 	return false
 }

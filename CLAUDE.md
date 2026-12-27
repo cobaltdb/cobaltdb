@@ -2321,11 +2321,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `decimalArithmeticExact`, which returns the float nearest the exact
   result up to 15 significant digits, keeps the operands' own decimals
   (a quotient's) and keeps products past scale 30 truncated at 36
-  decimals, as decimal_mul's words do (shown rounded at 30); AVG of a DECIMAL is
+  decimals, as decimal_mul's words do (shown rounded at 30), and drops
+  whole low fraction words of the operands when they need more than nine
+  words, integer words by digits and fraction words by declared scale,
+  `internalDecimalFrac`, a product's capped at 31 (`mulBoundedOperands`); AVG of a DECIMAL is
   `query.DecimalAverage`, do_div_mod's digits for the argument's declared
   scale, `sumAccumulator.declScale` from `aggregateArgScale` on every
   AVG path; window accumulators also round each value to it first,
-  `sumAccumulator.roundArg`, as MySQL's window field stores it; TRUNCATE of a DECIMAL float is exact, `truncateDecimalFloat`,
+  `sumAccumulator.roundArg`, as MySQL's window field stores it (not a
+  constant argument, `constantArgument`), and return a SUM at that scale,
+  `roundResult`; TRUNCATE of a DECIMAL float is exact, `truncateDecimalFloat`,
   a DOUBLE keeps math.Trunc as MySQL does; a Decimal quotient goes
   through `decimalQuotient` too; a DECIMAL float is read as its shortest
   text, never printed at a scale, `query.FloatAtScale`; a lenient

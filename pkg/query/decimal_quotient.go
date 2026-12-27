@@ -458,6 +458,71 @@ func fastDecimalArithmetic(op TokenType, left, right interface{}) (float64, bool
 	return float64(res) / pow10Float[scale], true // both exact: one rounding
 }
 
+// mulBoundedOperands returns a and b as MySQL's decimal_mul reads them:
+// the product has room for nine nine-digit words, and when the operands'
+// integer words (from their digits) and fraction words (from their
+// declared scales: a column's, a literal's digits) need more, decimal_mul
+// drops whole low fraction words, half of the excess from the operand
+// with fewer fraction words and the rest from the other, so their digits
+// never reach the product (d * 1234567890.000000000000000001 of a
+// DECIMAL(65,30) d of 35 integer digits loses the literal's 1e-18).
+func mulBoundedOperands(ev Evaluator, e *BinaryExpr, a, b *big.Rat) (*big.Rat, *big.Rat) {
+	const words, digits = 9, 9
+	roundUp := func(n int) int { return (n + digits - 1) / digits }
+	intDigits := func(r *big.Rat) int {
+		q := new(big.Int).Quo(new(big.Int).Abs(r.Num()), r.Denom())
+		if q.Sign() == 0 {
+			return 0
+		}
+		return len(q.String())
+	}
+	fracDigits := func(r *big.Rat, x Expression) int {
+		n := ratFracDigits(r)
+		s, ok := internalDecimalFrac(x, ev, 0)
+		if !ok {
+			s, ok = decimalScaleOf(x, ev)
+		}
+		if b, isBin := x.(*BinaryExpr); isBin && b.Operator == TokenStar {
+			s = min(s, 31) // decimal_mul's NOT_FIXED_DEC: d * d holds 31 decimals
+		}
+		if ok && s > n {
+			n = s
+		}
+		return n
+	}
+	frac1, frac2 := roundUp(fracDigits(a, e.Left)), roundUp(fracDigits(b, e.Right))
+	intg0 := roundUp(intDigits(a) + intDigits(b))
+	frac0 := frac1 + frac2
+	if intg0+frac0 <= words || intg0 > words {
+		return a, b // fits, or an integer overflow MySQL reports otherwise
+	}
+	j := frac0 - (words - intg0)
+	i := j / 2
+	if frac1 <= frac2 {
+		frac1 -= i
+		frac2 -= j - i
+	} else {
+		frac2 -= i
+		frac1 -= j - i
+	}
+	return truncateToWords(a, frac1*digits), truncateToWords(b, frac2*digits)
+}
+
+// truncateToWords truncates r toward zero to frac decimals; a negative
+// frac drops integer digits (a multiple of 10^-frac).
+func truncateToWords(r *big.Rat, frac int) *big.Rat {
+	if frac >= 0 {
+		if ratFracDigits(r) <= frac {
+			return r
+		}
+		return truncateRat(r, frac)
+	}
+	unit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(-frac)), nil)
+	q := new(big.Int).Quo(r.Num(), r.Denom())
+	q.Quo(q, unit)
+	return new(big.Rat).SetInt(q.Mul(q, unit))
+}
+
 // ratFracDigits is the number of decimals of r, a terminating decimal.
 func ratFracDigits(r *big.Rat) int {
 	if r.IsInt() {
@@ -560,7 +625,8 @@ func decimalArithmeticExact(ev Evaluator, e *BinaryExpr, left, right interface{}
 		trunc := new(big.Rat).SetInt(new(big.Int).Quo(q.Num(), q.Denom()))
 		r.Sub(a, trunc.Mul(trunc, b))
 	default:
-		r.Mul(a, b)
+		ta, tb := mulBoundedOperands(ev, e, a, b)
+		r.Mul(ta, tb)
 	}
 	limit := new(big.Rat).SetInt64(1 << 53)
 	big53 := func(x *big.Rat) bool { return new(big.Rat).Abs(x).Cmp(limit) >= 0 }

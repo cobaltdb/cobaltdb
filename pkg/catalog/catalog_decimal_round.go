@@ -3,6 +3,7 @@ package catalog
 import (
 	"math"
 	"math/big"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -170,21 +171,36 @@ func (c *Catalog) windowAccumulator(we *query.WindowExpr, table *TableDef) sumAc
 		// MySQL stores a window argument that reads columns in its
 		// window table at its scale; a constant one is evaluated as is:
 		// SUM(CAST(1/3 AS DECIMAL(30,12)) / 7) OVER () adds full quotients.
-		acc.roundArg = !literalExpression(we.Args[0])
+		acc.roundArg = !c.constantArgument(we.Args[0])
+		acc.roundResult = true
 	}
 	return acc
 }
 
-// literalExpression reports an expression of literals, casts and
-// operators only (no columns, functions or subqueries).
-func literalExpression(e query.Expression) bool {
+// constantArgument reports an expression of literals, casts, operators
+// and deterministic builtin functions of them only (no columns, stored
+// functions or subqueries): MySQL's constant items, which a window
+// evaluates as they are (AVG(0.1 / TRUNCATE(1.5, 5)) OVER () adds full
+// quotients).
+func (c *Catalog) constantArgument(e query.Expression) bool {
 	switch x := e.(type) {
 	case *query.CastExpr:
-		return literalExpression(x.Expr)
+		return c.constantArgument(x.Expr)
 	case *query.UnaryExpr:
-		return literalExpression(x.Expr)
+		return c.constantArgument(x.Expr)
 	case *query.BinaryExpr:
-		return literalExpression(x.Left) && literalExpression(x.Right)
+		return c.constantArgument(x.Left) && c.constantArgument(x.Right)
+	case *query.FunctionCall:
+		name := strings.ToUpper(x.Name)
+		if isAggregateFuncName(name) || c.storedFunction(x.Name) != nil || query.HasNonDeterministicFunction(x) || x.Filter != nil || len(x.OrderBy) > 0 {
+			return false
+		}
+		for _, arg := range x.Args {
+			if !c.constantArgument(arg) {
+				return false
+			}
+		}
+		return true
 	}
 	return constantExpr(e)
 }

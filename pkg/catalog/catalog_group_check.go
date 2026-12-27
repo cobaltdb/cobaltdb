@@ -991,33 +991,17 @@ func (b *gcBlock) check() error {
 	if err != nil {
 		return err
 	}
-	// Window specifications first, as MySQL reports them.
-	for _, it := range items {
-		for _, w := range windowsOf(it.expr) {
-			var spec []query.Expression
-			spec = append(spec, w.PartitionBy...)
-			for _, ob := range w.OrderBy {
-				if ob != nil {
-					spec = append(spec, ob.Expr)
-				}
-			}
-			for k, e := range spec {
-				if col, bad := b.violation(e, b.implicit); bad {
-					if b.implicit {
-						return groupByImplicitError(k+1, "PARTITION BY or ORDER BY clause of window '<unnamed window>'", b.columnText(col))
-					}
-					return groupByNotDependentError(k+1, "PARTITION BY or ORDER BY clause of window '<unnamed window>'", b.columnText(col))
-				}
-			}
-		}
-	}
+	// MySQL reports the SELECT list (window arguments included), then
+	// ORDER BY, then the window specifications: SELECT c,
+	// ROW_NUMBER() OVER (ORDER BY id) FROM t GROUP BY c ORDER BY id names
+	// the ORDER BY.
 	if b.implicit {
 		for i, it := range items {
 			if col, bad := b.violation(it.expr, true); bad {
 				return groupByImplicitError(i+1, "SELECT list", b.columnText(col))
 			}
 		}
-		return nil
+		return b.checkWindowSpecs(items)
 	}
 	for i, it := range items {
 		if col, bad := b.violation(it.expr, false); bad {
@@ -1044,6 +1028,31 @@ func (b *gcBlock) check() error {
 		}
 		if col, bad := b.violationAliased(e); bad {
 			return groupByNotDependentError(k+1, "ORDER BY clause", b.columnText(col))
+		}
+	}
+	return b.checkWindowSpecs(items)
+}
+
+// checkWindowSpecs reports the first window PARTITION BY or ORDER BY
+// expression naming a column the grouping does not determine.
+func (b *gcBlock) checkWindowSpecs(items []groupItem) error {
+	for _, it := range items {
+		for _, w := range windowsOf(it.expr) {
+			var spec []query.Expression
+			spec = append(spec, w.PartitionBy...)
+			for _, ob := range w.OrderBy {
+				if ob != nil {
+					spec = append(spec, ob.Expr)
+				}
+			}
+			for k, e := range spec {
+				if col, bad := b.violation(e, b.implicit); bad {
+					if b.implicit {
+						return groupByImplicitError(k+1, "PARTITION BY or ORDER BY clause of window '<unnamed window>'", b.columnText(col))
+					}
+					return groupByNotDependentError(k+1, "PARTITION BY or ORDER BY clause of window '<unnamed window>'", b.columnText(col))
+				}
+			}
 		}
 	}
 	return nil

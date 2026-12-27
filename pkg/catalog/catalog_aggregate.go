@@ -1097,6 +1097,11 @@ type sumAccumulator struct {
 	// a window's (or a temporary table's) running sum in a field of the
 	// argument's type: AVG(0.1 / b) OVER () adds 0.1 / 949.9 as 0.00011.
 	roundArg bool
+	// roundResult: a window's SUM is returned at declScale, as MySQL keeps
+	// it in a field of its result type: SUM(0.1 / TRUNCATE(1.5, 5))
+	// OVER () * 100000000, whose constant argument is added unrounded, is
+	// 6667000.00000.
+	roundResult bool
 	// quiet: the argument is a column MySQL reads as a number without a
 	// warning for some values (TEXT/BLOB, short VARCHAR/VARBINARY ones,
 	// EvalContext.QuietNumber): SUM(text_col) of 'abc' is quiet there.
@@ -1268,6 +1273,14 @@ func (a *sumAccumulator) result() interface{} {
 	if !a.has {
 		return nil
 	}
+	v := a.rawResult()
+	if a.roundResult && a.hasDecl && !a.approx {
+		v = roundToDeclScale(v, min(a.declScale, 30))
+	}
+	return v
+}
+
+func (a *sumAccumulator) rawResult() interface{} {
 	if a.exact != nil {
 		return query.ExactNumber(a.exact)
 	}
