@@ -2780,7 +2780,33 @@ func (p *Parser) parseWithCTE() (*SelectStmtWithCTE, error) {
 // parseShow parses SHOW TABLES, SHOW CREATE TABLE, SHOW DATABASES, SHOW COLUMNS FROM
 func (p *Parser) parseShow() (Statement, error) {
 	p.advance() // consume SHOW
+	if isKeywordIdentifier(p.current(), "EXTENDED") {
+		// SHOW EXTENDED [FULL] COLUMNS|FIELDS|TABLES / INDEX|INDEXES|KEYS
+		// (EXTENDED TABLES adds MySQL's hidden temporary tables, none here).
+		next := toUpperFast(p.peek().Literal)
+		if next == "FULL" || next == "COLUMNS" || next == "FIELDS" || next == "TABLES" || next == "INDEX" || next == "INDEXES" || next == "KEYS" {
+			p.advance()
+			stmt, err := p.parseShowRest()
+			if err != nil {
+				return nil, err
+			}
+			switch s := stmt.(type) {
+			case *ShowColumnsStmt:
+				s.Extended = true
+			case *ShowIndexStmt:
+				s.Extended = true
+			case *ShowTablesStmt:
+			default:
+				return nil, syntaxErrorAt(fmt.Errorf("unexpected SHOW EXTENDED form"), p.input, p.current())
+			}
+			return stmt, nil
+		}
+	}
+	return p.parseShowRest()
+}
 
+// parseShowRest parses SHOW after the SHOW keyword (and EXTENDED).
+func (p *Parser) parseShowRest() (Statement, error) {
 	full := false
 	if p.current().Type == TokenFull || isKeywordIdentifier(p.current(), "FULL") {
 		full = true
@@ -3054,6 +3080,14 @@ func (p *Parser) parseShow() (Statement, error) {
 					return nil, err
 				}
 				stmt.Offset, stmt.Limit = first, n
+			}
+			return stmt, nil
+		}
+		switch upperVar {
+		case "PROCESSLIST", "PRIVILEGES", "PLUGINS", "PROFILES", "BINARY LOGS", "ENGINE STATUS", "ENGINE MUTEX":
+			// MySQL's grammar has nothing after these (no LIKE or WHERE).
+			if t := p.current(); t.Type != TokenSemicolon && t.Type != TokenEOF {
+				return nil, syntaxErrorAt(fmt.Errorf("unexpected token: %s", t.Literal), p.input, t)
 			}
 			return stmt, nil
 		}

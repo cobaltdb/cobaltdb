@@ -283,6 +283,10 @@ func mysqlErrorCode(err error) uint16 {
 	if errors.Is(err, engine.ErrCircuitOpen) {
 		return 1040 // ER_CON_COUNT_ERROR / overloaded (SQLSTATE 08004)
 	}
+	var coded *engine.CodedError
+	if errors.As(err, &coded) {
+		return coded.Code
+	}
 	var missing *engine.MissingRoutineError
 	if errors.As(err, &missing) {
 		return 1305 // ER_SP_DOES_NOT_EXIST
@@ -984,6 +988,10 @@ func mysqlErrorText(err error, database string) (uint16, string) {
 	var sig *catalog.SignalError
 	if errors.As(err, &sig) {
 		return sig.Errno, sig.Message // a SIGNALed condition keeps its own number
+	}
+	var coded *engine.CodedError
+	if errors.As(err, &coded) {
+		return coded.Code, coded.Msg // worded by the engine, paths included
 	}
 	code := mysqlErrorCode(err)
 	msg := sanitizeMySQLError(err)

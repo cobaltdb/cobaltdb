@@ -5750,6 +5750,8 @@ type ShowColumnsStmt struct {
 	Full  bool       // SHOW FULL COLUMNS adds Collation, Privileges, Comment
 	Like  Expression // SHOW COLUMNS ... LIKE 'pattern'
 	Where Expression // SHOW COLUMNS ... WHERE condition
+	// Extended: SHOW EXTENDED COLUMNS also lists InnoDB's hidden columns.
+	Extended bool
 }
 
 func (s *ShowColumnsStmt) nodeType() string { return "ShowColumnsStmt" }
@@ -5759,6 +5761,9 @@ func (s *ShowColumnsStmt) statementNode()   {}
 type ShowIndexStmt struct {
 	Table string
 	Where Expression // SHOW INDEX ... WHERE condition (on the result columns)
+	// Extended: SHOW EXTENDED INDEX also lists the key parts InnoDB adds
+	// (hidden columns, the primary key in secondary keys).
+	Extended bool
 }
 
 func (s *ShowIndexStmt) nodeType() string { return "ShowIndexStmt" }

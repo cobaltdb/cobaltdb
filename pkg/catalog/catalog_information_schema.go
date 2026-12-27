@@ -163,8 +163,9 @@ func (c *Catalog) registerInformationSchemaTables(stmt *query.SelectStmt) (func(
 }
 
 // SetStatusProvider sets the source of information_schema.GLOBAL_STATUS
+// and SESSION_STATUS (fn(true) for GLOBAL_STATUS)
 // and SESSION_STATUS (SHOW STATUS): name/value pairs, sorted by name.
-func (c *Catalog) SetStatusProvider(fn func() [][2]string) {
+func (c *Catalog) SetStatusProvider(fn func(global bool) [][2]string) {
 	c.statusProvider.Store(fn)
 }
 
@@ -601,8 +602,8 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		}
 	case "session_status", "global_status":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
-		if fn, _ := c.statusProvider.Load().(func() [][2]string); fn != nil {
-			for _, kv := range fn() {
+		if fn, _ := c.statusProvider.Load().(func(bool) [][2]string); fn != nil {
+			for _, kv := range fn(table == "global_status") {
 				add(kv[0], kv[1])
 			}
 		}
@@ -931,9 +932,9 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			"SUM_NO_INDEX_USED", "SUM_NO_GOOD_INDEX_USED", "SUM_CPU_TIME",
 			"MAX_CONTROLLED_MEMORY", "MAX_TOTAL_MEMORY", "COUNT_SECONDARY",
 		}
-		if fn, _ := c.statusProvider.Load().(func() [][2]string); fn != nil {
+		if fn, _ := c.statusProvider.Load().(func(bool) [][2]string); fn != nil {
 			stats := make(map[string]int64)
-			for _, kv := range fn() {
+			for _, kv := range fn(true) {
 				var v int64
 				if _, err := fmt.Sscanf(kv[1], "%d", &v); err == nil {
 					stats[kv[0]] = v

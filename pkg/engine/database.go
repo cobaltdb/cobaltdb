@@ -56,6 +56,7 @@ type PanicRecovery struct {
 
 // DB represents a CobaltDB database instance
 type DB struct {
+	persisted persistedVariables // SET PERSIST names, for RESET PERSIST (server_admin.go)
 	// xa holds the prepared XA branches (xa.go).
 	xa xaPrepared
 	// schemaChanges counts the schema DDL (and ROLLBACK) statements run, a
@@ -1085,6 +1086,8 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		return db.executeLockTables(ctx, s)
 	case *query.FlushStmt:
 		return Result{}, nil
+	case *query.ServerAdminStmt:
+		return db.executeServerAdmin(ctx, s)
 	case *query.ReindexStmt:
 		// Rebuilds indexes in their current key format. An explicit REINDEX
 		// of tables with legacy unique prefix indexes never gets here: it is
@@ -1226,6 +1229,7 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 				if globalScope(a.Name) {
 					// SET GLOBAL / PERSIST: accepted, and the session's own
 					// value is left alone, as in MySQL (it cleared it).
+					db.notePersistedAssignment(a.Name)
 					continue
 				}
 				if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); sessionReadOnlyVariables[n] {
@@ -2812,9 +2816,58 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 		}
 	}
 
+	// extend adds the key parts InnoDB appends to a key (SHOW EXTENDED
+	// INDEX): hidden columns and the rest of the row to the clustered
+	// key, the primary key's columns to a secondary one.
+	extend := func(keyName string, columns []string, nonUnique int64, primary bool) {
+		if !stmt.Extended {
+			return
+		}
+		have := make(map[string]bool, len(columns))
+		for _, c := range columns {
+			have[strings.ToLower(c)] = true
+		}
+		seq := int64(len(columns))
+		add := func(c, nullable string) {
+			seq++
+			rows = append(rows, []interface{}{stmt.Table, nonUnique, keyName, seq, c, "A", nil,
+				nil, nil, nullable, "BTREE", "", "", "YES", nil})
+		}
+		pk := table.PrimaryKey
+		if !primary {
+			if len(pk) == 0 {
+				add("DB_ROW_ID", "")
+			}
+			for _, c := range pk {
+				if !have[strings.ToLower(c)] {
+					add(c, "")
+				}
+			}
+			return
+		}
+		add("DB_TRX_ID", "")
+		add("DB_ROLL_PTR", "")
+		for _, tc := range table.Columns {
+			if have[strings.ToLower(tc.Name)] || tc.Hidden || (tc.Generated != "" && strings.EqualFold(tc.GeneratedKind, "VIRTUAL")) {
+				continue
+			}
+			nullable := "YES"
+			if tc.NotNull || tc.PrimaryKey {
+				nullable = ""
+			}
+			add(tc.Name, nullable)
+		}
+	}
+
 	// PRIMARY KEY first, matching MySQL.
 	if len(table.PrimaryKey) > 0 {
 		addIndexRows("PRIMARY", table.PrimaryKey, table.PrimaryKeyOptions, 0, "BTREE", "", false)
+		extend("PRIMARY", table.PrimaryKey, 0, true)
+	} else if stmt.Extended {
+		// The clustered key on the hidden row id.
+		rows = append(rows, []interface{}{stmt.Table, int64(0), "PRIMARY", int64(1), "DB_ROW_ID", "A", nil,
+			nil, nil, "", "BTREE", "", "", "YES", nil})
+		extend("PRIMARY", []string{"DB_ROW_ID"}, 0, true)
 	}
 	for _, idx := range db.catalog.GetTableIndexes(stmt.Table) {
 		nonUnique := int64(1)
@@ -2826,6 +2879,7 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 			continue
 		}
 		addIndexRows(idx.DisplayName(), idx.Columns, idx.ColumnOptions, nonUnique, "BTREE", idx.Comment, idx.Invisible)
+		extend(idx.DisplayName(), idx.Columns, nonUnique, false)
 	}
 	// FULLTEXT keys last, as MySQL lists them.
 	for _, idx := range db.catalog.ListFTSIndexDefs() {

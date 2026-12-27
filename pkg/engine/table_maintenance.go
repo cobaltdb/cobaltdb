@@ -24,26 +24,34 @@ import (
 func (db *DB) executeTableMaintenance(ctx context.Context, stmt *query.TableMaintenanceStmt) (*Rows, error) {
 	schema := schemaName(ctx)
 	op := strings.ToLower(stmt.Op)
+	// shown is a table as the statement named it (a temporary table's
+	// catalog name hidden).
+	shown := func(t string) string {
+		if user, ok := temporaryTableUserName(t); ok {
+			return schema + "." + user
+		}
+		return schema + "." + t
+	}
 	if stmt.Op == "CHECKSUM" {
 		rows := &Rows{columns: []string{"Table", "Checksum"}}
 		for _, t := range stmt.Tables {
 			sum, err := db.catalog.TableChecksum(t)
 			if err == nil && stmt.Quick {
 				// QUICK reads a live checksum, which InnoDB does not keep.
-				rows.rows = append(rows.rows, []interface{}{schema + "." + t, nil})
+				rows.rows = append(rows.rows, []interface{}{shown(t), nil})
 				continue
 			}
 			if err != nil {
-				rows.rows = append(rows.rows, []interface{}{schema + "." + t, nil})
+				rows.rows = append(rows.rows, []interface{}{shown(t), nil})
 				continue
 			}
-			rows.rows = append(rows.rows, []interface{}{schema + "." + t, sum})
+			rows.rows = append(rows.rows, []interface{}{shown(t), sum})
 		}
 		return rows, nil
 	}
 	rows := &Rows{columns: []string{"Table", "Op", "Msg_type", "Msg_text"}}
 	add := func(t, msgType, text string) {
-		rows.rows = append(rows.rows, []interface{}{schema + "." + t, op, msgType, text})
+		rows.rows = append(rows.rows, []interface{}{shown(t), op, msgType, text})
 	}
 	if stmt.Histogram != "" {
 		return db.histogramStatement(ctx, stmt, rows)
@@ -75,7 +83,11 @@ func (db *DB) executeTableMaintenance(ctx context.Context, stmt *query.TableMain
 			continue
 		}
 		if _, err := db.catalog.GetTable(t); err != nil {
-			add(t, "Error", "Table '"+schema+"."+t+"' doesn't exist")
+			if _, verr := db.catalog.GetView(t); verr == nil {
+				add(t, "Error", "'"+schema+"."+t+"' is not BASE TABLE")
+			} else {
+				add(t, "Error", "Table '"+schema+"."+t+"' doesn't exist")
+			}
 			add(t, "status", "Operation failed")
 			continue
 		}
@@ -114,6 +126,11 @@ func (db *DB) executeTableMaintenance(ctx context.Context, stmt *query.TableMain
 		if stmt.Op == "OPTIMIZE" {
 			// InnoDB's note, which tools (phpMyAdmin, mysqlcheck) show.
 			add(t, "note", "Table does not support optimize, doing recreate + analyze instead")
+		}
+		if stmt.Op == "REPAIR" {
+			// The indexes were rebuilt; InnoDB answers with this note.
+			add(t, "note", "The storage engine for the table doesn't support repair")
+			continue
 		}
 		add(t, "status", "OK")
 	}

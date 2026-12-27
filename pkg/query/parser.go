@@ -144,6 +144,9 @@ func (p *Parser) parseStatement() (Statement, error) {
 	if op, ok := p.tableMaintenanceOp(); ok {
 		return p.parseTableMaintenance(op)
 	}
+	if p.serverAdminAhead() {
+		return p.parseServerAdmin() // server_admin.go
+	}
 	if isKeywordIdentifier(p.current(), "HELP") && p.peek().Type == TokenString {
 		return p.parseHelp()
 	}

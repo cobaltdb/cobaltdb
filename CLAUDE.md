@@ -330,7 +330,7 @@ go test ./pkg/query/ -bench=. -benchmem
   folded exactly when the column folds; no pending writes, RLS or AS OF); without WHERE, counts in place under each shard's read lock (`BTree.ForEachLocked`, no copy, no sort) and reads liveness from the row bytes (`rowLiveFast`: the JSON row format ends with the version object; other shapes are decoded). ~150 ms per million rows.
 - **SUM/AVG** - `trySimpleAggregateFastPath()`: uses `extractColumnFloat64()` byte-level extraction when no WHERE clause. Falls back to full decode per-row on failure. Every MIN/MAX of an integer PK reads the sorted keys (`primaryKeyExtreme`).
 - **Unordered scans** - `Scan(nil, nil)` copies and sorts the whole tree (over half of a full scan's time). Results that do not depend on row order use `scanUnordered` (`BTree.ScanUnordered`, one shard copied at a time): COUNT, MIN/MAX and integer SUM/AVG. Float SUM/AVG keep table order so their last bits are reproducible.
-- **DISTINCT** - a single-table DISTINCT without ORDER BY, windows or RLS drops repeated rows in the scan (`distinctScan`, `catalog_distinct_scan.go`: first row of each folded value, kept rows detached; the values met are a `keyDedupe`: an open-addressing table of 64-bit slots, 32 hash bits and the key's index, and a log of the keys, in memory up to `keyLogMemBytes` (an eighth of `unionSpillBytes`) and then in a scratch file, read only to confirm a hash match, `TestKeyDedupeFindsEveryKey`; the post-processing pass then skips it, `distinctInScan`), so LIMIT stops early and the rows may stream; `TestDistinctScanMatchesPostPass` compares it with `SetDistinctScan(false)`. Rows are keyed by `rowKeyForDedup` (`catalog_dedup_key.go`: a tag byte per value, uvarint length, the text's own bytes or a number's decimal text; text and numbers never share a key) - also set operations, window partitions and row matching; CHECKSUM TABLE hashes the older hex form, `checksumRowText`, so checksums stay the same.
+- **DISTINCT** - a single-table DISTINCT without ORDER BY, windows or RLS drops repeated rows in the scan (`distinctScan`, `catalog_distinct_scan.go`: first row of each folded value, kept rows detached; the values met are a `keyDedupe`: an open-addressing table of 64-bit slots, 32 hash bits and the key's index, and a log of the keys, in memory up to `keyLogMemBytes` (an eighth of `unionSpillBytes`) and then in a scratch file, read only to confirm a hash match, `TestKeyDedupeFindsEveryKey`; the post-processing pass then skips it, `distinctInScan`), so LIMIT stops early and the rows may stream; `TestDistinctScanMatchesPostPass` compares it with `SetDistinctScan(false)`. Rows are keyed by `rowKeyForDedup` (`catalog_dedup_key.go`: a tag byte per value, uvarint length, the text's own bytes or a number's decimal text; text and numbers never share a key) - also set operations, window partitions and row matching.
 - **LIMIT/OFFSET** - Early termination in iterate loop when no ORDER BY/window functions or DISTINCT outside the scan (full scans, index candidate lists and materialized views alike); with ORDER BY a single-table scan keeps LIMIT + OFFSET rows in a heap (`scanTopN`, `catalog_order_topn.go`, ordered by `rowOrder`, which `applyOrderBy` also uses; ties by scan position, the later first for `indexBackwardTies`; rows returned in scan order for the post-processing sort; with DISTINCT one row per value, its best so far, `topNRows.pos`, a better row replacing it; not with windows or RLS; `TestOrderLimitTopNMatchesFullSort`)
 - **Hash JOIN** - `hashJoinKey()` uses `strconv` instead of `fmt.Sprintf` for key generation; integral numbers (int64, whole doubles, integer texts) key as exact integers (`floatJoinKey`, `canonicalJoinString`); `executeJoinPass` hashes an ON equality of two columns, of the joined
   table's column and a left-side expression (`detectExprEqualityJoin`), or
@@ -1156,6 +1156,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   a new lock drains it, so no write straddles the lock. Waits end after
   50 s (1205) or with the statement's context. Other FLUSH statements, and LOCK INSTANCE FOR BACKUP /
   UNLOCK INSTANCE, are accepted (`FlushStmt`).
+  RESET PERSIST, PURGE BINARY LOGS, ALTER INSTANCE, INSTALL/UNINSTALL
+  PLUGIN|COMPONENT and CLONE are `query.ServerAdminStmt`
+  (`pkg/query/server_admin.go`), answered as a MySQL 8.4 server without a
+  binary log, keyring or clone plugin (`executeServerAdmin`,
+  `pkg/engine/server_admin.go`; RESET PERSIST knows the names SET PERSIST
+  set since start, `DB.persisted`); their errors are `engine.CodedError`,
+  sent with its code and text unchanged.
   HANDLER statements (`query.HandlerStmt`, `pkg/query/handler.go`;
   `pkg/engine/handler.go`): a session's open handlers
   (`Session.handlers`) keep the index read and the order columns' values
@@ -3638,7 +3645,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   as an error). `Catalog.CheckTable` (`catalog_check_table.go`) rebuilds
   each index's expected entries (`expectedIndexEntries`, shared with
   REINDEX) under the catalog and all commit locks and compares them with
-  the index tree; REPAIR goes through `execute` as REINDEX so it persists.
+  the index tree; REPAIR goes through `execute` as REINDEX so it persists
+  (answered with InnoDB's "doesn't support repair" note). CHECKSUM TABLE
+  is MySQL's (`catalog_checksum.go`, `newChecksumLayout`): per row a
+  CRC-32 of the null bytes (a deleted-row bit first unless a VARCHAR,
+  BLOB-like column or ROW_FORMAT=DYNAMIC packs the record, unused bits
+  set) and of each column in InnoDB's record format (integers and floats
+  little-endian, DECIMAL as decimal2bin, DATETIME2/TIME2/TIMESTAMP2,
+  CHAR padded to n * mbmaxlen bytes) or as its string (VARCHAR, TEXT/BLOB,
+  JSON, spatial, BIT); a NULL column hashes its literal DEFAULT or the
+  type's zero value; the table's checksum is the rows' 32-bit sum.
 - **Single-process ownership** — `storage.OpenDisk` takes an exclusive lock
   (`flock` / `LockFileEx`) on the data file for the life of the handle; a
   second opener, in this or another process, fails with "database file is
@@ -4261,8 +4277,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   through `withSetOpOrigins`, held and streamed, derived ones as a
   source).
 - Status variables (`SHOW STATUS`, `information_schema.GLOBAL_STATUS`)
-  come from `DB.StatusVariables` (`pkg/engine/status.go`, wired into the
-  catalog with `SetStatusProvider`): `Exec` counts each statement, `Query`
+  are MySQL 8.4's list in its order (`mysqlStatusVariables`,
+  `status_mysql_vars.go`, generated from a server without the X plugin;
+  session-only ones left out of GLOBAL, `statusRows(global)`), with the
+  values the engine computes from `DB.StatusVariables` (`pkg/engine/status.go`, wired into the
+  catalog with `SetStatusProvider`; Com_* by statement kind,
+  `comCounterFor`): `Exec` counts each statement, `Query`
   counts unless it returns `errNotAQuery` (the caller falls back to Exec),
   so a statement is counted once; protocol servers add their connection
   counters with `DB.AddStatusSource` (`pkg/protocol/mysql_status.go`;
