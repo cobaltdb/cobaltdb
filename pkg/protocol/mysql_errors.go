@@ -203,8 +203,10 @@ var mysqlSQLStates = map[uint16]string{
 	3616: "22S02", // ER_LONGITUDE_OUT_OF_RANGE
 	3617: "22S03", // ER_LATITUDE_OUT_OF_RANGE
 	3726: "22S00", // ER_SRS_NOT_GEOGRAPHIC
-	3881: "SU001", // ER_UNIT_NOT_FOUND
+	3902: "SU001", // ER_UNIT_NOT_FOUND
 	3882: "SU001", // ER_GEOMETRY_IN_UNKNOWN_LENGTH_UNIT
+	3062: "HY000", // ER_GTID_MODE_OFF
+	1772: "HY000", // ER_MALFORMED_GTID_SET_SPECIFICATION
 	3516: "22S01", // ER_UNEXPECTED_GEOMETRY_TYPE
 	3618: "22S00", // ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS
 	3704: "22S00", // ER_NOT_IMPLEMENTED_FOR_CARTESIAN_SRS
@@ -323,6 +325,7 @@ func mysqlErrorCode(err error) uint16 {
 	switch {
 	case msg == "incorrect arguments to execute", msg == "incorrect arguments to st_buffer", msg == "incorrect arguments to st_buffer_strategy",
 		strings.HasPrefix(msg, "incorrect arguments to regexp_"), strings.HasPrefix(msg, "incorrect arguments to period_"),
+		msg == "incorrect arguments to wait_for_executed_gtid_set.",
 		windowArgumentsMessage(msg):
 		return 1210 // ER_WRONG_ARGUMENTS
 	case has("table definition has changed, please retry transaction"):
@@ -451,8 +454,12 @@ func mysqlErrorCode(err error) uint16 {
 		return 3726 // ER_SRS_NOT_GEOGRAPHIC
 	case has("doesn't specify a length unit"):
 		return 3882 // ER_GEOMETRY_IN_UNKNOWN_LENGTH_UNIT
+	case has("malformed gtid set specification"):
+		return 1772 // ER_MALFORMED_GTID_SET_SPECIFICATION
+	case has("when gtid_mode = off"):
+		return 3062 // ER_GTID_MODE_OFF
 	case has("there's no unit of measure named"):
-		return 3881 // ER_UNIT_NOT_FOUND
+		return 3902 // ER_UNIT_NOT_FOUND
 	case has("value is a geometry of unexpected type"):
 		return 3516 // ER_UNEXPECTED_GEOMETRY_TYPE
 	case has("the used table type doesn't support fulltext indexes"):

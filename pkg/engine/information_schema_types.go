@@ -217,6 +217,12 @@ var informationSchemaColumns = map[string][]informationSchemaColumn{
 		{"COLLATION_NAME", "VARCHAR(64)", true},
 		{"CHARACTER_SET_NAME", "VARCHAR(64)", true},
 	},
+	"st_units_of_measure": {
+		{"UNIT_NAME", "VARCHAR(255)", true},
+		{"UNIT_TYPE", "VARCHAR(7)", true},
+		{"CONVERSION_FACTOR", "DOUBLE", true},
+		{"DESCRIPTION", "VARCHAR(255)", true},
+	},
 	"keywords": {
 		{"WORD", "VARCHAR(128)", false},
 		{"RESERVED", "INT", false},

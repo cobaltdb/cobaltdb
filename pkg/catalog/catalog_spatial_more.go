@@ -617,12 +617,12 @@ func stPointAtDistance(args []interface{}) (interface{}, error) {
 }
 
 // discreteFrechet is the discrete Frechet distance of two vertex lists.
-func discreteFrechet(p, q [][2]float64) float64 {
+func discreteFrechet(p, q [][2]float64, dist func(a, b [2]float64) float64) float64 {
 	ca := make([][]float64, len(p))
 	for i := range ca {
 		ca[i] = make([]float64, len(q))
 		for j := range q {
-			d := segmentLength(p[i], q[j])
+			d := dist(p[i], q[j])
 			switch {
 			case i == 0 && j == 0:
 				ca[i][j] = d
@@ -640,16 +640,34 @@ func discreteFrechet(p, q [][2]float64) float64 {
 
 // directedHausdorff is the largest distance from a vertex of p to the
 // nearest vertex of q (Boost's discrete Hausdorff distance).
-func directedHausdorff(p, q [][2]float64) float64 {
+func directedHausdorff(p, q [][2]float64, dist func(a, b [2]float64) float64) float64 {
 	worst := 0.0
 	for _, a := range p {
 		best := math.Inf(1)
 		for _, b := range q {
-			best = math.Min(best, segmentLength(a, b))
+			best = math.Min(best, dist(a, b))
 		}
 		worst = math.Max(worst, best)
 	}
 	return worst
+}
+
+// pointDistanceFor is the point distance of g's spatial reference system:
+// Andoyer's geodesic distance for a geographic one, else Cartesian.
+func pointDistanceFor(g *geometry) func(a, b [2]float64) float64 {
+	if geographicSRID(g.srid) {
+		return andoyerDistance
+	}
+	return segmentLength
+}
+
+// geomPairUnit reads the two geometries of a distance function taking an
+// optional unit (ST_FrechetDistance, ST_HausdorffDistance).
+func geomPairUnit(fn string, args []interface{}) (*geometry, *geometry, error) {
+	if len(args) != 2 && len(args) != 3 {
+		return nil, nil, fmt.Errorf("%s requires 2 or 3 arguments", fn)
+	}
+	return geomPair2(fn, args[:2])
 }
 
 func geomPair2(fn string, args []interface{}) (*geometry, *geometry, error) {
@@ -671,17 +689,18 @@ func geomPair2(fn string, args []interface{}) (*geometry, *geometry, error) {
 // discrete Frechet distance over their vertices).
 func stFrechetDistance(args []interface{}) (interface{}, error) {
 	const fn = "ST_FRECHETDISTANCE"
-	a, b, err := geomPair2(fn, args)
+	a, b, err := geomPairUnit(fn, args)
 	if a == nil || b == nil || err != nil {
 		return nil, err
 	}
 	if a.kind != geomLineString || b.kind != geomLineString {
 		return nil, errNotImplementedCartesian(fn, a, b)
 	}
-	if geographicSRID(a.srid) {
-		return nil, errSpatialNotSupported
+	unit, null, err := lengthUnit(fn, a, args, 2)
+	if null || err != nil {
+		return nil, err
 	}
-	return discreteFrechet(a.pts, b.pts), nil
+	return discreteFrechet(a.pts, b.pts, pointDistanceFor(a)) * unit, nil
 }
 
 // lineParts lists a LINESTRING or the lines of a MULTILINESTRING.
@@ -704,22 +723,24 @@ func lineParts(g *geometry) [][][2]float64 {
 // the source.
 func stHausdorffDistance(args []interface{}) (interface{}, error) {
 	const fn = "ST_HAUSDORFFDISTANCE"
-	a, b, err := geomPair2(fn, args)
+	a, b, err := geomPairUnit(fn, args)
 	if a == nil || b == nil || err != nil {
 		return nil, err
 	}
-	if geographicSRID(a.srid) {
-		return nil, errSpatialNotSupported
+	unit, null, err := lengthUnit(fn, a, args, 2)
+	if null || err != nil {
+		return nil, err
 	}
+	dist := pointDistanceFor(a)
 	isLine := func(g *geometry) bool { return g.kind == geomLineString || g.kind == geomMultiLineString }
 	switch {
 	case a.kind == geomLineString && b.kind == geomLineString,
 		a.kind == geomMultiPoint && b.kind == geomMultiPoint:
-		return directedHausdorff(a.flattenPoints(), b.flattenPoints()), nil
+		return directedHausdorff(a.flattenPoints(), b.flattenPoints(), dist) * unit, nil
 	case a.kind == geomPoint && b.kind == geomMultiPoint:
-		return directedHausdorff(a.pts, b.pointsOnly()), nil
+		return directedHausdorff(a.pts, b.pointsOnly(), dist) * unit, nil
 	case a.kind == geomMultiPoint && b.kind == geomPoint:
-		return directedHausdorff(b.pts, a.pointsOnly()), nil
+		return directedHausdorff(b.pts, a.pointsOnly(), dist) * unit, nil
 	case isLine(a) && isLine(b):
 		src, dst := a, b
 		if a.kind == geomMultiLineString && b.kind == geomLineString {
@@ -728,10 +749,10 @@ func stHausdorffDistance(args []interface{}) (interface{}, error) {
 		worst := 0.0
 		for _, p := range lineParts(src) {
 			for _, q := range lineParts(dst) {
-				worst = math.Max(worst, directedHausdorff(p, q))
+				worst = math.Max(worst, directedHausdorff(p, q, dist))
 			}
 		}
-		return worst, nil
+		return worst * unit, nil
 	}
 	return nil, errNotImplementedCartesian(fn, a, b)
 }

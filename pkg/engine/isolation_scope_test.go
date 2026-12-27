@@ -60,7 +60,8 @@ func TestTransactionVariableScopes(t *testing.T) {
 	if got := one(a, "SELECT @@transaction_isolation, @@transaction_read_only"); got != "REPEATABLE-READ 0;" {
 		t.Errorf("the session kept its values: got %q", got)
 	}
-	if got := one(a, "SHOW GLOBAL VARIABLES LIKE 'transaction_%'"); got != "transaction_isolation READ-COMMITTED;transaction_read_only ON;" {
+	if got := one(a, "SHOW GLOBAL VARIABLES LIKE 'transaction_%'"); got != "transaction_alloc_block_size 8192;transaction_allow_batching OFF;transaction_isolation READ-COMMITTED;transaction_prealloc_size 4096;transaction_read_only ON;" {
+		// MySQL 8.4's list, in its byte order of names
 		t.Errorf("SHOW GLOBAL VARIABLES: got %q", got)
 	}
 	b := WithSession(context.Background(), NewSession())

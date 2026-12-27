@@ -517,6 +517,12 @@ func (s *Session) systemVariableLocked(name string) (interface{}, bool) {
 		n = "TRANSACTION_ISOLATION" // the names MySQL 5.7 used
 	case "TX_READ_ONLY":
 		n = "TRANSACTION_READ_ONLY"
+	case "IDENTITY":
+		n = "LAST_INSERT_ID" // MySQL's synonym
+	case "PSEUDO_THREAD_ID":
+		if _, set := s.systemVars[n]; !set {
+			n = "CONNECTION_ID" // the connection's id unless set
+		}
 	}
 	if n == "SQL_SELECT_LIMIT" {
 		switch {

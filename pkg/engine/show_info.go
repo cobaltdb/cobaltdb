@@ -166,7 +166,12 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		if stmt.Global {
 			table = "global_variables"
 		}
-		q = showQuery{table: table, likeCol: "VARIABLE_NAME", orderBy: "VARIABLE_NAME",
+		// MySQL lists variables in byte order of their names (innodb_flush_log_...
+		// before innodb_flushing_...), not under information_schema's
+		// case-insensitive collation.
+		q = showQuery{table: table, likeCol: "VARIABLE_NAME",
+			orderExprs: []query.Expression{&query.FunctionCall{Name: query.CollateFunction,
+				Args: []query.Expression{&query.Identifier{Name: "VARIABLE_NAME"}, &query.StringLiteral{Value: "utf8mb4_bin"}}}},
 			columns: []showColumn{{"VARIABLE_NAME", "Variable_name"}, {"VARIABLE_VALUE", "Value"}}}
 	case "STATUS":
 		q = showQuery{table: "session_status", likeCol: "VARIABLE_NAME", orderBy: "VARIABLE_NAME",

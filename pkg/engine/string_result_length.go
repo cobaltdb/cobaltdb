@@ -386,7 +386,7 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 			return 0, false
 		}
 		return operandLength(args[0], lookup, depth)
-	case "JSON_PRETTY":
+	case "JSON_PRETTY", "GTID_SUBTRACT":
 		return jsonTextChars, true
 	case "JSON_QUOTE":
 		// Every character may become a six-character escape, plus the

@@ -48,6 +48,11 @@ func init() {
 	for _, f := range []string{"PI", "UUID", "CONNECTION_ID", "VERSION"} {
 		nativeFunctionArity[f] = functionArity{0, 0, false}
 	}
+	nativeFunctionArity["GTID_SUBSET"] = functionArity{2, 2, false}
+	nativeFunctionArity["GTID_SUBTRACT"] = functionArity{2, 2, false}
+	nativeFunctionArity["WAIT_FOR_EXECUTED_GTID_SET"] = functionArity{1, 2, false}
+	nativeFunctionArity["SOURCE_POS_WAIT"] = functionArity{2, 4, false}
+	nativeFunctionArity["MASTER_POS_WAIT"] = functionArity{2, 4, false}
 	nativeFunctionArity["ATAN"] = functionArity{1, 2, false}
 	nativeFunctionArity["RAND"] = functionArity{0, 1, false}
 	for _, f := range []string{"ASCII", "REVERSE", "DAY", "HOUR", "MICROSECOND", "MINUTE",

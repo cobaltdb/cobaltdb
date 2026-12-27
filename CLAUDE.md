@@ -112,6 +112,9 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   `mysqlWeekdayOf`, `mysqlYearDay`; `parseFlexibleTime` refuses
   '0000-02-29'): never use time.Time's Weekday/YearDay in MySQL
   functions. FIELD and PERIOD_ADD/PERIOD_DIFF: `catalog_field_period.go`.
+  GTID_SUBSET/GTID_SUBTRACT parse MySQL's GTID set text (`parseGTIDSet`,
+  `catalog_gtid.go`); WAIT_FOR_EXECUTED_GTID_SET is 3062 (GTID_MODE is
+  OFF) and SOURCE_POS_WAIT NULL (no replica).
   `GET_FORMAT`'s type keyword is parsed into a string argument
   (`parseFunctionCall`).
   Integer parameters (LEFT's length, ELT's index, ROUND's digits, ...)
@@ -970,7 +973,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   uncached, by `query.ParseWithVariables` (`runStatement`), which turns
   `@v` into its value (unset: NULL) and session-set `@@v` (e.g. the MySQL
   server's `@@version`) into theirs; other `@@v` (any `session.`/`global.`
-  scope) evaluate to the defaults in `systemVariableValue`. When every
+  scope) evaluate to the defaults in `systemVariableValue`, falling back to MySQL
+  8.4's own defaults (`mysqlVariableDefaults`, generated from a MySQL
+  server; listed by SHOW VARIABLES, in byte order of names, switches
+  ON/OFF by `mysqlBooleanVariables`). When every
   assignment of a SET parses as `name = expression`
   (`SetVarStmt.Assignments`), user variables get the evaluated value
   (`DB.setAssignmentValue`, so subqueries and functions work); other SET
@@ -3225,7 +3231,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   Relations, ST_Distance and ST_Area are planar (ST_Area takes only
   (multi)polygons, 3516; ST_Length of a non-linear geometry is NULL); ST_Distance/ST_Length of
   geographic points use Andoyer's ellipsoidal formula (`andoyerDistance`,
-  MySQL's), and ST_Distance_Sphere a sphere (6370986 m, or the ellipsoid's
+  MySQL's: degrees to radians by EPSG's degree, 0.017453292519943278, and
+  correctly rounded trig), as do the discrete ST_FrechetDistance/
+  ST_HausdorffDistance (`pointDistanceFor`); their unit argument names any
+  row of information_schema.ST_UNITS_OF_MEASURE (`spatialUnits`, in
+  MySQL's row order; the result times 1 / its length, NULL for a NULL
+  unit, 3902 for an unknown one), and ST_Distance_Sphere a sphere (6370986 m, or the ellipsoid's
   mean radius for a geographic SRS). Other geographic measurements return
   `errSpatialNotSupported`. `catalog_spatial_more.go` has ST_SwapXY,
   ST_Validate, ST_ConvexHull, ST_Simplify (Boost's ring rotation),
@@ -3233,8 +3244,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   circles with correctly rounded trig, `preciseCosSin`, cached per count);
   MBROverlaps, ST_LineInterpolatePoint(s)/ST_PointAtDistance (Boost's walk,
   `interpolateAlong`: each repeated point placed from the previous one as
-  p0*(1-t) + p1*t) and the discrete ST_FrechetDistance/ST_HausdorffDistance
-  (Boost's pair rules, 3704 otherwise) are Cartesian only;
+  p0*(1-t) + p1*t) are Cartesian only, and ST_FrechetDistance/
+  ST_HausdorffDistance follow Boost's pair rules (3704 otherwise);
   the ST_Collect aggregate is `stCollect` (`catalog_spatial_collect.go`;
   its errors travel through the value-only reduce functions as an
   `aggregateFailure`, which callers that can fail turn back into the

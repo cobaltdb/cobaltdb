@@ -1286,6 +1286,9 @@ func systemVariableValue(name string) interface{} {
 	if v, ok := serverInfoVariable(n); ok {
 		return v
 	}
+	if v, ok := mysqlVariableDefaults[n]; ok {
+		return v
+	}
 	return nil
 }
 

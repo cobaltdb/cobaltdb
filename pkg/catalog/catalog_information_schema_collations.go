@@ -120,6 +120,9 @@ var informationSchemaBinaryColumns = map[string]bool{
 // informationSchemaColumnCollation is the collation a column of an
 // information_schema table compares and sorts with.
 func informationSchemaColumnCollation(table, column string) string {
+	if toUpperFast(table) == "ST_UNITS_OF_MEASURE" && toUpperFast(column) == "CONVERSION_FACTOR" {
+		return approxMarker + "DOUBLE" // a DOUBLE: SUM/ROUND of it are approximate
+	}
 	if informationSchemaBinaryColumns[toUpperFast(table)+"."+toUpperFast(column)] {
 		return "utf8mb4_bin"
 	}
