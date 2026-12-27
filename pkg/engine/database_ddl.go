@@ -1012,7 +1012,13 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 			}
 		}
 	case "RENAME_TABLE":
+		if stmt.NewName == stmt.Table && !stmt.RenameStatement {
+			break // ALTER TABLE t RENAME TO t changes nothing, as in MySQL
+		}
 		if err := db.catalog.AlterTableRename(stmt); err != nil {
+			if strings.HasSuffix(err.Error(), "' already exists") {
+				return Result{}, &tableExistsError{name: stmt.NewName} // MySQL's 1050
+			}
 			return Result{}, err
 		}
 	case "RENAME_COLUMN":
@@ -2060,20 +2066,10 @@ func (db *DB) replacePrimaryKey(tableName string, columns, options []string) err
 }
 
 // addPrimaryKey gives a table a primary key (ALTER TABLE ADD PRIMARY KEY,
-// or a column added or modified with PRIMARY KEY); the key it already has
-// is accepted again.
+// or a column added or modified with PRIMARY KEY).
 func (db *DB) addPrimaryKey(tableName string, columns, options []string) error {
-	table, err := db.catalog.GetTable(tableName)
-	if err != nil {
-		return err
-	}
-	same := len(table.PrimaryKey) == len(columns)
-	for i := 0; same && i < len(table.PrimaryKey); i++ {
-		same = strings.EqualFold(table.PrimaryKey[i], columns[i])
-	}
-	if same {
-		return nil
-	}
+	// A table that has a key refuses another, the same one too (1068, as
+	// MySQL; ADD PRIMARY KEY of the existing key was a silent no-op).
 	if err := db.catalog.AlterTablePrimaryKeyOptions(tableName, columns, options); err != nil {
 		return err
 	}
@@ -2154,9 +2150,8 @@ func (db *DB) columnJoinsPrimaryKey(tableName string, col *query.ColumnDef) (boo
 	if len(table.PrimaryKey) == 0 {
 		return true, nil
 	}
-	if len(table.PrimaryKey) == 1 && strings.EqualFold(table.PrimaryKey[0], col.Name) {
-		return false, nil
-	}
+	// The key's own column too: MODIFY id INT PRIMARY KEY of a table keyed
+	// by id is 1068 in MySQL.
 	return false, fmt.Errorf("multiple primary key defined")
 }
 

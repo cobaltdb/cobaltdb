@@ -2841,7 +2841,14 @@ func (p *Parser) parseShow() (Statement, error) {
 				p.advance()
 			}
 			upperVar = "OPEN TABLES"
-		case "PRIVILEGES", "PLUGINS", "PROFILES", "PROFILE":
+		case "PRIVILEGES", "PLUGINS", "PROFILES", "PROFILE", "REPLICAS":
+		case "STORAGE":
+			// SHOW STORAGE ENGINES is SHOW ENGINES.
+			if !isKeywordIdentifier(p.current(), "ENGINES") {
+				return nil, fmt.Errorf("expected ENGINES after SHOW STORAGE")
+			}
+			p.advance()
+			upperVar = "ENGINES"
 		case "ENGINE":
 			// SHOW ENGINE name STATUS|MUTEX (monitoring tools)
 			p.advance() // the engine name

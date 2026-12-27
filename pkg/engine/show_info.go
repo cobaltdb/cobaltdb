@@ -247,6 +247,9 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		return &Rows{columns: []string{"File", "Position", "Binlog_Do_DB", "Binlog_Ignore_DB", "Executed_Gtid_Set"}}, nil
 	case "REPLICA STATUS", "SLAVE STATUS":
 		return &Rows{columns: []string{"Replica_IO_State", "Source_Host", "Source_User", "Source_Port"}}, nil
+	case "REPLICAS":
+		// The replicas registered with this server: none (MySQL's columns).
+		return &Rows{columns: []string{"Server_Id", "Host", "Port", "Source_Id", "Replica_UUID"}}, nil
 	case "BINARY LOGS":
 		return nil, ErrNoBinaryLogging
 	case "BINLOG EVENTS":

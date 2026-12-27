@@ -5596,7 +5596,10 @@ func (s *RefreshMaterializedViewStmt) statementNode()   {}
 
 // AlterTableStmt represents ALTER TABLE ADD/DROP/RENAME
 type AlterTableStmt struct {
-	Spatial           bool // ADD SPATIAL INDEX
+	Spatial bool // ADD SPATIAL INDEX
+	// RenameStatement marks a RENAME TABLE statement's renames: renaming
+	// a table to its own name is 1050 there, a no-op in ALTER TABLE.
+	RenameStatement   bool
 	Table             string
 	Action            string // "ADD", "DROP", "RENAME_TABLE", "RENAME_COLUMN", "RENAME_INDEX", "ADD_CONSTRAINT", "DROP_CONSTRAINT"
 	Column            ColumnDef

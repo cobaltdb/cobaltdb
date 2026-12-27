@@ -253,9 +253,9 @@ func formatZeroDate(format string, z zeroDate) interface{} {
 			case 'w':
 				fmt.Fprintf(&b, "%d", (wd+1)%7)
 			case 'W':
-				b.WriteString(time.Weekday((wd + 1) % 7).String())
+				b.WriteString(boundLocale().days[wd])
 			default:
-				b.WriteString(time.Weekday((wd + 1) % 7).String()[:3])
+				b.WriteString(boundLocale().daysShort[wd])
 			}
 		case 'U', 'u', 'V', 'v', 'X', 'x':
 			behaviour := map[byte]int{'U': weekFirstWeekday, 'u': weekMondayFirst,

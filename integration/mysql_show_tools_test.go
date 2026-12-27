@@ -27,12 +27,13 @@ func TestShowStatementsForTools(t *testing.T) {
 		{"SHOW MASTER STATUS", ""},
 		{"SHOW BINARY LOG STATUS", ""},
 		{"SHOW REPLICA STATUS", ""},
+		{"SHOW REPLICAS", ""}, // no replicas registered
 	} {
 		if got := rowsToStr(t, db, ctx, tc.sql); got != tc.want {
 			t.Errorf("%s = %q, want %q", tc.sql, got, tc.want)
 		}
 	}
-	for _, sql := range []string{"SHOW PRIVILEGES", "SHOW PLUGINS", "EXPLAIN FORMAT=JSON SELECT * FROM sh", "EXPLAIN FORMAT = TREE SELECT * FROM sh"} {
+	for _, sql := range []string{"SHOW PRIVILEGES", "SHOW PLUGINS", "SHOW STORAGE ENGINES", "EXPLAIN FORMAT=JSON SELECT * FROM sh", "EXPLAIN FORMAT = TREE SELECT * FROM sh"} {
 		rows, err := db.Query(ctx, sql)
 		if err != nil {
 			t.Errorf("%s: %v", sql, err)

@@ -112,6 +112,45 @@ func CharsetVariableError(name string, v interface{}) error {
 	return nil
 }
 
+// numericCharsetValue reads a collation id assigned to a character set
+// or collation variable as MySQL does (mysqlbinlog writes SET
+// @@session.character_set_client=255,@@session.collation_connection=255):
+// the collation's character set, or the collation's name; an unknown id
+// is 1115 or 1273. Other values are returned as they are.
+func numericCharsetValue(name string, v interface{}) (interface{}, error) {
+	var id int64
+	switch x := v.(type) {
+	case int64:
+		id = x
+	case uint64:
+		id = int64(x & (1<<62 - 1))
+		if x >= 1<<62 {
+			id = -1
+		}
+	default:
+		return v, nil
+	}
+	var c charset.Collation
+	ok := id >= 0 && id <= 255
+	if ok {
+		c, ok = charset.CollationByID(byte(id))
+	}
+	switch name {
+	case "CHARACTER_SET_CLIENT", "CHARACTER_SET_RESULTS", "CHARACTER_SET_CONNECTION",
+		"CHARACTER_SET_SERVER", "CHARACTER_SET_DATABASE":
+		if !ok {
+			return nil, fmt.Errorf("Unknown character set: '%d'", id) //nolint:staticcheck // MySQL's message (1115)
+		}
+		return c.Charset, nil
+	case "COLLATION_CONNECTION", "COLLATION_SERVER", "COLLATION_DATABASE":
+		if !ok {
+			return nil, fmt.Errorf("Unknown collation: '%d'", id) //nolint:staticcheck // MySQL's message (1273)
+		}
+		return c.Name, nil
+	}
+	return v, nil
+}
+
 // ClientCharset is character_set_client ("" when the session never set one).
 func (s *Session) ClientCharset() string {
 	s.mu.Lock()

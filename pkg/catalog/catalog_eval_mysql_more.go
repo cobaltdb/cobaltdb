@@ -383,14 +383,15 @@ func fromDays(n int64) (time.Time, bool) {
 // tzLocation reads a CONVERT_TZ zone: '+hh:mm', 'SYSTEM' or a zone name.
 func tzLocation(s string) (*time.Location, bool) {
 	if strings.EqualFold(s, "SYSTEM") {
-		return time.Local, true
+		return systemLocation(), true
 	}
 	if len(s) >= 5 && (s[0] == '+' || s[0] == '-') {
 		parts := strings.SplitN(s[1:], ":", 2)
 		if len(parts) == 2 {
 			h, err1 := strconv.Atoi(parts[0])
 			m, err2 := strconv.Atoi(parts[1])
-			if err1 == nil && err2 == nil && h <= 14 && m < 60 {
+			// MySQL's offsets run from -13:59 to +14:00.
+			if err1 == nil && err2 == nil && m < 60 && (h < 14 || h == 14 && m == 0 && s[0] == '+') {
 				off := h*3600 + m*60
 				if s[0] == '-' {
 					off = -off
@@ -758,18 +759,18 @@ var mysqlMoreHandlers = map[string]functionHandler{
 	"SUBDATE": dateAddDays(-1),
 	"DAYNAME": func(args []interface{}) (interface{}, error) {
 		if t, ok := argTime(args, 0); ok {
-			return mysqlWeekdayOf(t).String(), nil
+			return localeWeekday(mysqlWeekdayOf(t)), nil
 		}
 		return nil, nil
 	},
 	"MONTHNAME": func(args []interface{}) (interface{}, error) {
 		if t, ok := argTime(args, 0); ok {
-			return t.Month().String(), nil
+			return localeMonth(t.Month()), nil
 		}
 		if len(args) > 0 {
 			// A zero-day date has a month: MONTHNAME(1000) is October.
 			if z, ok := parseZeroDate(args[0]); ok && z.month >= 1 && z.month <= 12 {
-				return time.Month(z.month).String(), nil
+				return localeMonth(time.Month(z.month)), nil
 			}
 		}
 		return nil, nil

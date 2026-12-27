@@ -2676,83 +2676,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 		return nil
 	case TokenAdd:
 		p.advance()
-		switch {
-		case isKeywordIdentifier(p.current(), "CONSTRAINT"):
-			if err := p.parseAlterTableAddConstraint(stmt); err != nil {
-				return err
-			}
-		case p.current().Type == TokenForeign || p.current().Type == TokenCheck:
-			stmt.Action = "ADD_CONSTRAINT"
-			if err := p.parseAlterConstraintBody(stmt); err != nil {
-				return err
-			}
-		case p.current().Type == TokenUnique:
-			p.advance()
-			p.parseIndexKeyword()
-			stmt.Action = "ADD_INDEX"
-			stmt.ConstraintType = "UNIQUE"
-			return p.parseAlterIndexDef(stmt)
-		case p.current().Type == TokenIndex || p.current().Type == TokenKey:
-			p.advance()
-			stmt.Action = "ADD_INDEX"
-			stmt.ConstraintType = "INDEX"
-			return p.parseAlterIndexDef(stmt)
-		case isKeywordIdentifier(p.current(), "FULLTEXT") || p.current().Type == TokenFulltext:
-			p.advance()
-			p.parseIndexKeyword()
-			stmt.Action = "ADD_FULLTEXT"
-			return p.parseAlterIndexDef(stmt)
-		case isKeywordIdentifier(p.current(), "SPATIAL"):
-			// An ordinary index shown as SPATIAL, like SPATIAL keys in
-			// CREATE TABLE.
-			p.advance()
-			p.parseIndexKeyword()
-			stmt.Action = "ADD_INDEX"
-			stmt.ConstraintType = "INDEX"
-			stmt.Spatial = true
-			return p.parseAlterIndexDef(stmt)
-		case p.current().Type == TokenPrimary:
-			p.advance()
-			if _, err := p.expect(TokenKey); err != nil {
-				return err
-			}
-			stmt.Action = "ADD_PRIMARY_KEY"
-			return p.parseAlterIndexDef(stmt)
-		case p.current().Type == TokenPartition:
-			// ADD PARTITION (PARTITION p VALUES LESS THAN (...), ...)
-			p.advance()
-			stmt.Action = "ADD_PARTITION"
-			stmt.NewPartitions = &PartitionDef{}
-			return p.parsePartitionDefs(stmt.NewPartitions)
-		default:
-			p.match(TokenColumn) // COLUMN keyword is optional
-			stmt.Action = "ADD"
-			if p.match(TokenLParen) {
-				// ADD [COLUMN] (c1 def, c2 def, ...): one ADD per column.
-				for i := 0; ; i++ {
-					col, err := p.parseColumnDef()
-					if err != nil {
-						return err
-					}
-					if i == 0 {
-						stmt.Column = *col
-					} else {
-						stmt.More = append(stmt.More, &AlterTableStmt{Table: stmt.Table, Action: "ADD", Column: *col})
-					}
-					if !p.match(TokenComma) {
-						break
-					}
-				}
-				_, err := p.expect(TokenRParen)
-				return err
-			}
-			col, err := p.parseColumnDef()
-			if err != nil {
-				return err
-			}
-			stmt.Column = *col
-			return p.parseColumnPosition(stmt)
-		}
+		return p.parseAlterAdd(stmt)
 
 	case TokenDrop:
 		p.advance()
@@ -3556,7 +3480,7 @@ func (p *Parser) parseRenameTable() (*AlterTableStmt, error) {
 		if err != nil {
 			return nil, err
 		}
-		stmt := &AlterTableStmt{Table: from, Action: "RENAME_TABLE", NewName: to}
+		stmt := &AlterTableStmt{Table: from, Action: "RENAME_TABLE", NewName: to, RenameStatement: true}
 		if first == nil {
 			first = stmt
 		} else {
@@ -3724,4 +3648,110 @@ func (p *Parser) nationalCharType() bool {
 	tok.Type, tok.Literal = TokenText, typ
 	p.tokens[p.pos] = tok
 	return true
+}
+
+// parseAlterAdd parses an ALTER TABLE ... ADD action after ADD.
+func (p *Parser) parseAlterAdd(stmt *AlterTableStmt) error {
+	switch {
+	case isKeywordIdentifier(p.current(), "CONSTRAINT"):
+		if err := p.parseAlterTableAddConstraint(stmt); err != nil {
+			return err
+		}
+	case p.current().Type == TokenForeign || p.current().Type == TokenCheck:
+		stmt.Action = "ADD_CONSTRAINT"
+		if err := p.parseAlterConstraintBody(stmt); err != nil {
+			return err
+		}
+	case p.current().Type == TokenUnique:
+		p.advance()
+		p.parseIndexKeyword()
+		stmt.Action = "ADD_INDEX"
+		stmt.ConstraintType = "UNIQUE"
+		return p.parseAlterIndexDef(stmt)
+	case p.current().Type == TokenIndex || p.current().Type == TokenKey:
+		p.advance()
+		stmt.Action = "ADD_INDEX"
+		stmt.ConstraintType = "INDEX"
+		return p.parseAlterIndexDef(stmt)
+	case isKeywordIdentifier(p.current(), "FULLTEXT") || p.current().Type == TokenFulltext:
+		p.advance()
+		p.parseIndexKeyword()
+		stmt.Action = "ADD_FULLTEXT"
+		return p.parseAlterIndexDef(stmt)
+	case isKeywordIdentifier(p.current(), "SPATIAL"):
+		// An ordinary index shown as SPATIAL, like SPATIAL keys in
+		// CREATE TABLE.
+		p.advance()
+		p.parseIndexKeyword()
+		stmt.Action = "ADD_INDEX"
+		stmt.ConstraintType = "INDEX"
+		stmt.Spatial = true
+		return p.parseAlterIndexDef(stmt)
+	case p.current().Type == TokenPrimary:
+		p.advance()
+		if _, err := p.expect(TokenKey); err != nil {
+			return err
+		}
+		stmt.Action = "ADD_PRIMARY_KEY"
+		return p.parseAlterIndexDef(stmt)
+	case p.current().Type == TokenPartition:
+		// ADD PARTITION (PARTITION p VALUES LESS THAN (...), ...)
+		p.advance()
+		stmt.Action = "ADD_PARTITION"
+		stmt.NewPartitions = &PartitionDef{}
+		return p.parsePartitionDefs(stmt.NewPartitions)
+	default:
+		p.match(TokenColumn) // COLUMN keyword is optional
+		stmt.Action = "ADD"
+		if p.match(TokenLParen) {
+			// ADD [COLUMN] (c1 def, INDEX i (c1), ...): one action per
+			// element, columns, keys and constraints alike, as MySQL's
+			// table_element_list (the keys were a syntax error).
+			var actions []*AlterTableStmt
+			for {
+				var action *AlterTableStmt
+				if p.alterAddElementAhead() {
+					action = &AlterTableStmt{Table: stmt.Table}
+					if err := p.parseAlterAdd(action); err != nil {
+						return err
+					}
+				} else {
+					col, err := p.parseColumnDef()
+					if err != nil {
+						return err
+					}
+					action = &AlterTableStmt{Table: stmt.Table, Action: "ADD", Column: *col}
+				}
+				actions = append(actions, action)
+				if !p.match(TokenComma) {
+					break
+				}
+			}
+			if _, err := p.expect(TokenRParen); err != nil {
+				return err
+			}
+			more := actions[0].More
+			*stmt = *actions[0]
+			stmt.More = append(more, actions[1:]...)
+			return nil
+		}
+		col, err := p.parseColumnDef()
+		if err != nil {
+			return err
+		}
+		stmt.Column = *col
+		return p.parseColumnPosition(stmt)
+	}
+	return nil
+}
+
+// alterAddElementAhead reports whether the next element of an ADD (...)
+// list is a key or constraint rather than a column.
+func (p *Parser) alterAddElementAhead() bool {
+	t := p.current()
+	switch t.Type {
+	case TokenForeign, TokenCheck, TokenUnique, TokenIndex, TokenKey, TokenPrimary, TokenFulltext:
+		return true
+	}
+	return isKeywordIdentifier(t, "CONSTRAINT") || isKeywordIdentifier(t, "FULLTEXT") || isKeywordIdentifier(t, "SPATIAL")
 }

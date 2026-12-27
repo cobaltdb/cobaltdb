@@ -1219,11 +1219,23 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 				if err != nil {
 					return Result{}, err
 				}
+				if v, err = numericCharsetValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
+					return Result{}, err
+				}
+				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "LC_TIME_NAMES" {
+					if v, err = lcTimeNamesValue(v); err != nil {
+						return Result{}, err
+					}
+				}
 				if err := CharsetVariableError(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
 					return Result{}, err
 				}
 				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "SQL_MODE" && v != nil {
-					mode, err := normalizeSQLMode(fmt.Sprint(v))
+					text, err := sqlModeValue(v)
+					if err != nil {
+						return Result{}, err
+					}
+					mode, err := normalizeSQLMode(text)
 					if err != nil {
 						return Result{}, err
 					}

@@ -16,7 +16,7 @@ import (
 
 // sqlModeOrder is MySQL 8.4's sql_mode names in bit order.
 var sqlModeOrder = []string{
-	"REAL_AS_FLOAT", "PIPES_AS_CONCAT", "ANSI_QUOTES", "IGNORE_SPACE",
+	"REAL_AS_FLOAT", "PIPES_AS_CONCAT", "ANSI_QUOTES", "IGNORE_SPACE", "NOT_USED",
 	"ONLY_FULL_GROUP_BY", "NO_UNSIGNED_SUBTRACTION", "NO_DIR_IN_CREATE", "ANSI",
 	"NO_AUTO_VALUE_ON_ZERO", "NO_BACKSLASH_ESCAPES", "STRICT_TRANS_TABLES",
 	"STRICT_ALL_TABLES", "NO_ZERO_IN_DATE", "NO_ZERO_DATE", "ALLOW_INVALID_DATES",
@@ -29,6 +29,63 @@ var sqlModeOrder = []string{
 var sqlModeCombinations = map[string][]string{
 	"ANSI":        {"REAL_AS_FLOAT", "PIPES_AS_CONCAT", "ANSI_QUOTES", "IGNORE_SPACE", "ONLY_FULL_GROUP_BY"},
 	"TRADITIONAL": {"STRICT_TRANS_TABLES", "STRICT_ALL_TABLES", "NO_ZERO_IN_DATE", "NO_ZERO_DATE", "ERROR_FOR_DIVISION_BY_ZERO", "NO_ENGINE_SUBSTITUTION"},
+}
+
+// sqlModeBitNames are the sql_mode bits MySQL 8.4 accepts as a number
+// (mysqlbinlog writes SET @@session.sql_mode=1168113696); the bits of
+// modes MySQL removed (0x100 to 0x20000, 0x10000000) are 3899.
+var sqlModeBitNames = []struct {
+	bit  uint64
+	name string
+}{
+	{1, "REAL_AS_FLOAT"}, {2, "PIPES_AS_CONCAT"}, {4, "ANSI_QUOTES"}, {8, "IGNORE_SPACE"},
+	{16, "NOT_USED"}, {32, "ONLY_FULL_GROUP_BY"}, {64, "NO_UNSIGNED_SUBTRACTION"},
+	{128, "NO_DIR_IN_CREATE"}, {1 << 18, "ANSI"}, {1 << 19, "NO_AUTO_VALUE_ON_ZERO"},
+	{1 << 20, "NO_BACKSLASH_ESCAPES"}, {1 << 21, "STRICT_TRANS_TABLES"},
+	{1 << 22, "STRICT_ALL_TABLES"}, {1 << 23, "NO_ZERO_IN_DATE"}, {1 << 24, "NO_ZERO_DATE"},
+	{1 << 25, "ALLOW_INVALID_DATES"}, {1 << 26, "ERROR_FOR_DIVISION_BY_ZERO"},
+	{1 << 27, "TRADITIONAL"}, {1 << 29, "HIGH_NOT_PRECEDENCE"},
+	{1 << 30, "NO_ENGINE_SUBSTITUTION"}, {1 << 31, "PAD_CHAR_TO_FULL_LENGTH"},
+	{1 << 32, "TIME_TRUNCATE_FRACTIONAL"},
+}
+
+// sqlModeValue is a SET sql_mode value as mode names: an integer is a bit
+// mask (1231 from 2^33, 3899 for removed modes' bits), a DOUBLE or
+// DECIMAL 1232, anything else its text.
+func sqlModeValue(v interface{}) (string, error) {
+	var bits uint64
+	switch x := v.(type) {
+	case int64:
+		if x < 0 {
+			return "", fmt.Errorf("Variable 'sql_mode' can't be set to the value of '%d'", x) //nolint:staticcheck // MySQL's message (1231)
+		}
+		bits = uint64(x)
+	case uint64:
+		bits = x
+	case bool:
+		if x {
+			bits = 1
+		}
+	case float64, float32, query.Decimal:
+		return "", fmt.Errorf("Incorrect argument type to variable 'sql_mode'") //nolint:staticcheck // MySQL's message (1232)
+	default:
+		return fmt.Sprint(v), nil
+	}
+	if bits >= 1<<33 {
+		return "", fmt.Errorf("Variable 'sql_mode' can't be set to the value of '%d'", bits) //nolint:staticcheck // MySQL's message (1231)
+	}
+	var names []string
+	rest := bits
+	for _, b := range sqlModeBitNames {
+		if bits&b.bit != 0 {
+			names = append(names, b.name)
+			rest &^= b.bit
+		}
+	}
+	if rest != 0 {
+		return "", fmt.Errorf("sql_mode=0x%08x is not supported.", rest) //nolint:staticcheck // MySQL's message (3899)
+	}
+	return strings.Join(names, ","), nil
 }
 
 // normalizeSQLMode is mode as MySQL stores and shows it; an unknown name

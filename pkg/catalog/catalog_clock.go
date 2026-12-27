@@ -79,6 +79,24 @@ func clockLocation() *time.Location {
 	return time.UTC
 }
 
+var systemTimeZone atomic.Pointer[time.Location]
+
+// SetSystemTimeZone sets the zone time_zone SYSTEM stands for where no
+// session zone applies, CONVERT_TZ(..., 'SYSTEM', ...): the engine's
+// Options.DefaultTimeZone, set when a database opens. It was the host's
+// local zone, not the system_time_zone the server reports.
+func SetSystemTimeZone(loc *time.Location) {
+	systemTimeZone.Store(loc)
+}
+
+// systemLocation is the zone of time_zone SYSTEM (UTC unless set).
+func systemLocation() *time.Location {
+	if loc := systemTimeZone.Load(); loc != nil {
+		return loc
+	}
+	return time.UTC
+}
+
 // zeroDateMode is the zero-date part of the statement's sql_mode, which
 // STR_TO_DATE reads: NO_ZERO_DATE refuses a date with any zero part,
 // NO_ZERO_IN_DATE one with a zero month or day (0000-00-00 aside).
@@ -134,6 +152,7 @@ func lendClock() func() func() {
 	strict, hasStrict := strictDivisions.Load(goroutineID())
 	zeroDates, hasZeroDates := zeroDateModes.Load(goroutineID())
 	weekFormat, hasWeekFormat := defaultWeekFormats.Load(goroutineID())
+	locale, hasLocale := lcTimeNames.Load(goroutineID())
 	modeFlags, hasModeFlags := sqlModeFlagSet.Load(goroutineID())
 	warnings := lendWarnings()
 	return func() func() {
@@ -142,6 +161,11 @@ func lendClock() func() func() {
 		if hasZeroDates {
 			if _, has := zeroDateModes.LoadOrStore(gid, zeroDates); !has {
 				release = append(release, func() { zeroDateModes.Delete(gid) })
+			}
+		}
+		if hasLocale {
+			if _, has := lcTimeNames.LoadOrStore(gid, locale); !has {
+				release = append(release, func() { lcTimeNames.Delete(gid) })
 			}
 		}
 		if hasWeekFormat {

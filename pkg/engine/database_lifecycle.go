@@ -456,6 +456,7 @@ func Open(path string, opts *Options) (*DB, error) {
 	collector := metrics.NewCollector(0) // Use default interval
 
 	systemTZ, _ := ParseTimeZone(opts.DefaultTimeZone, time.UTC) // validated above
+	catalog.SetSystemTimeZone(systemTZ)                          // CONVERT_TZ's 'SYSTEM'
 	db := &DB{
 		systemTZ:     systemTZ,
 		path:         path,

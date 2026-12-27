@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"math"
 	"strconv"
 	"strings"
@@ -98,8 +99,10 @@ func (db *DB) bindStatementClock(ctx context.Context) func() {
 		}
 		releaseZero := catalog.BindZeroDateMode(sess.zeroDateMode())
 		releaseWeek := catalog.BindDefaultWeekFormat(sess.defaultWeekFormat())
+		releaseLocale := catalog.BindLCTimeNames(sess.lcTimeNames())
 		releaseModes := catalog.BindSQLModeFlags(sess.sqlModeFlags())
 		return func() {
+			releaseLocale()
 			releaseWeek()
 			releaseModes()
 			releaseZero()
@@ -216,6 +219,54 @@ func (s *Session) fixedTimestamp() (time.Time, bool) {
 
 // defaultWeekFormat is the session's @@default_week_format (0-7, 0 by
 // default), the mode of WEEK(date).
+// lcTimeNames is the session's lc_time_names ("" when never set: en_US).
+func (s *Session) lcTimeNames() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.systemVars["LC_TIME_NAMES"]; ok {
+		if name, ok := v.(string); ok {
+			return name
+		}
+	}
+	return ""
+}
+
+// lcTimeNamesValue is a SET lc_time_names value as a locale's name: an
+// integer is MySQL's locale id, text a name (case ignored); others are
+// 1649, NULL 1231 and a DOUBLE or DECIMAL 1232, as in MySQL.
+func lcTimeNamesValue(v interface{}) (interface{}, error) {
+	switch x := v.(type) {
+	case nil:
+		return nil, fmt.Errorf("Variable 'lc_time_names' can't be set to the value of 'NULL'") //nolint:staticcheck // MySQL's message (1231)
+	case int64:
+		if name, ok := catalog.LocaleByID(x); ok {
+			return name, nil
+		}
+	case uint64:
+		if x < 1<<62 {
+			if name, ok := catalog.LocaleByID(int64(x)); ok {
+				return name, nil
+			}
+		}
+	case bool:
+		if x {
+			return "en_GB", nil
+		}
+		return "en_US", nil
+	case float64, float32, query.Decimal:
+		return nil, fmt.Errorf("Incorrect argument type to variable 'lc_time_names'") //nolint:staticcheck // MySQL's message (1232)
+	default:
+		text := fmt.Sprint(v)
+		if strings.EqualFold(text, "DEFAULT") {
+			return "en_US", nil
+		}
+		if name, ok := catalog.LookupLocale(text); ok {
+			return name, nil
+		}
+	}
+	return nil, fmt.Errorf("Unknown locale: '%v'", v) //nolint:staticcheck // MySQL's message (1649)
+}
+
 func (s *Session) defaultWeekFormat() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

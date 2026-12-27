@@ -8,6 +8,23 @@ package catalog
 // utf8mb3_tolower_ci and general_ci) fold. Generated from MySQL's own
 // information_schema.COLUMNS.
 var informationSchemaBinaryColumns = map[string]bool{
+	"TABLES_EXTENSIONS.TABLE_CATALOG":                   true,
+	"TABLES_EXTENSIONS.TABLE_SCHEMA":                    true,
+	"TABLES_EXTENSIONS.TABLE_NAME":                      true,
+	"COLUMNS_EXTENSIONS.TABLE_CATALOG":                  true,
+	"COLUMNS_EXTENSIONS.TABLE_SCHEMA":                   true,
+	"COLUMNS_EXTENSIONS.TABLE_NAME":                     true,
+	"TABLE_CONSTRAINTS_EXTENSIONS.CONSTRAINT_CATALOG":   true,
+	"TABLE_CONSTRAINTS_EXTENSIONS.CONSTRAINT_SCHEMA":    true,
+	"TABLE_CONSTRAINTS_EXTENSIONS.TABLE_NAME":           true,
+	"SCHEMATA_EXTENSIONS.CATALOG_NAME":                  true,
+	"SCHEMATA_EXTENSIONS.SCHEMA_NAME":                   true,
+	"VIEW_ROUTINE_USAGE.TABLE_CATALOG":                  true,
+	"VIEW_ROUTINE_USAGE.TABLE_SCHEMA":                   true,
+	"VIEW_ROUTINE_USAGE.TABLE_NAME":                     true,
+	"VIEW_ROUTINE_USAGE.SPECIFIC_CATALOG":               true,
+	"VIEW_ROUTINE_USAGE.SPECIFIC_SCHEMA":                true,
+	"USER_ATTRIBUTES.USER":                              true,
 	"CHECK_CONSTRAINTS.CHECK_CLAUSE":                    true,
 	"CHECK_CONSTRAINTS.CONSTRAINT_CATALOG":              true,
 	"CHECK_CONSTRAINTS.CONSTRAINT_SCHEMA":               true,

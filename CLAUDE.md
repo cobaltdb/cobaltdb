@@ -1445,6 +1445,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `COLLATION_CHARACTER_SET_APPLICABILITY` list the common utf8mb4
   collations plus every declared one (`reportedCollations`), so joins on
   TABLE_COLLATION keep every table; `KEYWORDS` is `query.Keywords()`.
+  The *_EXTENSIONS tables, VIEW_ROUTINE_USAGE, USER_ATTRIBUTES,
+  INNODB_FT_DEFAULT_STOPWORD and the empty role, PROFILING and
+  OPTIMIZER_TRACE tables are `informationSchemaMoreResult`
+  (`catalog_information_schema_more.go`; the extension tables project the
+  TABLES, COLUMNS and STATISTICS rows).
   `mysql.user` (kept qualified by the parser and `stripSchemaQualifiers`)
   is served the same way from `Catalog.SetAccountLister`
   (`catalog_mysql_user.go`; the MySQL server sets the authenticator's
@@ -1462,7 +1467,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `bindStatementClock`, lent to parallel workers with the subquery cache)
   gives NOW()-family functions the statement's start time in the session's
   zone (`SET time_zone`, `Session.timeZone`, `engine.ParseTimeZone`;
-  SYSTEM is `Options.DefaultTimeZone`, UTC by default), and
+  SYSTEM is `Options.DefaultTimeZone`, UTC by default, also CONVERT_TZ's
+  'SYSTEM', `catalog.SetSystemTimeZone`), and
   UNIX_TIMESTAMP/FROM_UNIXTIME read date-times in it. Unbound code uses
   UTC. The statement clock also holds the statement's RAND(N)
   generators (`catalog_rand_seeded.go`, MySQL's my_rnd; RAND(col) is
@@ -2096,7 +2102,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   collation_connection when set (`BindConnectionCollation`: the fold of
   literal-only comparisons, `Catalog.literalFold`) and
   default_week_format (`BindDefaultWeekFormat`, WEEK(date)'s mode; lent
-  to parallel workers with the clock) and the sql_mode switches the
+  to parallel workers with the clock) and lc_time_names
+  (`BindLCTimeNames`, `catalog_locale.go`: the month and weekday names of
+  DATE_FORMAT, DAYNAME and MONTHNAME from `mysqlLocales`, generated from a
+  MySQL server; SET checks it by name or id, `lcTimeNamesValue`, as
+  `sqlModeValue` reads sql_mode's bit mask and `numericCharsetValue`
+  collation ids) and the sql_mode switches the
   evaluator reads (`BindSQLModeFlags`: NO_UNSIGNED_SUBTRACTION through
   `query.UnsignedSubtractionEvaluator`, TIME_TRUNCATE_FRACTIONAL in
   `normalizeDatetimeText`/`normalizeTimeColumnValue`). max_execution_time

@@ -160,6 +160,7 @@ var mysqlSQLStates = map[uint16]string{
 	1539: "HY000", // ER_EVENT_DOES_NOT_EXIST
 	1298: "HY000", // ER_UNKNOWN_TIME_ZONE
 	1231: "42000", // ER_WRONG_VALUE_FOR_VAR
+	1232: "42000", // ER_WRONG_TYPE_FOR_VAR
 	1115: "42000", // ER_UNKNOWN_CHARACTER_SET
 	1290: "HY000", // ER_OPTION_PREVENTS_STATEMENT
 	4028: "HY000", // ER_TABLE_MUST_HAVE_A_VISIBLE_COLUMN
@@ -735,12 +736,20 @@ func mysqlErrorCode(err error) uint16 {
 		return 1539
 	case has("can't be set to the value of"):
 		return 1231 // ER_WRONG_VALUE_FOR_VAR
+	case strings.HasPrefix(msg, "incorrect argument type to variable '"):
+		return 1232 // ER_WRONG_TYPE_FOR_VAR
+	case strings.HasPrefix(msg, "sql_mode=0x") && strings.HasSuffix(msg, " is not supported."):
+		return 3899 // ER_UNSUPPORTED_SQL_MODE
 	case has("when the system variable 'sql_require_primary_key' is set"):
 		return 3750 // ER_TABLE_WITHOUT_PK
 	case has("is read-only. use set global to assign the value"):
 		return 1621 // ER_VARIABLE_IS_READONLY
 	case has("unknown or incorrect time zone"):
 		return 1298
+	case strings.HasPrefix(msg, "unknown locale: '"):
+		return 1649 // ER_UNKNOWN_LOCALE
+	case strings.HasPrefix(msg, "unknown collation: '"):
+		return 1273 // ER_UNKNOWN_COLLATION
 	case strings.HasPrefix(msg, "unknown character set: '"):
 		return 1115 // ER_UNKNOWN_CHARACTER_SET
 	case has("running with the --secure-file-priv option"), has("running with the --read-only option"):

@@ -267,7 +267,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			add(informationSchemaCatalog, schema, name, "VIEW", nil, nil, nil, nil, nil, nil, nil, nil, nil,
 				nil, nil, nil, nil, nil, nil, nil, "VIEW")
 		}
-		for _, name := range informationSchemaTableNames {
+		for _, name := range append(append([]string(nil), informationSchemaTableNames...), informationSchemaMoreTables...) {
 			add(informationSchemaCatalog, "information_schema", strings.ToUpper(name), "SYSTEM VIEW", nil, int64(10),
 				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "utf8mb3_general_ci", nil, "", "")
 		}
@@ -976,6 +976,9 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			}
 		}
 	default:
+		if more, ok, err := c.informationSchemaMoreResult(table, schema, only); ok {
+			return more, err
+		}
 		return nil, fmt.Errorf("table 'information_schema.%s' not found", table)
 	}
 	switch table {
@@ -2431,6 +2434,7 @@ func (c *Catalog) estimatedTableRows(t *TableDef) int64 {
 var informationSchemaFilterable = map[string]bool{
 	"tables": true, "columns": true, "statistics": true, "table_constraints": true,
 	"key_column_usage": true, "referential_constraints": true,
+	"tables_extensions": true, "columns_extensions": true, "table_constraints_extensions": true,
 }
 
 // informationSchemaTableFilter returns the table names (lower-cased) a

@@ -682,13 +682,13 @@ func applyMySQLDateFormat(format string, t time.Time) string {
 		case 'p':
 			b.WriteString(t.Format("PM"))
 		case 'M':
-			b.WriteString(t.Month().String())
+			b.WriteString(localeMonth(t.Month()))
 		case 'b':
-			b.WriteString(t.Format("Jan"))
+			b.WriteString(boundLocale().monthsShort[t.Month()-1])
 		case 'W':
-			b.WriteString(mysqlWeekdayOf(t).String())
+			b.WriteString(localeWeekday(mysqlWeekdayOf(t)))
 		case 'a':
-			b.WriteString(mysqlWeekdayOf(t).String()[:3])
+			b.WriteString(boundLocale().daysShort[(int(mysqlWeekdayOf(t))+6)%7])
 		case 'j':
 			fmt.Fprintf(&b, "%03d", mysqlYearDay(t))
 		case 'T':
