@@ -143,7 +143,7 @@ func writeRowImage(b *bytes.Buffer, cols []ColumnSpec, row []interface{}) error 
 		if row[i] == nil {
 			continue
 		}
-		if err := encodeRowValue(b, c.Type, row[i]); err != nil {
+		if err := encodeRowValue(b, c, row[i]); err != nil {
 			return fmt.Errorf("column %d: %w", i, err)
 		}
 	}
@@ -198,15 +198,15 @@ func encodeWriteRowsV2Body(tableID uint64, cols []ColumnSpec, row []interface{})
 		if v == nil {
 			continue
 		}
-		if err := encodeRowValue(&b, c.Type, v); err != nil {
+		if err := encodeRowValue(&b, c, v); err != nil {
 			return nil, fmt.Errorf("column %d: %w", i, err)
 		}
 	}
 	return b.Bytes(), nil
 }
 
-func encodeRowValue(b *bytes.Buffer, colType uint8, v interface{}) error {
-	switch colType {
+func encodeRowValue(b *bytes.Buffer, c ColumnSpec, v interface{}) error {
+	switch c.Type {
 	case ColumnTypeLong:
 		n, ok := asInt64(v)
 		if !ok {
@@ -230,7 +230,11 @@ func encodeRowValue(b *bytes.Buffer, colType uint8, v interface{}) error {
 		if !ok {
 			return fmt.Errorf("expected string for VARCHAR, got %T", v)
 		}
-		if len(s) < 256 {
+		twoByteLen := len(s) >= 256
+		if len(c.Metadata) >= 2 {
+			twoByteLen = binary.LittleEndian.Uint16(c.Metadata[0:2]) >= 256
+		}
+		if !twoByteLen {
 			b.WriteByte(byte(len(s)))
 		} else {
 			_ = binary.Write(b, binary.LittleEndian, uint16(len(s)))
@@ -253,7 +257,7 @@ func encodeRowValue(b *bytes.Buffer, colType uint8, v interface{}) error {
 		b.Write(raw)
 		return nil
 	default:
-		return fmt.Errorf("unsupported binlog column type %d", colType)
+		return fmt.Errorf("unsupported binlog column type %d", c.Type)
 	}
 }
 
