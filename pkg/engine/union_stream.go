@@ -221,7 +221,9 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 	}
 	fromSamples := func(s *query.SelectStmt) (*Rows, error) { return samples[s], nil }
 	if !large {
-		return db.unionOf(stmt, args, fromSamples)
+		rows, err := db.unionOf(stmt, args, fromSamples)
+		db.withSetOpOrigins(rows, stmt)
+		return rows, err
 	}
 	for _, b := range branches {
 		b.declTypes = samples[b.stmt].declTypes
@@ -241,7 +243,7 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 	}
 	var top *unionTopN
 	if len(stmt.OrderBy) > 0 {
-		order, err := db.newUnionOrder(meta.columns, stmt.OrderBy, db.catalog.SetOperationFolds(stmt))
+		order, err := db.newUnionOrder(meta.columns, stmt.OrderBy, db.catalog.SetOperationFolds(stmt), meta.declTypes)
 		if err != nil {
 			return nil, err
 		}
@@ -264,6 +266,7 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 		defer snap.Release()
 		defer snap.Bind()()
 	}
+	db.withSetOpOrigins(meta, stmt)
 	if err := streamer.StartRows(meta); err != nil {
 		if errors.Is(err, ErrStreamDeclined) {
 			return db.executeUnion(ctx, stmt, args)

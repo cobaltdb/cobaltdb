@@ -232,7 +232,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 	// CREATE TABLE name AS SELECT ... (CTAS). The AS keyword is optional.
 	if p.current().Type == TokenAs || p.current().Type == TokenSelect || p.current().Type == TokenWith {
 		p.match(TokenAs)
-		sel, err := p.parseSubquerySelect() // a set operation is wrapped
+		sel, err := p.ctasQuery()
 		if err != nil {
 			return nil, err
 		}
@@ -468,7 +468,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 	// them).
 	if p.current().Type == TokenAs || p.current().Type == TokenSelect || p.current().Type == TokenWith {
 		p.match(TokenAs)
-		sel, err := p.parseSubquerySelect() // a set operation is wrapped
+		sel, err := p.ctasQuery()
 		if err != nil {
 			return nil, err
 		}
@@ -476,6 +476,21 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 	}
 
 	return stmt, nil
+}
+
+// ctasQuery parses the query of CREATE TABLE ... AS: a SELECT or WITH
+// query (a set operation wrapped), or a parenthesized query, which may
+// start a set operation (CREATE TABLE t AS (SELECT ... LIMIT 2) UNION
+// SELECT ..., as MySQL takes it; it was 1064).
+func (p *Parser) ctasQuery() (*SelectStmt, error) {
+	if p.current().Type == TokenLParen && p.isParenthesizedQuery() {
+		sel, err := p.parseParenthesizedQuery()
+		if err != nil {
+			return nil, err
+		}
+		return p.wrapSetOpSource(sel)
+	}
+	return p.parseSubquerySelect() // a set operation is wrapped
 }
 
 // parseCreateForeignTable parses CREATE FOREIGN TABLE

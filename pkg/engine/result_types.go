@@ -1796,14 +1796,94 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 			case rightNulls[i]:
 				types[i] = left.types[i]
 			case left.types[i] == right.types[i]:
-				types[i] = left.types[i]
+				types[i] = setOpSameType(left.types[i])
 			default:
-				types[i] = commonSetOpType(left.types[i], right.types[i])
+				l, r := literalDigitsBesideDecimal(s.Left, i, left.types[i], right.types[i]), literalDigitsBesideDecimal(s.Right, i, right.types[i], left.types[i])
+				types[i] = commonSetOpType(l, r)
 			}
 		}
 		return resultSource{cols: left.cols, types: types}, nulls, true
 	}
 	return resultSource{}, nil, false
+}
+
+// setOpSameType is the type of a set operation column whose branches
+// share type t: t, but an ENUM or SET is a VARCHAR of its display length,
+// as MySQL describes and stores it (beside a NULL branch it stays one,
+// sorted by position).
+func setOpSameType(t string) string {
+	if k, _, _ := setOpTypeParts(t); k == "ENUM" {
+		return commonSetOpType(t, t)
+	}
+	return t
+}
+
+// literalDigitsBesideDecimal is typ, the type of column i of a set
+// operation operand, or DECIMAL(n,0) when the column is an integer
+// literal in every branch of the operand and other is a DECIMAL: MySQL
+// counts such a literal by its n digits (DECIMAL(5,2) UNION 123456 is
+// DECIMAL(8,2), not the twelve digits of an INT beside it).
+// Beside a CHAR/VARCHAR such a column is VARCHAR of the literal's text
+// length (VARCHAR(9) UNION 5 is varchar(9), not TEXT).
+func literalDigitsBesideDecimal(operand query.Statement, i int, typ, other string) string {
+	switch k, _, _ := setOpTypeParts(other); k {
+	case "DECIMAL":
+		if n, _, ok := setOpIntegerLiteralDigits(operand, i); ok {
+			return fmt.Sprintf("DECIMAL(%d,0)", n)
+		}
+	case "CHAR", "VARCHAR":
+		if _, n, ok := setOpIntegerLiteralDigits(operand, i); ok {
+			return fmt.Sprintf("VARCHAR(%d)", n)
+		}
+	}
+	return typ
+}
+
+// setOpIntegerLiteralDigits is the most digits of column i's integer
+// literals, and the longest text with a sign, when the column is one in
+// every branch of operand.
+func setOpIntegerLiteralDigits(operand query.Statement, i int) (digits, text int, ok bool) {
+	switch s := operand.(type) {
+	case *query.SelectStmt:
+		if i >= len(s.Columns) {
+			return 0, 0, false
+		}
+		for _, item := range s.Columns[:i+1] {
+			if _, star := item.(*query.StarExpr); star {
+				return 0, 0, false // its items are not its columns
+			}
+		}
+		expr := s.Columns[i]
+		if a, isAlias := expr.(*query.AliasExpr); isAlias {
+			expr = a.Expr
+		}
+		signs := 0
+		for {
+			u, isUnary := expr.(*query.UnaryExpr)
+			if !isUnary || u.Operator != query.TokenMinus {
+				break
+			}
+			expr = u.Expr
+			signs ^= 1
+		}
+		n, isNumber := expr.(*query.NumberLiteral)
+		if !isNumber || !integerLiteral(n) {
+			return 0, 0, false
+		}
+		d := strings.TrimLeft(n.Raw, "0")
+		if d == "" {
+			d = "0"
+		}
+		return len(d), len(d) + signs, true
+	case *query.UnionStmt:
+		ld, lt, ok := setOpIntegerLiteralDigits(s.Left, i)
+		if !ok {
+			return 0, 0, false
+		}
+		rd, rt, ok := setOpIntegerLiteralDigits(s.Right, i)
+		return maxInt(ld, rd), maxInt(lt, rt), ok
+	}
+	return 0, 0, false
 }
 
 // integerLiteral reports an integer number literal, possibly negated.
@@ -1869,11 +1949,17 @@ func (db *DB) derivedResultSource(sel *query.SelectStmt, ctes map[string]resultS
 func (db *DB) cteResultSources(stmt *query.SelectStmtWithCTE) map[string]resultSource {
 	ctes := map[string]resultSource{}
 	for _, cte := range stmt.CTEs {
-		sel, ok := cte.Query.(*query.SelectStmt)
-		if !ok || cte.IsRecursive {
+		if cte.IsRecursive {
 			continue
 		}
-		src, ok := db.derivedResultSource(sel, ctes)
+		var src resultSource
+		var ok bool
+		switch q := cte.Query.(type) {
+		case *query.SelectStmt:
+			src, ok = db.derivedResultSource(q, ctes)
+		case *query.UnionStmt:
+			src, ok = db.setOpResultSource(q, ctes) // typed like a derived set operation
+		}
 		if !ok {
 			continue
 		}
@@ -2504,6 +2590,38 @@ func commonSetOpType(a, b string) string {
 			return fmt.Sprintf("TIME(%d)", fsp)
 		}
 		return "TIME"
+	case (ka == "TIME" || ka == "DATE" || ka == "DATETIME") && (kb == "TIME" || kb == "DATE" || kb == "DATETIME"):
+		// A TIME beside a date: a DATETIME whose TIME values read on the
+		// statement's day (widenSetOpDates), as MySQL types it.
+		if fsp := maxInt(sa, sb); fsp > 0 {
+			return fmt.Sprintf("DATETIME(%d)", fsp)
+		}
+		return "DATETIME"
+	case ka == "DOUBLE" || kb == "DOUBLE":
+		if (ka == "DOUBLE" || ka == "FLOAT" || ka == "INT" || ka == "DECIMAL") && (kb == "DOUBLE" || kb == "FLOAT" || kb == "INT" || kb == "DECIMAL") {
+			return "DOUBLE"
+		}
+		return ""
+	case ka == "FLOAT" || kb == "FLOAT":
+		// MySQL's type merge: FLOAT stays FLOAT beside TINYINT, SMALLINT,
+		// MEDIUMINT, BIGINT and integer literals, and is DOUBLE beside an
+		// INT (signed or not) or a DECIMAL.
+		other, op := kb, pb
+		if kb == "FLOAT" {
+			other, op = ka, pa
+		}
+		switch other {
+		case "FLOAT":
+			return "FLOAT"
+		case "DECIMAL":
+			return "DOUBLE"
+		case "INT":
+			if op == 10 && a != intDecl && b != intDecl && a != intUnsignedDecl && b != intUnsignedDecl {
+				return "DOUBLE"
+			}
+			return "FLOAT"
+		}
+		return ""
 	case ka == "INT" && kb == "INT":
 		// Two integer types make the larger one, an integer literal
 		// counting as BIGINT (MySQL: SMALLINT with INT is int, INT with
@@ -2511,10 +2629,38 @@ func commonSetOpType(a, b string) string {
 		if a == intDecl || a == intUnsignedDecl || b == intDecl || b == intUnsignedDecl {
 			return "BIGINT"
 		}
+		la, ua := integerTypeLevel(a)
+		lb, ub := integerTypeLevel(b)
+		if la > 0 && lb > 0 && ua != ub {
+			// Signed beside unsigned: the smallest signed type holding
+			// both (TINYINT UNSIGNED with TINYINT is SMALLINT, BIGINT
+			// UNSIGNED with BIGINT DECIMAL(20,0)), as MySQL merges them.
+			level := la
+			if ua {
+				level = la + 1
+			}
+			if other := lb + boolInt(ub); other > level {
+				level = other
+			}
+			if level > len(integerLevelNames) {
+				return "DECIMAL(20,0)"
+			}
+			return integerLevelNames[level-1]
+		}
 		if pb > pa {
 			return b
 		}
 		return a
+	case (ka == "CHAR" || ka == "VARCHAR" || ka == "ENUM") && (kb == "CHAR" || kb == "VARCHAR" || kb == "ENUM"):
+		// Character types make the longer length, CHAR only when both
+		// are, an ENUM or SET (kind ENUM, its display length) counting as
+		// CHAR beside a CHAR and as VARCHAR otherwise (MySQL: VARCHAR(4)
+		// UNION 'z' is varchar(4), it was TEXT; SET UNION CHAR(2) is
+		// char(4), ENUM UNION the same ENUM varchar(n)).
+		if (ka == "CHAR" || kb == "CHAR") && ka != "VARCHAR" && kb != "VARCHAR" && (ka != "ENUM" || kb != "ENUM") {
+			return fmt.Sprintf("CHAR(%d)", maxInt(pa, pb))
+		}
+		return fmt.Sprintf("VARCHAR(%d)", maxInt(pa, pb))
 	case (ka == "INT" || ka == "DECIMAL") && (kb == "INT" || kb == "DECIMAL") && (ka == "DECIMAL" || kb == "DECIMAL"):
 		scale := maxInt(sa, sb)
 		digits := maxInt(pa-sa, pb-sb)
@@ -2525,6 +2671,35 @@ func commonSetOpType(a, b string) string {
 		return fmt.Sprintf("DECIMAL(%d,%d)", p, scale)
 	}
 	return ""
+}
+
+// integerLevelNames are the integer types by size.
+var integerLevelNames = []string{"TINYINT", "SMALLINT", "MEDIUMINT", "INT", "BIGINT"}
+
+// integerTypeLevel is a declared integer type's size (1 TINYINT ... 5
+// BIGINT, 0 for another type) and whether it is UNSIGNED.
+func integerTypeLevel(t string) (int, bool) {
+	u := strings.ToUpper(strings.TrimSpace(t))
+	base := u
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	if base == "INTEGER" {
+		base = "INT"
+	}
+	for i, n := range integerLevelNames {
+		if base == n {
+			return i + 1, strings.Contains(u, "UNSIGNED") || strings.Contains(u, "ZEROFILL")
+		}
+	}
+	return 0, false
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // setOpTypeParts classifies a declared type for commonSetOpType: kind
@@ -2546,6 +2721,9 @@ func setOpTypeParts(t string) (kind string, precision, scale int) {
 			args = args[:j]
 		}
 	}
+	if sp := strings.IndexByte(base, ' '); sp > 0 {
+		base = base[:sp] // TINYINT UNSIGNED, DOUBLE PRECISION
+	}
 	nums := func() []int {
 		var out []int
 		for _, p := range strings.Split(args, ",") {
@@ -2556,6 +2734,41 @@ func setOpTypeParts(t string) (kind string, precision, scale int) {
 		return out
 	}
 	switch base {
+	case "CHAR", "VARCHAR":
+		// Only a plain CHAR(n)/VARCHAR(n): a character set or collation
+		// of its own leaves the column to its values.
+		if n := nums(); len(n) == 1 && strings.HasSuffix(u, ")") {
+			return base, n[0], 0
+		}
+		return "", 0, 0
+	case "FLOAT", "DOUBLE", "REAL":
+		// Only the plain types (FLOAT(M,D) and DOUBLE(M,D) keep their
+		// digits, which these rules do not follow).
+		switch {
+		case u == "FLOAT" || u == "FLOAT UNSIGNED":
+			return "FLOAT", 0, 0
+		case u == "DOUBLE" || u == "REAL" || u == "DOUBLE PRECISION" || u == "DOUBLE UNSIGNED":
+			return "DOUBLE", 0, 0
+		}
+		if n := nums(); len(n) == 1 && base == "FLOAT" {
+			if n[0] <= 24 {
+				return "FLOAT", 0, 0
+			}
+			return "DOUBLE", 0, 0
+		}
+		return "", 0, 0
+	case "ENUM", "SET":
+		// A VARCHAR of its display length (ENUM('a','bb') UNION v2 is
+		// varchar(2)), unless it names a collation of its own.
+		if strings.HasSuffix(u, ")") {
+			hint := declaredHint(t)
+			if open := strings.IndexByte(hint, '('); open > 0 {
+				if n, err := strconv.Atoi(strings.TrimSuffix(hint[open+1:], ")")); err == nil {
+					return "ENUM", n, 0
+				}
+			}
+		}
+		return "", 0, 0
 	case "DATE":
 		return "DATE", 0, 0
 	case "DATETIME", "TIMESTAMP":

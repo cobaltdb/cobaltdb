@@ -309,6 +309,13 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 	cols := rows.Columns()
 	declTypes := rows.declTypes
 	origins := rows.ColumnOrigins()
+	if u, isSetOp := stmt.AsSelect.(*query.UnionStmt); isSetOp {
+		// The table's columns follow the operator (an INTERSECT column is
+		// NOT NULL where either side's is), unlike the result's metadata.
+		if cols := db.setOpColumnOrigins(u, false); len(cols) == len(origins) || origins == nil && len(cols) == len(rows.Columns()) {
+			origins = cols
+		}
+	}
 	var data [][]interface{}
 	for rows.Next() {
 		vals := make([]interface{}, len(cols))

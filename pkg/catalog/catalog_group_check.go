@@ -216,11 +216,98 @@ func groupNestedBlocks(stmt *query.SelectStmt) []*query.SelectStmt {
 		}
 	}
 	for _, r := range refs {
-		if r != nil && r.Subquery != nil && !r.Lateral {
+		switch {
+		case r == nil || r.Lateral:
+		case r.Subquery != nil:
 			out = append(out, r.Subquery)
+		case r.SubqueryStmt != nil:
+			// A derived set operation (INSERT ... SELECT and CREATE TABLE
+			// ... SELECT of one read it so): each branch is a block.
+			out = append(out, setOpBlocks(r.SubqueryStmt)...)
 		}
 	}
 	return out
+}
+
+// setOpBlocks is statementBlocks(s) when its set operations' branches
+// have one number of columns (none with a star), else nil: MySQL reports
+// 1222 for a mismatch first, which running the statement gives.
+func setOpBlocks(s query.Statement) []*query.SelectStmt {
+	if !setOpWidthsAgree(s, -1, 0) {
+		return nil
+	}
+	return statementBlocks(s, 0)
+}
+
+// setOpWidthsAgree reports that every branch of s's set operations has
+// width columns (any one width when width < 0) and no star.
+func setOpWidthsAgree(s query.Statement, width, depth int) bool {
+	if depth > 32 {
+		return false
+	}
+	switch x := s.(type) {
+	case *query.SelectStmt:
+		for _, col := range x.Columns {
+			if _, star := col.(*query.StarExpr); star {
+				return false
+			}
+		}
+		return width < 0 || len(x.Columns) == width
+	case *query.UnionStmt:
+		if width < 0 {
+			if first := firstSetOpBranch(x); first != nil {
+				width = len(first.Columns)
+			}
+		}
+		return width >= 0 && setOpWidthsAgree(x.Left, width, depth+1) && setOpWidthsAgree(x.Right, width, depth+1)
+	case *query.SelectStmtWithCTE:
+		return setOpWidthsAgree(x.Select, width, depth+1)
+	}
+	return false
+}
+
+// statementBlocks lists the query blocks of a set operation or WITH
+// query: its branches, and the bodies of its common table expressions.
+func statementBlocks(s query.Statement, depth int) []*query.SelectStmt {
+	if depth > 32 {
+		return nil
+	}
+	switch x := s.(type) {
+	case *query.SelectStmt:
+		return []*query.SelectStmt{x}
+	case *query.UnionStmt:
+		return append(statementBlocks(x.Left, depth+1), statementBlocks(x.Right, depth+1)...)
+	case *query.SelectStmtWithCTE:
+		var out []*query.SelectStmt
+		for _, cte := range x.CTEs {
+			if cte != nil {
+				out = append(out, statementBlocks(cte.Query, depth+1)...)
+			}
+		}
+		return append(out, statementBlocks(x.Select, depth+1)...)
+	}
+	return nil
+}
+
+// checkCTEGroupBlocks checks the bodies of stmt's common table
+// expressions under ONLY_FULL_GROUP_BY before any runs, as MySQL does
+// when it resolves the statement (a set operation body's branches ran
+// with the check reported under the CTE's name).
+func (c *Catalog) checkCTEGroupBlocks(stmt *query.SelectStmtWithCTE) error {
+	if !boundSQLModeFlags().OnlyFullGroupBy || stmt == nil {
+		return nil
+	}
+	for _, cte := range stmt.CTEs {
+		if cte == nil {
+			continue
+		}
+		for _, b := range setOpBlocks(cte.Query) {
+			if err := c.checkGroupBlock(b, 1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // blockAggregates reports a block with HAVING or an aggregate in its SELECT

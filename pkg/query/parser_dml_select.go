@@ -2556,7 +2556,14 @@ func (p *Parser) parseWithCTE() (*SelectStmtWithCTE, error) {
 			return nil, err
 		}
 
-		query, err := p.parseSelect()
+		// A body may start with a parenthesized query: WITH w AS ((SELECT
+		// ... LIMIT 3) UNION SELECT ...).
+		var query *SelectStmt
+		if p.current().Type == TokenLParen && p.isParenthesizedQuery() {
+			query, err = p.parseParenthesizedQuery()
+		} else {
+			query, err = p.parseSelect()
+		}
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse CTE query: %w", err)
 		}
@@ -3120,16 +3127,25 @@ func (p *Parser) parseUnion(left Statement) (Statement, error) {
 // legal after the final SELECT of a set-operation chain: an operand followed
 // by another set operation must not carry its own ORDER BY (the parser
 // previously accepted it and the executor silently dropped it — only the
-// chain-level ORDER BY is applied).
+// chain-level ORDER BY is applied). LIMIT and OFFSET are refused the
+// same way, as MySQL's grammar refuses them (SELECT a FROM t LIMIT 1
+// UNION SELECT 3 is 1064; the branch's limit was applied): a branch
+// needing them is parenthesized.
 func rejectMidChainOrderBy(operand Statement) error {
 	switch s := operand.(type) {
 	case *SelectStmt:
 		if len(s.OrderBy) > 0 {
 			return fmt.Errorf("ORDER BY must appear after the final SELECT in a set operation")
 		}
+		if s.Limit != nil || s.Offset != nil {
+			return fmt.Errorf("LIMIT must appear after the final SELECT in a set operation")
+		}
 	case *UnionStmt:
 		if len(s.OrderBy) > 0 {
 			return fmt.Errorf("ORDER BY must appear after the final SELECT in a set operation")
+		}
+		if s.Limit != nil || s.Offset != nil {
+			return fmt.Errorf("LIMIT must appear after the final SELECT in a set operation")
 		}
 	}
 	return nil

@@ -146,6 +146,9 @@ func (c *Catalog) ExecuteCTE(stmt *query.SelectStmtWithCTE, args []interface{}) 
 
 // executeCTELocked is ExecuteCTE's body. Must be called with c.mu held.
 func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
+	if err := c.checkCTEGroupBlocks(stmt); err != nil {
+		return nil, nil, err
+	}
 	// Store original views temporarily
 	originalViews := make(map[string]*query.SelectStmt)
 	seenCTENames := make(map[string]bool)

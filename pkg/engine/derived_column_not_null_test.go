@@ -77,3 +77,57 @@ func TestStarAndCTEColumnNotNull(t *testing.T) {
 		}
 	}
 }
+
+// A set operation's column is NOT NULL when every branch's is, as MySQL
+// describes it: top-level (held or streamed), derived, through a CTE
+// with a set operation body or a parenthesized branch.
+func TestSetOpColumnNotNull(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE so (a INT NOT NULL, b INT, c VARCHAR(4) NOT NULL)",
+		"INSERT INTO so VALUES (1, 2, 'q')")
+	for q, want := range map[string]string{
+		"SELECT 1 UNION SELECT 2":                                     "1",
+		"SELECT a, b FROM so UNION ALL SELECT 3, 4":                   "10",
+		"SELECT b FROM so UNION SELECT a FROM so":                     "0",
+		"SELECT a FROM so UNION SELECT NULL":                          "0",
+		"SELECT a, c FROM so INTERSECT SELECT 1, 'q'":                 "11",
+		"SELECT * FROM (SELECT a, b FROM so UNION SELECT 3, 4) d":     "10",
+		"SELECT * FROM (SELECT 1 UNION SELECT 2) d":                   "1",
+		"(SELECT a FROM so) UNION (SELECT 4)":                         "1",
+		"WITH w AS (SELECT a FROM so UNION SELECT 5) SELECT * FROM w": "1",
+		// A top-level result is NOT NULL only where every operand of its
+		// own operator chain is; nested set operations follow their
+		// operator (INTERSECT: either side, EXCEPT: the left side).
+		"SELECT a FROM so INTERSECT SELECT b FROM so":                        "0",
+		"SELECT a FROM so EXCEPT SELECT b FROM so":                           "0",
+		"SELECT a FROM so UNION SELECT b FROM so INTERSECT SELECT a FROM so": "1",
+		"SELECT * FROM (SELECT a FROM so INTERSECT SELECT b FROM so) d":      "1",
+		"SELECT * FROM (SELECT b FROM so EXCEPT SELECT a FROM so) d":         "0",
+	} {
+		rows, err := db.Query(ctx, q)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		var flags strings.Builder
+		for _, o := range rows.ColumnOrigins() {
+			if o.NotNull {
+				flags.WriteString("1")
+			} else {
+				flags.WriteString("0")
+			}
+		}
+		_ = rows.Close()
+		got := flags.String()
+		if got == "" {
+			got = strings.Repeat("0", len(want)) // no origins: every column nullable
+		}
+		if got != want {
+			t.Errorf("%s: NOT NULL flags %s, want %s", q, got, want)
+		}
+	}
+	execAll(t, db, ctx, "CREATE TABLE so2 AS SELECT a, b FROM so UNION SELECT 3, 4")
+	if got, want := queryRowsText(t, db, ctx, "SELECT COLUMN_NAME, IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'so2' ORDER BY ORDINAL_POSITION"), "a,NO b,YES"; got != want {
+		t.Errorf("CTAS columns %q, want %q", got, want)
+	}
+}

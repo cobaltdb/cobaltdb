@@ -1850,7 +1850,23 @@ func (db *DB) executeUnion(ctx context.Context, stmt *query.UnionStmt, args []in
 		rows, e = db.executeUnionOnce(ctx, stmt, args)
 		return e
 	})
+	db.withSetOpOrigins(rows, stmt)
 	return rows, err
+}
+
+// withSetOpOrigins gives a set operation's result its columns' NOT NULL
+// flags (setOpColumnOrigins), computed when they are first asked for.
+func (db *DB) withSetOpOrigins(rows *Rows, stmt *query.UnionStmt) {
+	if rows == nil || rows.origins != nil || rows.originsFn != nil {
+		return
+	}
+	n := len(rows.columns)
+	rows.originsFn = func() []ColumnOrigin {
+		if cols := db.setOpColumnOrigins(stmt, true); len(cols) == n {
+			return cols
+		}
+		return nil
+	}
 }
 
 func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args []interface{}) (*Rows, error) {
@@ -1957,7 +1973,7 @@ func (db *DB) unionOf(stmt *query.UnionStmt, args []interface{}, branch func(*qu
 
 	// Apply ORDER BY if present
 	if len(stmt.OrderBy) > 0 {
-		if err := db.applyUnionOrderBy(combined, columns, stmt.OrderBy, folds); err != nil {
+		if err := db.applyUnionOrderBy(combined, columns, stmt.OrderBy, folds, declTypes); err != nil {
 			return nil, err
 		}
 	}
@@ -2006,7 +2022,7 @@ func setOpDeclTypes(stmt *query.UnionStmt, columns []string, leftRows, rightRows
 		t := ""
 		switch {
 		case l == r:
-			t = l
+			t = setOpSameType(l)
 		case setOpColumnIsNull(stmt.Left, i):
 			t = r
 		case setOpColumnIsNull(stmt.Right, i):
@@ -2020,6 +2036,7 @@ func setOpDeclTypes(stmt *query.UnionStmt, columns []string, leftRows, rightRows
 			} else if r == "" && strings.HasPrefix(strings.ToUpper(l), "DECIMAL") && integerValues(rightRows.rows, i) {
 				r = "BIGINT"
 			}
+			l, r = literalDigitsBesideDecimal(stmt.Left, i, l, r), literalDigitsBesideDecimal(stmt.Right, i, r, l)
 			t = commonSetOpType(l, r) // DATE UNION DATETIME is DATETIME
 		}
 		if t != "" {
@@ -2157,8 +2174,8 @@ func normalizeRowKey(row []interface{}) string {
 // value, so UNION ... ORDER BY put NULLs first in ascending order. An ORDER BY
 // term that names no result column, or a position outside the result, is an
 // error instead of being skipped.
-func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds) error {
-	o, err := db.newUnionOrder(columns, orderBy, folds)
+func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds, declTypes []string) error {
+	o, err := db.newUnionOrder(columns, orderBy, folds, declTypes)
 	if err != nil {
 		return err
 	}
@@ -2194,10 +2211,13 @@ type unionOrder struct {
 	orderBy []*query.OrderByExpr
 	idx     []int // each item's column, -1 for a constant
 	folds   catalog.RowFolds
+	// declTypes are the columns' types: an ENUM or SET one sorts by
+	// position or bit mask.
+	declTypes []string
 }
 
 // newUnionOrder resolves orderBy over columns.
-func (db *DB) newUnionOrder(columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds) (*unionOrder, error) {
+func (db *DB) newUnionOrder(columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds, declTypes []string) (*unionOrder, error) {
 	idx := make([]int, len(orderBy))
 	for n, ob := range orderBy {
 		colIdx := -1
@@ -2229,7 +2249,7 @@ func (db *DB) newUnionOrder(columns []string, orderBy []*query.OrderByExpr, fold
 		}
 		idx[n] = colIdx
 	}
-	return &unionOrder{db: db, orderBy: orderBy, idx: idx, folds: folds}, nil
+	return &unionOrder{db: db, orderBy: orderBy, idx: idx, folds: folds, declTypes: declTypes}, nil
 }
 
 // keys fills a row's sort keys (folded) and which items it lacks.
@@ -2241,6 +2261,14 @@ func (o *unionOrder) keys(row []interface{}, keys []interface{}, missing []bool)
 			continue
 		}
 		if v := row[colIdx]; v != nil {
+			if colIdx < len(o.declTypes) && o.declTypes[colIdx] != "" {
+				// A column that kept an ENUM or SET type sorts by position
+				// or bit mask, as MySQL's.
+				if k, ok := catalog.ListTypeSortKey(o.declTypes[colIdx], v); ok {
+					keys[n] = k
+					continue
+				}
+			}
 			keys[n] = catalog.FoldValueForCompare(v, colIdx, o.folds)
 		}
 	}

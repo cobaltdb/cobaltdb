@@ -100,7 +100,28 @@ func (c *Catalog) resultColumnCollations(stmt query.Statement, depth int) []name
 		// The first branch names the columns; MySQL aggregates the
 		// collations, and a case-insensitive one wins over binary only
 		// when explicit, so the first branch's is a close approximation.
-		return c.resultColumnCollations(s.Left, depth+1)
+		// A column the first branch gives none (a literal, a number) takes
+		// a later branch's column collation, which beats a literal's in
+		// MySQL ('B' UNION ALL e of a _ci column compares folded).
+		left := c.resultColumnCollations(s.Left, depth+1)
+		if left == nil {
+			return nil
+		}
+		var right []namedCollation
+		for i := range left {
+			if left[i].collation != "" {
+				continue
+			}
+			if right == nil {
+				if right = c.resultColumnCollations(s.Right, depth+1); right == nil {
+					break
+				}
+			}
+			if i < len(right) && right[i].collation != "" && !isResultMarker(right[i].collation) {
+				left[i].collation = right[i].collation
+			}
+		}
+		return left
 	case *query.SelectStmtWithCTE:
 		return c.selectColumnCollations(s.Select, depth)
 	}

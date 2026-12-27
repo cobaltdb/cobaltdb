@@ -659,6 +659,18 @@ func (c *Catalog) markOrderByFolds(stmt *query.SelectStmt, selectCols []selectCo
 		expr := ob.Expr
 		if idx < len(exprs) {
 			expr = exprs[idx]
+		} else if _, positional := expr.(*query.NumberLiteral); positional {
+			// ORDER BY n of a column a star expanded into: that column
+			// (a derived set operation's text column folds by its
+			// collation, as ORDER BY name does).
+			switch {
+			case ci.sourceExpr != nil:
+				expr = ci.sourceExpr
+			case ci.tableName != "":
+				expr = &query.QualifiedIdentifier{Table: ci.tableName, Column: ci.name}
+			default:
+				expr = &query.Identifier{Name: ci.name}
+			}
 		}
 		_, ci.folds = ctx.operandCollation(expr)
 	}

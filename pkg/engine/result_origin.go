@@ -67,6 +67,12 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 				return
 			}
 		}
+		if u, ok := ref.SubqueryStmt.(*query.UnionStmt); ok && ref.JoinGroup == nil && ref.JSONTable == nil {
+			if cols := db.setOpColumnOrigins(u, false); cols != nil {
+				sources = append(sources, originSource{alias: alias, cols: cols, base: true})
+				return
+			}
+		}
 		if ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil || ref.Name == "" {
 			sources = append(sources, originSource{alias: alias})
 			return
@@ -275,12 +281,7 @@ func (db *DB) derivedColumnOrigins(sub *query.SelectStmt) ([]ColumnOrigin, bool)
 			if n < 0 {
 				return nil, false
 			}
-			for k := len(names); k < len(names)+n; k++ {
-				if inner[k].OrgName == "" {
-					return nil, false
-				}
-			}
-			for k := 0; k < n; k++ {
+			for k := 0; k < n; k++ { // an unnamed one (SELECT 4) is found by position only
 				names = append(names, inner[len(names)].OrgName)
 				reads = append(reads, true)
 			}
@@ -315,6 +316,68 @@ func (db *DB) derivedColumnOrigins(sub *query.SelectStmt) ([]ColumnOrigin, bool)
 		cols[i] = ColumnOrigin{OrgName: names[i], NotNull: o.NotNull, readsColumn: reads[i]}
 	}
 	return cols, true
+}
+
+// setOpColumnOrigins is a set operation's columns as MySQL describes
+// them: a column is NOT NULL when every branch's is (SELECT a FROM t
+// UNION SELECT 3), with no table; names are the first branch's (OrgName,
+// for a derived set operation's columns). nil when a branch's columns are
+// unknown or no column is NOT NULL.
+func (db *DB) setOpColumnOrigins(stmt query.Statement, topLevel bool) []ColumnOrigin {
+	// top is the operator chain MySQL makes the result's own node of: the
+	// outermost set operation and its left operands of the same operator
+	// (a UNION b UNION c is one node); nested ones are materialized.
+	var walk func(s query.Statement, top bool) ([]ColumnOrigin, bool)
+	walk = func(s query.Statement, top bool) ([]ColumnOrigin, bool) {
+		switch x := s.(type) {
+		case *query.SelectStmt:
+			return db.derivedColumnOrigins(x)
+		case *query.UnionStmt:
+			leftTop := false
+			if l, ok := x.Left.(*query.UnionStmt); ok && top && l.Op == x.Op {
+				leftTop = true
+			}
+			left, ok := walk(x.Left, leftTop)
+			if !ok {
+				return nil, false
+			}
+			right, ok := walk(x.Right, false)
+			if !ok || len(right) != len(left) {
+				return nil, false
+			}
+			// UNION is NOT NULL where both sides are, INTERSECT where
+			// either is (a row exists on both), EXCEPT where its left side
+			// is, as MySQL types them.
+			out := make([]ColumnOrigin, len(left))
+			for i := range left {
+				notNull := left[i].NotNull && right[i].NotNull
+				switch {
+				case top:
+					// A top-level result's metadata says NOT NULL only
+					// where every branch's column is, whatever the
+					// operator (MySQL's result columns; CREATE TABLE ...
+					// SELECT and derived tables follow the operator).
+				case x.Op == query.SetOpIntersect:
+					notNull = left[i].NotNull || right[i].NotNull
+				case x.Op == query.SetOpExcept:
+					notNull = left[i].NotNull
+				}
+				out[i] = ColumnOrigin{OrgName: left[i].OrgName, NotNull: notNull}
+			}
+			return out, true
+		}
+		return nil, false
+	}
+	cols, ok := walk(stmt, topLevel)
+	if !ok {
+		return nil
+	}
+	for _, c := range cols {
+		if c.NotNull {
+			return cols
+		}
+	}
+	return nil
 }
 
 // viewColumnOrigins is a view's columns as an origin source: MySQL sends
@@ -503,6 +566,14 @@ func cteOriginStatement(stmt *query.SelectStmtWithCTE) *query.SelectStmt {
 		}
 		name := strings.ToLower(cte.Name)
 		sel, ok := cte.Query.(*query.SelectStmt)
+		if u, isSetOp := cte.Query.(*query.UnionStmt); isSetOp && len(cte.Columns) == 0 {
+			// A set operation body reads as SELECT * of it (its branches'
+			// references to earlier CTEs stay unknown).
+			sel, ok = &query.SelectStmt{
+				Columns: []query.Expression{&query.StarExpr{}},
+				From:    &query.TableRef{SubqueryStmt: u, Alias: cte.Name},
+			}, true
+		}
 		if !ok || cte.IsRecursive {
 			delete(plain, name) // a later CTE of the name hides an earlier one
 			continue

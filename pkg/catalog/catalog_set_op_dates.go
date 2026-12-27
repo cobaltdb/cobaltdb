@@ -53,7 +53,7 @@ func (c *Catalog) setOpDateWidening(stmt *query.UnionStmt) []int {
 		t := combineTemporal(left[i], right[i])
 		w := 0
 		switch {
-		case t.kind == "DATETIME" && (left[i].kind == "DATE" || right[i].kind == "DATE" || left[i].fsp != right[i].fsp):
+		case t.kind == "DATETIME" && (left[i].kind == "DATE" || right[i].kind == "DATE" || left[i].kind == "TIME" || right[i].kind == "TIME" || left[i].fsp != right[i].fsp):
 			w = t.fsp + 1
 		case t.kind == "TIME" && left[i].kind == "TIME" && right[i].kind == "TIME" && left[i].fsp != right[i].fsp:
 			w = -(t.fsp + 1)
@@ -81,9 +81,9 @@ func combineTemporal(a, b temporalType) temporalType {
 		return a
 	case a.kind == "TIME" && b.kind == "TIME":
 		return temporalType{kind: "TIME", fsp: max(a.fsp, b.fsp)}
-	case a.kind == "TIME" || b.kind == "TIME":
-		return temporalType{} // a TIME with a date: not modeled
 	}
+	// A TIME beside a DATE or DATETIME makes a DATETIME whose TIME values
+	// read on the statement's day (PadTemporalDigits), as in MySQL.
 	return temporalType{kind: "DATETIME", fsp: max(a.fsp, b.fsp)}
 }
 
@@ -320,10 +320,24 @@ func widenDates(row []interface{}, widen []int) []interface{} {
 
 // PadTemporalDigits is text, a value of a set operation column typed
 // DATETIME(fsp) (TIME(fsp) when isTime), in that type: a DATE
-// ('YYYY-MM-DD') as its midnight, and a date-time or time of fewer
-// fractional digits padded with zeros. ok is false when text needs no
+// ('YYYY-MM-DD') as its midnight, a TIME as that time on the statement's
+// day, and a date-time or time of fewer fractional digits padded with
+// zeros. ok is false when text needs no
 // change or is no such value.
 func PadTemporalDigits(text string, isTime bool, fsp int) (string, bool) {
+	if !isTime && timeText(text) {
+		// A TIME beside dates: the date-time it is on the statement's
+		// day, at the column's digits.
+		t, ok := timeOnStatementDay(text)
+		if !ok {
+			return "", false
+		}
+		layout := "2006-01-02 15:04:05"
+		if fsp > 0 {
+			layout += "." + strings.Repeat("0", fsp)
+		}
+		return t.Format(layout), true
+	}
 	if !isTime && len(text) == 10 && text[4] == '-' && text[7] == '-' {
 		text += " 00:00:00"
 		if fsp > 0 {

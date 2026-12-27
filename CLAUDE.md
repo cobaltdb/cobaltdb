@@ -1562,7 +1562,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     1055/1140 from definitions and the statement only, functional
     dependencies as MySQL proves them; a nullable UNIQUE key counts once
     a WHERE, inner ON or, for its null-supplying table, outer ON rejects
-    NULL for its columns, `nullRejectedColumns`); embedded calls are not checked.
+    NULL for its columns, `nullRejectedColumns`; set operation branches
+    of derived tables and CTE bodies too, `setOpBlocks`,
+    `checkCTEGroupBlocks`); embedded calls are not checked.
   - **Strict mode** — sessions are strict (STRICT_TRANS_TABLES) until
     they set sql_mode (SET x = DEFAULT restores the server's value:
     `setAssignmentValue` passes "DEFAULT"; `@@GLOBAL.x` reads the
@@ -3942,9 +3944,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   decoders turn whole doubles into int64 only strictly inside +-1e15), while
   an integer literal past BIGINT is a DECIMAL (`query.BigIntegerLiteral`)
   and keeps its digits;
-  derived set operations are typed by `setOpResultSource` (branches'
-  common type, NULL branches match any, an integer literal is BIGINT, so
-  next to a DECIMAL the column is DECIMAL; top-level ones read untyped
+  derived set operations (and CTE set operation bodies,
+  `cteResultSources`) are typed by `setOpResultSource` (branches'
+  common type, `commonSetOpType`: CHAR/VARCHAR the longer length, NULL
+  branches match any, an integer literal is BIGINT, so next to a DECIMAL
+  the column is DECIMAL, counting the literal's own digits there and its
+  text length beside a character type, `literalDigitsBesideDecimal`;
+  a TIME beside a date DATETIME(fsp), FLOAT/DOUBLE by MySQL's merge,
+  integers of different signedness the smallest signed type holding
+  both, `integerTypeLevel`; top-level ones read untyped
   integer values the same way, `integerValues`); BIT(n) columns are sent as
   MYSQL_TYPE_BIT with big-endian bytes (`bitWidthScale` in the protocol's
   scales); `Rows.ColumnTypeHints`
@@ -3995,8 +4003,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   them into column definitions (schema = the session database), text and
   binary. Outer-joined tables' columns lose NOT NULL. A WITH query
   reads a plain CTE (not recursive, one SELECT) as a derived table of
-  its query (`cteOriginStatement`), and a derived query's one star takes
-  the inner query's column names (`derivedColumnOrigins`).
+  its query (`cteOriginStatement`; a set operation body as SELECT * of
+  it), and a derived query's one star takes the inner query's column
+  names (`derivedColumnOrigins`). A UNION column is NOT NULL when both
+  sides' are, an INTERSECT column when either side's is, an EXCEPT
+  column when its left side's is, except a top-level result's own
+  operator chain, NOT NULL where every operand is, as MySQL's result
+  metadata (`setOpColumnOrigins`' topLevel; top-level results
+  through `withSetOpOrigins`, held and streamed, derived ones as a
+  source).
 - Status variables (`SHOW STATUS`, `information_schema.GLOBAL_STATUS`)
   come from `DB.StatusVariables` (`pkg/engine/status.go`, wired into the
   catalog with `SetStatusProvider`): `Exec` counts each statement, `Query`

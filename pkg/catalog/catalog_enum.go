@@ -200,6 +200,23 @@ func (ctx *EvalContext) SetMemberPosition(e query.Expression, needle, v interfac
 	return int64(idx + 1), true
 }
 
+// ListTypeSortKey is v's sort key under declared type sqlType when it is
+// an ENUM (its position) or SET (its bit mask), as MySQL orders such
+// values; ok false for other types and NULL. Set operations whose column
+// keeps an ENUM type (beside NULL branches) sort by it.
+func ListTypeSortKey(sqlType string, v interface{}) (int64, bool) {
+	if v == nil {
+		return 0, false
+	}
+	if values := enumValues(sqlType); values != nil {
+		return enumOrdinal(values, v), true
+	}
+	if members := setValues(sqlType); members != nil {
+		return setBitmask(members, v), true
+	}
+	return 0, false
+}
+
 // setBitmask is the bit mask of a SET column's value.
 func setBitmask(members []string, v interface{}) int64 {
 	s, ok := toString(v)
