@@ -787,19 +787,17 @@
     {
       "id": "P01-REPEATABLE-READ",
       "task": "#15-18",
-      "description": "Plain repeat reads in a transaction on connection a across connection b's committed update. Each step finishes before the next starts.",
+      "description": "Plain repeat reads in a transaction on connection a across connection b's committed update. Both servers default to REPEATABLE-READ and keep connection a's first read view.",
       "steps": [
         {"sql": "CREATE TABLE rr_probe (id INT PRIMARY KEY, label VARCHAR(20))", "expect": {"affected": 0}},
         {"sql": "INSERT INTO rr_probe VALUES (1,'one'), (2,'two')", "expect": {"affected": 2}},
         {"conn": "a", "sql": "SELECT @@transaction_isolation", "order": "ordered",
-         "mysql": {"rows": [["REPEATABLE-READ"]]},
-         "cobaltdb": {"rows": [["READ-COMMITTED"]]}},
+         "expect": {"rows": [["REPEATABLE-READ"]]}},
         {"conn": "a", "sql": "START TRANSACTION", "timeout_ms": 10000, "expect": {"affected": 0}},
         {"conn": "a", "sql": "SELECT label FROM rr_probe WHERE id = 1", "order": "ordered", "timeout_ms": 10000, "expect": {"rows": [["one"]]}},
         {"conn": "b", "sql": "UPDATE rr_probe SET label = 'changed' WHERE id = 1", "timeout_ms": 10000, "expect": {"affected": 1}},
         {"conn": "a", "sql": "SELECT label FROM rr_probe WHERE id = 1", "order": "ordered", "timeout_ms": 10000,
-         "mysql": {"rows": [["one"]]},
-         "cobaltdb": {"rows": [["changed"]]}},
+         "expect": {"rows": [["one"]]}},
         {"conn": "a", "sql": "COMMIT", "timeout_ms": 10000, "expect": {"affected": 0}},
         {"conn": "a", "sql": "SELECT label FROM rr_probe WHERE id = 1", "order": "ordered", "expect": {"rows": [["changed"]]}}
       ]

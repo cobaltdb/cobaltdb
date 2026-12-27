@@ -141,28 +141,26 @@ func (s *Session) repeatableReadNow() bool {
 	return iso == "REPEATABLE-READ" || iso == "SERIALIZABLE"
 }
 
-// isolationNow is the isolation level the session chose for its next
-// transaction (SET TRANSACTION, else the session's transaction_isolation),
-// or "" when it chose none and the server's default applies.
+// isolationNow is the isolation level effective for the session's next
+// transaction (SET TRANSACTION, else the session's transaction_isolation,
+// defaulting to catalog.DefaultTransactionIsolation).
 func (s *Session) isolationNow() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	iso := s.nextTxnIsolation
-	if iso == "" && !s.isolationDefault {
-		if v, ok := s.systemVars["TRANSACTION_ISOLATION"]; ok {
-			iso = fmt.Sprint(v)
-		}
+	if s.nextTxnIsolation != "" {
+		return s.nextTxnIsolation
 	}
-	return iso
+	if v, ok := s.systemVars["TRANSACTION_ISOLATION"]; ok {
+		return fmt.Sprint(v)
+	}
+	return catalog.DefaultTransactionIsolation
 }
 
-// setSessionIsolation sets the session's transaction_isolation, a level
-// it chose.
+// setSessionIsolation sets the session's transaction_isolation.
 func (s *Session) setSessionIsolation(level string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.setSwitchLocked("TRANSACTION_ISOLATION", level)
-	s.isolationDefault = false
 }
 
 // transactionEnded forgets SET TRANSACTION's one-shot access mode and

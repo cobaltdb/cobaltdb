@@ -27,7 +27,6 @@ type Session struct {
 	autocommitOff    bool   // SET autocommit = 0
 	nextTxnReadOnly  *bool  // SET TRANSACTION READ ONLY|WRITE until the next transaction ends (session_txn_mode.go)
 	nextTxnIsolation string // SET TRANSACTION ISOLATION LEVEL ... until the next transaction ends (session_txn_mode.go)
-	isolationDefault bool   // transaction_isolation is the built-in default the session started with, not chosen (session_txn_mode.go)
 	safeUpdates      bool   // SET sql_safe_updates = 1 (safe_updates.go)
 	selectLimit      int64  // SET sql_select_limit = n; 0 = unlimited (the default)
 	// doubleQuotedStrings reads "text" as a string (MySQL's default
@@ -99,12 +98,9 @@ func NewSession() *Session {
 	}
 	// The server's transaction characteristics (SET GLOBAL, the server's
 	// configuration), as of the session's start.
-	// SET GLOBAL afterwards leaves the session's alone. A session that
-	// starts with the built-in default has chosen no level
-	// (isolationDefault), so WITH CONSISTENT SNAPSHOT still takes its view.
+	// SET GLOBAL afterwards leaves the session's alone.
 	iso := catalog.ServerTransactionIsolation()
 	s.setSwitchLocked("TRANSACTION_ISOLATION", iso)
-	s.isolationDefault = iso == catalog.DefaultTransactionIsolation
 	readOnly := int64(0)
 	if catalog.ServerTransactionReadOnly() {
 		readOnly = 1
