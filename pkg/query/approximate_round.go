@@ -57,8 +57,8 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 	case *CastExpr:
 		return !x.Array && isDoubleCastType(x.TypeName) // CAST(2.5 AS DOUBLE)
 	case *UnaryExpr:
-		if x.Operator == TokenMinus && (hexLiteral(x.Expr) || TextTypedExpression(x.Expr) || characterColumn(x.Expr, ev)) {
-			return true // -(0x41), -CONCAT(d) and -s are DOUBLEs in MySQL
+		if x.Operator == TokenMinus && (hexLiteral(x.Expr) || TextTypedExpression(x.Expr) || characterColumn(x.Expr, ev) || temporalOperand(x.Expr, ev)) {
+			return true // -(0x41), -CONCAT(d), -s and -d are DOUBLEs in MySQL
 		}
 		return approximateExpr(x.Expr, ev, depth+1)
 	case *BinaryExpr:
@@ -451,6 +451,20 @@ func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{})
 		return nil, true, fmt.Errorf("DOUBLE value is out of range in '(%s %s %s)'", neg(l), sym, neg(r))
 	}
 	return v, true, nil
+}
+
+// temporalOperand reports a DATE/DATETIME/TIME column or a temporal
+// expression MySQL types DATE or DATETIME (CURDATE(), DATE(d)).
+func temporalOperand(e Expression, ev Evaluator) bool {
+	if tf, ok := ev.(TemporalFracEvaluator); ok {
+		if _, ok := tf.TemporalColumnFrac(e); ok {
+			return true
+		}
+	}
+	if st, ok := ev.(StaticTemporalEvaluator); ok && !isColumnRef(e) {
+		return st.StaticTemporalType(e) != ""
+	}
+	return false
 }
 
 // plainFloat is v as a float64 when it is an int64 or float64.

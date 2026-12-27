@@ -69,3 +69,130 @@ func TestNumericAggregatesOfTemporalExpressions(t *testing.T) {
 		"60711591,60720603335959,60711591,335959,60711591335959,60711591335959,60711591335959,8071")
 	check("SELECT AVG(DATE(d)) FROM t1", "2.0237197e+07")
 }
+
+// A DATE/DATETIME value compared with JSON is a JSON date-time, which
+// sorts after every document: d >= j holds for objects and arrays.
+func TestTemporalComparedWithJSON(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check(`SELECT id, d >= j, d < j, d = j, NULL >= d OR d >= j, CAST(d AS DATE) > j, d > JSON_ARRAY(1), d > CAST('true' AS JSON) FROM t1 ORDER BY id`,
+		"1,true,false,false,true,true,true,true 2,<nil>,<nil>,<nil>,<nil>,<nil>,<nil>,<nil> 3,true,false,false,true,true,true,true 4,true,false,false,true,true,true,true")
+}
+
+// A TIME compared with a DATE/DATETIME (or beside one in GREATEST/LEAST)
+// is the date-time it is on the statement's day; the texts were compared.
+func TestTimeBesideDateIsTodaysDatetime(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check(`SELECT id, DATE(d) < TIME(d), d < TIME(d), d > CAST('10:00' AS TIME), TIME(d) = d, CAST(TIME(d) AS TIME) > DATE(d), TIME(d) > '09:00' FROM t1 ORDER BY id`,
+		"1,true,true,false,false,true,false 2,<nil>,<nil>,<nil>,<nil>,<nil>,<nil> 3,true,true,false,false,true,true 4,true,true,false,false,true,true")
+	check(`SELECT LEAST(DATE(d), TIME(d)), GREATEST(DATE(d), TIME(d)) = CONCAT(CURDATE(), ' 10:00:00') FROM t1 WHERE id = 3`,
+		"2024-02-29 00:00:00,true")
+}
+
+// A binary string compared with JSON is an opaque JSON value, ranked after
+// every other type: 0x41 >= j holds.
+func TestBinaryStringComparedWithJSON(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check(`SELECT id, j >= 0x41, 0x41 >= j, j = 0x41, CAST('a' AS BINARY) >= j, _binary'a' > j FROM t1 ORDER BY id`,
+		"1,false,true,false,true,true 2,<nil>,<nil>,<nil>,<nil>,<nil> 3,false,true,false,true,true 4,false,true,false,true,true")
+}
+
+// SUM/AVG(DISTINCT) key text values by the number they read as, and a
+// DISTINCT GREATEST/LEAST/COALESCE/IFNULL argument is its text.
+func TestDistinctSumsReadTextAsNumbers(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT SUM(DISTINCT CONCAT(d)), SUM(DISTINCT GREATEST('x', d)), SUM(DISTINCT COALESCE(d, d)), SUM(DISTINCT DATE(d)), SUM(DISTINCT d + INTERVAL 1 DAY) FROM t1",
+		"4047,4047,4047,60711591,60720603335959")
+	check("SELECT a, SUM(DISTINCT CONCAT(d)) FROM t1 GROUP BY a ORDER BY a", "<nil>,2024 1,2024 2,2023")
+}
+
+// A DATE/DATETIME column divided is a DECIMAL division of its number:
+// exact digits, and 1 / d truncates to zero.
+func TestTemporalColumnDivisionIsDecimal(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT d / 3, (1 / d) = 0, CASE WHEN d THEN s ELSE '' END >= 2.5 / d FROM t1 WHERE id = 1",
+		"6746710333333.333333333,true,true")
+	check("SELECT COUNT(*) FROM t1 WHERE -id / d", "0")
+}
+
+// -d of a temporal value is a DOUBLE, and GROUP_CONCAT writes an IF/CASE
+// of exact numbers at the widest branch's scale.
+func TestTemporalNegationAndGroupConcatBranchScale(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT JSON_ARRAY(-d, -DATE(d), d + 0) FROM t1 WHERE id = 1",
+		"[-20240131000000.0, -20240131.0, 20240131000000]")
+	check("SELECT GROUP_CONCAT(IF(a, 0, 2.5) ORDER BY id), GROUP_CONCAT(IF(a, 1, b) ORDER BY id), GROUP_CONCAT(IF(a, 'x', 2.5) ORDER BY id) FROM t1",
+		"0.0,0.0,2.5,0.0,1.00,1.00,-3.00,1.00,x,x,2.5,x")
+}
+
+// Another column's text compared with a DATE/DATETIME column is read as a
+// date-time, the zero date when it names none: s >= d is false for
+// 'abc', and s BETWEEN d AND '9999-12-31' compares date-times too.
+func TestTextColumnAgainstDateColumn(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT id, s >= d, s < d, s BETWEEN d AND '9999-12-31', NOT s BETWEEN d AND NULL FROM t1 ORDER BY id",
+		"1,false,true,false,true 2,<nil>,<nil>,<nil>,<nil> 3,false,true,false,true 4,false,true,false,true")
+	check("SELECT x.v, x.v >= t1.d FROM t1, (SELECT 'abc' v UNION ALL SELECT '2024-01-31' UNION ALL SELECT '20240131' UNION ALL SELECT '9') x WHERE t1.id = 1",
+		"abc,false 2024-01-31,true 20240131,true 9,false")
+}
+
+// JSON embeds GREATEST of a date and a non-date with the function's own
+// digits, and of dates only with six.
+func TestGreatestDateJSONDigits(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT JSON_ARRAY(GREATEST(d, 0), GREATEST(d, 1.5), GREATEST(d, d)) FROM t1 WHERE id = 1",
+		`["2024-01-31 00:00:00", "2024-01-31 00:00:00.0", "2024-01-31 00:00:00.000000"]`)
+}
+
+// A WHERE whose value is an exact DECIMAL or a BIGINT UNSIGNED past
+// BIGINT is true when non-zero.
+func TestWhereExactDecimalTruth(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT COUNT(*) FROM t1 WHERE 20240131000000 / 1.50", "4")
+	check("SELECT COUNT(*) FROM t1 WHERE d / b", "3")
+	check("SELECT COUNT(*) FROM t1 WHERE CAST(-1 AS UNSIGNED)", "4")
+	check("SELECT COUNT(*) FROM t1 WHERE 1/3 - 1/3", "0")
+}
+
+// In an IN list compared as JSON, a DATETIME value is a JSON date-time,
+// which no JSON string equals.
+func TestDatetimeInJSONList(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT id, d IN (j, '2024-02-29 10:00:00'), d IN (j, d) FROM t1 ORDER BY id",
+		"1,false,true 2,<nil>,<nil> 3,false,true 4,false,true")
+}
+
+// BETWEEN aggregates its three operands' collations, a binary or JSON
+// column winning over a folding one, and reads JSON extractions as their
+// JSON text next to text bounds.
+func TestBetweenCollationAndJSONText(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE bc (id INT PRIMARY KEY, s VARCHAR(20) COLLATE utf8mb4_0900_ai_ci, j JSON)",
+		`INSERT INTO bc VALUES (1, 'abc', '{"k":1}'), (2, 'x', NULL), (4, 'Abc', '{"k":"v"}')`)
+	check := func(q, want string) {
+		t.Helper()
+		if got := queryRowsText(t, db, ctx, q); got != want {
+			t.Errorf("%s\n got %q\nwant %q", q, got, want)
+		}
+	}
+	check("SELECT id, s BETWEEN j AND '~', s BETWEEN j AND NULL, s COLLATE utf8mb4_0900_ai_ci BETWEEN j AND '~' FROM bc ORDER BY id",
+		"1,false,false,false 2,<nil>,<nil>,false 4,false,false,false")
+	check(`SELECT id, j->'$.k' BETWEEN 'a' AND 'z', j->'$.k' BETWEEN '"' AND 'z', 'w' BETWEEN j->'$.k' AND 'z', j->>'$.k' BETWEEN 'a' AND 'z' FROM bc ORDER BY id`,
+		"1,false,true,true,false 2,<nil>,<nil>,<nil>,<nil> 4,false,true,true,true")
+}
+
+// A temporal column next to a DECIMAL or in a division has DECIMAL
+// digits, and SUM/AVG of DATE_ADD of a string read its date-time number.
+func TestTemporalArithmeticScalesAndStringDateAdd(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT CONCAT(d % b), CONCAT(d / 1), CONCAT(d + 1) FROM t1 WHERE id = 1",
+		"1.00,20240131000000.0000,20240131000001")
+	check("SELECT AVG(DATE_ADD('2024-02-29 10:00:00', INTERVAL a HOUR)), SUM(DATE_SUB('2024-02-29', INTERVAL a DAY)), SUM(DISTINCT DATE_ADD('2024-01-01', INTERVAL a DAY)) FROM t1",
+		"2.0240229116666668e+13,6.0720682e+07,2024")
+}
+
+// XOR is a truth value: JSON embeds it as true/false.
+func TestXorIsATruthValue(t *testing.T) {
+	_, check := dfuzzSemanticsDB(t)
+	check("SELECT JSON_ARRAY(1 XOR 0, 1 XOR NULL, s XOR 1), (1 XOR 0) + 0 FROM t1 WHERE id = 1", "[true, null, true],1")
+}

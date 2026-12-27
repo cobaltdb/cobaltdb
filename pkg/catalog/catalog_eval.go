@@ -4240,6 +4240,10 @@ func evaluateWhere(c *Catalog, row []interface{}, columns []ColumnDef, where que
 			return toBool(n), nil // WHERE enum_col: its position
 		}
 		return toBool(v), nil // by the leading number, as MySQL (stringTruthy)
+	case uint64, query.Decimal, int32, float32:
+		// An exact DECIMAL (20240131000000 / 1.50) or a BIGINT UNSIGNED
+		// past BIGINT is true when non-zero; it read as false.
+		return toBool(v), nil
 	}
 
 	return false, nil

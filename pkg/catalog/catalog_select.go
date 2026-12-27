@@ -2764,6 +2764,45 @@ func distinctAggregateValues(values []interface{}) []interface{} {
 	return distinctAggregateValuesFold(values, foldNone)
 }
 
+// numericDistinctAggregates read their DISTINCT values as numbers.
+var numericDistinctAggregates = map[string]bool{
+	"SUM": true, "AVG": true, "STD": true, "STDDEV": true, "STDDEV_POP": true,
+	"STDDEV_SAMP": true, "VARIANCE": true, "VAR_POP": true, "VAR_SAMP": true,
+}
+
+// distinctNumberKey is the DISTINCT key of v for aggregate aggType: a
+// text value of SUM/AVG/STD/VARIANCE is keyed by the number it reads as,
+// as MySQL stores DISTINCT values in a field of the sum's type
+// (SUM(DISTINCT CONCAT(d)) adds 2024 once for two dates of 2024).
+func distinctNumberKey(aggType string, v interface{}) string {
+	if numericDistinctAggregates[aggType] {
+		switch v.(type) {
+		case string, StringBox, []byte:
+			return ValueToStringKey(quietArithmeticOperand(v))
+		}
+	}
+	return ValueToStringKey(v)
+}
+
+// distinctNumberValues is distinctAggregateValues keyed by
+// distinctNumberKey.
+func distinctNumberValues(aggType string, values []interface{}) []interface{} {
+	seen := make(map[string]bool, len(values))
+	out := make([]interface{}, 0, len(values))
+	for _, v := range values {
+		if v == nil {
+			continue
+		}
+		k := distinctNumberKey(aggType, v)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, v)
+	}
+	return out
+}
+
 // distinctAggregateValuesFold is distinctAggregateValues comparing folded
 // values when fold is set (the first value met is kept).
 func distinctAggregateValuesFold(values []interface{}, fold foldKind) []interface{} {
@@ -2826,7 +2865,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		}
 	case "SUM":
 		if ci.isDistinct {
-			values = sortedDistinctNumbers(distinctAggregateValues(values), ci.approxArg)
+			values = sortedDistinctNumbers(distinctNumberValues(ci.aggregateType, values), ci.approxArg)
 		}
 		sacc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 		for _, v := range values {
@@ -2835,7 +2874,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		return sacc.result()
 	case "AVG":
 		if ci.isDistinct {
-			values = sortedDistinctNumbers(distinctAggregateValues(values), ci.approxArg)
+			values = sortedDistinctNumbers(distinctNumberValues(ci.aggregateType, values), ci.approxArg)
 		}
 		acc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 		var count int64
@@ -2886,7 +2925,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		return reduceBasicAggregate(ci.aggregateType, values, len(groupRows), false, ci.isDistinct)
 	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
 		if ci.isDistinct {
-			values = sortedDistinctNumbers(distinctAggregateValues(values), ci.approxArg)
+			values = sortedDistinctNumbers(distinctNumberValues(ci.aggregateType, values), ci.approxArg)
 		}
 		return bitAggregateValue(values, ci.aggregateType, ci.approxArg, ci.bitBinary && isBitAggregate(ci.aggregateType), ci.bitBytes)
 	}

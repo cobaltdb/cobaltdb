@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- XOR is a truth value like AND/OR (`JSON_ARRAY(1 XOR 0)` is `[true]`), and CREATE TABLE ... SELECT makes an XOR of NOT NULL operands NOT NULL
+- A DATE/DATETIME column next to a DECIMAL or in a division keeps MySQL's DECIMAL digits (`CONCAT(d % b)` is `1.00`, `d / 1` has four decimals), and SUM/AVG of DATE_ADD/DATE_SUB of a string add its date-time number as a DOUBLE
+- BETWEEN aggregates its three operands' collations, so a binary or JSON column wins over a case-insensitive one (`s BETWEEN j AND '~'` compares bytes), and reads a JSON extraction as its JSON text next to text bounds (`j->'$.k' BETWEEN 'a' AND 'z'` is false for "v")
+- In an IN list with a JSON item a DATETIME value compares as a JSON date-time, so `d IN (j, '2024-02-29 10:00:00')` no longer matches the string
+- A WHERE condition whose value is an exact DECIMAL (`WHERE 20240131000000 / 1.50`) or a BIGINT UNSIGNED past BIGINT is true when non-zero; it matched no row
+- JSON values of GREATEST/LEAST of a date and a non-date keep the function's digits (`JSON_ARRAY(GREATEST(d, 0))` is `["2024-01-31 00:00:00"]`)
+- A text column compared with a DATE/DATETIME column reads its text as a date-time, the zero date when it names none (`s >= d` is false for 'abc'), and a text value BETWEEN such a column and text or NULL compares date-times
+- Minus of a DATE/DATETIME/TIME value is a DOUBLE, as in MySQL (`JSON_ARRAY(-d)` is `[-20240131000000.0]`)
+- GROUP_CONCAT writes an IF/CASE/IFNULL/COALESCE of exact numbers with the expression's scale, the widest branch's (`GROUP_CONCAT(IF(a, 0, 2.5))` is `0.0,2.5`)
+- A binary string compared with a JSON value is an opaque JSON value, which MySQL ranks after every other type (`0x41 >= j` holds)
+- SUM/AVG(DISTINCT) of text values count each number once, as MySQL keys the values by the sum's type (`SUM(DISTINCT CONCAT(d))` adds 2024 once for two dates of 2024), and a DISTINCT GREATEST/LEAST/COALESCE/IFNULL argument is read by its text
+- A DATE/DATETIME/TIME column in a division is a DECIMAL of its digits: `d / 3` keeps its exact digits and `1 / d` is zero, so `WHERE -id / d` matches no row, as in MySQL
+- A DATE/DATETIME value compared with a JSON value is a JSON date-time, which MySQL sorts after every document (`d >= j` holds for objects and arrays; it compared as a string)
+- A TIME compared with a DATE/DATETIME, or beside one in GREATEST/LEAST, is the date-time it is on the statement's day, as in MySQL (`DATE(d) < TIME(d)` holds for a past d; the texts were compared)
 - A DATE/DATETIME column BETWEEN bounds none of which converts to the column's type (a number naming no date, 0, another column) compares the column as its number, as MySQL does: `d BETWEEN 0 AND 99999999999999` and `d BETWEEN b AND 9223372036854775807` hold (they were false)
 - GREATEST of a date and an argument that is no date returns the date with the function's digits (`GREATEST(d, 'abc')` is '2024-01-31 00:00:00.000000', `GREATEST(d, 5)` the date), as MySQL compares them; it returned the other argument
 - GREATEST/LEAST with a JSON argument compare every argument as text, the JSON one as its JSON text (`LEAST(5, j->'$.k')` of "v" is '"v"'), HEX of a JSON extraction is its text's hex (`HEX(j->'$.k')` of 1 is 31), and an IN list holding a JSON column compares every item as JSON (`1 IN (j, TRUE)` is false)

@@ -110,17 +110,26 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 	// column (DATE(d), d + INTERVAL 1 DAY, GREATEST(d, 5)): numeric
 	// aggregates add its number too, as MySQL does (SUM(DATE(d)) adds
 	// YYYYMMDD values; it read the year).
-	var isTemporalExpr func(e query.Expression) bool
-	isTemporalExpr = func(e query.Expression) bool {
+	var isTemporalExpr func(e query.Expression, distinct bool) bool
+	isTemporalExpr = func(e query.Expression, distinct bool) bool {
 		switch x := e.(type) {
 		case *query.FunctionCall:
+			switch strings.ToUpper(x.Name) {
+			case "GREATEST", "LEAST", "COALESCE", "IFNULL":
+				if distinct {
+					// A DISTINCT aggregate stores their value as text,
+					// read by its leading number: SUM(DISTINCT
+					// GREATEST(d, d)) adds years, as in MySQL.
+					return false
+				}
+			}
 			switch strings.ToUpper(x.Name) {
 			case "GREATEST", "LEAST":
 				// A temporal argument makes them compare dates, and
 				// in number contexts they are the date's number
 				// (SUM(GREATEST(d, 'abc'))).
 				for _, a := range x.Args {
-					if isTemporalRef(a) || isTemporalExpr(a) {
+					if isTemporalRef(a) || isTemporalExpr(a, false) {
 						return true
 					}
 				}
@@ -128,11 +137,18 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 			case "COALESCE", "IFNULL":
 				// COALESCE(d, d2) of temporal values only is temporal.
 				for _, a := range x.Args {
-					if _, null := a.(*query.NullLiteral); !null && !isTemporalRef(a) && !isTemporalExpr(a) {
+					if _, null := a.(*query.NullLiteral); !null && !isTemporalRef(a) && !isTemporalExpr(a, false) {
 						return false
 					}
 				}
 				return len(x.Args) > 0
+			case "DATE_ADD", "DATE_SUB", "ADDDATE", "SUBDATE":
+				if stringDateArithmetic(x) {
+					// A string first argument makes the result a string,
+					// whose number MySQL still reads as a date-time:
+					// AVG(DATE_ADD('2024-02-29 10:00:00', INTERVAL a HOUR)).
+					return !distinct
+				}
 			}
 		case *query.CastExpr, *query.BinaryExpr:
 		default:
@@ -155,6 +171,11 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 		return strings.HasPrefix(t, "DATE") || strings.HasPrefix(t, "TIME")
 	}
 	asNumber := func(e query.Expression) query.Expression {
+		if fc, ok := e.(*query.FunctionCall); ok && stringDateArithmetic(fc) {
+			// A string result is a DOUBLE in number contexts: AVG of it
+			// is 20240229116666.668.
+			return &query.BinaryExpr{Left: e, Operator: query.TokenPlus, Right: &query.NumberLiteral{Value: 0, Raw: "0e0"}}
+		}
 		return &query.BinaryExpr{Left: e, Operator: query.TokenPlus, Right: &query.NumberLiteral{Value: 0, Raw: "0"}}
 	}
 	// rewrite walks e; with apply false it only reports whether a rewrite
@@ -169,7 +190,7 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 		}
 		switch x := e.(type) {
 		case *query.FunctionCall:
-			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Name)] && (isEnumRef(x.Args[0]) || isTemporalExpr(x.Args[0])) {
+			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Name)] && (isEnumRef(x.Args[0]) || isTemporalExpr(x.Args[0], x.Distinct)) {
 				if apply {
 					x.Args[0] = asNumber(x.Args[0])
 				}
@@ -179,7 +200,7 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 				visit(a)
 			}
 		case *query.WindowExpr:
-			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Function)] && (isEnumRef(x.Args[0]) || isTemporalExpr(x.Args[0])) {
+			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Function)] && (isEnumRef(x.Args[0]) || isTemporalExpr(x.Args[0], false)) {
 				if apply {
 					x.Args[0] = asNumber(x.Args[0])
 				}
@@ -338,4 +359,19 @@ func hasNumericAggregateOfColumn(stmt *query.SelectStmt) bool {
 		}
 	}
 	return false
+}
+
+// stringDateArithmetic reports DATE_ADD/DATE_SUB/ADDDATE/SUBDATE of a
+// string literal, whose result MySQL types as a string.
+func stringDateArithmetic(fc *query.FunctionCall) bool {
+	switch strings.ToUpper(fc.Name) {
+	case "DATE_ADD", "DATE_SUB", "ADDDATE", "SUBDATE":
+	default:
+		return false
+	}
+	if len(fc.Args) == 0 {
+		return false
+	}
+	lit, ok := fc.Args[0].(*query.StringLiteral)
+	return ok && !lit.Hex
 }

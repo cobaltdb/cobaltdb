@@ -40,6 +40,36 @@ func temporalExtreme(name string, exprs []Expression, args []interface{}, ev Eva
 	if !ok {
 		return nil, false
 	}
+	// A TIME beside a DATE/DATETIME is the date-time it is on the
+	// statement's day, as MySQL compares them: GREATEST(DATE(d), TIME(d))
+	// is today's date-time for a past d.
+	if td, ok := ev.(TimeAsDatetimeEvaluator); ok {
+		times, dates := false, false
+		for i, e := range exprs {
+			if args[i] == nil {
+				continue
+			}
+			switch te.TemporalType(e, args[i]) {
+			case "TIME":
+				times = true
+			case "DATE", "DATETIME", "TIMESTAMP":
+				dates = true
+			}
+		}
+		if times && dates {
+			args = append([]interface{}(nil), args...)
+			converted := append([]Expression(nil), exprs...)
+			for i, e := range exprs {
+				if args[i] != nil && te.TemporalType(e, args[i]) == "TIME" {
+					if dt, ok := td.TimeAsDatetime(args[i]); ok {
+						args[i] = dt
+						converted[i] = &CastExpr{Expr: e, TypeName: "DATETIME"}
+					}
+				}
+			}
+			exprs = converted
+		}
+	}
 	kind := ""
 	fsp := 0
 	first := -1 // the first temporal argument, which names the warnings

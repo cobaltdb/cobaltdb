@@ -1632,6 +1632,7 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && isTemporalComparison(e.Operator) {
 		left, right = temporalComparands(tc, e.Left, rightExpr, left, right)
+		left, right = timeBesideDate(ev, e.Left, rightExpr, left, right)
 	}
 	if isCollatedComparison(e.Operator) && !NumberCompared(left) && !NumberCompared(right) {
 		if f := comparisonFold(ev, e.Left, rightExpr); f != nil && !temporalCompared(ev, e.Left, left) && !temporalCompared(ev, rightExpr, right) {
@@ -1695,6 +1696,34 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	return v, err
+}
+
+// timeBesideDate reads a TIME operand compared with a DATE/DATETIME/
+// TIMESTAMP one as the date-time it is on the statement's day, as MySQL
+// compares them (DATE(d) < TIME(d) holds for a past d; the texts were
+// compared).
+func timeBesideDate(ev Evaluator, le, re Expression, left, right interface{}) (interface{}, interface{}) {
+	if !isTextValue(left) || !isTextValue(right) {
+		return left, right
+	}
+	te, ok := ev.(TemporalTypeEvaluator)
+	td, ok2 := ev.(TimeAsDatetimeEvaluator)
+	if !ok || !ok2 {
+		return left, right
+	}
+	isDate := func(k string) bool { return k == "DATE" || k == "DATETIME" || k == "TIMESTAMP" }
+	lk, rk := te.TemporalType(le, left), te.TemporalType(re, right)
+	switch {
+	case lk == "TIME" && isDate(rk):
+		if dt, ok := td.TimeAsDatetime(left); ok {
+			left = dt
+		}
+	case rk == "TIME" && isDate(lk):
+		if dt, ok := td.TimeAsDatetime(right); ok {
+			right = dt
+		}
+	}
+	return left, right
 }
 
 // shortCircuit reports the result of AND/OR when the left operand decides
@@ -1845,13 +1874,31 @@ func temporalComparands(tc TemporalComparisonEvaluator, le, re Expression, left,
 	// string as a value of its type, as MySQL does: '2024-3-5' = DATE
 	// '2024-03-05' is true (the texts differ).
 	if ce, ok := tc.(TemporalCastEvaluator); ok {
-		if kind, fsp, isTemporal := temporalComparisonKind(tc, le, right); isTemporal {
+		if kind, fsp, isTemporal := temporalComparisonKind(tc, le, right); isTemporal && !timeAgainstDate(tc, kind, re, right) {
 			right = castTemporalText(ce, right, kind, fsp, castDateAsDatetime(tc, le, re, right))
-		} else if kind, fsp, isTemporal := temporalComparisonKind(tc, re, left); isTemporal {
+		} else if kind, fsp, isTemporal := temporalComparisonKind(tc, re, left); isTemporal && !timeAgainstDate(tc, kind, le, left) {
 			left = castTemporalText(ce, left, kind, fsp, castDateAsDatetime(tc, re, le, left))
 		}
 	}
 	return left, right
+}
+
+// timeAgainstDate reports a TIME kind compared with a DATE/DATETIME/
+// TIMESTAMP-typed operand, which is not read as a TIME: the TIME side
+// becomes a date-time (timeBesideDate).
+func timeAgainstDate(ev interface{}, kind string, e Expression, v interface{}) bool {
+	if kind != "TIME" {
+		return false
+	}
+	te, ok := ev.(TemporalTypeEvaluator)
+	if !ok {
+		return false
+	}
+	switch te.TemporalType(e, v) {
+	case "DATE", "DATETIME", "TIMESTAMP":
+		return true
+	}
+	return false
 }
 
 // temporalComparisonKind is temporalCastKind, and for a function, date
@@ -2295,6 +2342,14 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if te, ok := ev.(TemporalNumberEvaluator); ok {
 			if v, ok := te.TemporalNumber(e.Expr, val); ok {
 				val = v
+				if e.Operator == TokenMinus {
+					// MySQL negates a temporal value as a DOUBLE
+					// (Item_func_neg of a string result): JSON_ARRAY(-d)
+					// is [-20240131000000.0], -TIME(d) of midnight -0.
+					if f, ok := plainFloat(v); ok {
+						return -f, nil
+					}
+				}
 			}
 		}
 	}
@@ -3771,7 +3826,10 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 				// Two items that are no JSON still compare as JSON
 				// values, as MySQL compares every item of such a list:
 				// 1 IN (j, TRUE) is false, TRUE being JSON true.
-				eq, ok = jsonCompareKinds(TokenEq, 0, 0, val, iv)
+				// A DATE/DATETIME value is a JSON temporal value there:
+				// d IN (j, '2024-02-29 10:00:00') does not match the
+				// JSON string.
+				eq, ok = jsonCompareKinds(TokenEq, 0, 0, jsonTemporalOperand(ev, e.Expr, val), jsonTemporalOperand(ev, item, iv))
 			}
 			if !ok {
 				eq, err = ev.EvalBinaryExpr(val, iv, TokenEq)
@@ -4046,6 +4104,9 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, l, u, ok := dateColumnBetweenNumbers(ev, e, val, lower, upper); ok {
 		return ev.EvalBetween(v, l, u, e.Not)
 	}
+	if v, l, u, ok := textBetweenDateColumns(ev, e, val, lower, upper); ok {
+		return ev.EvalBetween(v, l, u, e.Not)
+	}
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && isColumnRef(e.Expr) && val != nil {
 		// d BETWEEN 20240101 AND 20240201 reads the bounds as dates.
 		// An integer bound that names no date is the zero date in MySQL's
@@ -4094,9 +4155,17 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			upper = castTemporalText(cast, upper, kind, fsp, castDateAsDatetime(ev, e.Expr, e.Upper, upper))
 		}
 	}
+	val, lower, upper = betweenExtractionTexts(e, val, lower, upper)
 	f := comparisonFold(ev, e.Expr, e.Lower)
 	if f == nil {
 		f = comparisonFold(ev, e.Expr, e.Upper)
+	}
+	if bc, ok := ev.(BinaryCollationColumnEvaluator); ok && f != nil && !explicitCollationOperand(e.Expr) && !explicitCollationOperand(e.Lower) && !explicitCollationOperand(e.Upper) &&
+		(bc.DeclaredBinaryColumn(e.Expr) || bc.DeclaredBinaryColumn(e.Lower) || bc.DeclaredBinaryColumn(e.Upper)) {
+		// MySQL aggregates the three operands' collations: a binary
+		// column (utf8mb4_bin, JSON) among them wins over a folding one,
+		// so s BETWEEN j AND '~' compares bytes.
+		f = nil
 	}
 	if f != nil && !NumberCompared(val) && !NumberCompared(lower) && !NumberCompared(upper) &&
 		!temporalCompared(ev, e.Expr, val) && !temporalCompared(ev, e.Lower, lower) && !temporalCompared(ev, e.Upper, upper) {
@@ -4171,6 +4240,110 @@ func dateColumnBetweenNumbers(ev Evaluator, e *BetweenExpr, val, lower, upper in
 		return nil, nil, nil, false
 	}
 	return n, ne.NumericOperand(lower), ne.NumericOperand(upper), true
+}
+
+// betweenExtractionTexts reads JSON extractions as their JSON text when
+// every other operand is text: BETWEEN compares strings, not JSON, so
+// '"v"' BETWEEN 'a' AND 'z' is false and 'w' BETWEEN j->'$.k' AND 'z'
+// holds for the number 1.
+func betweenExtractionTexts(e *BetweenExpr, val, lower, upper interface{}) (interface{}, interface{}, interface{}) {
+	exprs := [3]Expression{e.Expr, e.Lower, e.Upper}
+	vals := [3]interface{}{val, lower, upper}
+	extraction := false
+	for i, x := range exprs {
+		if jsonOperandKind(x) == 2 {
+			extraction = true
+		} else if vals[i] != nil && !isTextValue(vals[i]) {
+			return val, lower, upper
+		}
+	}
+	if !extraction {
+		return val, lower, upper
+	}
+	for i, x := range exprs {
+		if jsonOperandKind(x) != 2 {
+			continue
+		}
+		switch n := vals[i].(type) {
+		case int64:
+			vals[i] = strconv.FormatInt(n, 10)
+		case int:
+			vals[i] = strconv.Itoa(n)
+		default:
+			vals[i] = JSONExtractionText(x, n)
+		}
+	}
+	return vals[0], vals[1], vals[2]
+}
+
+// BinaryCollationColumnEvaluator reports a column of a binary collation
+// (utf8mb4_bin) or a JSON column, which wins a collation aggregation over
+// a folding column.
+type BinaryCollationColumnEvaluator interface {
+	DeclaredBinaryColumn(e Expression) bool
+}
+
+// explicitCollationOperand reports an operand naming its collation
+// (x COLLATE c, BINARY x), which decides an aggregation by itself.
+func explicitCollationOperand(e Expression) bool {
+	fc, ok := e.(*FunctionCall)
+	return ok && strings.EqualFold(fc.Name, CollateFunction)
+}
+
+// textBetweenDateColumns compares a text value BETWEEN bounds of which
+// one is a DATE/DATETIME/TIMESTAMP column and the other text, NULL or
+// such a column as date-times, as MySQL's aggregated DATETIME type does:
+// text that names no date is the zero date ('abc' BETWEEN d AND
+// '9999-12-31' holds; as strings it did not).
+func textBetweenDateColumns(ev Evaluator, e *BetweenExpr, val, lower, upper interface{}) (interface{}, interface{}, interface{}, bool) {
+	if !isTextValue(val) || temporalTyped(ev, e.Expr, val) {
+		return nil, nil, nil, false
+	}
+	tt, ok := ev.(TemporalTypeEvaluator)
+	cast, ok2 := ev.(TemporalCastEvaluator)
+	if !ok || !ok2 {
+		return nil, nil, nil, false
+	}
+	dateColumn := func(x Expression, v interface{}) bool {
+		if !isColumnRef(x) {
+			return false
+		}
+		if v == nil {
+			v = "" // a NULL row still has its column's type
+		}
+		typ := tt.TemporalType(x, v)
+		return typ == "DATE" || typ == "DATETIME" || typ == "TIMESTAMP"
+	}
+	lc, uc := dateColumn(e.Lower, lower), dateColumn(e.Upper, upper)
+	if !lc && !uc {
+		return nil, nil, nil, false
+	}
+	other := func(isCol bool, x Expression, v interface{}) bool {
+		return isCol || v == nil || isTextValue(v) && !temporalTyped(ev, x, v)
+	}
+	if !other(lc, e.Lower, lower) || !other(uc, e.Upper, upper) {
+		return nil, nil, nil, false
+	}
+	asDatetime := func(v interface{}) interface{} {
+		if !isTextValue(v) {
+			return v
+		}
+		d, err := cast.EvalTemporalCast(v, "DATETIME", 6)
+		if err != nil {
+			return v
+		}
+		if d == nil {
+			return zeroDatetimeText
+		}
+		return d
+	}
+	if !lc {
+		lower = asDatetime(lower)
+	}
+	if !uc {
+		upper = asDatetime(upper)
+	}
+	return asDatetime(val), lower, upper, true
 }
 
 // sameComparand reports whether a comparison kept the column value as it

@@ -310,6 +310,11 @@ var literalStringFunctions = map[string]bool{
 
 // declaredBinaryColumn reports whether e is a column whose declared
 // collation compares byte-wise (utf8mb4_bin, binary).
+// DeclaredBinaryColumn implements query.BinaryCollationColumnEvaluator.
+func (ctx *EvalContext) DeclaredBinaryColumn(e query.Expression) bool {
+	return ctx.declaredBinaryColumn(e)
+}
+
 func (ctx *EvalContext) declaredBinaryColumn(e query.Expression) bool {
 	var col *ColumnDef
 	switch x := e.(type) {
@@ -317,6 +322,9 @@ func (ctx *EvalContext) declaredBinaryColumn(e query.Expression) bool {
 		col = ctx.columnNamed("", x.Name)
 	case *query.QualifiedIdentifier:
 		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	if col != nil && strings.EqualFold(col.Type, "JSON") {
+		return true // JSON text is utf8mb4_bin: s BETWEEN j AND ... compares bytes
 	}
 	return col != nil && col.Collation != "" && !collationFolds(col.Collation)
 }

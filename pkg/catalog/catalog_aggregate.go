@@ -1315,7 +1315,7 @@ func reduceBasicAggregateApprox(funcName string, values []interface{}, groupSize
 // its argument's declared DECIMAL scale (sumAccumulator.declScale).
 func reduceBasicAggregateScaled(funcName string, values []interface{}, groupSize int, isCountStar, distinct bool, separator string, approx bool, scale int, scaleOK bool, quiet ...*quietArg) interface{} {
 	if distinct && !isCountStar {
-		values = distinctAggregateValues(values)
+		values = distinctNumberValues(funcName, values)
 		if funcName == "SUM" || funcName == "AVG" {
 			values = sortedDistinctNumbers(values, approx)
 		}
@@ -1466,6 +1466,9 @@ func (c *Catalog) collectAggregateInput(ci selectColInfo, row []interface{}, col
 		// writes it).
 		if len(ci.aggregateArgs) >= 1 {
 			if v, ok := fallback(); ok {
+				if t, ok := branchFieldText(ci.aggregateArgs[0], v, &EvalContext{Catalog: c, Columns: columns}); ok {
+					return t, true
+				}
 				return query.StringContextText(ci.aggregateArgs[0], v, &EvalContext{Catalog: c, Columns: columns}), true
 			} else {
 				return v, ok
@@ -3061,4 +3064,40 @@ func roundToDeclScale(v interface{}, scale int) interface{} {
 		return query.ExactFraction(query.RoundRat(x.Rat(), scale))
 	}
 	return v
+}
+
+// branchFieldText is the text of an IF/CASE/IFNULL/COALESCE value whose
+// branches are all exact numbers, as GROUP_CONCAT reads it: MySQL stores
+// its argument in a field of the expression's type, a DECIMAL of the
+// widest branch's scale, so GROUP_CONCAT(IF(a, 0, 2.5)) writes 0.0 where
+// CONCAT writes the branch's own 0.
+func branchFieldText(e query.Expression, v interface{}, ev *EvalContext) (string, bool) {
+	switch x := e.(type) {
+	case *query.CaseExpr:
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "IF", "IFNULL", "COALESCE":
+		default:
+			return "", false
+		}
+	default:
+		return "", false
+	}
+	scale, ok := query.DecimalScale(e, ev)
+	if !ok {
+		scale = query.WidestBranchScale(e, ev)
+	}
+	if scale <= 0 {
+		return "", false
+	}
+	switch n := v.(type) {
+	case int64:
+		return query.DecimalFloatText(float64(n), scale)
+	case float64:
+		return query.DecimalFloatText(n, scale)
+	case query.Decimal:
+		r := query.RoundRat(n.Rat(), scale)
+		return r.FloatString(scale), true
+	}
+	return "", false
 }

@@ -1500,7 +1500,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   temporal column an integer bound that names no date is the zero date
   (`zeroDatetimeText`), and so is a text bound next to a
   DATE/DATETIME/TIMESTAMP column (`noDateBound`; index ranges skip such
-  bounds, `noDateBetweenBound`), but only when another bound converts
+  bounds, `noDateBetweenBound`; a text value BETWEEN such a column and
+  text or NULL compares date-times too, `textBetweenDateColumns`, and
+  another column's text compared with one that names no date is the zero
+  date, `noDateTextComparand`: s >= d is false for 'abc'; next to text
+  bounds a JSON extraction is its JSON text, `betweenExtractionTexts`:
+  '"v"' BETWEEN 'a' AND 'z' is false; the three operands' collations
+  aggregate, a binary or JSON column, `DeclaredBinaryColumn`, winning
+  over a folding one unless one names its collation), but only when another bound converts
   to the column's type: with none converting (numbers naming no date, 0,
   another column, even a DATE one) and not all bounds strings the column
   compares as its number with doubles (`dateColumnBetweenNumbers`,
@@ -1519,7 +1526,23 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   LEAST(5, j->'$.k') of "v" is '"v"'). SUM/AVG/STD/BIT_* of a temporal
   expression (DATE(d), d + INTERVAL, CAST AS DATE, GREATEST/LEAST with a
   temporal argument, COALESCE/IFNULL of temporal values) add its number
-  as of a temporal column (`enumAggregatesAsNumbers`' `isTemporalExpr`).
+  as of a temporal column (`enumAggregatesAsNumbers`' `isTemporalExpr`;
+  a DISTINCT aggregate reads GREATEST/LEAST/COALESCE/IFNULL as text).
+  SUM/AVG/STD/VARIANCE(DISTINCT) key text values by the number they read
+  as (`distinctNumberKey`: SUM(DISTINCT CONCAT(d)) adds 2024 once), as
+  MySQL's DISTINCT tree holds the sum's type. A DATE/DATETIME/TIME column
+  divided is a DECIMAL of its fractional digits (`TemporalColumnFrac` in
+  `internalDecimalFrac`: d / 3 exact, 1 / d zero; its result scale too,
+  `decimalScaleOf`, next to a DECIMAL, in a division or with digits of
+  its own: CONCAT(d % b) is 1.00, d + 1 stays an integer). SUM/AVG of
+  DATE_ADD/DATE_SUB/ADDDATE/SUBDATE of a string literal read its
+  date-time number as a DOUBLE (`stringDateArithmetic`). -d of a temporal
+  column or expression is a DOUBLE (`UnaryExpr.Evaluate`,
+  `temporalOperand` in `approximateExpr`: JSON_ARRAY(-d) is
+  [-20240131000000.0]). GROUP_CONCAT writes an IF/CASE/IFNULL/COALESCE
+  of exact numbers at the expression's scale, the widest branch's
+  (`branchFieldText`, `query.WidestBranchScale`), as MySQL's field holds
+  it, while CONCAT keeps each branch's own.
 - **Text in arithmetic** — + - * with a text operand (string, StringBox,
   bytes; typed so for a string function's result or MOD() of one too,
   `approximateExpr` through `TextTypedExpression`) are DOUBLE in MySQL: no exact BIGINT/UNSIGNED result and no 1690
@@ -1540,7 +1563,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (MySQL's M_PI/180 in double), not x * Pi / 180. A time alone is no
   date (`parseFlexibleTimeAny` has no "15:04:05" layout: DATE('10:30:00')
   is NULL; CAST of a TIME-typed value to DATETIME/DATE is today's date plus
-  it, `TimeAsDatetime`; date functions' TIME-typed arguments too,
+  it, `TimeAsDatetime`; so is a TIME compared with a DATE/DATETIME or
+  beside one in GREATEST/LEAST, `timeBesideDate`, `timeAgainstDate`;
+  date functions' TIME-typed arguments too,
   `timeAsDateArguments`; a DATE-typed argument of a TIME function is midnight,
   `dateAsTimeFunctions`, while date text is its leading number, MINUTE('2024-02-29')
   is 20); TIME functions read it with `parseTimeValue`, and with
@@ -1944,7 +1969,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     keyword is followed by `(` in an expression. The common MySQL scalar set
     is implemented — see `integration/mysql_compat_functions_test.go`.
     Logical `a XOR b` parses (between OR and AND,
-    `parseXor`) to the function XOR. Predicates (IN, BETWEEN, LIKE, REGEXP, MEMBER OF;
+    `parseXor`) to the function XOR, which returns a Go bool like AND/OR
+    (JSON true/false). Predicates (IN, BETWEEN, LIKE, REGEXP, MEMBER OF;
     `parsePredicate`) bind tighter than comparisons: `a = b IN (0)` is
     `a = (b IN (0))`. A hex literal as a condition is its number
     (`evalConditionOperand`), and so is an IF/CASE choosing one in
@@ -3892,8 +3918,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   has a JSON column (`Catalog.jsonColumns`, `JSONColumnsInUse`), next to
   any value in comparisons and IN lists (an IN list with a JSON column
   item compares every item as JSON, TRUE as JSON true: 1 IN (j, TRUE) is
-  false, `jsonColumnListItem`, `jsonCompareKinds`); MIN/MAX and
-  hash-join keys do not.
+  false, `jsonColumnListItem`, `jsonCompareKinds`; a DATE/DATETIME/TIME
+  operand is a JSON temporal value ranked after every document,
+  `jsonTemporal`: d >= j holds, and a binary string an opaque one ranked
+  last, 0x41 >= j; also between the non-JSON items of a JSON IN list,
+  `jsonTemporalOperand`: d IN (j, '2024-02-29 10:00:00') is false); MIN/MAX and hash-join keys do not.
   A JSON aggregate's result substitutes as CAST(text AS JSON)
   (`aggregateLiteral`). An IN list with a JSON item compares each item as
   JSON (`jsonListItem`). ORDER BY and window ORDER BY of JSON values use
@@ -3960,7 +3989,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   DATETIME/TIMESTAMP/TIME-typed values get six fractional digits
   (`EvalContext.TemporalJSONValue`, typed by `temporalExprBase`, which
   `TemporalNumber` shares; aggregates substituted in grouped rows are
-  not typed). Scanned text is `catalog.StringBox`, so anything passed to
+  not typed; GREATEST/LEAST with a non-temporal argument keep their own
+  digits, JSON_ARRAY(GREATEST(d, 0)) has none). Scanned text is `catalog.StringBox`, so anything passed to
   json.Marshal must handle it (it has MarshalJSON).
 - Column types: `ColumnDef.Type` is the storage class (INTEGER, TEXT, REAL,
   ...); `ColumnDef.SQLType` keeps the declared type (DATETIME(6),

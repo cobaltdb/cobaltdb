@@ -550,6 +550,16 @@ func (ctx *EvalContext) TemporalJSONValue(e query.Expression, v interface{}) (in
 	if ctx.temporalExprBase(e, t) == "" || query.UntypedAddTime(e) {
 		return v, false // ADDTIME('10:00:00', '1:00') is a string: "11:00:00"
 	}
+	if fc, ok := e.(*query.FunctionCall); ok && (strings.EqualFold(fc.Name, "GREATEST") || strings.EqualFold(fc.Name, "LEAST")) {
+		for _, a := range fc.Args {
+			if _, null := a.(*query.NullLiteral); !null && ctx.temporalExprBase(a, "") == "" {
+				// GREATEST(d, 0) of a date and a non-date carries the
+				// function's own digits (none here), not six:
+				// JSON_ARRAY(GREATEST(d, 0)) is ["2024-01-31 00:00:00"].
+				return t, true
+			}
+		}
+	}
 	whole, frac, _ := strings.Cut(t, ".")
 	if len(frac) < 6 {
 		frac += strings.Repeat("0", 6-len(frac))
@@ -693,6 +703,60 @@ func (ctx *EvalContext) TemporalBoundOf(col query.Expression, colVal, other inte
 	return ctx.TemporalComparandOf(col, colVal, other, constant)
 }
 
+// TemporalColumnFrac implements query.TemporalFracEvaluator: the
+// fractional digits of a DATE/DATETIME/TIMESTAMP/TIME column.
+func (ctx *EvalContext) TemporalColumnFrac(e query.Expression) (int, bool) {
+	def := ctx.columnOf(e)
+	if def == nil || def.SQLType == "" {
+		return 0, false
+	}
+	t := declaredTemporal(def.SQLType)
+	switch t.kind {
+	case "DATE":
+		return 0, true
+	case "DATETIME", "TIME":
+		return t.fsp, true
+	}
+	return 0, false
+}
+
+// noDateTextComparand is the zero date for another column's text that
+// names no date, compared with a DATE/DATETIME/TIMESTAMP column: MySQL
+// converts the text to the column's type, and 'abc' or '9' become the
+// zero date (s >= d is false, s < d true).
+func (ctx *EvalContext) noDateTextComparand(col query.Expression, other interface{}) (interface{}, bool) {
+	var text string
+	switch x := other.(type) {
+	case string:
+		text = x
+	case StringBox:
+		text = x.String()
+	default:
+		return nil, false
+	}
+	def := ctx.columnOf(col)
+	base := temporalColumnBase(def)
+	if base == "" {
+		return nil, false
+	}
+	if temporalTimeShape.MatchString(strings.TrimSpace(text)) {
+		return nil, false // a TIME value: today's date-time (timeBesideDate)
+	}
+	if _, ok := textDateOperand(text, declaredLimitsFor(def.SQLType)); ok {
+		return nil, false
+	}
+	if canonicalDateText(strings.TrimLeft(text, " ")) {
+		return nil, false
+	}
+	if _, ok := textDateOperand(text, declaredLimitsFor("DATE")); ok {
+		return nil, false // a date compared with a DATETIME is its midnight
+	}
+	if base == "DATE" {
+		return "0000-00-00", true
+	}
+	return "0000-00-00 00:00:00", true
+}
+
 // columnOf is the column definition a column reference names.
 func (ctx *EvalContext) columnOf(col query.Expression) *ColumnDef {
 	switch x := col.(type) {
@@ -712,6 +776,11 @@ func (ctx *EvalContext) TemporalComparandOf(col query.Expression, colVal, other 
 	if ctx.Catalog != nil && ctx.Catalog.yearColumns.Load() {
 		if y, ok := ctx.yearComparand(col, other); ok {
 			return colVal, y, true
+		}
+	}
+	if !constant {
+		if v, ok := ctx.noDateTextComparand(col, other); ok {
+			return colVal, v, true
 		}
 	}
 	timeOperand, isoOperand := false, false

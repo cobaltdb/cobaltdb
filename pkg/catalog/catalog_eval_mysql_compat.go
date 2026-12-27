@@ -326,10 +326,8 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if args[0] == nil || args[1] == nil {
 			return nil, nil
 		}
-		if toBool(args[0]) != toBool(args[1]) {
-			return int64(1), nil
-		}
-		return int64(0), nil
+		// A truth value, like AND/OR: JSON_ARRAY(1 XOR 0) is [true].
+		return toBool(args[0]) != toBool(args[1]), nil
 	},
 	"ISNULL": func(args []interface{}) (interface{}, error) {
 		if len(args) < 1 {

@@ -45,6 +45,18 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 		// integer literal has scale 0; at least one side must be DECIMAL.
 		ls, lok := decimalScaleOf(x.Left, ev)
 		rs, rok := decimalScaleOf(x.Right, ev)
+		// A DATE/DATETIME/TIME column is a DECIMAL of its fractional
+		// digits next to a DECIMAL, in a division or with digits of its
+		// own: d % b is 1.00 and d / 1 20240131000000.0000 (d + 1 stays
+		// an integer).
+		if tf, ok := ev.(TemporalFracEvaluator); ok && (x.Operator == TokenPlus || x.Operator == TokenMinus || x.Operator == TokenStar || x.Operator == TokenSlash || x.Operator == TokenPercent) {
+			if f, isTemporal := tf.TemporalColumnFrac(x.Left); !lok && isTemporal && (rok || f > 0 || x.Operator == TokenSlash) {
+				ls, lok = f, true
+			}
+			if f, isTemporal := tf.TemporalColumnFrac(x.Right); !rok && isTemporal && (lok || f > 0 || x.Operator == TokenSlash) {
+				rs, rok = f, true
+			}
+		}
 		if !lok && integerOperand(x.Left, ev) && rok {
 			ls, lok = 0, true
 		}
@@ -824,4 +836,10 @@ func NumberResultExpr(e Expression, ev Evaluator) bool {
 		return integerFunctions[up] || doubleFunctions[up]
 	}
 	return false
+}
+
+// WidestBranchScale is widestBranchScale for the catalog: the DECIMAL
+// scale of an IF or CASE as a whole.
+func WidestBranchScale(e Expression, ev Evaluator) int {
+	return widestBranchScale(e, ev)
 }

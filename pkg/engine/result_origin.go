@@ -536,7 +536,7 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 			return len(x.Args) == 3 && all(x.Args[1:])
 		case "ABS", "ROUND", "TRUNCATE", "CEIL", "CEILING", "FLOOR", "SIGN", "GREATEST", "LEAST",
 			"LENGTH", "CHAR_LENGTH", "CHARACTER_LENGTH", "OCTET_LENGTH", "BIT_LENGTH", "ASCII",
-			"MEMBER_OF", "JSON_OVERLAPS", // 1 MEMBER OF (not_null_json) is NOT NULL
+			"MEMBER_OF", "JSON_OVERLAPS", "XOR", // 1 MEMBER OF (not_null_json) is NOT NULL
 			"FIND_IN_SET", "INSTR", "LOCATE", "POSITION", "STRCMP", "ORD", "CRC32", "BIT_COUNT",
 			"REGEXP_INSTR", "REGEXP_LIKE", "MAKE_SET", "PERIOD_ADD", "PERIOD_DIFF", "FROM_DAYS":
 			return len(x.Args) > 0 && all(x.Args)

@@ -142,7 +142,21 @@ func internalDecimalFrac(e Expression, ev Evaluator, depth int) (int, bool) {
 	if isIntegerLiteral(e) || integerOperand(e, ev) {
 		return 0, true
 	}
+	if tf, ok := ev.(TemporalFracEvaluator); ok {
+		// A DATE/DATETIME/TIME column is its number, a DECIMAL of its
+		// fractional digits: d / 3 is exact, and 1 / d is 0.000000000.
+		if f, ok := tf.TemporalColumnFrac(e); ok {
+			return f, true
+		}
+	}
 	return 0, false
+}
+
+// TemporalFracEvaluator reports the fractional digits of a DATE,
+// DATETIME, TIMESTAMP or TIME column reference, whose number MySQL reads
+// as a DECIMAL of that scale in arithmetic.
+type TemporalFracEvaluator interface {
+	TemporalColumnFrac(e Expression) (int, bool)
 }
 
 // maxInternalFrac is the most internal fraction digits of the values a

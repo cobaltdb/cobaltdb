@@ -580,7 +580,7 @@ func (g *groupFolder) finishHeld(st *groupState) error {
 // too: a group's values are counted again from the runs
 // (catalog_group_distinct_spill.go).
 func (g *groupFolder) noteDistinct(m *groupAccMore, ci selectColInfo, v interface{}) bool {
-	k := ValueToStringKey(v)
+	k := distinctNumberKey(ci.aggregateType, v)
 	if g.spill != nil && ci.aggregateType != "COUNT" {
 		if _, dup := m.vals[k]; dup {
 			return false
