@@ -1016,6 +1016,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`checkSafeUpdate`, `safe_updates.go`), before ORDER BY/LIMIT rewrites.
   Sessions follow MySQL's transaction rules (`sessionTxnPrologue`,
   `session_txn.go`): COMMIT/ROLLBACK without a transaction are no-ops,
+  AND CHAIN begins the next transaction with the same access mode and
+  RELEASE closes the connection after the answer (`completeTransaction`,
+  `Session.TakeRelease`, read by the protocol's `handleCommand`),
   BEGIN inside one commits it,
   DDL and the rest of MySQL's implicit-commit list commit an open
   transaction first (`causesImplicitCommit`; temporary tables exempt and
@@ -1224,7 +1227,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `createTableKeyNames` over `CreateTableStmt.KeyOrder`; display and
   `indexNameOnTable` resolution go through the in-table name; DROP INDEX
   resolves through `indexToDrop`, which refuses another table's index of
-  that name with 1091). Statement
+  that name with 1091). A key repeating an earlier explicit key of its
+  kind over the same key parts (prefix and direction) warns 1831
+  (`Catalog.NoteDuplicateIndex`, `NoteDuplicateFullTextIndex`,
+  `catalog_duplicate_index.go`; after each CREATE TABLE key and in
+  `createUserIndex`). Statement
   index snapshots are sorted in MySQL's key order (`sortIndexSnapshots`);
   a UNIQUE key CREATE TABLE defines before the PRIMARY KEY that makes
   its column NOT NULL (KeyOrder's "p:"), or one an ALTER TABLE ADD

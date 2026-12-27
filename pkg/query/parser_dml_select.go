@@ -2727,6 +2727,14 @@ func (p *Parser) parseWithCTE() (*SelectStmtWithCTE, error) {
 		if _, err := p.expect(TokenRParen); err != nil {
 			return nil, err
 		}
+		for _, prev := range stmt.CTEs {
+			if prev.Name == cte.Name {
+				return nil, fmt.Errorf("Not unique table/alias: '%s'", cte.Name) //nolint:staticcheck // MySQL's message (1066)
+			}
+		}
+		if n, ok := queryColumnCount(cteQuery); ok && len(cte.Columns) > 0 && n != len(cte.Columns) && !(stmt.IsRecursive && readsTableNamed(cteQuery, cte.Name)) {
+			return nil, errColumnListCount // WITH c(a, b) AS (SELECT 1): MySQL's 1353
+		}
 
 		stmt.CTEs = append(stmt.CTEs, cte)
 
@@ -3811,6 +3819,35 @@ func (p *Parser) parseColumnNameList() ([]string, error) {
 		return nil, err
 	}
 	return names, nil
+}
+
+// readsTableNamed reports whether q reads a table named name.
+func readsTableNamed(q Statement, name string) bool {
+	for _, t := range TablesReadBy(q) {
+		if strings.EqualFold(t, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// queryColumnCount is the number of columns q's select list names (its
+// first branch's for a set operation); ok is false with a *.
+func queryColumnCount(q Statement) (int, bool) {
+	switch s := q.(type) {
+	case *SelectStmtWithCTE:
+		return queryColumnCount(s.Select)
+	case *UnionStmt:
+		return queryColumnCount(s.Left)
+	case *SelectStmt:
+		for _, c := range s.Columns {
+			if _, star := c.(*StarExpr); star {
+				return 0, false
+			}
+		}
+		return len(s.Columns), true
+	}
+	return 0, false
 }
 
 // errColumnListCount is MySQL's 1353.

@@ -99,6 +99,7 @@ func (db *DB) createUserIndex(idx *query.CreateIndexStmt) error {
 		drop()
 		return err
 	}
+	db.catalog.NoteDuplicateIndex(idx.Table, idx.Index) // MySQL's 1831
 	return nil
 }
 

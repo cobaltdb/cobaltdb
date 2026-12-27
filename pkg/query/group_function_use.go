@@ -3,6 +3,7 @@ package query
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -25,6 +26,11 @@ func groupFunctionUseError(stmt *SelectStmt) error {
 	}
 	for _, g := range stmt.GroupBy {
 		if err := groupByUse(g); err != nil {
+			if name, ok := groupBySelectItem(stmt, g); ok && errors.Is(err, errInvalidGroupUse) {
+				// GROUP BY SUM(v) with SUM(v) selected names the select
+				// item (MySQL's find_item_in_list): 1056.
+				return fmt.Errorf("Can't group on '%s'", name) //nolint:staticcheck // MySQL's message (1056)
+			}
 			return err
 		}
 	}
@@ -44,6 +50,36 @@ func groupFunctionUseError(stmt *SelectStmt) error {
 		}
 	}
 	return groupingUseError(stmt)
+}
+
+// qualifierPattern matches a column reference's table qualifier.
+var qualifierPattern = regexp.MustCompile("(`[^`]*`|[a-z_][a-z0-9_$]*)\\.")
+
+// groupBySelectItem finds the select item a GROUP BY expression equals,
+// with case and table qualifiers left out as MySQL's Item::eq compares
+// them, and returns its name (alias, else its text).
+func groupBySelectItem(stmt *SelectStmt, g Expression) (string, bool) {
+	text := func(e Expression) string {
+		return qualifierPattern.ReplaceAllString(strings.ToLower(ExprToString(e)), "")
+	}
+	want := text(g)
+	for i, col := range stmt.Columns {
+		expr, alias := col, ""
+		if ae, ok := col.(*AliasExpr); ok {
+			expr, alias = ae.Expr, ae.Alias
+		}
+		if text(expr) != want {
+			continue
+		}
+		switch {
+		case alias != "":
+			return alias, true
+		case i < len(stmt.ColumnText) && stmt.ColumnText[i] != "":
+			return stmt.ColumnText[i], true
+		}
+		return ExprToString(expr), true
+	}
+	return "", false
 }
 
 // groupingUseError refuses GROUPING() in a block without WITH ROLLUP and

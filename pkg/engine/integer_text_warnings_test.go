@@ -104,3 +104,41 @@ func TestJSONFunctionArity(t *testing.T) {
 		}
 	}
 }
+
+// TestCTEDefinitionErrors: a CTE column list of the wrong length is 1353
+// (also for a select list with *), and a CTE name repeated in one WITH
+// is 1066, as in MySQL.
+func TestCTEDefinitionErrors(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	for q, want := range map[string]string{
+		"WITH c(a, b) AS (SELECT 1) SELECT * FROM c":                       "SELECT list and column names list have different column counts",
+		"WITH c(a) AS (SELECT * FROM (SELECT 1 x, 2 y) t) SELECT * FROM c": "SELECT list and column names list have different column counts",
+		"WITH c AS (SELECT 1), c AS (SELECT 2) SELECT 1":                   "Not unique table/alias: 'c'",
+	} {
+		_, err := db.Query(ctx, q)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %s", q, err, want)
+		}
+	}
+}
+
+// TestGroupByAggregateSelectItem: GROUP BY an aggregate expression equal
+// to a select item is 1056 naming the item, as MySQL's find_item_in_list
+// finds it; any other aggregate there stays 1111.
+func TestGroupByAggregateSelectItem(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx, "CREATE TABLE g1 (id INT PRIMARY KEY, k VARCHAR(5), v INT)")
+	for q, want := range map[string]string{
+		"SELECT k, sum(v) FROM g1 GROUP BY SUM(v)":     "Can't group on 'sum(v)'",
+		"SELECT k, SUM(v) x FROM g1 GROUP BY SUM(v)":   "Can't group on 'x'",
+		"SELECT k, SUM(g1.v) FROM g1 GROUP BY SUM(v)":  "Can't group on 'SUM(g1.v)'",
+		"SELECT k, SUM(v)+1 FROM g1 GROUP BY SUM(v)+1": "Can't group on 'SUM(v)+1'",
+		"SELECT k FROM g1 GROUP BY SUM(v)":             "Invalid use of group function",
+		"SELECT k, SUM(v) FROM g1 GROUP BY SUM(v) + 2": "Invalid use of group function",
+	} {
+		_, err := db.Query(ctx, q)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %s", q, err, want)
+		}
+	}
+}

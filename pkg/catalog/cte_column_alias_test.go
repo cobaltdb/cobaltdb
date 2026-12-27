@@ -1,6 +1,9 @@
 package catalog
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestCTEExplicitColumnAliasesAreApplied pins that a non-recursive CTE's
 // explicit column-name list renames the produced columns and that the declared
@@ -54,13 +57,10 @@ func TestCTEExplicitColumnAliasesAreApplied(t *testing.T) {
 		t.Fatalf("multi-column rows = %v, want [1 2]", res3.Rows)
 	}
 
-	// Mismatched list length is deliberately left unchanged (no partial rename).
-	res4, err := c.ExecuteQuery("WITH cte(a) AS (SELECT 1 AS x, 2 AS y) SELECT * FROM cte")
-	if err != nil {
-		t.Fatalf("mismatched CTE aliases: %v", err)
-	}
-	if len(res4.Columns) != 2 || res4.Columns[0] != "x" || res4.Columns[1] != "y" {
-		t.Fatalf("mismatched aliases = %q, want the inner aliases [\"x\" \"y\"]", res4.Columns)
+	// A list of another length is MySQL's 1353.
+	if _, err := c.ExecuteQuery("WITH cte(a) AS (SELECT 1 AS x, 2 AS y) SELECT * FROM cte"); err == nil ||
+		!strings.Contains(err.Error(), "SELECT list and column names list have different column counts") {
+		t.Fatalf("mismatched CTE aliases: %v, want 1353", err)
 	}
 }
 

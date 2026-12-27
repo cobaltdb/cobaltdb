@@ -3030,6 +3030,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			p.advance()
 			p.advance()
 			stmt.Action = "KEYS_HINT"
+			stmt.KeysToggle = true
 		case word == "ENABLE":
 			p.advance()
 			for _, want := range []string{"ROW", "LEVEL", "SECURITY"} {

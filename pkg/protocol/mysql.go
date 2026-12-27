@@ -1217,6 +1217,11 @@ func (c *MySQLClient) handleCommand() error {
 		err = ferr
 	}
 	c.drain.leave()
+	if err == nil && c.session != nil && c.session.TakeRelease() {
+		// COMMIT/ROLLBACK RELEASE: MySQL ends the session once it answered.
+		c.quit = true
+		return io.EOF
+	}
 	return err
 }
 

@@ -914,7 +914,11 @@ func (s *BeginStmt) nodeType() string { return "BeginStmt" }
 func (s *BeginStmt) statementNode()   {}
 
 // CommitStmt represents a COMMIT statement
-type CommitStmt struct{}
+type CommitStmt struct {
+	// Chain: COMMIT AND CHAIN begins a new transaction with the same
+	// access mode; Release: COMMIT RELEASE ends the session afterwards.
+	Chain, Release bool
+}
 
 func (s *CommitStmt) nodeType() string { return "CommitStmt" }
 func (s *CommitStmt) statementNode()   {}
@@ -922,6 +926,8 @@ func (s *CommitStmt) statementNode()   {}
 // RollbackStmt represents a ROLLBACK statement
 type RollbackStmt struct {
 	ToSavepoint string // Non-empty for ROLLBACK TO SAVEPOINT name
+	// Chain and Release as on CommitStmt.
+	Chain, Release bool
 }
 
 func (s *RollbackStmt) nodeType() string { return "RollbackStmt" }
@@ -5778,6 +5784,9 @@ func (s *RefreshMaterializedViewStmt) statementNode()   {}
 // AlterTableStmt represents ALTER TABLE ADD/DROP/RENAME
 type AlterTableStmt struct {
 	Spatial bool // ADD SPATIAL INDEX
+	// KeysToggle marks ALTER TABLE ... DISABLE|ENABLE KEYS (a KEYS_HINT
+	// action), which InnoDB does not support (note 1031).
+	KeysToggle bool
 	// Reorder marks ALTER TABLE ... ORDER BY (a KEYS_HINT action): a no-op
 	// MySQL runs by copying the table.
 	Reorder bool

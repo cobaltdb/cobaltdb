@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GROUP BY an aggregate expression equal to a select item (GROUP BY SUM(v) with SUM(v) selected) is 1056 naming the item, as in MySQL (it was 1111)
+- A key repeating an earlier key of the same kind over the same key parts warns 1831 ("Duplicate index ... is deprecated"), a table's first FULLTEXT key added by ALTER TABLE or CREATE INDEX warns InnoDB's 124, and ALTER TABLE ... DISABLE/ENABLE KEYS notes 1031 with a plain OK, as MySQL does
+- COMMIT and ROLLBACK take MySQL's completion types: AND CHAIN begins a new transaction with the same access mode, RELEASE closes the connection after the answer (both were refused), and AND CHAIN RELEASE is a syntax error
+- COMMIT, ROLLBACK and SAVEPOINT without a transaction clear the session's warnings like any other statement (SHOW WARNINGS kept the previous statement's)
+- A CTE column list of the wrong length is 1353 (it was ignored), and a CTE name repeated in one WITH clause is 1066, as MySQL reports them
 - JSON functions called with a wrong number of arguments (JSON_OBJECT with an odd count, JSON_SET without a value, JSON_KEYS with three, ...) are 1582 when the statement is parsed, and 1582 names the function as the statement writes it, as MySQL does
 - A date-time text with more than six fractional digits rounds to microseconds in date functions, as MySQL does (DATE('2024-01-01 23:59:59.9999995') is 2024-01-02, TIME() of it 24:00:00.000000; the digits were cut)
 - TIME values compared with strings follow MySQL: a TIME expression (CAST AS TIME, a TIME literal, TIME functions) or a TIME column compared with a string that is no constant compares the strings, and strings shaped like times compare as strings ('10:05:03' = '10:05:03.000' and '100:00:00' > '99:00:00' are false); only a TIME column compared with a constant converts it

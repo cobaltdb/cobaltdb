@@ -113,13 +113,18 @@ func cteMaxRecursionDepth() int {
 // the produced column count: a mismatch is left unchanged so the query keeps
 // the inner aliases rather than silently renaming a subset of columns or
 // inventing names for columns that do not exist.
-func applyCTEColumnAliases(cols, cteColumns []string) []string {
-	if len(cteColumns) == 0 || len(cteColumns) != len(cols) {
-		return cols
+func applyCTEColumnAliases(cols, cteColumns []string) ([]string, error) {
+	if len(cteColumns) == 0 {
+		return cols, nil
+	}
+	if len(cteColumns) != len(cols) {
+		// MySQL's 1353 (a select list with *, which the parser could not
+		// count: WITH c(a) AS (SELECT * FROM t2)).
+		return nil, fmt.Errorf("In definition of view, derived table or common table expression, SELECT list and column names list have different column counts") //nolint:staticcheck // MySQL's message (1353)
 	}
 	renamed := make([]string, len(cols))
 	copy(renamed, cteColumns)
-	return renamed
+	return renamed, nil
 }
 
 // ExecuteCTEWithContext executes a query with CTEs under the caller's
@@ -186,7 +191,7 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 
 		// Check for duplicates
 		if seenCTENames[cteName] {
-			return nil, nil, fmt.Errorf("duplicate CTE name: %s", cte.Name)
+			return nil, nil, fmt.Errorf("Not unique table/alias: '%s'", cte.Name) //nolint:staticcheck // MySQL's message (1066)
 		}
 		seenCTENames[cteName] = true
 		if err := c.cteDuplicateColumn(cte); err != nil {
@@ -258,7 +263,9 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 				if err != nil {
 					return nil, nil, fmt.Errorf("CTE %s: %w", cte.Name, err)
 				}
-				cols = applyCTEColumnAliases(derivedColumnNames(selectQuery, cols), cte.Columns)
+				if cols, err = applyCTEColumnAliases(derivedColumnNames(selectQuery, cols), cte.Columns); err != nil {
+					return nil, nil, err
+				}
 				c.cteResults[cteName] = &cteResultSet{columns: cols, rows: rows, collations: c.resultCollations(selectQuery)}
 				createdCTEResults = append(createdCTEResults, cteName)
 			}
@@ -268,7 +275,9 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 			if err != nil {
 				return nil, nil, fmt.Errorf("CTE %s: %w", cte.Name, err)
 			}
-			cols = applyCTEColumnAliases(derivedColumnNames(unionQuery, cols), cte.Columns)
+			if cols, err = applyCTEColumnAliases(derivedColumnNames(unionQuery, cols), cte.Columns); err != nil {
+				return nil, nil, err
+			}
 			c.cteResults[cteName] = &cteResultSet{
 				columns:    cols,
 				rows:       rows,

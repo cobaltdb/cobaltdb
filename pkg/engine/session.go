@@ -34,6 +34,7 @@ type Session struct {
 	foreignKeyChecks bool
 	autocommitOff    bool   // SET autocommit = 0
 	nextTxnReadOnly  *bool  // SET TRANSACTION READ ONLY|WRITE until the next transaction ends (session_txn_mode.go)
+	release          bool   // COMMIT/ROLLBACK RELEASE: close the connection after the answer (TakeRelease)
 	nextTxnIsolation string // SET TRANSACTION ISOLATION LEVEL ... until the next transaction ends (session_txn_mode.go)
 	safeUpdates      bool   // SET sql_safe_updates = 1 (safe_updates.go)
 	selectLimit      int64  // SET sql_select_limit = n; 0 = unlimited (the default)

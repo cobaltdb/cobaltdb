@@ -163,6 +163,24 @@ func (s *Session) setSessionIsolation(level string) {
 	s.setSwitchLocked("TRANSACTION_ISOLATION", level)
 }
 
+// requestRelease records COMMIT/ROLLBACK RELEASE: the server closes the
+// connection once the statement is answered.
+func (s *Session) requestRelease() {
+	s.mu.Lock()
+	s.release = true
+	s.mu.Unlock()
+}
+
+// TakeRelease reports (once) that the session's last statement was a
+// COMMIT or ROLLBACK RELEASE, after which MySQL ends the session.
+func (s *Session) TakeRelease() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.release
+	s.release = false
+	return r
+}
+
 // transactionEnded forgets SET TRANSACTION's one-shot access mode and
 // isolation level once the transaction it applied to ends.
 func (s *Session) transactionEnded() {

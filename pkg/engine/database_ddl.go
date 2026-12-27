@@ -127,6 +127,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 				}
 				return Result{}, cleanupOnError(fmt.Errorf("creating full-text index %s: %w", keyNames[ref], err))
 			}
+			db.catalog.NoteDuplicateFullTextIndex(stmt.Table, keyNames[ref]) // MySQL's 1831
 			continue
 		}
 		name, key, err := db.newIndex(stmt.Table, keyNames[ref], cols)
@@ -143,6 +144,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			}
 			return Result{}, cleanupOnError(fmt.Errorf("creating index %s: %w", key, err))
 		}
+		db.catalog.NoteDuplicateIndex(stmt.Table, name) // MySQL's 1831
 	}
 	// Column-level UNIQUE columns not met above.
 	if _, err := db.indexUniqueColumns(stmt.Table); err != nil {
@@ -837,9 +839,12 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		}
 		return Result{}, nil
 	case "ADD_FULLTEXT":
-		if err := db.createKeyedFullTextIndex(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns, stmt.ConstraintParser, stmt.ConstraintComment); err != nil {
+		first := !db.catalog.HasFullTextIndex(stmt.Table)
+		name, err := db.createNamedFullTextIndex(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns, stmt.ConstraintParser, stmt.ConstraintComment)
+		if err != nil {
 			return Result{}, err
 		}
+		db.noteFullTextAdded(stmt.Table, name, first)
 		return Result{}, nil
 	case "DROP_INDEX":
 		if name := db.fullTextIndexOnTable(stmt.Table, stmt.ConstraintName); name != "" {
@@ -1129,8 +1134,13 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 			return Result{}, err
 		}
 	case "KEYS_HINT":
-		if _, err := db.catalog.GetTable(stmt.Table); err != nil {
+		t, err := db.catalog.GetTable(stmt.Table)
+		if err != nil {
 			return Result{}, err
+		}
+		if stmt.KeysToggle && !t.Temporary {
+			// InnoDB has no DISABLE/ENABLE KEYS (indexes are always kept).
+			catalog.NoteNote(fmt.Errorf("Table storage engine for '%s' doesn't have this option", stmt.Table)) //nolint:staticcheck // MySQL's message (1031)
 		}
 	case "ADD_PARTITION":
 		if err := db.catalog.AddPartitions(stmt.Table, stmt.NewPartitions); err != nil {
@@ -2107,11 +2117,26 @@ func (db *DB) executeRefreshMaterializedView(ctx context.Context, stmt *query.Re
 	return Result{RowsAffected: 0}, nil
 }
 
+// noteFullTextAdded records MySQL's warnings for a FULLTEXT key added to
+// an existing table: InnoDB's 124 for its first, 1831 for one repeating
+// another's columns.
+func (db *DB) noteFullTextAdded(table, name string, first bool) {
+	if t, err := db.catalog.GetTable(table); err != nil || t == nil || t.Temporary {
+		return
+	}
+	if first {
+		catalog.NoteWarning(catalog.ErrFTSDocIDRebuild)
+	}
+	db.catalog.NoteDuplicateFullTextIndex(table, name)
+}
+
 // executeCreateFTSIndex executes CREATE FULLTEXT INDEX
 func (db *DB) executeCreateFTSIndex(ctx context.Context, stmt *query.CreateFTSIndexStmt) (Result, error) {
+	first := !db.catalog.HasFullTextIndex(stmt.Table)
 	if err := db.catalog.CreateFTSIndex(stmt.Index, stmt.Table, stmt.Columns); err != nil {
 		return Result{}, err
 	}
+	db.noteFullTextAdded(stmt.Table, stmt.Index, first)
 	if stmt.Parser != "" {
 		if err := db.catalog.SetFullTextOptions(stmt.Index, stmt.Parser, ""); err != nil {
 			return Result{}, err

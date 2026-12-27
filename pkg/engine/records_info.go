@@ -25,16 +25,17 @@ func (db *DB) recordsInfoFor(stmt query.Statement) *recordsInfo {
 	switch s := stmt.(type) {
 	case *query.AlterTableStmt:
 		actions := append([]*query.AlterTableStmt{s}, s.More...)
-		table, renameOnly := s.Table, true
+		table, renameOnly, keysOnly := s.Table, true, true
 		for _, a := range actions {
 			if a.Action == "RENAME_TABLE" {
 				table = a.NewName
 			} else {
 				renameOnly = false
 			}
+			keysOnly = keysOnly && a.KeysToggle
 		}
-		if renameOnly {
-			return nil
+		if renameOnly || keysOnly {
+			return nil // DISABLE/ENABLE KEYS alone: a plain OK, as in MySQL
 		}
 		return &recordsInfo{table: table, copies: db.alterCopies(s.Table, actions)}
 	case *query.CreateIndexStmt, *query.DropIndexStmt:

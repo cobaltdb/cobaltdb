@@ -606,6 +606,12 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	if sess != nil {
 		var done bool
 		if done, after, err = db.sessionTxnPrologue(runCtx, sess, stmt); err != nil || done {
+			if err == nil {
+				// COMMIT without a transaction and the like: still a
+				// statement, which clears the diagnostics area.
+				sess.recordResult(stmt, Result{})
+				sess.recordConditions(collectWarnings())
+			}
 			return Result{}, err
 		}
 	}
@@ -718,6 +724,7 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 		}
 		if done {
 			db.status.countStatement(sess, stmt, 1)
+			sess.recordConditions(collectWarnings())
 			return NewRows(nil, nil), nil
 		}
 	}

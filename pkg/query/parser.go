@@ -959,37 +959,43 @@ func (p *Parser) parseBegin() (*BeginStmt, error) {
 	}
 }
 
-// skipCompletionType skips WORK and AND NO CHAIN / NO RELEASE after
-// COMMIT or ROLLBACK. AND CHAIN and RELEASE are not supported.
-func (p *Parser) skipCompletionType() error {
+// parseCompletionType reads WORK and MySQL's completion type after
+// COMMIT or ROLLBACK: [AND [NO] CHAIN] [[NO] RELEASE] (AND CHAIN with
+// RELEASE is a syntax error, as in MySQL's grammar).
+func (p *Parser) parseCompletionType() (chain, release bool, err error) {
 	if !p.match(TokenTransaction) && isKeywordIdentifier(p.current(), "WORK") {
 		p.advance()
 	}
 	if p.current().Type == TokenAnd {
 		p.advance()
-		if p.current().Type != TokenNo {
-			return fmt.Errorf("AND CHAIN is not supported")
-		}
-		p.advance()
+		no := p.match(TokenNo)
 		if !isKeywordIdentifier(p.current(), "CHAIN") {
-			return fmt.Errorf("expected CHAIN, got %s", p.current().Literal)
+			return false, false, syntaxErrorAt(fmt.Errorf("expected CHAIN, got %s", p.current().Literal), p.input, p.current())
 		}
 		p.advance()
+		chain = !no
 	}
 	if p.current().Type == TokenNo && p.peek().Type == TokenRelease {
 		p.advance()
 		p.advance()
+	} else if p.current().Type == TokenRelease {
+		if chain {
+			return false, false, syntaxErrorAt(fmt.Errorf("syntax error near RELEASE"), p.input, p.current())
+		}
+		p.advance()
+		release = true
 	}
-	return nil
+	return chain, release, nil
 }
 
 // parseCommit parses COMMIT
 func (p *Parser) parseCommit() (*CommitStmt, error) {
 	p.advance() // consume COMMIT
-	if err := p.skipCompletionType(); err != nil {
+	chain, release, err := p.parseCompletionType()
+	if err != nil {
 		return nil, err
 	}
-	return &CommitStmt{}, nil
+	return &CommitStmt{Chain: chain, Release: release}, nil
 }
 
 // parseRollback parses ROLLBACK
@@ -1007,10 +1013,11 @@ func (p *Parser) parseRollback() (Statement, error) {
 		}
 		return &RollbackStmt{ToSavepoint: name}, nil
 	}
-	if err := p.skipCompletionType(); err != nil {
+	chain, release, err := p.parseCompletionType()
+	if err != nil {
 		return nil, err
 	}
-	return &RollbackStmt{}, nil
+	return &RollbackStmt{Chain: chain, Release: release}, nil
 }
 
 func (p *Parser) parseSavepointName() (string, error) {
