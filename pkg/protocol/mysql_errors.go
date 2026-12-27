@@ -272,7 +272,7 @@ func mysqlErrorCode(err error) uint16 {
 	if errors.Is(err, query.ValuesFunctionDeprecated) {
 		return 1287 // ER_WARN_DEPRECATED_SYNTAX
 	}
-	if errors.Is(err, query.ValuesFunctionNoReplacement) {
+	if errors.Is(err, query.ValuesFunctionNoReplacement) || errors.Is(err, query.NoCacheDeprecated) {
 		return 1681 // ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT
 	}
 	var forward *catalog.ForwardReferenceError
@@ -321,7 +321,7 @@ func mysqlErrorCode(err error) uint16 {
 	case strings.Contains(msg, "should have one or more non-recursive query blocks followed by one or more recursive ones"):
 		return 3573 // ER_CTE_RECURSIVE_REQUIRES_NONRECURSIVE_FIRST
 	case strings.Contains(msg, "incorrect usage of update and order by"), strings.Contains(msg, "incorrect usage of update and limit"),
-		strings.Contains(msg, "incorrect usage of default and generated column"):
+		strings.Contains(msg, "incorrect usage of default and generated column"), strings.Contains(msg, "incorrect usage of all and distinct"):
 		return 1221 // ER_WRONG_USAGE: a multi-table UPDATE's ORDER BY or LIMIT, a generated column's DEFAULT
 	}
 	switch {
@@ -352,6 +352,18 @@ func mysqlErrorCode(err error) uint16 {
 		return 1493 // ER_RANGE_NOT_INCREASING_ERROR
 	case has("duplicate partition name"):
 		return 1517 // ER_SAME_NAME_PARTITION
+	case has("too many partitions (including subpartitions) were defined"):
+		return 1499 // ER_TOO_MANY_PARTITIONS_ERROR
+	case has("partitioning can use values in in partition definition", "partitioning can use values less than in partition definition"):
+		return 1480 // ER_ONLY_ON_RANGE_LIST_PARTITION
+	case has("multiple definition of same constant in list partitioning"):
+		return 1495 // ER_MULTIPLE_DEF_CONST_IN_LIST_PART_ERROR
+	case has("field in list of fields for partition function not found in table"):
+		return 1488 // ER_FIELD_NOT_FOUND_PART_ERROR
+	case has("is of a not allowed type for this type of partitioning"):
+		return 1659 // ER_FIELD_TYPE_NOT_ALLOWED_AS_PARTITION_FIELD
+	case has("must include all columns in the table's partitioning function"):
+		return 1503 // ER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF
 	case has("error in list of partitions to"):
 		return 1507 // ER_DROP_PARTITION_NON_EXISTENT
 	case has("cannot remove all partitions, use drop table instead"):
@@ -490,6 +502,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1111
 	case has("you cannot use the window function"):
 		return 3593
+	case has("you cannot nest a window function in the specification of window"):
+		return 3595 // ER_WINDOW_NESTED_WINDOW_FUNC_USE_IN_WINDOW_SPEC
 	case strings.HasPrefix(msg, "field of view '") && has("underlying table doesn't have a default value"):
 		return 1423
 	case strings.HasPrefix(msg, "can not insert into join view '"):
@@ -610,6 +624,12 @@ func mysqlErrorCode(err error) uint16 {
 		return 1411 // ER_WRONG_VALUE_FOR_TYPE
 	case has("incorrect parameter count in the call to native function"):
 		return 1582 // ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT (checked by the parser)
+	case strings.HasPrefix(msg, "parse error: unknown column '"):
+		return 1054 // an INSERT column list's qualifier (the parser's)
+	case has("each row of a values clause must have at least one column"):
+		return 3942 // ER_TABLE_VALUE_CONSTRUCTOR_MUST_HAVE_COLUMNS (the parser's)
+	case has("number of partitions = 0 is not an allowed value"):
+		return 1504 // ER_NO_PARTS_ERROR (the parser's)
 	case has("operand should contain ") && has(" column(s)"):
 		return 1241 // ER_OPERAND_COLUMNS (row widths are checked by the parser)
 	case has("unresolved table name `") && strings.HasSuffix(msg, "` in locking clause."):
@@ -996,8 +1016,8 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "Unknown table '"); i > 0 {
 			return msg[i:] // without the parser's "parse error: " prefix
 		}
-	case 1241, 3568, 3569, 3579, 3580, 3581, 3582, 3583, 3591:
-		return strings.TrimPrefix(msg, "parse error: ") // namedWindowError's message
+	case 1111, 1241, 1504, 3568, 3569, 3579, 3580, 3581, 3582, 3583, 3591, 3593, 3595, 3942:
+		return strings.TrimPrefix(msg, "parse error: ") // the parser's checks (namedWindowError, lockingTargetError, ...)
 	case 1222:
 		return "The used SELECT statements have a different number of columns" // without a derived table's prefix
 	case 1792:

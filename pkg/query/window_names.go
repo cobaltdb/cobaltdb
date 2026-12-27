@@ -141,6 +141,20 @@ func namedWindowError(tokens []Token) error {
 	if dupErr != nil {
 		return dupErr
 	}
+	// A window function in a window's specification is 3595.
+	hasOver := func(spec []Token) bool {
+		for _, t := range spec {
+			if t.Type == TokenOver {
+				return true
+			}
+		}
+		return false
+	}
+	for _, d := range order {
+		if hasOver(d.spec) {
+			return fmt.Errorf("You cannot nest a window function in the specification of window '%s'.", d.name) //nolint:staticcheck // MySQL's message (3595)
+		}
+	}
 	for i := 0; i+1 < len(tokens); i++ {
 		if tokens[i].Type != TokenOver {
 			continue
@@ -152,6 +166,9 @@ func namedWindowError(tokens []Token) error {
 			}
 		case TokenLParen:
 			if end := matchParen(i + 1); end > 0 {
+				if hasOver(tokens[i+2 : end]) {
+					return fmt.Errorf("You cannot nest a window function in the specification of window '<unnamed window>'.") //nolint:staticcheck // MySQL's message (3595)
+				}
 				if err := inherits("<unnamed window>", tokens[i+2:end]); err != nil {
 					return err
 				}

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An aggregate inside another aggregate or in GROUP BY is 1111, a window function in GROUP BY, HAVING or an aggregate's arguments 3593, and one in a window's specification 3595, as in MySQL; they failed with "FUNCTION sum does not exist" or ran (`AVG(SUM(a) OVER ())` returned NULL)
+- `UPDATE t SET q.col = ...` with a qualifier that is not the table's name (its alias when it has one, as written) is 1054 as in MySQL; it was dropped or applied anyway. DEFAULT(col) of an unknown column or table is 1054 (it was NULL), and an INSERT column list takes table-qualified names (`t.c`, `db.t.c`), others 1054
+- `SELECT DISTINCT ALL` (either order) is 1221, `VALUES ROW()` 3942, a VALUES row of another width names its row in 1136, and each SQL_NO_CACHE modifier raises warning 1681, as in MySQL
+- Partition definitions are checked as in MySQL: PARTITIONS 0 (1504) and past 8192 (1499), VALUES clauses the type does not take (1480), RANGE/LIST partitions without VALUES, repeated names (1517), RANGE bounds that do not increase (1493) or MAXVALUE before the last (1481), LIST values defined twice (1495, also by ADD PARTITION), unknown columns (1488, 1054 'partition function'), and in MySQL sessions non-integer columns partitioned by value (1659) and primary or unique keys missing a partitioning column (1503, also CREATE UNIQUE INDEX); such tables were created and misrouted rows
+
 ## [0.15.0] - 2026-12-27
 
 ### Added

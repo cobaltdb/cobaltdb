@@ -130,3 +130,24 @@ func eachSubquery(v reflect.Value, fn func(*query.SelectStmt)) {
 		}
 	}
 }
+
+// updateSetQualifierError is MySQL's 1054 for SET q.col of a single-table
+// UPDATE whose q is not the table's name, or its alias when it has one
+// (compared as written, as MySQL compares table names): the assignment
+// was dropped or applied to the table anyway.
+func updateSetQualifierError(stmt query.Statement) error {
+	u, ok := stmt.(*query.UpdateStmt)
+	if !ok || u.From != nil || len(u.Joins) > 0 {
+		return nil
+	}
+	valid := u.Alias
+	if valid == "" {
+		valid = u.Table
+	}
+	for _, set := range u.Set {
+		if set != nil && set.Table != "" && set.Table != valid {
+			return fmt.Errorf("Unknown column '%s.%s' in 'field list'", set.Table, set.Column) //nolint:staticcheck // MySQL's message (1054)
+		}
+	}
+	return nil
+}

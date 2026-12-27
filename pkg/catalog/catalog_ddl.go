@@ -168,6 +168,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 
 	// Handle partitioning if specified
 	if stmt.Partition != nil {
+		if err := partitionColumnsError(stmt.Partition, createTablePartitionTarget(stmt)); err != nil {
+			return err
+		}
 		partitionInfo, err := c.partitionInfoFor(stmt.Partition)
 		if err != nil {
 			return err

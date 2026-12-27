@@ -219,6 +219,55 @@ func VersionCommentWarnings(sql string) int {
 	}
 }
 
+// NoCacheDeprecated is MySQL's warning 1681 for the SQL_NO_CACHE select
+// modifier.
+var NoCacheDeprecated = errors.New("'SQL_NO_CACHE' is deprecated and will be removed in a future release.") //nolint:staticcheck // MySQL's message (1681)
+
+// NoCacheModifiers counts the SQL_NO_CACHE select modifiers of sql (an
+// unquoted SQL_NO_CACHE after SELECT, DISTINCT, ALL or another modifier
+// and not before ',' or FROM, as skipSelectModifiers reads them): MySQL
+// warns once for each.
+func NoCacheModifiers(sql string) int {
+	if len(sql) > maxSQLInputBytes || !strings.Contains(strings.ToUpper(sql), "SQL_NO_CACHE") {
+		return 0
+	}
+	toks, err := Tokenize(sql)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for i := 1; i+1 < len(toks); i++ {
+		t := toks[i]
+		if t.Type != TokenIdentifier || t.Quoted || !strings.EqualFold(t.Literal, "SQL_NO_CACHE") {
+			continue
+		}
+		if next := toks[i+1].Type; next == TokenComma || next == TokenFrom {
+			continue
+		}
+		for j := i - 1; j >= 0; j-- {
+			prev := toks[j]
+			if prev.Type == TokenSelect {
+				n++
+				break
+			}
+			if prev.Type == TokenDistinct || prev.Type == TokenAll || (prev.Type == TokenIdentifier && !prev.Quoted && selectModifierWord(prev.Literal)) {
+				continue
+			}
+			break
+		}
+	}
+	return n
+}
+
+func selectModifierWord(w string) bool {
+	switch strings.ToUpper(w) {
+	case "SQL_CALC_FOUND_ROWS", "SQL_NO_CACHE", "SQL_CACHE", "HIGH_PRIORITY", "STRAIGHT_JOIN",
+		"SQL_SMALL_RESULT", "SQL_BIG_RESULT", "SQL_BUFFER_RESULT", "DISTINCTROW":
+		return true
+	}
+	return false
+}
+
 // NextToken returns the next token from the input, with its offsets.
 func (l *Lexer) NextToken() Token {
 	tok := l.nextToken()

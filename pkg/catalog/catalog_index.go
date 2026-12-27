@@ -54,6 +54,15 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 	if err := duplicateKeyPart(stmt.Columns); err != nil {
 		return err
 	}
+	if stmt.Unique && !stmt.Hidden && table.Partition != nil && updateSetSequential() {
+		names := partitionColumnNames(table.Partition)
+		if len(names) == 0 && table.Partition.Type == query.PartitionTypeKey {
+			names = table.PrimaryKey // KEY () partitions by the primary key
+		}
+		if !keyHoldsAll(keyColumns, names) {
+			return fmt.Errorf("A UNIQUE INDEX must include all columns in the table's partitioning function (prefixed columns are not considered).") //nolint:staticcheck // MySQL's message (1503)
+		}
+	}
 
 	if stmt.Spatial {
 		if err := checkSpatialIndexColumns(table, keyColumns); err != nil {

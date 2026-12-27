@@ -545,7 +545,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   table (`logicalTreeName`). Each row of an INSERT is routed to its own
   partition (`partitionTreeForRow`: the value is `PartitionInfo.Expr`
   evaluated over the row, the column's, or the first primary key
-  column's for KEY (); `partitionForValue` routes it as MySQL does, NULL
+  column's for KEY (); `partitionForValue` routes it as MySQL does (definitions checked first, `partitionLayoutError` and `partitionColumnsError`, `catalog_partition_check.go`), NULL
   to the first RANGE partition, LIST by `ListKeys`, RANGE COLUMNS by
   `Bound`, 1526 when no partition takes it; SELECT reads every
   partition; an UPDATE whose new values route elsewhere moves the row: a
@@ -951,6 +951,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (3579-3583, 3591) come from `namedWindowError`
   (`pkg/query/window_names.go`), which `Parse` returns first; FOR
   UPDATE OF targets are checked by `lockingTargetError` (3568/3569).
+  Each SELECT block's aggregates and window functions are placed as
+  MySQL allows when it is parsed (`groupFunctionUseError`,
+  `pkg/query/group_function_use.go`: 1111 nested or in GROUP BY, 3593
+  in GROUP BY/HAVING/an aggregate's arguments; 3595 on the tokens).
 - **Warnings (diagnostics area)** — catalog code records conditions on
   the statement's goroutine (`noteWarning`/`noteNote`,
   `catalog_warnings.go`; lent to parallel workers with the clock, reset

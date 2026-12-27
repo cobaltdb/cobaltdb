@@ -1,0 +1,234 @@
+package query
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// errInvalidGroupUse is MySQL's 1111 for an aggregate where none may be.
+var errInvalidGroupUse = errors.New("Invalid use of group function") //nolint:staticcheck // MySQL's message (1111)
+
+// groupFunctionUseError checks where one query block uses aggregates and
+// window functions, as MySQL does when it resolves the block: an
+// aggregate inside another's arguments or in GROUP BY is 1111, a window
+// function in GROUP BY, HAVING or an aggregate's arguments 3593 (a
+// window function in a window's specification is 3595, checked on the
+// tokens by namedWindowError). Subqueries are blocks of their own. Such
+// statements failed with unrelated errors ("FUNCTION sum does not
+// exist") or ran.
+func groupFunctionUseError(stmt *SelectStmt) error {
+	for _, col := range stmt.Columns {
+		if err := groupUseIn(col, false); err != nil {
+			return err
+		}
+	}
+	for _, g := range stmt.GroupBy {
+		if err := groupByUse(g); err != nil {
+			return err
+		}
+	}
+	if stmt.Having != nil {
+		if w := windowIn(stmt.Having); w != "" {
+			return windowContextError(w)
+		}
+		if err := groupUseIn(stmt.Having, false); err != nil {
+			return err
+		}
+	}
+	for _, ob := range stmt.OrderBy {
+		if ob != nil {
+			if err := groupUseIn(ob.Expr, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func windowContextError(fn string) error {
+	return fmt.Errorf("You cannot use the window function '%s' in this context.'", strings.ToLower(fn)) //nolint:staticcheck // MySQL's message (3593), its quote included
+}
+
+// isAggregateCall reports whether a call is a group aggregate.
+func isAggregateCall(fc *FunctionCall) bool {
+	switch strings.ToUpper(fc.Name) {
+	case "COUNT", "SUM", "AVG", "GROUP_CONCAT", "JSON_ARRAYAGG", "JSON_OBJECTAGG",
+		"STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP",
+		"BIT_AND", "BIT_OR", "BIT_XOR", "ST_COLLECT":
+		return true
+	case "MIN", "MAX":
+		return len(fc.Args) == 1
+	}
+	return false
+}
+
+// groupByUse refuses an aggregate (1111) or a window function (3593) in a
+// GROUP BY item.
+func groupByUse(e Expression) error {
+	var err error
+	eachBlockNode(e, func(n Expression) bool {
+		switch x := n.(type) {
+		case *WindowExpr:
+			err = windowContextError(x.Function)
+		case *FunctionCall:
+			if isAggregateCall(x) {
+				err = errInvalidGroupUse
+			}
+		}
+		return err == nil
+	})
+	return err
+}
+
+// windowIn names the first window function of e outside subqueries.
+func windowIn(e Expression) string {
+	name := ""
+	eachBlockNode(e, func(n Expression) bool {
+		if w, ok := n.(*WindowExpr); ok {
+			name = w.Function
+			return false
+		}
+		return true
+	})
+	return name
+}
+
+// groupUseIn refuses an aggregate inside another aggregate's arguments
+// (1111) and a window function inside an aggregate's or a window
+// function's arguments (3593). A window aggregate may take a group
+// aggregate (SUM(SUM(a)) OVER ()).
+func groupUseIn(e Expression, inAggregate bool) error {
+	var err error
+	var walk func(Expression, bool, bool) bool
+	walk = func(e Expression, inAgg, inWindow bool) bool {
+		switch x := e.(type) {
+		case nil:
+			return true
+		case *FunctionCall:
+			if isAggregateCall(x) {
+				if inAgg {
+					err = errInvalidGroupUse
+					return false
+				}
+				inAgg = true
+			}
+			for _, a := range x.Args {
+				if !walk(a, inAgg, inWindow) {
+					return false
+				}
+			}
+			if !walk(x.Filter, inAgg, inWindow) {
+				return false
+			}
+			for _, ob := range x.OrderBy {
+				if ob != nil && !walk(ob.Expr, inAgg, inWindow) {
+					return false
+				}
+			}
+			return true
+		case *WindowExpr:
+			if inAgg || inWindow {
+				err = windowContextError(x.Function)
+				return false
+			}
+			for _, a := range x.Args {
+				if !walk(a, false, true) {
+					return false
+				}
+			}
+			return walk(x.Filter, false, true)
+		}
+		ok := true
+		eachChild(e, func(c Expression) bool {
+			ok = walk(c, inAgg, inWindow)
+			return ok
+		})
+		return ok
+	}
+	walk(e, inAggregate, false)
+	return err
+}
+
+// eachBlockNode calls fn for e and each node below it outside subqueries
+// until fn returns false.
+func eachBlockNode(e Expression, fn func(Expression) bool) bool {
+	if e == nil {
+		return true
+	}
+	if !fn(e) {
+		return false
+	}
+	ok := true
+	eachChild(e, func(c Expression) bool {
+		ok = eachBlockNode(c, fn)
+		return ok
+	})
+	return ok
+}
+
+// eachChild calls fn for the direct children of e that belong to e's
+// query block (not subqueries), until fn returns false. Node kinds it
+// does not know have no children here.
+func eachChild(e Expression, fn func(Expression) bool) {
+	visit := func(list ...Expression) bool {
+		for _, c := range list {
+			if c != nil && !fn(c) {
+				return false
+			}
+		}
+		return true
+	}
+	switch x := e.(type) {
+	case *BinaryExpr:
+		visit(x.Left, x.Right)
+	case *UnaryExpr:
+		visit(x.Expr)
+	case *FunctionCall:
+		if !visit(x.Args...) || !visit(x.Filter) {
+			return
+		}
+		for _, ob := range x.OrderBy {
+			if ob != nil && !visit(ob.Expr) {
+				return
+			}
+		}
+	case *WindowExpr:
+		if !visit(x.Args...) || !visit(x.Filter) || !visit(x.PartitionBy...) {
+			return
+		}
+		for _, ob := range x.OrderBy {
+			if ob != nil && !visit(ob.Expr) {
+				return
+			}
+		}
+	case *RowExpr:
+		visit(x.Items...)
+	case *InExpr:
+		if visit(x.Expr) && x.Subquery == nil {
+			visit(x.List...)
+		}
+	case *BetweenExpr:
+		visit(x.Expr, x.Lower, x.Upper)
+	case *LikeExpr:
+		visit(x.Expr, x.Pattern, x.Escape)
+	case *IsNullExpr:
+		visit(x.Expr)
+	case *CastExpr:
+		visit(x.Expr)
+	case *CaseExpr:
+		if !visit(x.Expr) {
+			return
+		}
+		for _, w := range x.Whens {
+			if !visit(w.Condition, w.Result) {
+				return
+			}
+		}
+		visit(x.Else)
+	case *AliasExpr:
+		visit(x.Expr)
+	case *JSONPathExpr:
+		visit(x.Column)
+	}
+}

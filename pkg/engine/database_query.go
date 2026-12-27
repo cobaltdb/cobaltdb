@@ -614,6 +614,9 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 		if t := targetTableInSubquery(stmt); t != "" {
 			return Result{}, errTargetTableInSubquery(t)
 		}
+		if err := updateSetQualifierError(stmt); err != nil {
+			return Result{}, err
+		}
 	}
 	if sess != nil && sess.safeUpdatesOn() {
 		// Before the statement is rewritten (ORDER BY/LIMIT to keys).

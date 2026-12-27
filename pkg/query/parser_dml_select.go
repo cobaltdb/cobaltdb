@@ -9,6 +9,9 @@ import (
 	"unicode/utf8"
 )
 
+// errIncorrectAllDistinct is MySQL's 1221 for SELECT DISTINCT ALL.
+var errIncorrectAllDistinct = errors.New("Incorrect usage of ALL and DISTINCT") //nolint:staticcheck // MySQL's message (1221)
+
 // parseSelect parses a SELECT statement
 func (p *Parser) parseSelect() (*SelectStmt, error) {
 	stmt := &SelectStmt{}
@@ -16,6 +19,7 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 
 	// DISTINCT?
 	stmt.CalcFoundRows = p.skipSelectModifiers()
+	all := false
 	if p.match(TokenDistinct) {
 		stmt.Distinct = true
 	} else if isKeywordIdentifier(p.current(), "DISTINCTROW") && !p.current().Quoted {
@@ -23,10 +27,15 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 		stmt.Distinct = true
 	} else {
 		// ALL is the default SELECT mode; consume it when present.
-		_ = p.match(TokenAll)
+		all = p.match(TokenAll)
 	}
 	if p.skipSelectModifiers() {
 		stmt.CalcFoundRows = true
+	}
+	// DISTINCT and ALL together (in either order, modifiers between) are
+	// MySQL's 1221.
+	if (stmt.Distinct && p.current().Type == TokenAll) || (all && (p.current().Type == TokenDistinct || isKeywordIdentifier(p.current(), "DISTINCTROW") && !p.current().Quoted)) {
+		return nil, errIncorrectAllDistinct
 	}
 
 	// Column list
@@ -137,6 +146,9 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 		}
 	}
 
+	if err := groupFunctionUseError(stmt); err != nil {
+		return nil, err
+	}
 	return stmt, nil
 }
 
@@ -1508,6 +1520,39 @@ func (p *Parser) consumeMySQLInsertModifiers() (delayed bool) {
 	return delayed
 }
 
+// parseInsertColumnList parses an INSERT's column list, whose names may
+// be qualified by the table (t.c, db.t.c) as MySQL allows; another
+// qualifier is MySQL's 1054.
+func (p *Parser) parseInsertColumnList(table string) ([]string, error) {
+	var ids []string
+	for {
+		tok := p.current()
+		if !(tok.Type == TokenIdentifier || (tok.Literal != "" && tok.Type != TokenEOF && tok.Type != TokenRParen && tok.Type != TokenComma)) {
+			return nil, fmt.Errorf("expected IDENTIFIER, got %s", tok.Literal)
+		}
+		parts := []string{tok.Literal}
+		p.advance()
+		for len(parts) < 3 && p.current().Type == TokenDot && p.peek().Literal != "" && p.peek().Type != TokenEOF {
+			p.advance()
+			parts = append(parts, p.current().Literal)
+			p.advance()
+		}
+		if len(parts) > 1 {
+			name := table
+			if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+				name = name[dot+1:]
+			}
+			if parts[len(parts)-2] != name {
+				return nil, fmt.Errorf("Unknown column '%s' in 'field list'", strings.Join(parts, ".")) //nolint:staticcheck // MySQL's message (1054)
+			}
+		}
+		ids = append(ids, parts[len(parts)-1])
+		if !p.match(TokenComma) {
+			return ids, nil
+		}
+	}
+}
+
 func (p *Parser) consumeMySQLReplaceModifiers() (delayed bool) {
 	for isMySQLReplaceModifier(p.current()) {
 		delayed = delayed || toUpperFast(p.current().Literal) == "DELAYED"
@@ -1596,7 +1641,7 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 		// Subquery after column list: (col1, col2) SELECT ...
 		p.advance()
 		if p.current().Type != TokenRParen { // () lists no columns (MySQL)
-			columns, err := p.parseIdentifierList()
+			columns, err := p.parseInsertColumnList(stmt.Table)
 			if err != nil {
 				return nil, err
 			}
@@ -3751,13 +3796,16 @@ func (p *Parser) parseValuesStatement() (*SelectStmt, error) {
 		return nil, err
 	}
 	var body Statement
-	width := -1
+	width, rows := -1, 0
 	for {
 		if p.current().Type == TokenRow {
 			p.advance()
 		}
 		if _, err := p.expect(TokenLParen); err != nil {
 			return nil, err
+		}
+		if p.current().Type == TokenRParen {
+			return nil, fmt.Errorf("Each row of a VALUES clause must have at least one column, unless when used as source in an INSERT statement.") //nolint:staticcheck // MySQL's message (3942)
 		}
 		values, err := p.parseExpressionList()
 		if err != nil {
@@ -3766,8 +3814,9 @@ func (p *Parser) parseValuesStatement() (*SelectStmt, error) {
 		if _, err := p.expect(TokenRParen); err != nil {
 			return nil, err
 		}
+		rows++
 		if width >= 0 && len(values) != width {
-			return nil, fmt.Errorf("Column count doesn't match value count at row 2") //nolint:staticcheck // MySQL's message (1136)
+			return nil, fmt.Errorf("Column count doesn't match value count at row %d", rows) //nolint:staticcheck // MySQL's message (1136)
 		}
 		width = len(values)
 		row := &SelectStmt{Columns: values}

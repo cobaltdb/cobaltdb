@@ -712,6 +712,9 @@ func (p *Parser) parsePartitionDefs(def *PartitionDef) error {
 			return err
 		}
 		num, err := strconv.Atoi(count.Literal)
+		if err == nil && num == 0 {
+			return fmt.Errorf("Number of partitions = 0 is not an allowed value") //nolint:staticcheck // MySQL's message (1504)
+		}
 		if err != nil || num <= 0 {
 			return fmt.Errorf("invalid partition count: %s", count.Literal)
 		}

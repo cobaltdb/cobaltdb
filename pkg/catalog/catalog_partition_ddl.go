@@ -126,6 +126,10 @@ func (c *Catalog) AddPartitions(tableName string, def *query.PartitionDef) error
 		}
 		added = append(added, pd)
 	}
+	all := append(append([]PartitionDef(nil), info.Partitions...), added...)
+	if err := partitionLayoutError(info.Type, info.ColumnsForm, 0, all, def.Partitions); err != nil {
+		return err
+	}
 	for i := range added {
 		tree, err := btree.NewBTree(c.pool)
 		if err != nil {
@@ -395,6 +399,9 @@ func (c *Catalog) partitionInfoFor(def *query.PartitionDef) (*PartitionInfo, err
 			info.Partitions = append(info.Partitions, PartitionDef{Name: fmt.Sprintf("p%d", i)})
 		}
 	}
+	if err := partitionLayoutError(info.Type, info.ColumnsForm, def.NumPartitions, info.Partitions, def.Partitions); err != nil {
+		return nil, err
+	}
 	return info, nil
 }
 
@@ -426,6 +433,9 @@ func (c *Catalog) RepartitionTable(tableName string, def *query.PartitionDef) er
 	}
 	var info *PartitionInfo
 	if def != nil {
+		if err := partitionColumnsError(def, c.tablePartitionTarget(table)); err != nil {
+			return err
+		}
 		if info, err = c.partitionInfoFor(def); err != nil {
 			return err
 		}
