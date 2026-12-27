@@ -50,6 +50,8 @@ type filesortPlan struct {
 	// columns then the primary key's), a covering index or one a WHERE
 	// equality looks up (a forced sort, filesortTablePlanFor).
 	inputCols []string
+	// inputDesc marks inputCols read from a descending key part.
+	inputDesc []bool
 }
 
 // filesortSortBufferBytes is the share of MySQL's default sort_buffer_size
@@ -87,8 +89,8 @@ func (c *Catalog) mysqlFilesortPlan(table *TableDef, stmt *query.SelectStmt, arg
 		keyCols[i] = filesortOrderColumn(ob.Expr, i, stmt, selectCols, table)
 	}
 	plan, pkWhere := c.filesortTablePlan(table, stmt, keyCols)
-	if plan == nil {
-		return nil
+	if plan == nil || plan.inputCols != nil {
+		return nil // a covering index scan: rows reach the sort in its order
 	}
 	maxRows, ok := c.filesortMaxRows(stmt, args)
 	if !ok {
@@ -179,6 +181,7 @@ func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, 
 		return append(append([]string(nil), k...), table.PrimaryKey...)
 	}
 	var inputCols []string
+	var inputDesc []bool
 	if stmt.Where != nil {
 		where := joinReadColumns(&query.SelectStmt{From: stmt.From, Where: stmt.Where}, alias, table.Columns)
 		if where == nil {
@@ -249,6 +252,20 @@ func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, 
 			inputCols = withPK(k) // scanned in its order, then sorted
 			break
 		}
+		if covered && !forced && inputCols == nil && !pkWhere {
+			// MySQL scans the shortest covering index (or the table) and
+			// sorts what it read.
+			best, _ := c.coveringScanIndex(table, read)
+			if best == nil {
+				break // the table, in primary key order
+			}
+			inputCols = withPK(best.Columns)
+			inputDesc = make([]bool, len(inputCols))
+			for i := range best.Columns {
+				inputDesc[i] = best.partDesc(i)
+			}
+			break
+		}
 		if covered && !(forced && inputCols != nil) {
 			return nil, false
 		}
@@ -266,7 +283,7 @@ func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, 
 		}
 		rec += n
 	}
-	plan = &filesortPlan{estRows: c.estimatedTableRows(table), maxRows: -1, keyInput: keyInput, inputCols: inputCols}
+	plan = &filesortPlan{estRows: c.estimatedTableRows(table), maxRows: -1, keyInput: keyInput, inputCols: inputCols, inputDesc: inputDesc}
 	for _, col := range keyCols {
 		if col == nil {
 			rec += 64
@@ -872,9 +889,11 @@ func (c *Catalog) filesortGroupInput(table *TableDef, stmt *query.SelectStmt, wh
 	if plan != nil && plan.inputCols != nil {
 		// Rows read through an index: in its order, ties in table order.
 		cols := make([]int, 0, len(plan.inputCols))
-		for _, name := range plan.inputCols {
+		var descs []bool
+		for i, name := range plan.inputCols {
 			if j := table.GetColumnIndex(name); j >= 0 {
 				cols = append(cols, j)
+				descs = append(descs, i < len(plan.inputDesc) && plan.inputDesc[i])
 			}
 		}
 		rowsOf := make([][]interface{}, len(live))
@@ -886,12 +905,15 @@ func (c *Catalog) filesortGroupInput(table *TableDef, stmt *query.SelectStmt, wh
 			pos[i] = i
 		}
 		slices.SortStableFunc(pos, func(a, b int) int {
-			for _, j := range cols {
+			for ci, j := range cols {
 				va, vb := rowsOf[a][j], rowsOf[b][j]
 				if k := columnFoldKind(&table.Columns[j]); k.on() {
 					va, vb = k.fold(va), k.fold(vb)
 				}
 				if cmp := compareValues(va, vb); cmp != 0 {
+					if descs[ci] {
+						return -cmp
+					}
 					return cmp
 				}
 			}
@@ -905,7 +927,8 @@ func (c *Catalog) filesortGroupInput(table *TableDef, stmt *query.SelectStmt, wh
 		live, keys = sortedLive, sortedKeys
 	}
 	if plan == nil || plan.keyInput {
-		// An index read: key order (ascending), ties in table order.
+		// An index read: key order (a descending part's reversed), ties
+		// in table order.
 		pos := make([]int, len(live))
 		for i := range pos {
 			pos[i] = i
@@ -913,6 +936,9 @@ func (c *Catalog) filesortGroupInput(table *TableDef, stmt *query.SelectStmt, wh
 		slices.SortStableFunc(pos, func(a, b int) int {
 			for i := 0; i < len(keys[a]) && i < len(keys[b]); i++ {
 				if cmp := compareValues(keys[a][i], keys[b][i]); cmp != 0 {
+					if i < len(specs) && specs[i].desc {
+						return -cmp
+					}
 					return cmp
 				}
 			}

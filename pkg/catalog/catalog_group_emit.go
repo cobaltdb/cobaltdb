@@ -180,10 +180,10 @@ func (c *Catalog) emitGroupRows(em *groupRowEmitter, empty [][]interface{}, fold
 // followed by its placement keys (the group key values when byKey, then
 // the group's first-appearance number), as spilledGroupResultRows places
 // held rows.
-func (c *Catalog) placementSort(width, nspecs int, byKey bool) *sortedScan {
+func (c *Catalog) placementSort(width int, specs []groupBySpec, byKey bool) *sortedScan {
 	n := 1
 	if byKey {
-		n += nspecs
+		n += len(specs)
 	}
 	o := &rowOrder{
 		orderBy:   make([]*query.OrderByExpr, n),
@@ -193,7 +193,7 @@ func (c *Catalog) placementSort(width, nspecs int, byKey bool) *sortedScan {
 		jsonKinds: make([]int, n),
 	}
 	for i := range o.orderBy {
-		o.orderBy[i] = &query.OrderByExpr{}
+		o.orderBy[i] = &query.OrderByExpr{Desc: byKey && i < len(specs) && specs[i].desc}
 		o.colIdxs[i] = width + i
 	}
 	s := &sortedScan{order: o, nkeys: n, visible: width}

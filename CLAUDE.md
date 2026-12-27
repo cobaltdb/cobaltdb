@@ -753,7 +753,23 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   counts as whole, `markWholeStatement`, an INSERT ... SELECT source
   does not, being streamed into the table); ungrouped order-sensitive
   aggregates read their rows in it (`ungroupedCoveringOrder`, through
-  `filesortGroupInput`; `SetCoveringScanOrder`, `TestCoveringIndexScanOrder`). An ENUM
+  `filesortGroupInput`; `SetCoveringScanOrder`, `TestCoveringIndexScanOrder`).
+  GROUP BY follows the same reads (`TestGroupByIndexReadOrder`): one
+  grouped through an index (`groupReadIndex`) feeds its rows in that
+  index's order (`groupIndexRowOrder`) and a descending first part orders
+  the groups descending (`groupBySpec.desc`, honored by every group-key
+  sort: `groupOrderByKey`, spilled placement); one grouped in a temporary
+  table feeds the covering index's order (`groupedCoveringOrder`); a
+  sort-based one sorts the covering scan (`filesortPlan.inputCols`/
+  `inputDesc` from `coveringScanIndex`); and a GROUP BY of a unique key
+  without aggregates is a plain scan (`groupingRemoved`). The orderings
+  that feed rows (these and `ungroupedCoveringOrder`) read and sort every
+  row, so they apply to tables of up to `groupCoverMaxRows` (16,384)
+  rows. An ORDER BY a covering index leading with its columns serves
+  (same or all reversed directions) gets the index's other columns and
+  the primary key as tie-breakers (`coveringOrderTies`,
+  `TestOrderByCoveringIndexTies`), except one item with LIMIT, which
+  keeps the ordered index walk (`orderedLimitShape`). An ENUM
   column sorts by declaration position and a SET column by its bit mask
   (`selectColInfo.enum` from `orderValues`,
   `catalog_enum.go`; single-table and grouped queries, not joins). In a

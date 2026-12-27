@@ -2007,15 +2007,22 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 
 	// Without ORDER BY, MySQL returns rows read through a covering
 	// secondary index in its order (catalog_covering_order.go).
-	if len(stmt.OrderBy) == 0 && stmt.AsOf == nil && whole {
-		windows := false
-		for _, ci := range selectCols {
-			if ci.isWindow || len(ci.embeddedWindows) > 0 {
-				windows = true
-				break
-			}
+	windows := false
+	for _, ci := range selectCols {
+		if ci.isWindow || len(ci.embeddedWindows) > 0 {
+			windows = true
+			break
 		}
+	}
+	if len(stmt.OrderBy) == 0 && stmt.AsOf == nil && whole {
 		if order := cat.coveringScanOrder(table, stmt, windows); order != nil {
+			cp := *stmt
+			cp.OrderBy = order
+			stmt = &cp
+		}
+	} else if len(stmt.OrderBy) > 0 && stmt.AsOf == nil && whole && len(stmt.GroupBy) == 0 && !windows {
+		// An ORDER BY a covering index serves leaves ties in its order.
+		if order := cat.coveringOrderTies(table, stmt, false); order != nil {
 			cp := *stmt
 			cp.OrderBy = order
 			stmt = &cp

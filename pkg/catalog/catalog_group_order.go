@@ -60,7 +60,7 @@ func (c *Catalog) groupOrderByKey(columns []ColumnDef, args []interface{}, specs
 		ka, kb := keys[out[a]], keys[out[b]]
 		for i := 0; i < len(ka) && i < len(kb); i++ {
 			if cmp := compareValues(ka[i], kb[i]); cmp != 0 {
-				return cmp < 0
+				return (cmp < 0) != (i < len(specs) && specs[i].desc)
 			}
 		}
 		return false

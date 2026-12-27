@@ -648,6 +648,9 @@ func (c *Catalog) mergeSpilledGroups(g *groupFolder, states map[string]*groupSta
 		if byKey {
 			for i := 0; i < len(a.keys) && i < len(b.keys); i++ {
 				if cmp := compareValues(a.keys[i], b.keys[i]); cmp != 0 {
+					if i < len(specs) && specs[i].desc {
+						return -cmp
+					}
 					return cmp
 				}
 			}
@@ -663,7 +666,7 @@ func (c *Catalog) mergeSpilledGroups(g *groupFolder, states map[string]*groupSta
 	var out []placed
 	var ps *sortedScan
 	if em != nil {
-		ps = c.placementSort(width, len(specs), byKey)
+		ps = c.placementSort(width, specs, byKey)
 		defer ps.close()
 	}
 	byTop := func(a, b placed) int {

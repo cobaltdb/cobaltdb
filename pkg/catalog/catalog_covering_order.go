@@ -37,7 +37,7 @@ func (c *Catalog) coveringScanOrder(table *TableDef, stmt *query.SelectStmt, has
 			return nil
 		}
 	}
-	return c.coveringReadOrder(table, stmt, hasWindowFuncs)
+	return c.coveringReadOrder(table, stmt, hasWindowFuncs, false)
 }
 
 // ungroupedCoveringOrder is coveringScanOrder for an aggregate without
@@ -45,16 +45,41 @@ func (c *Catalog) coveringScanOrder(table *TableDef, stmt *query.SelectStmt, has
 // keys, all ascending, when the result depends on that order
 // (orderSensitiveAggregates), else nil.
 func (c *Catalog) ungroupedCoveringOrder(table *TableDef, stmt *query.SelectStmt) []*query.OrderByExpr {
-	if stmt == nil || len(stmt.GroupBy) > 0 || stmt.AsOf != nil || !orderSensitiveAggregates(table, stmt) {
+	if stmt == nil || len(stmt.GroupBy) > 0 || stmt.AsOf != nil || !orderSensitiveAggregates(table, stmt) ||
+		c.estimatedTableRows(table) > groupCoverMaxRows {
 		return nil
 	}
-	order := c.coveringReadOrder(table, stmt, false)
-	for _, ob := range order {
-		if ob.Desc {
-			return nil
+	return c.coveringReadOrder(table, stmt, false, false)
+}
+
+// groupedCoveringOrder is ungroupedCoveringOrder for a GROUP BY MySQL
+// groups in a temporary table (no index leads with its columns, no
+// sort-based aggregate): it meets the rows in the covering index's order,
+// which gives the groups' first-appearance order, a case-insensitive
+// group's spelling and the order inside GROUP_CONCAT.
+func (c *Catalog) groupedCoveringOrder(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec) []*query.OrderByExpr {
+	if stmt == nil || len(stmt.GroupBy) == 0 || stmt.AsOf != nil || stmt.Rollup || sortBasedAggregates(stmt) ||
+		c.estimatedTableRows(table) > groupCoverMaxRows {
+		return nil
+	}
+	if c.groupIndexRead(table, stmt, specs, len(stmt.OrderBy) > 0) != nil && !c.groupingRemoved(table, stmt, specs) {
+		return nil
+	}
+	if len(specs) <= len(table.PrimaryKey) {
+		leadsPK := true
+		for i, spec := range specs {
+			if spec.index < 0 || spec.index >= len(table.Columns) || !strings.EqualFold(table.Columns[spec.index].Name, table.PrimaryKey[i]) {
+				leadsPK = false
+				break
+			}
+		}
+		if leadsPK && !(len(specs) == len(table.PrimaryKey) && c.groupingRemoved(table, stmt, specs)) {
+			return nil // grouped through the clustered primary key: table order
 		}
 	}
-	return order
+	cp := *stmt
+	cp.OrderBy = nil
+	return c.coveringReadOrder(table, &cp, false, true)
 }
 
 // orderSensitiveAggregates reports select items of an ungrouped
@@ -63,6 +88,12 @@ func (c *Catalog) ungroupedCoveringOrder(table *TableDef, stmt *query.SelectStmt
 // statistical aggregates and SUM/AVG of a floating column (their last
 // digits), or a column outside an aggregate (its first row's value).
 func orderSensitiveAggregates(table *TableDef, stmt *query.SelectStmt) bool {
+	return orderSensitiveItems(table, stmt, nil)
+}
+
+// orderSensitiveItems is orderSensitiveAggregates where the columns in
+// grouped (lower case) are the group's own value, the same in every row.
+func orderSensitiveItems(table *TableDef, stmt *query.SelectStmt, grouped map[string]bool) bool {
 	sensitive := false
 	var walk func(e query.Expression, inAgg bool)
 	walk = func(e query.Expression, inAgg bool) {
@@ -72,8 +103,12 @@ func orderSensitiveAggregates(table *TableDef, stmt *query.SelectStmt) bool {
 		switch x := e.(type) {
 		case *query.AliasExpr:
 			walk(x.Expr, inAgg)
-		case *query.Identifier, *query.QualifiedIdentifier:
-			if !inAgg {
+		case *query.Identifier:
+			if !inAgg && !grouped[strings.ToLower(x.Name)] {
+				sensitive = true
+			}
+		case *query.QualifiedIdentifier:
+			if !inAgg && !grouped[strings.ToLower(x.Column)] {
 				sensitive = true
 			}
 		case *query.FunctionCall:
@@ -117,107 +152,27 @@ func orderSensitiveAggregates(table *TableDef, stmt *query.SelectStmt) bool {
 
 // coveringReadOrder is the index order of coveringScanOrder, aggregates
 // allowed.
-func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, hasWindowFuncs bool) []*query.OrderByExpr {
-	if coveringOrderOff || table == nil || stmt == nil || stmt.From == nil || len(stmt.OrderBy) > 0 ||
-		len(stmt.Joins) > 0 || len(stmt.GroupBy) > 0 || stmt.Having != nil ||
-		hasWindowFuncs || table.Partition != nil || table.Type == "foreign" || table.Temporary ||
-		stmt.From.Subquery != nil || stmt.From.SubqueryStmt != nil ||
-		(c.enableRLS && c.rlsManager != nil) || !updateSetSequential() {
+func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, hasWindowFuncs, grouped bool) []*query.OrderByExpr {
+	if !c.coveringShape(table, stmt, hasWindowFuncs, grouped) {
 		return nil
-	}
-	if _, ok := c.tableTrees[strings.ToLower(table.Name)]; !ok {
-		if _, ok := c.tableTrees[table.Name]; !ok {
-			return nil // a view, CTE or derived result set
-		}
-	}
-	for _, col := range table.Columns {
-		if col.Hidden {
-			return nil // a functional key part
-		}
 	}
 	alias := refAlias(stmt.From)
 	read := joinReadColumns(stmt, alias, table.Columns)
 	if read == nil {
 		return nil
 	}
-	inPK := func(name string) bool {
-		for _, k := range table.PrimaryKey {
-			if strings.EqualFold(k, name) {
-				return true
+	if len(stmt.GroupBy) > 0 {
+		for _, g := range stmt.GroupBy {
+			for _, name := range unqualifiedColumnNames(g) {
+				if k := table.GetColumnIndex(name); k >= 0 {
+					read[k] = true
+				}
 			}
 		}
-		return false
 	}
-	var indexes []*IndexDef
-	for _, idx := range c.indexes {
-		if idx != nil && strings.EqualFold(idx.TableName, table.Name) && !idx.Hidden {
-			indexes = append(indexes, idx)
-		}
-	}
-	sortTableIndexes(table, indexes)
-	// The keys MySQL could read: the primary key leads too.
-	leaders := map[string]int{}
-	if len(table.PrimaryKey) > 0 {
-		leaders[strings.ToLower(table.PrimaryKey[0])]++
-	}
-	var best *IndexDef
-	bestLen := -1
-	for _, idx := range indexes {
-		if len(idx.Columns) == 0 || idx.Invisible {
-			continue
-		}
-		leaders[strings.ToLower(idx.Columns[0])]++
-		if idx.Spatial || idx.prefixKeyed() {
-			continue
-		}
-		in := map[string]bool{}
-		n := 0
-		usable := true
-		for _, name := range idx.Columns {
-			in[strings.ToLower(name)] = true
-			j := table.GetColumnIndex(name)
-			if j < 0 {
-				usable = false
-				break
-			}
-			b, ok := mysqlKeyPartLength(&table.Columns[j], table, inPK(name))
-			if !ok {
-				usable = false
-				break
-			}
-			n += b
-		}
-		if !usable {
-			continue
-		}
-		for _, name := range table.PrimaryKey {
-			in[strings.ToLower(name)] = true
-		}
-		covered := true
-		for i, need := range read {
-			if need && !in[strings.ToLower(table.Columns[i].Name)] {
-				covered = false
-				break
-			}
-		}
-		if covered && (best == nil || n < bestLen) {
-			best, bestLen = idx, n
-		}
-	}
+	best, leaders := c.coveringScanIndex(table, read)
 	if best == nil {
 		return nil
-	}
-	if len(table.PrimaryKey) > 0 {
-		pkCovers := true
-		for i, need := range read {
-			if need && !inPK(table.Columns[i].Name) {
-				pkCovers = false
-				break
-			}
-		}
-		if pkCovers && len(best.Columns) >= len(table.Columns) {
-			return nil // the clustered primary key: table order
-		}
 	}
 	if stmt.Where != nil {
 		where := joinReadColumns(&query.SelectStmt{From: stmt.From, Where: stmt.Where}, alias, table.Columns)
@@ -384,4 +339,469 @@ func isNullTestOf(e query.Expression, col string) bool {
 		}
 	}
 	return false
+}
+
+// groupCoverMaxRows caps the tables whose aggregate input is put in an
+// index's order (ungroupedCoveringOrder, groupIndexRowOrder,
+// groupedCoveringOrder): ordering reads and sorts every row instead of
+// streaming groups, 7x slower on 200,000 rows.
+const groupCoverMaxRows = 1 << 14
+
+// orderedSpecs is groupBySpecsFor over order's expressions, each with its
+// direction.
+func orderedSpecs(table *TableDef, stmt *query.SelectStmt, order []*query.OrderByExpr, selectCols []selectColInfo) []groupBySpec {
+	exprs := make([]query.Expression, len(order))
+	for i, ob := range order {
+		exprs[i] = ob.Expr
+	}
+	specs := groupBySpecsFor(table, stmt, exprs, selectCols)
+	for i, ob := range order {
+		specs[i].desc = ob.Desc
+	}
+	return specs
+}
+
+// partDesc reports a descending key part at position i.
+func (idx *IndexDef) partDesc(i int) bool {
+	return i < len(idx.ColumnOptions) && strings.Contains(strings.ToUpper(idx.ColumnOptions[i]), "DESC")
+}
+
+// groupReadIndex is the index MySQL reads stmt's groups through
+// (groupIndexRead): of the indexes leading with the GROUP BY columns, the
+// shortest key holding every column read, else the shortest; nil when
+// groupIndexRead finds none.
+func (c *Catalog) groupReadIndex(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec) *IndexDef {
+	if coveringOrderOff || table == nil || stmt == nil || len(stmt.GroupBy) == 0 || stmt.Rollup ||
+		len(stmt.Joins) > 0 || stmt.AsOf != nil || table.Partition != nil || !updateSetSequential() {
+		return nil
+	}
+	cols := c.groupIndexRead(table, stmt, specs, len(stmt.OrderBy) > 0)
+	if cols == nil {
+		return nil
+	}
+	read := joinReadColumns(stmt, refAlias(stmt.From), table.Columns)
+	inPK := func(name string) bool {
+		for _, k := range table.PrimaryKey {
+			if strings.EqualFold(k, name) {
+				return true
+			}
+		}
+		return false
+	}
+	var indexes []*IndexDef
+	for _, x := range c.indexes {
+		if x != nil && strings.EqualFold(x.TableName, table.Name) && !x.Hidden && !x.Invisible && !x.prefixKeyed() && len(x.Columns) >= len(cols) {
+			indexes = append(indexes, x)
+		}
+	}
+	sortTableIndexes(table, indexes)
+	var best *IndexDef
+	bestLen, bestCovers := 0, false
+	for _, x := range indexes {
+		leads := true
+		for i, name := range cols {
+			if !strings.EqualFold(x.Columns[i], name) {
+				leads = false
+				break
+			}
+		}
+		if !leads {
+			continue
+		}
+		in := map[string]bool{}
+		n := 0
+		for _, name := range x.Columns {
+			in[strings.ToLower(name)] = true
+			j := table.GetColumnIndex(name)
+			if j < 0 {
+				return nil
+			}
+			b, ok := mysqlKeyPartLength(&table.Columns[j], table, inPK(name))
+			if !ok {
+				return nil
+			}
+			n += b
+		}
+		for _, name := range table.PrimaryKey {
+			in[strings.ToLower(name)] = true
+		}
+		covers := read != nil
+		for i, need := range read {
+			if need && !in[strings.ToLower(table.Columns[i].Name)] {
+				covers = false
+				break
+			}
+		}
+		if best == nil || (covers && !bestCovers) || (covers == bestCovers && n < bestLen) {
+			best, bestLen, bestCovers = x, n, covers
+		}
+	}
+	return best
+}
+
+// groupIndexRowOrder returns the order in which MySQL meets the rows of a
+// GROUP BY it reads through an index (groupReadIndex), when that differs
+// from the group key and primary key order and the result depends on it
+// (orderSensitiveItems: GROUP_CONCAT without ORDER BY, floating sums, a
+// column outside the GROUP BY): the index's columns, then the primary
+// key's. GROUP BY c3 over KEY (c3, c1) gives each group's GROUP_CONCAT in
+// c1 order.
+func (c *Catalog) groupIndexRowOrder(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec) []*query.OrderByExpr {
+	idx := c.groupReadIndex(table, stmt, specs)
+	if idx == nil || len(idx.Columns) == len(specs) || c.estimatedTableRows(table) > groupCoverMaxRows {
+		return nil // the group key and the primary key: table order
+	}
+	grouped := map[string]bool{}
+	for _, name := range idx.Columns[:len(specs)] {
+		grouped[strings.ToLower(name)] = true
+	}
+	if !orderSensitiveItems(table, stmt, grouped) {
+		return nil
+	}
+	order := make([]*query.OrderByExpr, 0, len(idx.Columns)+len(table.PrimaryKey))
+	seen := map[string]bool{}
+	for i, name := range append(append([]string(nil), idx.Columns...), table.PrimaryKey...) {
+		if !seen[strings.ToLower(name)] {
+			seen[strings.ToLower(name)] = true
+			order = append(order, &query.OrderByExpr{Expr: &query.Identifier{Name: name}, Desc: i < len(idx.Columns) && idx.partDesc(i)})
+		}
+	}
+	return order
+}
+
+// coveringScanIndex returns the secondary index MySQL scans instead of
+// the table for a statement reading the columns read: of the indexes
+// holding them (with the primary key), the shortest key, the first in key
+// order of equal ones (InnoDB's find_shortest_key); nil when none does or
+// the clustered primary key holds them as well and no index is narrower
+// than the table. leaders counts the keys each column leads.
+func (c *Catalog) coveringScanIndex(table *TableDef, read []bool) (*IndexDef, map[string]int) {
+	inPK := func(name string) bool {
+		for _, k := range table.PrimaryKey {
+			if strings.EqualFold(k, name) {
+				return true
+			}
+		}
+		return false
+	}
+	var indexes []*IndexDef
+	for _, idx := range c.indexes {
+		if idx != nil && strings.EqualFold(idx.TableName, table.Name) && !idx.Hidden {
+			indexes = append(indexes, idx)
+		}
+	}
+	sortTableIndexes(table, indexes)
+	// The keys MySQL could read: the primary key leads too.
+	leaders := map[string]int{}
+	if len(table.PrimaryKey) > 0 {
+		leaders[strings.ToLower(table.PrimaryKey[0])]++
+	}
+	var best *IndexDef
+	bestLen := -1
+	for _, idx := range indexes {
+		if len(idx.Columns) == 0 || idx.Invisible {
+			continue
+		}
+		leaders[strings.ToLower(idx.Columns[0])]++
+		if idx.Spatial || idx.prefixKeyed() {
+			continue
+		}
+		in := map[string]bool{}
+		n := 0
+		usable := true
+		for _, name := range idx.Columns {
+			in[strings.ToLower(name)] = true
+			j := table.GetColumnIndex(name)
+			if j < 0 {
+				usable = false
+				break
+			}
+			b, ok := mysqlKeyPartLength(&table.Columns[j], table, inPK(name))
+			if !ok {
+				usable = false
+				break
+			}
+			n += b
+		}
+		if !usable {
+			continue
+		}
+		for _, name := range table.PrimaryKey {
+			in[strings.ToLower(name)] = true
+		}
+		covered := true
+		for i, need := range read {
+			if need && !in[strings.ToLower(table.Columns[i].Name)] {
+				covered = false
+				break
+			}
+		}
+		if covered && (best == nil || n < bestLen) {
+			best, bestLen = idx, n
+		}
+	}
+	if best == nil {
+		return nil, nil
+	}
+	if len(table.PrimaryKey) > 0 {
+		pkCovers := true
+		for i, need := range read {
+			if need && !inPK(table.Columns[i].Name) {
+				pkCovers = false
+				break
+			}
+		}
+		if pkCovers && len(best.Columns) >= len(table.Columns) {
+			return nil, nil // the clustered primary key: table order
+		}
+	}
+	return best, leaders
+}
+
+// groupingRemoved reports a GROUP BY MySQL drops: no aggregate or HAVING,
+// and the GROUP BY columns hold every column of the primary key or of a
+// unique index over NOT NULL columns, so each row is its own group
+// (list_contains_unique_index); the rows then come as a plain scan's.
+func (c *Catalog) groupingRemoved(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec) bool {
+	if stmt.Having != nil {
+		return false
+	}
+	for _, e := range stmt.Columns {
+		if exprHasAggregate(e) {
+			return false
+		}
+	}
+	grouped := map[string]bool{}
+	for _, spec := range specs {
+		if spec.index < 0 || spec.index >= len(table.Columns) {
+			return false
+		}
+		grouped[strings.ToLower(table.Columns[spec.index].Name)] = true
+	}
+	holds := func(cols []string) bool {
+		if len(cols) == 0 {
+			return false
+		}
+		for _, name := range cols {
+			if !grouped[strings.ToLower(name)] {
+				return false
+			}
+		}
+		return true
+	}
+	if holds(table.PrimaryKey) {
+		return true
+	}
+	for _, idx := range c.indexes {
+		if idx == nil || !idx.Unique || idx.prefixKeyed() || !strings.EqualFold(idx.TableName, table.Name) || !holds(idx.Columns) {
+			continue
+		}
+		notNull := true
+		for _, name := range idx.Columns {
+			if j := table.GetColumnIndex(name); j < 0 || !table.Columns[j].NotNull {
+				notNull = false
+				break
+			}
+		}
+		if notNull {
+			return true
+		}
+	}
+	return false
+}
+
+// coveringOrderTies returns stmt's ORDER BY extended by the order of the
+// covering index MySQL reads in its order instead of sorting: an index
+// holding every column read whose leading columns are the ORDER BY's
+// (plain columns, directions all as the index's or all reversed, read
+// backward); its other columns and the primary key's then order the ties,
+// as SELECT c4, id FROM t ORDER BY c4 over KEY (c4, c3) lists equal c4
+// rows by c3. nil when no such index serves (MySQL sorts, or reads the
+// table) or the shape is not one coveringReadOrder follows.
+func (c *Catalog) coveringOrderTies(table *TableDef, stmt *query.SelectStmt, hasWindowFuncs bool) []*query.OrderByExpr {
+	if len(stmt.OrderBy) == 0 || table == nil || len(table.PrimaryKey) == 0 {
+		return nil
+	}
+	if len(stmt.OrderBy) == 1 && stmt.Limit != nil {
+		return nil // the ordered index walk's shape (orderedLimitShape): kept fast
+	}
+	cp := *stmt
+	cp.OrderBy = nil
+	if !c.coveringShape(table, &cp, hasWindowFuncs, false) || stmt.AsOf != nil {
+		return nil
+	}
+	aliases := map[string]bool{}
+	for _, e := range stmt.Columns {
+		if ae, ok := e.(*query.AliasExpr); ok {
+			aliases[strings.ToLower(ae.Alias)] = true
+		}
+	}
+	names := make([]string, len(stmt.OrderBy))
+	for i, ob := range stmt.OrderBy {
+		var name string
+		switch x := ob.Expr.(type) {
+		case *query.Identifier:
+			name = x.Name
+		case *query.QualifiedIdentifier:
+			name = x.Column
+		default:
+			return nil
+		}
+		if aliases[strings.ToLower(name)] || table.GetColumnIndex(name) < 0 || ob.NullsSpecified {
+			return nil
+		}
+		names[i] = name
+	}
+	if strings.EqualFold(names[0], table.PrimaryKey[0]) {
+		return nil // the clustered primary key's order
+	}
+	read := joinReadColumns(stmt, refAlias(stmt.From), table.Columns)
+	if read == nil {
+		return nil
+	}
+	inPK := func(name string) bool {
+		for _, k := range table.PrimaryKey {
+			if strings.EqualFold(k, name) {
+				return true
+			}
+		}
+		return false
+	}
+	var indexes []*IndexDef
+	for _, idx := range c.indexes {
+		if idx != nil && strings.EqualFold(idx.TableName, table.Name) && !idx.Hidden && !idx.Invisible && !idx.Spatial && !idx.prefixKeyed() {
+			indexes = append(indexes, idx)
+		}
+	}
+	sortTableIndexes(table, indexes)
+	var best *IndexDef
+	bestLen, bestBackward := 0, false
+	for _, idx := range indexes {
+		if len(idx.Columns) < len(names) {
+			continue
+		}
+		backward, ok := false, true
+		for i, name := range names {
+			if !strings.EqualFold(idx.Columns[i], name) {
+				ok = false
+				break
+			}
+			rev := stmt.OrderBy[i].Desc != idx.partDesc(i)
+			if i == 0 {
+				backward = rev
+			} else if rev != backward {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		in := map[string]bool{}
+		n := 0
+		for _, name := range idx.Columns {
+			in[strings.ToLower(name)] = true
+			j := table.GetColumnIndex(name)
+			if j < 0 {
+				ok = false
+				break
+			}
+			b, known := mysqlKeyPartLength(&table.Columns[j], table, inPK(name))
+			if !known {
+				ok = false
+				break
+			}
+			n += b
+		}
+		if !ok {
+			continue
+		}
+		for _, name := range table.PrimaryKey {
+			in[strings.ToLower(name)] = true
+		}
+		for i, need := range read {
+			if need && !in[strings.ToLower(table.Columns[i].Name)] {
+				ok = false
+				break
+			}
+		}
+		if ok && (best == nil || n < bestLen) {
+			best, bestLen, bestBackward = idx, n, backward
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	if stmt.Where != nil {
+		// A WHERE on another key's first column reads that key's range.
+		where := joinReadColumns(&query.SelectStmt{From: stmt.From, Where: stmt.Where}, refAlias(stmt.From), table.Columns)
+		if where == nil {
+			return nil
+		}
+		for i, need := range where {
+			if !need {
+				continue
+			}
+			name := table.Columns[i].Name
+			if strings.EqualFold(name, best.Columns[0]) {
+				if isNullTestOf(stmt.Where, strings.ToLower(name)) {
+					return nil
+				}
+				continue
+			}
+			if strings.EqualFold(name, table.PrimaryKey[0]) {
+				return nil
+			}
+			for _, idx := range indexes {
+				if idx != best && len(idx.Columns) > 0 && strings.EqualFold(idx.Columns[0], name) {
+					return nil
+				}
+			}
+		}
+	}
+	order := append([]*query.OrderByExpr(nil), stmt.OrderBy...)
+	seen := map[string]bool{}
+	for _, name := range names {
+		seen[strings.ToLower(name)] = true
+	}
+	add := func(name string, desc bool) {
+		if !seen[strings.ToLower(name)] {
+			seen[strings.ToLower(name)] = true
+			order = append(order, &query.OrderByExpr{Expr: &query.Identifier{Name: name}, Desc: desc != bestBackward})
+		}
+	}
+	for i := len(names); i < len(best.Columns); i++ {
+		add(best.Columns[i], best.partDesc(i))
+	}
+	if len(order) == len(stmt.OrderBy) && !bestBackward {
+		return nil // ties by primary key: the scan's order already
+	}
+	for _, name := range table.PrimaryKey {
+		add(name, false)
+	}
+	return order
+}
+
+// coveringShape reports a statement whose table reads coveringReadOrder
+// follows: one base table without joins, HAVING, windows, partitions, RLS
+// or functional key parts, in a MySQL session; GROUP BY only when grouped.
+func (c *Catalog) coveringShape(table *TableDef, stmt *query.SelectStmt, hasWindowFuncs, grouped bool) bool {
+	if coveringOrderOff || table == nil || stmt == nil || stmt.From == nil || len(stmt.OrderBy) > 0 ||
+		len(stmt.Joins) > 0 || (len(stmt.GroupBy) > 0 && !grouped) || stmt.Having != nil ||
+		hasWindowFuncs || table.Partition != nil || table.Type == "foreign" || table.Temporary ||
+		stmt.From.Subquery != nil || stmt.From.SubqueryStmt != nil ||
+		(c.enableRLS && c.rlsManager != nil) || !updateSetSequential() {
+		return false
+	}
+	if _, ok := c.tableTrees[strings.ToLower(table.Name)]; !ok {
+		if _, ok := c.tableTrees[table.Name]; !ok {
+			return false // a view, CTE or derived result set
+		}
+	}
+	for _, col := range table.Columns {
+		if col.Hidden {
+			return false // a functional key part
+		}
+	}
+	return true
 }

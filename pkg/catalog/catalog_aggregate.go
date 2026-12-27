@@ -81,6 +81,7 @@ func (c *Catalog) applyDistinctFolding(rows [][]interface{}, folds []foldKind) [
 type groupBySpec struct {
 	index int              // >=0 for simple column, -1 for expression
 	expr  query.Expression // non-nil for expression GROUP BY
+	desc  bool             // read from a descending index part (groupReadIndex)
 }
 
 // groupBySpecsFor resolves the GROUP BY expressions groupBy of stmt
@@ -166,6 +167,14 @@ func (c *Catalog) computeAggregatesOrdered(table *TableDef, stmt *query.SelectSt
 	// Check if table exists
 	// Parse GROUP BY column indices (for simple column refs) and expressions
 	groupBySpecs := groupBySpecsFor(table, stmt, stmt.GroupBy, selectCols)
+	if !stmt.Rollup && len(stmt.OrderBy) == 0 {
+		// Groups read through a descending index come in its order.
+		if idx := c.groupReadIndex(table, stmt, groupBySpecs); idx != nil {
+			for i := range groupBySpecs {
+				groupBySpecs[i].desc = idx.partDesc(i)
+			}
+		}
+	}
 	// A WITH ROLLUP level meets its rows in the order of MySQL's sort by
 	// the whole GROUP BY list (catalog_rollup.go).
 	sortSpecs, rollupSort, rollupIndex := groupBySpecs, false, false
@@ -176,12 +185,19 @@ func (c *Catalog) computeAggregatesOrdered(table *TableDef, stmt *query.SelectSt
 	// An ungrouped aggregate MySQL reads through a covering index meets
 	// its rows in that index's order (catalog_covering_order.go).
 	coverSorted := false
-	if len(coverOrder) > 0 && c.wherePrefilterSafe(stmt.Where) {
-		exprs := make([]query.Expression, len(coverOrder))
-		for i, ob := range coverOrder {
-			exprs[i] = ob.Expr
+	if len(coverOrder) == 0 && !rollupSort && c.wherePrefilterSafe(stmt.Where) {
+		// A grouping MySQL reads through an index meets each group's rows
+		// in the index's order (catalog_covering_order.go).
+		order := c.groupIndexRowOrder(table, stmt, groupBySpecs)
+		if order == nil {
+			order = c.groupedCoveringOrder(table, stmt, groupBySpecs)
 		}
-		sortSpecs, rollupIndex, coverSorted = groupBySpecsFor(table, stmt, exprs, selectCols), true, true
+		if order != nil {
+			sortSpecs, rollupIndex, coverSorted = orderedSpecs(table, stmt, order, selectCols), true, true
+		}
+	}
+	if len(coverOrder) > 0 && c.wherePrefilterSafe(stmt.Where) {
+		sortSpecs, rollupIndex, coverSorted = orderedSpecs(table, stmt, coverOrder, selectCols), true, true
 	}
 	// MySQL groups rows it does not read through an index in a
 	// temporary table, which holds each SUM/AVG argument in a field of
