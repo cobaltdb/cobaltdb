@@ -141,4 +141,5 @@ func init() {
 	RegisterCommand(&restoreCommand{})
 	RegisterCommand(&rekeyCommand{})
 	RegisterCommand(&binlogApplyCommand{})
+	RegisterCommand(&binlogSyncCommand{})
 }

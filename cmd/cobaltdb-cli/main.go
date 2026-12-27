@@ -147,6 +147,7 @@ Subcommands:
   restore <file.sql>                             Restore database from SQL dump
   rekey -old-key-file <f> -new-key-file <f>      Rotate encryption key offline (no uncheckpointed WAL)
   binlog-apply -binlog-dir <d> | -segment <f>    Replay MySQL v4 ROW binlog into a disk database (GTID-idempotent)
+  binlog-sync -source <host:port>                Pull live MySQL v4 GTID binlog over TCP and apply into a disk database
 
 SQL Commands:
   DDL:
