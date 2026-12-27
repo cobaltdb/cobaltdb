@@ -5,6 +5,7 @@ package binlog
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -26,6 +27,51 @@ type GTIDSet struct {
 // NewGTIDSet returns an empty GTIDSet.
 func NewGTIDSet() *GTIDSet {
 	return &GTIDSet{entries: make(map[string][]GTIDInterval)}
+}
+
+// ParseGTIDSet parses a canonical MySQL GTID set string such as
+// "11111111-2222-3333-4444-555555555555:1-5:7,aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1".
+func ParseGTIDSet(spec string) (*GTIDSet, error) {
+	set := NewGTIDSet()
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return set, nil
+	}
+	for _, entry := range strings.Split(spec, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		parts := strings.Split(entry, ":")
+		if len(parts) < 2 {
+			return nil, fmt.Errorf("invalid GTID set entry %q", entry)
+		}
+		uuid := strings.ToLower(strings.TrimSpace(parts[0]))
+		if uuid == "" {
+			return nil, fmt.Errorf("empty UUID in GTID set entry %q", entry)
+		}
+		for _, rng := range parts[1:] {
+			rng = strings.TrimSpace(rng)
+			if startStr, endStr, hasDash := strings.Cut(rng, "-"); hasDash {
+				start, err := strconv.ParseUint(startStr, 10, 64)
+				if err != nil || start == 0 {
+					return nil, fmt.Errorf("invalid GTID range start %q", rng)
+				}
+				end, err := strconv.ParseUint(endStr, 10, 64)
+				if err != nil || end < start {
+					return nil, fmt.Errorf("invalid GTID range end %q", rng)
+				}
+				set.entries[uuid] = addInterval(set.entries[uuid], GTIDInterval{Start: start, End: end})
+			} else {
+				gno, err := strconv.ParseUint(rng, 10, 64)
+				if err != nil || gno == 0 {
+					return nil, fmt.Errorf("invalid GTID sequence %q", rng)
+				}
+				set.entries[uuid] = addInterval(set.entries[uuid], GTIDInterval{Start: gno, End: gno})
+			}
+		}
+	}
+	return set, nil
 }
 
 // Add records a single transaction (serverUUID, gno). Zero GNOs and empty
