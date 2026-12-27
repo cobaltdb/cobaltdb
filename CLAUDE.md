@@ -827,6 +827,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   result columns (aggregates substituted, SELECT aliases) followed by one
   of the group's table rows (single table) or joined rows (joins), so a
   grouped column absent from the SELECT list is readable.
+- **HAVING names (MySQL sessions)** — `checkHavingNames`
+  (`catalog_having_names.go`, whole statements in `selectLockedInternal`
+  and WITH queries in `executeCTELocked`; only with `GroupByChecks`)
+  refuses a HAVING column of the block's own tables that is neither a
+  select alias, a select item (aliased or under a star), a GROUP BY
+  column nor an outer block's column (1054 'having clause'); aggregates
+  and subqueries are not entered, and blocks with sources of unknown
+  columns or USING/NATURAL joins are skipped. The embedded API keeps
+  SQLite's HAVING over any column.
 - **HAVING without grouping** — a query with HAVING but no GROUP BY and
   no aggregate filters rows: `havingAsRowFilter` (`catalog_having_filter.go`,
   at the start of `selectLockedInternal`) moves the condition, SELECT
@@ -2151,8 +2160,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **Duplicate table names** — `uniqueTableNames` (`parseFromAndJoins`)
   refuses two tables/views with one alias (or name) in a FROM clause
   (MySQL's 1066; case-sensitive), and two derived tables of one alias; a
-  derived table may share a table's alias (columns are then misread:
-  board task). A derived table or CTE repeating a column name is 1060
+  derived table may share a table's alias: `expandSharedAliases`
+  (`catalog_shared_alias.go`, after `expandJoinGroups`) renames it and
+  points t.x at the table of that alias that has x (1052 when both do;
+  t.* is both), and the engine types results through the same rewrite
+  (`catalog.ExpandSharedAliases` in `declaredResultInfoWithOuter`). A derived table or CTE repeating a column name is 1060
   (`duplicateDerivedColumn`, `cteDuplicateColumn`; the parser's
   `__derived_n` wrappers exempt).
 - **Parenthesized joins** — a group first in FROM is flattened by the

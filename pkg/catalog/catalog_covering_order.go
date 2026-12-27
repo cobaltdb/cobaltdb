@@ -21,7 +21,8 @@ func SetCoveringScanOrder(on bool) func() {
 // rowPickOrder is the order in which a data change reads the rows its
 // WHERE picks (BindRowPick): the order of the one secondary index whose
 // first column a top-level conjunct bounds by constants (a comparison,
-// IN list, BETWEEN, LIKE prefix, or an OR of them on the column), then
+// its NOT, IN list, BETWEEN, LIKE prefix, or an OR of them on the
+// column), then
 // the primary key, as MySQL's
 // range access reads it (it takes the range even for most of a small
 // table: UPDATE t SET b = b + 10 WHERE b < 6 LIMIT 2 changes the rows of
@@ -70,6 +71,14 @@ func (c *Catalog) rowPickOrder(table *TableDef, stmt *query.SelectStmt) []*query
 				}
 				if col := column(e.Right); col != "" && constant(e.Left) {
 					return col
+				}
+			}
+		case *query.UnaryExpr:
+			// NOT (a < 3) is the range a >= 3.
+			if inner, ok := e.Expr.(*query.BinaryExpr); ok && e.Operator == query.TokenNot {
+				switch inner.Operator {
+				case query.TokenLt, query.TokenLte, query.TokenGt, query.TokenGte:
+					return boundedColumn(inner)
 				}
 			}
 		case *query.BetweenExpr:

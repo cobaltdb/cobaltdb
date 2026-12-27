@@ -146,6 +146,11 @@ func (c *Catalog) ExecuteCTE(stmt *query.SelectStmtWithCTE, args []interface{}) 
 
 // executeCTELocked is ExecuteCTE's body. Must be called with c.mu held.
 func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
+	// A HAVING column outside the SELECT and GROUP BY lists is 1054
+	// (catalog_having_names.go): the CTE bodies and the main query.
+	if err := c.checkHavingNamesIn(stmt); err != nil {
+		return nil, nil, err
+	}
 	if err := c.checkCTEGroupBlocks(stmt); err != nil {
 		return nil, nil, err
 	}

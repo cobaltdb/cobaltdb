@@ -95,6 +95,14 @@ func rollupEnumTypes(stmt *query.SelectStmt, types []string) {
 }
 
 func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource, outerScopes []outerResultScope) declaredResult {
+	// A derived table sharing a base table's alias is renamed as the
+	// catalog renames it before reading (catalog.ExpandSharedAliases).
+	if expanded, err := catalog.ExpandSharedAliases(stmt, func(ref *query.TableRef) ([]string, bool) {
+		names, _, _, ok := db.catalog.DeclaredColumnTypes(ref.Name)
+		return names, ok
+	}); err == nil {
+		stmt = expanded
+	}
 	type source = resultSource
 	var sources []source
 	// unknown is set when a source's columns are not known (a derived

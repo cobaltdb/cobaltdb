@@ -23,6 +23,8 @@ func TestDataChangeRowPickOrder(t *testing.T) {
 		// The range of kb's b (ties by id), here for UPDATE IGNORE too.
 		{"UPDATE IGNORE t SET a = a + 1 WHERE b BETWEEN 1 AND 4", "1,13,5 2,12,1 3,2,5 9,5,1 10,21,3"},
 		{"DELETE FROM t WHERE b = 5 OR b < 2 LIMIT 1", "1,13,5 3,2,5 9,4,1 10,20,3"},
+		// NOT (a < 3) is ua's range a >= 3: 4, 11 (meets 13), 13, 20.
+		{"UPDATE IGNORE t SET a = a + 2 WHERE NOT (a < 3)", "1,15,5 2,11,1 3,2,5 9,6,1 10,22,3"},
 		// b + 0 bounds no index, and id leads the primary key: key order.
 		{"DELETE FROM t WHERE b + 0 > 1 LIMIT 1", "2,11,1 3,2,5 9,4,1 10,20,3"},
 		{"UPDATE t SET a = 0 WHERE id > 1 AND b > 0 LIMIT 1", "1,13,5 2,0,1 3,2,5 9,4,1 10,20,3"},

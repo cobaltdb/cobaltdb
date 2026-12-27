@@ -1549,6 +1549,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		if err := checkUnknownQualifiers(stmt); err != nil {
 			return nil, nil, err
 		}
+		// A HAVING column outside the SELECT and GROUP BY lists is 1054
+		// (catalog_having_names.go).
+		if err := cat.checkHavingNames(stmt); err != nil {
+			return nil, nil, err
+		}
 	}
 	// GROUP BY 1.0 / ORDER BY 1e0 are constants, not positions
 	// (catalog_number_constants.go). WITH ROLLUP gets the items as written:
@@ -1583,6 +1588,13 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 	if hasJoinGroups(stmt) {
 		expanded, err := cat.expandJoinGroups(stmt)
+		if err != nil {
+			return nil, nil, err
+		}
+		stmt = expanded
+	}
+	if len(stmt.Joins) > 0 && len(sharedAliasRefs(stmt)) > 0 {
+		expanded, err := cat.expandSharedAliases(stmt)
 		if err != nil {
 			return nil, nil, err
 		}
