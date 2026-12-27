@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- INSERT ... SELECT and REPLACE ... SELECT without ORDER BY insert the source's rows in the order MySQL reads them through a covering secondary index (INSERT INTO log (v) SELECT a FROM t with KEY (a) numbers the rows in a order), and SELECT * follows that order when an index holds every column with the primary key.
 - UPDATE/DELETE ... LIMIT without ORDER BY and UPDATE IGNORE change rows in the order MySQL's change reads them again: DELETE FROM t LIMIT 2 deletes the first two rows in primary key order, and UPDATE IGNORE t SET a = a + 2 over a unique a lets a row take a value an earlier row gave up. Since the covering index scan order of SELECT, their row picks (a SELECT of the key columns) followed the order of a covering secondary index; they now follow it only when their WHERE names that index's first column, as MySQL reads such a WHERE through the index's range.
 - A DATE/DATETIME/TIMESTAMP compared with a hex literal, or with a constant string function of one (CONCAT(0x31), CONCAT_WS(0x41, 1)), checks it as its bytes in MySQL sessions: d = 0x31 fails with 1525 ("Incorrect DATE value: '1'") as in MySQL 8.4 instead of comparing false, and d = 0x323031322D31322D3031 matches 2012-12-01.
 - Integer arithmetic, negation and ROUND/TRUNCATE/ABS/MOD of integers count as integers next to a DECIMAL, so ROUND(100 * 100, 2) % b and (100 * 100) % 0.000000004356 are exact DECIMAL remainders (0.000000004060) instead of fmod of doubles (0.000000004059).

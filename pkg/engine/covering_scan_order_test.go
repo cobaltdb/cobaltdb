@@ -22,6 +22,13 @@ func TestCoveringIndexScanOrder(t *testing.T) {
 		"CREATE TABLE c3 (id INT PRIMARY KEY, x BIGINT, y SMALLINT NOT NULL, z INT, KEY kx (x), KEY ky (y), UNIQUE KEY uz (z))",
 		"INSERT INTO c3 VALUES (1,5,3,30),(2,4,2,10),(3,6,1,20),(4,1,3,NULL)",
 		"CREATE VIEW vv AS SELECT id, g FROM cv",
+		"CREATE TABLE c4 (k INT PRIMARY KEY, a INT, KEY ka (a))",
+		"INSERT INTO c4 VALUES (1,5),(2,3),(3,9),(4,1),(5,NULL)",
+		"CREATE TABLE ci (n INT AUTO_INCREMENT PRIMARY KEY, v INT)",
+		// An INSERT ... SELECT source reads in the covering order too,
+		// streamed (no triggers) or not (ON DUPLICATE KEY UPDATE).
+		"INSERT INTO ci (v) SELECT a FROM c4 WHERE a IS NOT NULL",
+		"INSERT INTO ci (v) SELECT k FROM c4 ON DUPLICATE KEY UPDATE v = 0",
 	} {
 		if _, err := db.Exec(ctx, s); err != nil {
 			t.Fatalf("%s: %v", s, err)
@@ -46,6 +53,9 @@ func TestCoveringIndexScanOrder(t *testing.T) {
 		{"SELECT id FROM vv", "3 2 5 8 4 7 1 6"}, // the merged view
 		{"SELECT GROUP_CONCAT(id) FROM vv", "3,2,5,8,4,7,1,6"},
 		{"SELECT id, g FROM cv WHERE g IS NULL OR g = 2", "3,<nil> 4,2 7,2"}, // ref_or_null: not followed
+		{"SELECT * FROM c4", "5,<nil> 4,1 2,3 1,5 3,9"},                      // ka holds every column with the key
+		{"SELECT * FROM cv", "1,3,a,0.1 2,1,b,0.2 3,<nil>,c,0.3 4,2,d,0.001 5,1,e,7 6,3,f,<nil> 7,2,g,0.7 8,1,h,2.5"},
+		{"SELECT GROUP_CONCAT(v ORDER BY n) FROM ci", "1,3,5,9,5,4,2,1,3"},
 	}
 	for _, c := range cases {
 		if got := queryRowsText(t, db, ctx, c.q); got != c.want {

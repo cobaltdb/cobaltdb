@@ -2837,7 +2837,11 @@ func (c *Catalog) applyInsertRowDirect(
 // selectInsertRows executes the SELECT part of INSERT...SELECT; its rows
 // become the expression rows the insert loop processes (insertSelectRows).
 func (c *Catalog) selectInsertRows(stmt *query.InsertStmt, numCols int, args []interface{}) (*insertSelectRows, error) {
+	// The source is a whole statement: its rows come in a covering
+	// index's order, as MySQL inserts them (catalog_covering_order.go).
+	unmark := markWholeStatement(stmt.Select)
 	selectCols, selectRows, err := c.selectLocked(stmt.Select, args)
+	unmark()
 	if err != nil {
 		return nil, fmt.Errorf("INSERT...SELECT failed: %w", err)
 	}

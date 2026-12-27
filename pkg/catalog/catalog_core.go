@@ -1530,8 +1530,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// catalog_union_stream.go), which scan with the lock held.
 	sink := cat.boundRowSink(stmt)
 	// whole: the statement a client sent, or one standing for it (a merged
-	// view), whose rows follow a covering index's order.
-	whole := (canReleaseLock || isWholeStatement(stmt)) && (sink == nil || sink.client || sink.probeRows > 0)
+	// view), whose rows follow a covering index's order. An INSERT ...
+	// SELECT source is one too (MySQL inserts its rows in that order): the
+	// ORDER BY standing for the order keeps it from streaming, and its rows
+	// are inserted at the end (streamInsertSelect).
+	whole := canReleaseLock || isWholeStatement(stmt) && (sink == nil || sink.client || sink.probeRows > 0)
 	// The source a qualified reference of a nested query may name to read
 	// this statement's row (catalog_qualified_outer.go).
 	defer cat.pushOuterSource(stmt)()

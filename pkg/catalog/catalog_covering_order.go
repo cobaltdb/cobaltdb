@@ -187,7 +187,12 @@ func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, has
 	alias := refAlias(stmt.From)
 	read := joinReadColumns(stmt, alias, table.Columns)
 	if read == nil {
-		return nil
+		// Every column (SELECT *): an index holding all of them with the
+		// primary key still covers the statement.
+		read = make([]bool, len(table.Columns))
+		for i := range read {
+			read[i] = true
+		}
 	}
 	if len(stmt.GroupBy) > 0 {
 		for _, g := range stmt.GroupBy {

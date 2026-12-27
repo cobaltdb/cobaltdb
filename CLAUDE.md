@@ -750,8 +750,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   index chosen as find_shortest_key does (`coveringScanOrder`,
   `catalog_covering_order.go`, `mysqlKeyPartLength`; a WHERE naming a
   column that leads another key leaves it; a merged view's statement
-  counts as whole, `markWholeStatement`, an INSERT ... SELECT source
-  does not, being streamed into the table; the row picks of UPDATE/DELETE
+  counts as whole, `markWholeStatement`, and so does an INSERT ...
+  SELECT source, whose ORDER BY then keeps it from streaming, its rows
+  inserted at the end; a star counts when an index holds every column
+  with the primary key; the row picks of UPDATE/DELETE
   ... LIMIT and UPDATE IGNORE, `catalog.BindRowPick`, follow it only when
   their WHERE names the index's first column, else key order:
   `TestDataChangeRowPickOrder`); ungrouped order-sensitive
