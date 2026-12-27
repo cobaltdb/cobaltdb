@@ -4264,6 +4264,17 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			return JSONText(s), nil
 		}
 	}
+	if e.DataType == TokenJSON && val != nil && !jsonTypedExpr(e.Expr, ev) {
+		if t, ok := jsonGeometryValue(e.Expr, val, ev); ok {
+			return JSONText(t), nil
+		}
+		if t, ok := jsonOpaqueValue(e.Expr, val, ev); ok {
+			// CAST(binary AS JSON) is MySQL's opaque value, not parsed.
+			if q, ok := MySQLJSONText(t); ok {
+				return JSONText(q), nil
+			}
+		}
+	}
 	switch strings.ToUpper(e.TypeName) {
 	case "BINARY":
 		// CAST(x AS BINARY[(N)]) is x's bytes, cut to N bytes or padded

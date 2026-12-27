@@ -294,6 +294,12 @@ func JSONArgument(e Expression, v interface{}, ev Evaluator) interface{} {
 		return t // an extracted number as the document writes it (1, 2.0)
 	}
 	if !jsonTypedExpr(e, ev) {
+		if t, ok := jsonGeometryValue(e, v, ev); ok {
+			return JSONText(t) // a geometry: its GeoJSON
+		}
+		if t, ok := jsonOpaqueValue(e, v, ev); ok {
+			return t // a binary string: MySQL's opaque value
+		}
 		if te, ok := ev.(TemporalJSONEvaluator); ok {
 			if t, ok := te.TemporalJSONValue(e, v); ok {
 				return t

@@ -2586,7 +2586,7 @@ func emptyJoinAggregateRow(selectCols []selectColInfo) ([]interface{}, bool) {
 		case "COUNT":
 			row[i] = int64(0)
 		case "BIT_AND", "BIT_OR", "BIT_XOR":
-			row[i] = computeBitAggregate(nil, ci.aggregateType)
+			row[i] = bitAggregateValue(nil, ci.aggregateType, false, ci.bitBinary, ci.bitBytes)
 		}
 	}
 	return row, hasAggregate
@@ -2869,7 +2869,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		if ci.isDistinct {
 			values = distinctAggregateValues(values)
 		}
-		return computeStdevVar(values, ci.aggregateType, ci.approxArg)
+		return bitAggregateValue(values, ci.aggregateType, ci.approxArg, ci.bitBinary && isBitAggregate(ci.aggregateType), ci.bitBytes)
 	}
 	return nil
 }
@@ -3749,6 +3749,15 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 				if err == nil {
 					values = append(values, val)
 				}
+			}
+		}
+		if isBitAggregate(fn) && len(fc.Args) > 0 {
+			if n, binary := cat.binaryBitAggregateLen(fc.Args[0], columns); binary {
+				v := bitAggregateValue(values, fn, false, true, n)
+				if err := aggregateFailureErr(v); err != nil {
+					return nil, err
+				}
+				return v, nil
 			}
 		}
 		return computeStdevVar(values, fn, cat.approxAggregateArg(fc, columns)), nil

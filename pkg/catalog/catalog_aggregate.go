@@ -396,7 +396,7 @@ func (c *Catalog) computeEmptyGroupResult(noGroups bool, stmt *query.SelectStmt,
 			case "COUNT":
 				resultRow[i] = int64(0)
 			case "BIT_AND", "BIT_OR", "BIT_XOR":
-				resultRow[i] = computeBitAggregate(nil, ci.aggregateType)
+				resultRow[i] = bitAggregateValue(nil, ci.aggregateType, false, ci.bitBinary, ci.bitBytes)
 			case "SUM", "AVG", "MIN", "MAX":
 				resultRow[i] = nil
 			}
@@ -926,6 +926,18 @@ func (c *Catalog) computeAggregatesForExpr(expr query.Expression, groupRows [][]
 		var argScaleOK bool
 		if len(fc.Args) > 0 {
 			argScale, argScaleOK = c.aggregateArgScale(fc.Args[0], exprColumns)
+		}
+		if name := toUpperFast(fc.Name); isBitAggregate(name) && len(fc.Args) > 0 {
+			if n, binary := c.binaryBitAggregateLen(fc.Args[0], exprColumns); binary {
+				if fc.Distinct {
+					values = distinctAggregateValues(values)
+				}
+				aggResults[fc] = bitAggregateValue(values, name, false, true, n)
+				if err := aggregateFailureErr(aggResults[fc]); err != nil {
+					return nil, err
+				}
+				continue
+			}
 		}
 		aggResults[fc] = reduceBasicAggregateScaled(toUpperFast(fc.Name), values, len(aggregateRows), isCountStar, fc.Distinct, c.groupConcatSeparatorForRows(fc, aggregateRows, exprColumns, args), c.approxAggregateArg(fc, exprColumns), argScale, argScaleOK, c.quietFnArg(fc, exprColumns))
 		if err := aggregateFailureErr(aggResults[fc]); err != nil {
@@ -2905,6 +2917,7 @@ func (c *Catalog) withMinMaxFold(ci selectColInfo, columns []ColumnDef) selectCo
 			expr = &query.Identifier{Name: ci.aggregateCol}
 		}
 		ci.approxArg = expr != nil && query.ApproximateExpr(expr, &EvalContext{Catalog: c, Columns: columns})
+		ci.bitBytes, ci.bitBinary = c.binaryBitAggregateLen(expr, columns)
 		return ci
 	}
 	if ci.aggregateType == "SUM" || ci.aggregateType == "AVG" {

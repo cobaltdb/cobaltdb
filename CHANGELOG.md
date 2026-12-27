@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A binary string embedded in JSON (JSON_ARRAY, JSON_OBJECT, JSON_SET and friends, JSON_ARRAYAGG/JSON_OBJECTAGG, CAST AS JSON) is MySQL's opaque value, written "base64:typeN:..." with the value's field type (15 VARBINARY and binary expressions, 254 BINARY, 249-252 the BLOB types, 16 BIT). A geometry is embedded as its GeoJSON. The bytes were embedded as text, and a geometry as plain base64.
+- Columns of derived tables, views, CTEs and set operations that read a BINARY/VARBINARY/BLOB column, a hex literal or CAST AS BINARY stay binary strings. Bit operators, BIT_COUNT, LIKE and the JSON embedding read their bytes, which were read as numbers.
+- ST_X, ST_Y, ST_Latitude, ST_Longitude, ST_Distance, ST_Area, ST_Length and the other spatial measurements are DOUBLEs: ROUND of them rounds half to even (ROUND(ST_X(POINT(2.5, 2))) is 2), and JSON writes whole ones as 1.0.
+- BIT_AND, BIT_OR and BIT_XOR of a binary string (a BINARY/VARBINARY column, CAST AS BINARY) work byte by byte as in MySQL 8.4: grouped, ungrouped and as windows, a string of the argument's length over no rows (all ones for BIT_AND), 3513 for values of different lengths and 3514 for arguments longer than 511 bytes (BLOB columns). They read such values as numbers (0, with warnings).
+- AVG of a DECIMAL expression whose declared scale passes 30 (a
+  DECIMAL(65,30) column times 1.43) divides at scale 30, as MySQL types
+  the product; its quotient stopped at the sum's own digits
+  (`-4658.216837484055372193333000000000` for MySQL's
+  `-4658.216837484055372193333333333333`).
 - IF, CASE and ELT whose result branches mix a string column or literal
   with numbers have MySQL's type, a VARCHAR of the longest branch written
   as text (`IF(c, name, id)` of a VARCHAR(20) and an INT is VARCHAR(20),

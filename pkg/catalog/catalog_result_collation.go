@@ -55,6 +55,13 @@ const decimalMarker = "\x00decimal:"
 // (it was -1).
 const unsignedMarker = "\x00unsigned:"
 
+// binaryMarker + the declared type marks a result column that reads a
+// BINARY/VARBINARY/BLOB column, or a hex literal or CAST AS BINARY: the
+// outer query's column stays a binary string, so f | f, BIT_OR(f) and
+// LIKE over a derived table work on bytes, as in MySQL (they read the
+// bytes as numbers).
+const binaryMarker = "\x00binary:"
+
 // isResultMarker reports a marker that takes the place of a collation
 // (JSON or DECIMAL), which is no collation of its own.
 func isResultMarker(c string) bool { return strings.HasPrefix(c, "\x00") }
@@ -133,6 +140,8 @@ func (c *Catalog) refColumnCollations(ref *query.TableRef, depth int) []namedCol
 				out[i].collation = decimalMarker + col.SQLType
 			} else if col.Collation == "" && unsignedIntegerType(col.SQLType) {
 				out[i].collation = unsignedMarker + col.SQLType
+			} else if col.SQLType != "" && binaryDeclaredType(col.SQLType) {
+				out[i].collation = binaryMarker + col.SQLType
 			}
 		}
 		return out
@@ -212,6 +221,9 @@ func (c *Catalog) selectColumnCollations(s *query.SelectStmt, depth int) []named
 				// values are rounded to its scale (derivedRoundScale).
 				coll = decimalMarker + fmt.Sprintf("DECIMAL(65,%d)", sc)
 			}
+		}
+		if coll == "" {
+			coll = binarySyntaxMarker(unaliased(col))
 		}
 		if cast, ok := unaliased(col).(*query.CastExpr); ok && coll == "" && cast.Length > 18 {
 			switch strings.ToUpper(cast.TypeName) {
@@ -420,6 +432,9 @@ func columnsWithCollations(names, collations []string) []ColumnDef {
 				if t, ok := strings.CutPrefix(collations[i], unsignedMarker); ok {
 					cols[i].SQLType, cols[i].Collation = t, ""
 				}
+				if t, ok := strings.CutPrefix(collations[i], binaryMarker); ok {
+					cols[i].SQLType, cols[i].Collation = t, ""
+				}
 				if strings.HasPrefix(collations[i], decimalMarker) {
 					cols[i].SQLType, cols[i].Collation = strings.TrimPrefix(collations[i], decimalMarker), ""
 					if l := declaredLimitsFor(cols[i].SQLType); l.isDecimal {
@@ -613,4 +628,26 @@ func (c *Catalog) markOrderByJSON(stmt *query.SelectStmt, selectCols []selectCol
 func unsignedIntegerType(sqlType string) bool {
 	t := strings.ToUpper(sqlType)
 	return strings.Contains(t, "UNSIGNED") && strings.Contains(t, "INT")
+}
+
+// binaryDeclaredType reports a declared BINARY, VARBINARY or BLOB type.
+func binaryDeclaredType(sqlType string) bool {
+	d, ok := mysqlDeclaredColumnType(sqlType)
+	return ok && binaryDataType(d.dataType)
+}
+
+// binarySyntaxMarker is the binary marker of a select item that is a
+// binary string by its syntax alone (binaryMarker): a hex or bit literal
+// (VARBINARY of its length) or CAST AS BINARY[(n)]; "" for others.
+func binarySyntaxMarker(e query.Expression) string {
+	if lit, ok := query.IsHexLiteral(e); ok && lit != nil {
+		return binaryMarker + fmt.Sprintf("VARBINARY(%d)", len(lit.Value))
+	}
+	if cast, ok := e.(*query.CastExpr); ok && strings.EqualFold(cast.TypeName, "BINARY") && cast.Charset == "" {
+		if cast.Length > 0 {
+			return binaryMarker + fmt.Sprintf("BINARY(%d)", cast.Length)
+		}
+		return binaryMarker + "VARBINARY(65535)"
+	}
+	return ""
 }

@@ -1766,6 +1766,10 @@ func (c *Catalog) evalWindowStatAgg(rows [][]interface{}, colIdx int, entries []
 		frame = newWindowFrameResolver(we, entries)
 	}
 	approx := c.windowArgApprox(we, table) // a DOUBLE BIT_* argument rounds half to even
+	bitBinary, bitBytes := false, 0
+	if table != nil && len(we.Args) > 0 && isBitAggregate(strings.ToUpper(we.Function)) {
+		bitBytes, bitBinary = c.binaryBitAggregateLen(we.Args[0], table.Columns)
+	}
 	cc := c.newCancelCheck()
 	peerEnd := -1
 	for i, entry := range entries {
@@ -1790,7 +1794,12 @@ func (c *Catalog) evalWindowStatAgg(rows [][]interface{}, colIdx int, entries []
 			frameVals = vals[start : end+1]
 			c.windowFrameRows.Add(int64(end - start + 1))
 		}
-		rows[entry.originalIdx][colIdx] = computeStdevVar(frameVals, we.Function, approx)
+		v := bitAggregateValue(frameVals, we.Function, approx, bitBinary, bitBytes)
+		if err := aggregateFailureErr(v); err != nil {
+			noteWarning(err) // 3513/3514: the frame's value is NULL
+			v = nil
+		}
+		rows[entry.originalIdx][colIdx] = v
 	}
 }
 

@@ -115,7 +115,10 @@ func (a *sumAccumulator) average(count int64) interface{} {
 		if a.hasDecl && a.declScale > frac {
 			frac = a.declScale
 		}
-		if frac > 0 && frac <= 30 { // integers keep the float quotient
+		// A declared scale past MySQL's 30 (DECIMAL(65,30) * 1.43) is
+		// 30, as the type of the product is.
+		frac = min(frac, 30)
+		if frac > 0 { // integers keep the float quotient
 			sum := a.exact
 			if sum == nil {
 				sum, _ = exactRat(roundToDecimals(a.fsum, a.scale))

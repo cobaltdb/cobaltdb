@@ -261,6 +261,9 @@ func mysqlErrorCode(err error) uint16 {
 	if errors.Is(err, query.ErrBitwiseOperandsSize) {
 		return 3513 // ER_INVALID_BITWISE_OPERANDS_SIZE
 	}
+	if errors.Is(err, catalog.ErrBitAggregateTooLong) {
+		return 3514 // ER_INVALID_BITWISE_AGGREGATE_OPERANDS_SIZE
+	}
 	if errors.Is(err, query.ValuesFunctionDeprecated) {
 		return 1287 // ER_WARN_DEPRECATED_SYNTAX
 	}

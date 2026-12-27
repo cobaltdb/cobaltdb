@@ -31,6 +31,11 @@ var doubleFunctions = map[string]bool{
 	// The statistical aggregates are DOUBLE in MySQL.
 	"STD": true, "STDDEV": true, "STDDEV_POP": true, "STDDEV_SAMP": true,
 	"VARIANCE": true, "VAR_POP": true, "VAR_SAMP": true,
+	// Spatial measurements and coordinates (one-argument ST_X ...).
+	"ST_X": true, "ST_Y": true, "ST_LATITUDE": true, "ST_LONGITUDE": true,
+	"ST_DISTANCE": true, "ST_DISTANCE_SPHERE": true, "ST_LENGTH": true, "ST_AREA": true,
+	"ST_LATFROMGEOHASH": true, "ST_LONGFROMGEOHASH": true,
+	"ST_FRECHETDISTANCE": true, "ST_HAUSDORFFDISTANCE": true,
 }
 
 // approximateExpr reports whether e has an approximate (DOUBLE) value.
@@ -67,7 +72,7 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 		}
 	case *FunctionCall:
 		name := strings.ToUpper(x.Name)
-		if doubleFunctions[name] || untypedAddTime(x) {
+		if doubleFunctions[name] && !geometrySetter(name, len(x.Args)) || untypedAddTime(x) {
 			return true // ADDTIME(0, 100) is a string, read as a DOUBLE
 		}
 		if name == "MOD" && len(x.Args) == 2 {
@@ -472,4 +477,14 @@ func plainFloat(v interface{}) (float64, bool) {
 func hexLiteral(e Expression) bool {
 	sl, ok := e.(*StringLiteral)
 	return ok && sl.Hex
+}
+
+// geometrySetter reports the two-argument ST_X, ST_Y, ST_LATITUDE and
+// ST_LONGITUDE, which set the coordinate and return the geometry.
+func geometrySetter(name string, args int) bool {
+	switch name {
+	case "ST_X", "ST_Y", "ST_LATITUDE", "ST_LONGITUDE":
+		return args == 2
+	}
+	return false
 }
