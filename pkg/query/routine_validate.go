@@ -225,7 +225,10 @@ func (v *routineValidator) stmt(st Statement) error {
 	case *OpenCursorStmt:
 		return v.cursor(x.Name)
 	case *FetchCursorStmt:
-		return v.cursor(x.Name)
+		if err := v.cursor(x.Name); err != nil {
+			return err
+		}
+		return x.IntoError
 	case *CloseCursorStmt:
 		return v.cursor(x.Name)
 	case *SignalStmt:

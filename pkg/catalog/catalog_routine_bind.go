@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -90,6 +91,17 @@ func RoutineValueLiteral(val interface{}) query.Expression {
 			}
 		}
 		return RoutineValueLiteral(v.Value)
+	case RoutineTyped:
+		inner := RoutineValueLiteral(v.Value)
+		if v.Value == nil {
+			return inner
+		}
+		if tmpl := routineCastTemplate(v.Cast); tmpl != nil {
+			cast := *tmpl
+			cast.Expr = inner
+			return &cast
+		}
+		return inner
 	case string:
 		return &query.StringLiteral{Value: v}
 	case int:
@@ -154,4 +166,68 @@ func SubstituteIdentifiers(expr query.Expression, exprs map[string]query.Express
 type RoutineDecimal struct {
 	Value interface{}
 	Scale int
+}
+
+// RoutineTyped is the value of a stored program variable whose declared
+// type an untyped literal would lose (DATE, TIME, DATETIME, DOUBLE,
+// FLOAT, UNSIGNED integers): it is bound as CAST(value AS Cast), so
+// d + 0, f + 0.2 and u - 2 compute as over a column of that type.
+type RoutineTyped struct {
+	Value interface{}
+	Cast  string
+}
+
+var routineCastTemplates sync.Map // cast type text -> *query.CastExpr
+
+// routineCastTemplate is CAST(NULL AS typ) parsed once, nil when typ does
+// not parse as a cast target.
+func routineCastTemplate(typ string) *query.CastExpr {
+	if v, ok := routineCastTemplates.Load(typ); ok {
+		return v.(*query.CastExpr)
+	}
+	var tmpl *query.CastExpr
+	if st, err := query.Parse("SELECT CAST(NULL AS " + typ + ")"); err == nil {
+		if sel, ok := st.(*query.SelectStmt); ok && len(sel.Columns) == 1 {
+			tmpl, _ = sel.Columns[0].(*query.CastExpr)
+		}
+	}
+	routineCastTemplates.Store(typ, tmpl)
+	return tmpl
+}
+
+// RoutineCastType is the CAST target that keeps a variable of declared
+// type typ typed when it is bound as a literal, "" when a literal keeps
+// it (strings, signed integers, DECIMAL, which RoutineDecimal carries).
+func RoutineCastType(typ string) string {
+	d, ok := mysqlDeclaredColumnType(typ)
+	if !ok {
+		return ""
+	}
+	switch d.dataType {
+	case "date":
+		return "DATE"
+	case "datetime", "timestamp":
+		if p, ok := d.datetimePrecision.(int64); ok && p > 0 {
+			return "DATETIME(" + strconv.FormatInt(p, 10) + ")"
+		}
+		return "DATETIME"
+	case "time":
+		if p, ok := d.datetimePrecision.(int64); ok && p > 0 {
+			return "TIME(" + strconv.FormatInt(p, 10) + ")"
+		}
+		return "TIME"
+	case "double":
+		if d.scale == nil {
+			return "DOUBLE"
+		}
+	case "float":
+		if d.scale == nil {
+			return "FLOAT"
+		}
+	case "tinyint", "smallint", "mediumint", "int", "bigint":
+		if strings.Contains(d.columnType, "unsigned") {
+			return "UNSIGNED"
+		}
+	}
+	return ""
 }

@@ -473,12 +473,13 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "VIEW_DEFINITION", "CHECK_OPTION",
 			"IS_UPDATABLE", "DEFINER", "SECURITY_TYPE", "CHARACTER_SET_CLIENT", "COLLATION_CONNECTION"}
 		for _, name := range c.sortedViewNames() {
+			client, connection := c.creationCharsetLocked("view:" + name)
 			updatable := "NO"
 			if c.viewUpdatableLocked(name, 0) {
 				updatable = "YES"
 			}
 			add(informationSchemaCatalog, schema, name, c.viewDefinitionLocked(name, schema), viewCheckOptionKind(c.viewSQL[name]), updatable,
-				"root@localhost", viewSecurity(c.viewSQL[name]), "utf8mb4", c.DatabaseCollation())
+				"root@localhost", viewSecurity(c.viewSQL[name]), client, connection)
 		}
 	case "view_table_usage":
 		// The tables and views each view's query names (subqueries too;
@@ -577,8 +578,13 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		}
 	case "keywords":
 		rs.columns = []string{"WORD", "RESERVED"}
-		for _, w := range query.Keywords() {
-			add(w, int64(1))
+		words, reserved := query.MySQLKeywords() // MySQL 8.4's list, not the lexer's
+		for i, w := range words {
+			r := int64(0)
+			if reserved[i] {
+				r = 1
+			}
+			add(w, r)
 		}
 	case "character_sets":
 		rs.columns = []string{"CHARACTER_SET_NAME", "DEFAULT_COLLATE_NAME", "DESCRIPTION", "MAXLEN"}
@@ -622,9 +628,10 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			}
 			deterministic, access := routineCharacteristics(r.sql)
 			comment, security := routineCommentSecurity(r.sql)
+			client, connection := c.creationCharsetLocked("proc:" + r.key)
 			add(r.name, informationSchemaCatalog, schema, r.name, r.kind, dataType, charLen, octetLen, precision, scale,
 				dtPrecision, charset, collation, dtd, "SQL", r.body, nil, "SQL", "SQL", deterministic, access, nil,
-				security, created, created, r.sqlMode, comment, "root@localhost", collationCharset(dbColl), dbColl, dbColl)
+				security, created, created, r.sqlMode, comment, "root@localhost", client, connection, dbColl)
 		}
 	case "triggers":
 		rs.columns = []string{"TRIGGER_CATALOG", "TRIGGER_SCHEMA", "TRIGGER_NAME", "EVENT_MANIPULATION",
@@ -648,6 +655,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		dbColl := c.DatabaseCollation()
 		for _, tr := range trs {
 			key := tr.table + "\x00" + tr.timing + "\x00" + tr.event
+			client, connection := c.creationCharsetLocked("trg:" + tr.name)
 			order[key]++
 			var created interface{} = catalogEpoch
 			if tr.created > 0 {
@@ -655,7 +663,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			}
 			add(informationSchemaCatalog, schema, tr.name, tr.event, informationSchemaCatalog, schema, tr.table,
 				order[key], nil, tr.body, "ROW", tr.timing, nil, nil, "OLD", "NEW", created, tr.sqlMode, "root@localhost",
-				collationCharset(dbColl), dbColl, dbColl)
+				client, connection, dbColl)
 		}
 	case "innodb_tables":
 		// Live table metadata in MySQL 8.4 INNODB_TABLES layout.
@@ -772,9 +780,10 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			if ev.LastExecuted != "" {
 				lastExecuted = ev.LastExecuted
 			}
+			client, connection := c.EventCharsets(ev)
 			add(informationSchemaCatalog, schema, ev.Name, "root@localhost", ev.TimeZone, "SQL", ev.Body, eventType,
-				executeAt, intervalValue, intervalField, DefaultSQLMode, starts, ends, status, completion, ev.Created,
-				ev.Altered, lastExecuted, ev.Comment, int64(1), "utf8mb4", c.DatabaseCollation(), c.DatabaseCollation())
+				executeAt, intervalValue, intervalField, EventSQLMode(ev), starts, ends, status, completion, ev.Created,
+				ev.Altered, lastExecuted, ev.Comment, int64(1), client, connection, c.DatabaseCollation())
 		}
 	case "parameters":
 		// Procedure and function parameters (a function's return value is

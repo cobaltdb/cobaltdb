@@ -1462,7 +1462,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   without ORDER BY; SHOW COLUMNS orders by ORDINAL_POSITION. `COLLATIONS` and
   `COLLATION_CHARACTER_SET_APPLICABILITY` list the common utf8mb4
   collations plus every declared one (`reportedCollations`), so joins on
-  TABLE_COLLATION keep every table; `KEYWORDS` is `query.Keywords()`.
+  TABLE_COLLATION keep every table; `KEYWORDS` is MySQL 8.4's list (`query.MySQLKeywords`,
+  `mysql_keywords.go`, generated from a MySQL server; not the lexer's
+  `query.Keywords()`).
   The *_EXTENSIONS tables, VIEW_ROUTINE_USAGE, USER_ATTRIBUTES,
   INNODB_FT_DEFAULT_STOPWORD and the empty role, PROFILING and
   OPTIMIZER_TRACE tables are `informationSchemaMoreResult`
@@ -3430,7 +3432,24 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   triggers. Stored functions refuse recursion (1424,
   `EvalContext.routineStack`) and fit RETURN values to RETURNS
   (`FitToDeclaredType`; ENUM non-members 1265); routine type texts keep
-  ENUM/SET members quoted (`typeTokenText`).
+  ENUM/SET members quoted (`typeTokenText`). Procedure variables whose
+  type a literal loses are bound as CAST(value AS type)
+  (`catalog.RoutineTyped`, `RoutineCastType`: DATE/TIME/DATETIME,
+  DOUBLE, FLOAT, UNSIGNED; DECIMAL keeps `RoutineDecimal`; ENUM/SET/BIT
+  variables still bind as plain values). SHOW CREATE PROCEDURE/FUNCTION
+  print MySQL's form from `CreateProcedureStmt.ParamText`/`BodyText`
+  (the parser's input text, `inputBetween`/`inputFrom`) by
+  `mysqlRoutineCreateSQL`. Views, triggers and routines keep the creating
+  session's character_set_client/collation_connection
+  (`Catalog.SetCreationCharset`, keyed "view:"/"trg:"/"proc:" like their
+  catalog tree entries, `catalog_creation_charset.go`; events on
+  `EventDef`), and SHOW CREATE rewrites backquoted identifiers for
+  ANSI_QUOTES and sql_quote_show_create (`requoteShowCreate`,
+  `show_create_quotes.go`: headers only for routines, triggers and
+  events; CHECKs verbatim and stored expressions backquoted in tables).
+  ROW_COUNT() lives in the session's system
+  variables (`Session.rowCount`), -1 after a failed statement
+  (`recordFailedLocked`, from `RecordError` and failed body statements).
 - **Stored programs** — compound statements (`pkg/query/routine.go`:
   DeclareVar/Cursor/Handler, Open/Fetch/Close, Block, While, Repeat, Loop,
   Leave, Iterate, Return, the CASE statement; `SelectStmt.Into`; labels

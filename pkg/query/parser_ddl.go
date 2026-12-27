@@ -2174,6 +2174,7 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 	stmt.Name = name.Literal
 
 	// (parameters)
+	open := p.current()
 	if p.match(TokenLParen) {
 		for !p.match(TokenRParen) {
 			param := &ParamDef{Mode: TokenIn}
@@ -2208,9 +2209,14 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 				break
 			}
 		}
+		if p.pos > 0 && p.tokens[p.pos-1].Type == TokenRParen {
+			stmt.ParamText = p.inputBetween(open, p.tokens[p.pos-1])
+		}
 	}
 
 	p.skipRoutineCharacteristics()
+	bodyStart := p.current()
+	defer func() { stmt.BodyText = p.inputFrom(bodyStart) }()
 
 	// Parse procedure body: BEGIN ... END, or (MySQL) a single statement.
 	if p.current().Type == TokenBegin || p.isRoutineLabel() {
@@ -2234,6 +2240,28 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 // lexer gave it (LANGUAGE, SQL and NO are keywords).
 func routineWord(tok Token, word string) bool {
 	return strings.EqualFold(tok.Literal, word)
+}
+
+// inputBetween is the input text strictly between tokens open and
+// closing, "" when the parser has no input or the tokens no offsets.
+func (p *Parser) inputBetween(open, closing Token) string {
+	if p.input == "" || open.End == 0 || closing.End == 0 || closing.Pos < open.End || closing.Pos > len(p.input) {
+		return ""
+	}
+	return p.input[open.End:closing.Pos]
+}
+
+// inputFrom is the input text from token start through the last token
+// read, "" when the parser has no input or the tokens no offsets.
+func (p *Parser) inputFrom(start Token) string {
+	if p.input == "" || start.End == 0 || p.pos == 0 {
+		return ""
+	}
+	last := p.tokens[p.pos-1]
+	if last.End == 0 || last.End < start.Pos || last.End > len(p.input) {
+		return ""
+	}
+	return p.input[start.Pos:last.End]
 }
 
 // skipRoutineCharacteristics skips the characteristics MySQL allows
@@ -3532,7 +3560,8 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 	}
 	p.advance()
 	stmt.Name = name.Literal
-	if _, err := p.expect(TokenLParen); err != nil {
+	open, err := p.expect(TokenLParen)
+	if err != nil {
 		return nil, err
 	}
 	for p.current().Type != TokenRParen {
@@ -3550,9 +3579,11 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 			break
 		}
 	}
-	if _, err := p.expect(TokenRParen); err != nil {
+	closing, err := p.expect(TokenRParen)
+	if err != nil {
 		return nil, err
 	}
+	stmt.ParamText = p.inputBetween(open, closing)
 	if !routineWord(p.current(), "RETURNS") {
 		return nil, fmt.Errorf("expected RETURNS after the parameters of function %s", stmt.Name)
 	}
@@ -3561,11 +3592,12 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 	p.skipTypeText()
 	stmt.ReturnType = p.typeTextFrom(start)
 	p.skipRoutineCharacteristics()
+	bodyStart := p.current()
+	defer func() { stmt.BodyText = p.inputFrom(bodyStart) }()
 	// The body: RETURN expr, or a compound statement (BEGIN ... END with
 	// DECLARE, SET, IF, loops, SELECT ... INTO and RETURN). A body that is
 	// one RETURN keeps it as Return, evaluated directly.
 	var body []Statement
-	var err error
 	if p.current().Type == TokenBegin || p.isRoutineLabel() {
 		body, err = p.parseProcedureBody()
 	} else {

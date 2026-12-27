@@ -27,7 +27,28 @@ type EventDef struct {
 	Created      string `json:"created"`
 	Altered      string `json:"altered"`
 	LastExecuted string `json:"last_executed,omitempty"`
+	// SQLMode, CharsetClient and CollationConnection are the creating
+	// session's sql_mode, character_set_client and collation_connection
+	// (SHOW CREATE EVENT, information_schema.EVENTS); empty when created
+	// without a session or before they were kept.
+	SQLMode             *string `json:"sql_mode,omitempty"`
+	CharsetClient       string  `json:"charset_client,omitempty"`
+	CollationConnection string  `json:"collation_connection,omitempty"`
 }
+
+// EventCharsets are ev's creation character sets, else the server's
+// defaults (utf8mb4 and the database collation).
+func (c *Catalog) EventCharsets(ev EventDef) (client, connection string) {
+	if ev.CharsetClient != "" {
+		return ev.CharsetClient, ev.CollationConnection
+	}
+	coll := c.DatabaseCollation()
+	return collationCharset(coll), coll
+}
+
+// EventSQLMode is the sql_mode ev reports: its creating session's, else
+// MySQL 8.4's default.
+func EventSQLMode(ev EventDef) string { return storedSQLMode(ev.SQLMode) }
 
 func eventKey(name string) string { return "event:" + strings.ToLower(name) }
 

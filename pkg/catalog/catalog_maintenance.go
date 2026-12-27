@@ -176,6 +176,11 @@ type persistedSQLDef struct {
 	// SQLMode is the sql_mode the definition was created under (present
 	// even when empty); absent for definitions that kept none.
 	SQLMode *string `json:"sql_mode,omitempty"`
+	// CharsetClient and CollationConnection are the session's
+	// character_set_client and collation_connection when the view,
+	// trigger or routine was created (creationCharsets).
+	CharsetClient       string `json:"charset_client,omitempty"`
+	CollationConnection string `json:"collation_connection,omitempty"`
 }
 
 type persistedMaterializedViewDef struct {
@@ -195,6 +200,7 @@ func (c *Catalog) storeTriggerDef(name string, sql string) error {
 	if t := c.triggers[name]; t != nil {
 		def.SQLMode = t.SQLMode
 	}
+	def.CharsetClient, def.CollationConnection = c.creationCharsets["trg:"+name][0], c.creationCharsets["trg:"+name][1]
 	data, err := json.Marshal(def)
 	if err != nil {
 		return err
@@ -210,6 +216,7 @@ func (c *Catalog) storeProcedureDef(name string, sql string) error {
 	if p := c.procedures[name]; p != nil {
 		def.SQLMode = p.SQLMode
 	}
+	def.CharsetClient, def.CollationConnection = c.creationCharsets["proc:"+name][0], c.creationCharsets["proc:"+name][1]
 	data, err := json.Marshal(def)
 	if err != nil {
 		return err
@@ -251,7 +258,9 @@ func (c *Catalog) storeMaterializedViewDef(name string, sql string, mv *Material
 }
 
 func (c *Catalog) storeSQLDef(key string, name string, sql string) error {
-	data, err := json.Marshal(persistedSQLDef{Name: name, SQL: strings.TrimSpace(sql)})
+	def := persistedSQLDef{Name: name, SQL: strings.TrimSpace(sql)}
+	def.CharsetClient, def.CollationConnection = c.creationCharsets[key][0], c.creationCharsets[key][1]
+	data, err := json.Marshal(def)
 	if err != nil {
 		return err
 	}
@@ -627,6 +636,9 @@ func (c *Catalog) Load() error {
 		}
 		viewName := strings.TrimPrefix(keyStr, "view:")
 		def, err := decodePersistedSQLDef(keyStr, "view:", value)
+		if err == nil {
+			c.noteCreationCharset(keyStr, def.CharsetClient, def.CollationConnection)
+		}
 		if err != nil {
 			return fmt.Errorf("load catalog: failed to parse view metadata %s: %w", viewName, err)
 		}
@@ -668,6 +680,9 @@ func (c *Catalog) Load() error {
 		}
 		triggerName := strings.TrimPrefix(keyStr, "trg:")
 		def, err := decodePersistedSQLDef(keyStr, "trg:", value)
+		if err == nil {
+			c.noteCreationCharset(keyStr, def.CharsetClient, def.CollationConnection)
+		}
 		if err != nil {
 			return fmt.Errorf("load catalog: failed to parse trigger metadata %s: %w", triggerName, err)
 		}
@@ -734,6 +749,9 @@ func (c *Catalog) Load() error {
 		}
 		procedureName := strings.TrimPrefix(keyStr, "proc:")
 		def, err := decodePersistedSQLDef(keyStr, "proc:", value)
+		if err == nil {
+			c.noteCreationCharset(keyStr, def.CharsetClient, def.CollationConnection)
+		}
 		if err != nil {
 			return fmt.Errorf("load catalog: failed to parse procedure metadata %s: %w", procedureName, err)
 		}

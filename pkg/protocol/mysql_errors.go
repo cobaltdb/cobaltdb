@@ -50,6 +50,7 @@ var mysqlSQLStates = map[uint16]string{
 	1414: "42000", // ER_SP_NOT_VAR_ARG
 	1415: "0A000", // ER_SP_NO_RETSET
 	1314: "0A000", // ER_SP_BADSTATEMENT
+	1641: "42000", // ER_DUP_SIGNAL_SET
 	1336: "0A000", // ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG
 	1140: "42000", // ER_MIX_OF_GROUP_FUNC_AND_FIELDS
 	3020: "2201E", // ER_INVALID_ARGUMENT_FOR_LOGARITHM
@@ -560,6 +561,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1363 // ER_TRG_NO_SUCH_ROW_IN_TRG
 	case strings.HasPrefix(msg, "referenced trigger '") && strings.HasSuffix(msg, "' for the given action time and event type does not exist."):
 		return 3011 // ER_REFERENCED_TRG_DOES_NOT_EXIST
+	case has("signal/resignal can only use a condition defined with sqlstate"):
+		return 1646 // ER_SIGNAL_BAD_CONDITION_TYPE
+	case has("duplicate condition information item '"):
+		return 1641 // ER_DUP_SIGNAL_SET
 	case msg == "trigger already exists":
 		return 1359 // ER_TRG_ALREADY_EXISTS
 	case has("in stored function/trigger because it is already used by statement which invoked this stored function/trigger"):
@@ -1102,7 +1107,7 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "Incorrect usage of "); i > 0 {
 			return msg[i:] // without the parser's prefix
 		}
-	case 1308, 1309, 1310, 1319, 1407:
+	case 1308, 1309, 1310, 1319, 1407, 1641, 1646:
 		// Stored program bodies: without the parser's "parse error:
 		// error parsing procedure body: " prefixes.
 		for _, p := range []string{"parse error: ", "error parsing procedure body: "} {

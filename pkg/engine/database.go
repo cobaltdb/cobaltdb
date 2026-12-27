@@ -2634,7 +2634,33 @@ func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectSt
 // TRIGGER/PROCEDURE with MySQL's result columns and DDL text, which
 // mysqldump copies into dumps (see Catalog.MySQLCreateTable).
 func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowCreateTableStmt) (*Rows, error) {
-	const charset = "utf8mb4"
+	rows, err := db.showCreateRows(ctx, stmt)
+	if err != nil || rows == nil || len(rows.rows) != 1 {
+		return rows, err
+	}
+	ansi, all := showCreateQuoting(sessionFrom(ctx))
+	col, limit, table := 1, -1, false
+	switch stmt.Kind {
+	case "TRIGGER":
+		col, limit = 2, 4 // definer, name and table; the body as written
+	case "FUNCTION", "PROCEDURE":
+		col, limit = 2, 3
+		mode, _ := rows.rows[0][1].(string)
+		ansi = sqlModeHasANSIQuotes(mode) // the routine's own sql_mode
+	case "EVENT":
+		col, limit = 3, 3
+	}
+	if text, ok := rows.rows[0][col].(string); ok && col < len(rows.rows[0]) {
+		if len(rows.columns) > 1 && rows.columns[1] == "Create Table" {
+			table = true
+		}
+		rows.rows[0][col] = requoteShowCreate(text, ansi, all, limit, table)
+	}
+	return rows, nil
+}
+
+// showCreateRows builds SHOW CREATE's row with backquoted identifiers.
+func (db *DB) showCreateRows(ctx context.Context, stmt *query.ShowCreateTableStmt) (*Rows, error) {
 	collation := db.catalog.DatabaseCollation()
 	switch stmt.Kind {
 	case "DATABASE":
@@ -2652,20 +2678,22 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 		if created != "" {
 			createdValue = created
 		}
+		client, connection := db.catalog.CreationCharset("trg:" + stmt.Table)
 		return withShowCreateMetadata(&Rows{
 			columns: []string{"Trigger", "sql_mode", "SQL Original Statement", "character_set_client",
 				"collation_connection", "Database Collation", "Created"},
-			rows: [][]interface{}{{stmt.Table, db.catalog.TriggerSQLMode(stmt.Table), sql, charset, collation, collation, createdValue}},
+			rows: [][]interface{}{{stmt.Table, db.catalog.TriggerSQLMode(stmt.Table), sql, client, connection, collation, createdValue}},
 		}), nil
 	case "FUNCTION":
 		sql, ok := db.catalog.ProcedureCreateSQL(catalog.RoutineKey(stmt.Table, true))
 		if !ok {
 			return nil, &MissingRoutineError{Kind: "FUNCTION", Name: stmt.Table}
 		}
+		client, connection := db.catalog.CreationCharset("proc:" + catalog.RoutineKey(stmt.Table, true))
 		return withShowCreateMetadata(&Rows{
 			columns: []string{"Function", "sql_mode", "Create Function", "character_set_client",
 				"collation_connection", "Database Collation"},
-			rows: [][]interface{}{{stmt.Table, db.catalog.RoutineSQLMode(catalog.RoutineKey(stmt.Table, true)), sql, charset, collation, collation}},
+			rows: [][]interface{}{{stmt.Table, db.catalog.RoutineSQLMode(catalog.RoutineKey(stmt.Table, true)), sql, client, connection, collation}},
 		}), nil
 	case "EVENT":
 		r, err := db.showCreateEvent(stmt.Table)
@@ -2678,17 +2706,19 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 		if !ok {
 			return nil, &MissingRoutineError{Kind: "PROCEDURE", Name: stmt.Table}
 		}
+		client, connection := db.catalog.CreationCharset("proc:" + stmt.Table)
 		return withShowCreateMetadata(&Rows{
 			columns: []string{"Procedure", "sql_mode", "Create Procedure", "character_set_client",
 				"collation_connection", "Database Collation"},
-			rows: [][]interface{}{{stmt.Table, db.catalog.RoutineSQLMode(stmt.Table), sql, charset, collation, collation}},
+			rows: [][]interface{}{{stmt.Table, db.catalog.RoutineSQLMode(stmt.Table), sql, client, connection, collation}},
 		}), nil
 	}
 	// A view, also for SHOW CREATE TABLE (as MySQL does; mysqldump relies on it).
 	if view, ok := db.catalog.MySQLCreateView(stmt.Table); ok {
+		client, connection := db.catalog.CreationCharset("view:" + stmt.Table)
 		return withShowCreateMetadata(&Rows{
 			columns: []string{"View", "Create View", "character_set_client", "collation_connection"},
-			rows:    [][]interface{}{{stmt.Table, view, charset, collation}},
+			rows:    [][]interface{}{{stmt.Table, view, client, connection}},
 		}), nil
 	}
 	if stmt.Kind == "VIEW" {

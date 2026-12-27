@@ -809,6 +809,11 @@ type CreateProcedureStmt struct {
 	IsFunction bool
 	ReturnType string
 	Return     Expression
+	// ParamText and BodyText are the parameter list (inside its
+	// parentheses) and the body as written, for SHOW CREATE's MySQL form;
+	// empty when the parser had no input text.
+	ParamText string
+	BodyText  string
 	// SQLMode is the session's sql_mode when the routine was created,
 	// under which its body runs (MySQL stores it with the routine); nil
 	// for definitions created without a session or before it was kept.

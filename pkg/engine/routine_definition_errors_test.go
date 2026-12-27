@@ -94,3 +94,97 @@ func TestProcedureExecuteAndWarnings(t *testing.T) {
 		}
 	}
 }
+
+// Procedure variables keep their declared types where a literal would
+// lose them: DATE/TIME/DATETIME read as their numbers, DOUBLE and FLOAT
+// as approximate numbers, UNSIGNED integers stay unsigned.
+func TestProcedureVariablesKeepTypes(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE PROCEDURE pt() BEGIN DECLARE d DATE DEFAULT '2024-01-02'; DECLARE tm TIME DEFAULT '10:00:00'; DECLARE f DOUBLE DEFAULT 0.1; DECLARE g FLOAT DEFAULT 1.1; SELECT d + 0, tm + 0, f + 0.2, g * 3; END",
+		"CREATE PROCEDURE pu() BEGIN DECLARE u INT UNSIGNED DEFAULT 1; SELECT u - 2; END",
+		"CREATE PROCEDURE pl() BEGIN DECLARE u INT UNSIGNED DEFAULT 2; SELECT a FROM (SELECT 1 a UNION SELECT 2 UNION SELECT 3) t ORDER BY a LIMIT u; END")
+	if got := queryRowsText(t, db, ctx, "CALL pt()"); got != "20240102,100000,0.30000000000000004,3.3000000715255737" {
+		t.Errorf("CALL pt(): %q", got)
+	}
+	if _, err := db.Query(ctx, "CALL pu()"); err == nil || !strings.Contains(err.Error(), "BIGINT UNSIGNED value is out of range") {
+		t.Errorf("CALL pu(): %v", err)
+	}
+	if got := queryRowsText(t, db, ctx, "CALL pl()"); got != "1 2" {
+		t.Errorf("CALL pl(): %q", got)
+	}
+}
+
+// SHOW CREATE PROCEDURE/FUNCTION print MySQL's form: definer, quoted
+// name, parameters and body as written, canonical RETURNS type and one
+// line per characteristic; the text creates the routine again.
+func TestShowCreateRoutineMySQLForm(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"create procedure p2() language sql deterministic contains sql comment 'it''s' modifies sql data select 1",
+		"create function f2(s varchar(5) charset latin1) returns varchar(20) charset latin1 collate latin1_bin not deterministic reads sql data sql security definer return s",
+		"create function f6() returns int(11) zerofill deterministic return 1")
+	for q, want := range map[string]string{
+		"SHOW CREATE PROCEDURE p2": "CREATE DEFINER=`root`@`localhost` PROCEDURE `p2`()\n    MODIFIES SQL DATA\n    DETERMINISTIC\n    COMMENT 'it''s'\nselect 1",
+		"SHOW CREATE FUNCTION f2":  "CREATE DEFINER=`root`@`localhost` FUNCTION `f2`(s varchar(5) charset latin1) RETURNS varchar(20) CHARSET latin1 COLLATE latin1_bin\n    READS SQL DATA\nreturn s",
+		"SHOW CREATE FUNCTION f6":  "CREATE DEFINER=`root`@`localhost` FUNCTION `f6`() RETURNS int(11) unsigned zerofill\n    DETERMINISTIC\nreturn 1",
+	} {
+		rows, err := db.Query(ctx, q)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		var got string
+		for rows.Next() {
+			var name, mode, text, a, b, c interface{}
+			if err := rows.Scan(&name, &mode, &text, &a, &b, &c); err != nil {
+				t.Fatal(err)
+			}
+			got = text.(string)
+		}
+		rows.Close()
+		if got != want {
+			t.Errorf("%s:\n%q\nwant\n%q", q, got, want)
+			continue
+		}
+		name := strings.Fields(q)[3]
+		kind := strings.Fields(q)[2]
+		execAll(t, db, ctx, "DROP "+kind+" "+name, got)
+	}
+	if got := queryRowsText(t, db, ctx, "SELECT f2('ab'), f6()"); got != "ab,1" {
+		t.Errorf("recreated functions: %q", got)
+	}
+}
+
+// SIGNAL, FETCH and handler diagnostics follow MySQL's rules: a condition
+// declared for an error number cannot be signalled (1646), an item may be
+// set once (1641) to a literal or variable, MYSQL_ERRNO must be 1..65535
+// (1231), FETCH checks its variable count before reading (1328) and
+// assigns local variables only, and ROW_COUNT is -1 after a failed
+// statement.
+func TestSignalFetchAndRowCountRules(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx, "CREATE TABLE t1 (a INT PRIMARY KEY)")
+	for body, want := range map[string]string{
+		"BEGIN DECLARE e CONDITION FOR 1062; SIGNAL e; END":                             "can only use a CONDITION defined with SQLSTATE",
+		"BEGIN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'a', MESSAGE_TEXT = 'b'; END": "Duplicate condition information item 'MESSAGE_TEXT'",
+		"BEGIN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = REPEAT('x', 2); END":          "SIGNAL takes a literal or a variable",
+		"BEGIN DECLARE c CURSOR FOR SELECT a FROM t1; FETCH c INTO @x; END":             "FETCH INTO a user variable",
+	} {
+		if _, err := db.Exec(ctx, "CREATE PROCEDURE bad() "+body); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", body, err, want)
+		}
+	}
+	execAll(t, db, ctx,
+		"CREATE PROCEDURE e0() BEGIN SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = 0; END",
+		"CREATE PROCEDURE f2() BEGIN DECLARE x, y INT; DECLARE c CURSOR FOR SELECT a, a FROM t1; OPEN c; FETCH c INTO x; END",
+		"CREATE PROCEDURE rc() BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN GET DIAGNOSTICS @n = NUMBER, @r = ROW_COUNT; SELECT @n, @r; END; INSERT INTO t1 VALUES (1); INSERT INTO t1 VALUES (1); END")
+	if _, err := db.Exec(ctx, "CALL e0()"); err == nil || !strings.Contains(err.Error(), "Variable 'MYSQL_ERRNO' can't be set to the value of '0'") {
+		t.Errorf("MYSQL_ERRNO = 0: %v", err)
+	}
+	if _, err := db.Exec(ctx, "CALL f2()"); err == nil || !strings.Contains(err.Error(), "Incorrect number of FETCH variables") {
+		t.Errorf("FETCH of an empty cursor into too few variables: %v", err)
+	}
+	if got := queryRowsText(t, db, ctx, "CALL rc()"); got != "1,-1" {
+		t.Errorf("handler ROW_COUNT: %q", got)
+	}
+}

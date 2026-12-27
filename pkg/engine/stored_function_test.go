@@ -85,7 +85,7 @@ func TestStoredFunctions(t *testing.T) {
 	if _, err := db.Query(ctx, "SELECT loopy(1)"); err == nil {
 		t.Error("a function calling itself did not fail")
 	}
-	if got := query(db, "SHOW CREATE FUNCTION greet"); !strings.Contains(got, "RETURNS VARCHAR(40)") {
+	if got := query(db, "SHOW CREATE FUNCTION greet"); !strings.Contains(got, "RETURNS varchar(40) CHARSET utf8mb4") {
 		t.Errorf("SHOW CREATE FUNCTION: %s", got)
 	}
 	// A CREATE FUNCTION rolled back with its transaction is gone.

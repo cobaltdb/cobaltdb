@@ -506,6 +506,7 @@ func (c *Catalog) triggerDefinitions() []triggerDefinition {
 }
 
 type routineDefinition struct {
+	key                            string // the routine's key in c.procedures
 	name, body, sql, kind, returns string
 	created                        int64  // Unix seconds, 0 when unknown
 	sqlMode                        string // creation sql_mode (storedSQLMode)
@@ -622,7 +623,7 @@ func (c *Catalog) routineDefinitions() []routineDefinition {
 					fbody = strings.TrimRight(strings.TrimSpace(sql[i:]), ";")
 				}
 			}
-			out = append(out, routineDefinition{name: stmt.Name, body: fbody, sql: sql,
+			out = append(out, routineDefinition{key: name, name: stmt.Name, body: fbody, sql: sql,
 				kind: "FUNCTION", returns: strings.ToLower(stmt.ReturnType), created: c.routineCreated[name], sqlMode: storedSQLMode(stmt.SQLMode)})
 			continue
 		}
@@ -633,7 +634,7 @@ func (c *Catalog) routineDefinitions() []routineDefinition {
 		if stmt != nil {
 			mode = storedSQLMode(stmt.SQLMode)
 		}
-		out = append(out, routineDefinition{name: name, body: body, sql: sql, kind: "PROCEDURE", created: c.routineCreated[name], sqlMode: mode})
+		out = append(out, routineDefinition{key: name, name: name, body: body, sql: sql, kind: "PROCEDURE", created: c.routineCreated[name], sqlMode: mode})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
 	return out
@@ -669,12 +670,96 @@ func (c *Catalog) TriggerCreateInfo(name string) (sql, created string, ok bool) 
 func (c *Catalog) ProcedureCreateSQL(name string) (string, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	for n := range c.procedures {
+	for n, stmt := range c.procedures {
 		if strings.EqualFold(n, name) {
-			return c.procedureSQL[n], true
+			return mysqlRoutineCreateSQL(stmt, c.procedureSQL[n]), true
 		}
 	}
 	return "", false
+}
+
+// mysqlRoutineCreateSQL is SHOW CREATE PROCEDURE/FUNCTION's text in
+// MySQL's form (sp_head's show_create_routine): the definer, the quoted
+// name, the parameters as written, RETURNS in the canonical type with
+// its character set, one line per characteristic that is not the default,
+// then the body as written. sql is the stored text, returned when its
+// parts cannot be found.
+func mysqlRoutineCreateSQL(stmt *query.CreateProcedureStmt, sql string) string {
+	if stmt == nil || stmt.BodyText == "" {
+		parsed, err := query.Parse(sql)
+		if err != nil {
+			return sql
+		}
+		if stmt, _ = parsed.(*query.CreateProcedureStmt); stmt == nil || stmt.BodyText == "" {
+			return sql
+		}
+	}
+	var b strings.Builder
+	b.WriteString("CREATE DEFINER=`root`@`localhost` ")
+	if stmt.IsFunction {
+		b.WriteString("FUNCTION ")
+	} else {
+		b.WriteString("PROCEDURE ")
+	}
+	b.WriteString(mysqlQuote(stmt.Name))
+	b.WriteString("(" + stmt.ParamText + ")")
+	if stmt.IsFunction {
+		b.WriteString(" RETURNS " + mysqlRoutineReturnType(stmt.ReturnType))
+	}
+	b.WriteString("\n")
+	deterministic, access := routineCharacteristics(sql)
+	comment, security := routineCommentSecurity(sql)
+	if access != "CONTAINS SQL" {
+		b.WriteString("    " + access + "\n")
+	}
+	if deterministic == "YES" {
+		b.WriteString("    DETERMINISTIC\n")
+	}
+	if security == "INVOKER" {
+		b.WriteString("    SQL SECURITY INVOKER\n")
+	}
+	if comment != "" {
+		b.WriteString("    COMMENT '" + strings.ReplaceAll(strings.ReplaceAll(comment, "\\", "\\\\"), "'", "''") + "'\n")
+	}
+	b.WriteString(stmt.BodyText)
+	return b.String()
+}
+
+// mysqlRoutineReturnType is a RETURNS type as MySQL prints it: the
+// canonical type, CHARSET for character types (the default utf8mb4 when
+// none was written) and COLLATE when one was.
+func mysqlRoutineReturnType(typeText string) string {
+	charset, collation := "", ""
+	for _, m := range routineTypeCharset.FindAllStringSubmatch(typeText, -1) {
+		if strings.EqualFold(m[1], "COLLATE") {
+			collation = strings.ToLower(m[2])
+		} else {
+			charset = strings.ToLower(m[2])
+		}
+	}
+	base := strings.TrimSpace(routineTypeCharset.ReplaceAllString(typeText, ""))
+	if up := strings.ToUpper(base); strings.Contains(up, "ZEROFILL") && !strings.Contains(up, "UNSIGNED") {
+		i := strings.Index(up, "ZEROFILL")
+		base = base[:i] + "UNSIGNED " + base[i:] // ZEROFILL implies UNSIGNED
+	}
+	d, ok := mysqlDeclaredColumnType(base)
+	if !ok {
+		return strings.ToLower(typeText)
+	}
+	out := d.columnType
+	if d.charLen != nil && !binaryDataType(d.dataType) {
+		if charset == "" && collation != "" {
+			charset = collationCharset(normalizeCollation(collation))
+		}
+		if charset == "" {
+			charset = "utf8mb4"
+		}
+		out += " CHARSET " + charset
+		if collation != "" {
+			out += " COLLATE " + collation
+		}
+	}
+	return out
 }
 
 // sortedRoutines lists the stored procedures and functions by name.

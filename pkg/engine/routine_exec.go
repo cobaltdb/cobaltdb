@@ -41,6 +41,7 @@ type routineCursor struct {
 	rows  [][]interface{}
 	pos   int
 	open  bool
+	width int // the result's column count, set at OPEN
 }
 
 type routineExec struct {
@@ -112,6 +113,9 @@ func (r *routineExec) values() map[string]interface{} {
 				case float64, int64, int:
 					out[k] = catalog.RoutineDecimal{Value: v.value, Scale: scale}
 				}
+			}
+			if cast := catalog.RoutineCastType(v.typ); cast != "" && v.value != nil {
+				out[k] = catalog.RoutineTyped{Value: v.value, Cast: cast}
 			}
 		}
 	}
@@ -429,9 +433,7 @@ func (r *routineExec) run(stmt query.Statement) error {
 		}
 		var rowCount interface{} = int64(0)
 		if sess := sessionFrom(r.ctx); sess != nil {
-			if v, ok := sess.variable("ROW_COUNT"); ok && v != nil {
-				rowCount = v
-			}
+			rowCount = sess.rowCount()
 		}
 		return getDiagnostics(s, conds, rowCount, r.eval, func(target string, v interface{}) error {
 			if strings.HasPrefix(target, "@") {
@@ -473,7 +475,7 @@ func (r *routineExec) run(stmt query.Statement) error {
 		if err != nil {
 			return err
 		}
-		c.rows, c.pos, c.open = rows.rows, 0, true
+		c.rows, c.pos, c.open, c.width = rows.rows, 0, true, len(rows.columns)
 		_ = rows.Close()
 		return nil
 	case *query.FetchCursorStmt:
@@ -483,6 +485,10 @@ func (r *routineExec) run(stmt query.Statement) error {
 		}
 		if !c.open {
 			return fmt.Errorf("Cursor is not open") //nolint:staticcheck // MySQL's message (1326)
+		}
+		if c.width != len(s.Into) {
+			// Checked before any row is read, as MySQL does.
+			return fmt.Errorf("Incorrect number of FETCH variables") //nolint:staticcheck // MySQL's message (1328)
 		}
 		if c.pos >= len(c.rows) {
 			return errRoutineNotFound
@@ -712,6 +718,7 @@ func (r *routineExec) statement(stmt query.Statement) error {
 	if resultSet {
 		rows, err := r.db.query(r.ctx, "", sub, nil)
 		if err != nil {
+			r.statementFailed()
 			return err
 		}
 		if !r.capture {
@@ -730,6 +737,7 @@ func (r *routineExec) statement(stmt query.Statement) error {
 	}
 	res, err := r.db.execute(r.ctx, "", sub, nil)
 	if err != nil {
+		r.statementFailed()
 		return err
 	}
 	r.affected += res.RowsAffected
@@ -739,6 +747,16 @@ func (r *routineExec) statement(stmt query.Statement) error {
 		sess.recordResult(sub, res)
 	}
 	return nil
+}
+
+// statementFailed records a body statement that failed: ROW_COUNT() and a
+// handler's GET DIAGNOSTICS ROW_COUNT read -1 after it, as in MySQL.
+func (r *routineExec) statementFailed() {
+	if sess := sessionFrom(r.ctx); sess != nil {
+		sess.mu.Lock()
+		sess.recordFailedLocked()
+		sess.mu.Unlock()
+	}
 }
 
 // routineLiteral is a value as an expression.

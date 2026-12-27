@@ -113,10 +113,7 @@ func (db *DB) executeGetDiagnostics(ctx context.Context, s *query.GetDiagnostics
 			conds[len(conds)-1].state = d.State
 		}
 	}
-	rowCount, _ := sess.variable("ROW_COUNT")
-	if rowCount == nil {
-		rowCount = int64(0)
-	}
+	rowCount := sess.rowCount()
 	eval := func(e query.Expression) (interface{}, error) { return e.Evaluate(nil) }
 	return getDiagnostics(s, conds, rowCount, eval, func(target string, v interface{}) error {
 		if !strings.HasPrefix(target, "@") {
@@ -176,9 +173,11 @@ func signalError(s *query.SignalStmt, base *diagCondition, eval func(query.Expre
 		if err != nil {
 			return nil, err
 		}
-		if n, ok := v.(int64); ok && n > 0 && n < 65536 {
-			sig.Errno = uint16(n)
+		n, ok := v.(int64)
+		if !ok || n <= 0 || n >= 65536 {
+			return nil, fmt.Errorf("Variable 'MYSQL_ERRNO' can't be set to the value of '%v'", catalog.ValueToStringKey(v)) //nolint:staticcheck // MySQL's message (1231)
 		}
+		sig.Errno = uint16(n)
 	}
 	return sig, nil
 }

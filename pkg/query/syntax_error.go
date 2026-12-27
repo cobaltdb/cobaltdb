@@ -1,6 +1,7 @@
 package query
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -31,8 +32,9 @@ func syntaxErrorAt(err error, input string, tok Token) error {
 	if err == nil || input == "" {
 		return err
 	}
-	if _, already := err.(*SyntaxError); already {
-		return err
+	var already *SyntaxError
+	if errors.As(err, &already) {
+		return err // placed where it failed, also inside a wrapping error
 	}
 	pos := len(input)
 	if tok.Type != TokenEOF && tok.End > 0 && tok.Pos <= len(input) {

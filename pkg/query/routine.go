@@ -51,6 +51,11 @@ func (s *OpenCursorStmt) statementNode()   {}
 type FetchCursorStmt struct {
 	Name string
 	Into []string
+	// IntoError is the syntax error of an INTO naming a user variable
+	// (FETCH assigns local variables only), reported by
+	// RoutineDefinitionError after the cursor is checked (MySQL's 1324
+	// comes first, as its parser resolves the cursor before INTO).
+	IntoError error
 }
 
 func (s *FetchCursorStmt) nodeType() string { return "FetchCursorStmt" }
@@ -254,11 +259,20 @@ func (p *Parser) parseRoutineStatement() (Statement, bool, error) {
 		if _, err := p.expect(TokenInto); err != nil {
 			return nil, true, err
 		}
+		start := p.pos
 		into, err := p.parseIntoTargets()
 		if err != nil {
 			return nil, true, err
 		}
-		return &FetchCursorStmt{Name: name, Into: into}, true, nil
+		fetch := &FetchCursorStmt{Name: name, Into: into}
+		for i := start; i < p.pos; i++ {
+			if strings.HasPrefix(p.tokens[i].Literal, "@") {
+				// FETCH assigns local variables only (MySQL's grammar).
+				fetch.IntoError = syntaxErrorAt(fmt.Errorf("FETCH INTO a user variable"), p.input, p.tokens[i])
+				break
+			}
+		}
+		return fetch, true, nil
 	case cur.Type == TokenCase:
 		stmt, err := p.parseCaseStatement()
 		return stmt, true, err

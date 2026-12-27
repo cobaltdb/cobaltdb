@@ -332,6 +332,7 @@ func (db *DB) executeCreateEvent(ctx context.Context, s *query.CreateEventStmt) 
 	if err := db.eventSchedule(ctx, s.Schedule, &def); err != nil {
 		return Result{}, err
 	}
+	db.eventSessionSettings(ctx, &def)
 	if def.At != "" && def.At < now && !def.Preserve {
 		// MySQL: created and dropped at once (a warning, 1588).
 		if _, exists := db.catalog.Event(s.Name); exists && !s.IfNotExists {
@@ -372,7 +373,27 @@ func (db *DB) executeAlterEvent(ctx context.Context, s *query.AlterEventStmt) (R
 		def.Name = s.NewName
 	}
 	def.Altered = db.nowUTC()
+	keep := def.SQLMode
+	db.eventSessionSettings(ctx, &def)
+	def.SQLMode = keep // MySQL's ALTER EVENT records the session's character sets, not its sql_mode
 	return Result{}, db.catalog.UpdateEvent(name, def)
+}
+
+// eventSessionSettings records the session's sql_mode,
+// character_set_client and collation_connection on def.
+func (db *DB) eventSessionSettings(ctx context.Context, def *catalog.EventDef) {
+	sess := sessionFrom(ctx)
+	if sess == nil {
+		return
+	}
+	mode := sess.effectiveSQLMode()
+	def.SQLMode = &mode
+	if v, ok := sess.variable("@@character_set_client"); ok && v != nil {
+		def.CharsetClient = fmt.Sprint(v)
+	}
+	if v, ok := sess.variable("@@collation_connection"); ok && v != nil {
+		def.CollationConnection = fmt.Sprint(v)
+	}
 }
 
 // showCreateEvent answers SHOW CREATE EVENT.
@@ -381,11 +402,12 @@ func (db *DB) showCreateEvent(name string) (*Rows, error) {
 	if !ok {
 		return nil, fmt.Errorf("Unknown event '%s'", name) //nolint:staticcheck // MySQL's 1539
 	}
+	client, connection := db.catalog.EventCharsets(ev)
 	return &Rows{
 		columns: []string{"Event", "sql_mode", "time_zone", "Create Event", "character_set_client",
 			"collation_connection", "Database Collation"},
-		rows: [][]interface{}{{ev.Name, catalog.DefaultSQLMode, ev.TimeZone, eventCreateSQL(ev),
-			"utf8mb4", db.catalog.DatabaseCollation(), db.catalog.DatabaseCollation()}},
+		rows: [][]interface{}{{ev.Name, catalog.EventSQLMode(ev), ev.TimeZone, eventCreateSQL(ev),
+			client, connection, db.catalog.DatabaseCollation()}},
 	}, nil
 }
 

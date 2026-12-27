@@ -132,6 +132,28 @@ func (s *Session) RecordError(code int, msg string) {
 	s.diag = []Diagnostic{{Level: "Error", Code: code, Message: msg}}
 	s.diagCount = 1
 	s.setDiagnosticVarsLocked(1, 1)
+	s.recordFailedLocked()
+}
+
+// rowCount is what ROW_COUNT() reports: the last statement's count (it
+// read a user variable named ROW_COUNT, so GET DIAGNOSTICS ... ROW_COUNT
+// was always 0).
+func (s *Session) rowCount() interface{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.systemVars["ROW_COUNT"]; ok && v != nil {
+		return v
+	}
+	return int64(0)
+}
+
+// recordFailedLocked records a statement that failed: ROW_COUNT() is -1
+// after it, as in MySQL. s.mu must be held.
+func (s *Session) recordFailedLocked() {
+	if s.systemVars == nil {
+		s.systemVars = make(map[string]interface{})
+	}
+	s.systemVars["ROW_COUNT"] = int64(-1)
 }
 
 // recordConditions replaces the session's conditions with a successful

@@ -1426,6 +1426,7 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 		if err != nil {
 			return Result{}, err
 		}
+		db.noteCreationCharset(ctx, "view:"+stmt.Name)
 		return Result{RowsAffected: 0}, nil
 	}
 	if stmt.Temporary {
@@ -1439,7 +1440,25 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 		}
 		return Result{}, err
 	}
+	db.noteCreationCharset(ctx, "view:"+stmt.Name)
 	return Result{RowsAffected: 0}, nil
+}
+
+// noteCreationCharset records the session's character_set_client and
+// collation_connection for the view, trigger or routine of key just
+// created (catalog.SetCreationCharset); without a session it forgets
+// any the name had, so the object reports the server's defaults.
+func (db *DB) noteCreationCharset(ctx context.Context, key string) {
+	client, connection := "", ""
+	if sess := sessionFrom(ctx); sess != nil {
+		if v, ok := sess.variable("@@character_set_client"); ok && v != nil {
+			client = fmt.Sprint(v)
+		}
+		if v, ok := sess.variable("@@collation_connection"); ok && v != nil {
+			connection = fmt.Sprint(v)
+		}
+	}
+	db.catalog.SetCreationCharset(key, client, connection)
 }
 
 // viewCheckOptionText finds WITH [CASCADED | LOCAL] CHECK OPTION at the
@@ -1614,6 +1633,7 @@ func (db *DB) executeCreateTrigger(ctx context.Context, stmt *query.CreateTrigge
 	if err := db.catalog.CreateTriggerSQL(stmt, stmt.RawSQL); err != nil {
 		return Result{}, err
 	}
+	db.noteCreationCharset(ctx, "trg:"+stmt.Name)
 	return Result{RowsAffected: 0}, nil
 }
 
@@ -1650,6 +1670,7 @@ func (db *DB) executeCreateProcedure(ctx context.Context, stmt *query.CreateProc
 		}
 		return Result{}, err
 	}
+	db.noteCreationCharset(ctx, "proc:"+catalog.RoutineKey(stmt.Name, stmt.IsFunction))
 	return Result{RowsAffected: 0}, nil
 }
 
