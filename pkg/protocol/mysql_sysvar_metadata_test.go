@@ -80,3 +80,37 @@ func TestPredicateColumnLength(t *testing.T) {
 		}
 	}
 }
+
+// TestUserVariableColumnMetadata pins MySQL 8.4's metadata of user
+// variables: nullable, an integer LONGLONG of length 21 (UNSIGNED past
+// BIGINT).
+func TestUserVariableColumnMetadata(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	sess := engine.NewSession()
+	ctx := engine.WithSession(t.Context(), sess)
+	if _, err := edb.Exec(ctx, "SET @i = -7, @u = 18446744073709551615, @f = 1e0, @s = 'abc'"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := edb.Query(ctx, "SELECT @i, @u, @f, @s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := &MySQLClient{database: "d"}
+	defs := cl.buildColumnDefinitionsForRows(rows.Columns(), rows)
+	_ = rows.Close()
+	for i, d := range defs {
+		if d.flags&mysqlColumnFlagNotNull != 0 {
+			t.Errorf("column %d: a user variable is nullable", i)
+		}
+	}
+	if defs[0].typ != MySQLTypeLongLong || defs[0].length != 21 || defs[0].flags&mysqlColumnFlagUnsigned != 0 {
+		t.Errorf("@i: type %d length %d flags %x", defs[0].typ, defs[0].length, defs[0].flags)
+	}
+	if defs[1].typ != MySQLTypeLongLong || defs[1].length != 21 || defs[1].flags&mysqlColumnFlagUnsigned == 0 {
+		t.Errorf("@u: type %d length %d flags %x", defs[1].typ, defs[1].length, defs[1].flags)
+	}
+}

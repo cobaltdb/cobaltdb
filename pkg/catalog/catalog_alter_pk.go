@@ -91,7 +91,7 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 	}
 	c.freezeIndexOrderLocked(table)
 	if (len(columns) == 0 || replace) && len(table.PrimaryKey) == 0 {
-		return fmt.Errorf("can't DROP 'PRIMARY'; check that column/key exists")
+		return fmt.Errorf("Can't DROP 'PRIMARY'; check that column/key exists") //nolint:staticcheck // MySQL's message (1091)
 	}
 	if len(columns) > 0 && len(table.PrimaryKey) > 0 && dropping == "" && !replace {
 		return fmt.Errorf("multiple primary key defined")

@@ -14,7 +14,8 @@ import (
 // TRANSACTION READ ONLY and SET transaction_read_only = 1 refuse writes
 // (1792) until undone, SET TRANSACTION READ ONLY applies until the next
 // transaction ends (and is 1568 inside one), START TRANSACTION READ WRITE
-// overrides the session, and temporary tables stay writable. Both SET
+// overrides the session, and temporary tables stay writable by DML
+// (their CREATE/DROP is refused too). Both SET
 // forms were accepted and ignored. Run on a disk database too, where every
 // autocommit statement has an implicit transaction.
 func TestSessionReadOnlyTransactions(t *testing.T) {
@@ -32,6 +33,7 @@ func TestSessionReadOnlyTransactions(t *testing.T) {
 			}
 		}
 		step("CREATE TABLE ro (a INT)", false)
+		step("CREATE TEMPORARY TABLE tt (x INT)", false)
 		step("SET SESSION TRANSACTION READ ONLY", false)
 		step("INSERT INTO ro VALUES (1)", true)
 		step("CREATE TABLE ro2 (b INT)", true)
@@ -41,8 +43,12 @@ func TestSessionReadOnlyTransactions(t *testing.T) {
 		step("START TRANSACTION READ WRITE", false)
 		step("INSERT INTO ro VALUES (3)", false)
 		step("COMMIT", false)
-		step("CREATE TEMPORARY TABLE tt (x INT)", false)
+		step("CREATE TEMPORARY TABLE tt2 (x INT)", true) // temporary tables' DDL too
+		step("DROP TEMPORARY TABLE tt", true)
 		step("INSERT INTO tt VALUES (1)", false)
+		step("START TRANSACTION", false)
+		step("INSERT INTO tt VALUES (2)", false)
+		step("COMMIT", false) // committed its temporary table writes
 		step("SET SESSION TRANSACTION READ WRITE", false)
 		step("INSERT INTO ro VALUES (4)", false)
 		step("SET transaction_read_only = ON", false)

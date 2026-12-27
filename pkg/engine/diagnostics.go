@@ -44,7 +44,12 @@ func withParseWarnings(sql string, stmt query.Statement, collect func() ([]catal
 		declaresTypes = true
 	}
 	deprecated := query.DeprecationWarnings(sql, declaresTypes)
-	if n == 0 && values == 0 && delayed == nil && noCache == 0 && len(deprecated) == 0 {
+	hashNotes := 0
+	switch stmt.(type) {
+	case *query.CreateTableStmt, *query.AlterTableStmt, *query.CreateIndexStmt:
+		hashNotes = query.HashIndexNotes(sql) // KEY k (a) USING HASH: note 3502
+	}
+	if n == 0 && values == 0 && delayed == nil && noCache == 0 && len(deprecated) == 0 && hashNotes == 0 {
 		return collect
 	}
 	valuesErr := query.ValuesFunctionNoReplacement
@@ -70,7 +75,10 @@ func withParseWarnings(sql string, stmt query.Statement, collect func() ([]catal
 		for _, w := range deprecated {
 			out = append(out, catalog.Condition{Level: "Warning", Err: w})
 		}
-		return append(out, conds...), total + n + values + noCache + len(deprecated)
+		for i := 0; i < hashNotes; i++ {
+			out = append(out, catalog.Condition{Level: "Note", Err: query.HashIndexNote})
+		}
+		return append(out, conds...), total + n + values + noCache + len(deprecated) + hashNotes
 	}
 }
 

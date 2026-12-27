@@ -2473,7 +2473,15 @@ func (p *Parser) parseDrop() (Statement, error) {
 		}
 		return stmt, err
 	case TokenIndex:
-		return p.parseDropIndex()
+		stmt, err := p.parseDropIndex()
+		if err != nil {
+			return nil, err
+		}
+		if stmt.Table != "" && strings.EqualFold(stmt.Index, "PRIMARY") {
+			// DROP INDEX `PRIMARY` ON t drops the primary key, as in MySQL.
+			return &AlterTableStmt{Table: stmt.Table, Action: "DROP_PRIMARY_KEY"}, nil
+		}
+		return stmt, nil
 	case TokenView:
 		return p.parseDropView()
 	case TokenCollection:

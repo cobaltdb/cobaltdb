@@ -119,9 +119,13 @@ type Transaction struct {
 	State     TxnState
 	Isolation IsolationLevel
 	ReadOnly  bool
-	StartTS   uint64
-	ReadSet   map[WriteKey]uint64 // key → version read
-	WriteSet  map[WriteKey][]byte // key → new value (buffered writes)
+	// TemporaryWritesOnly lets a read-only transaction commit writes
+	// that all go to temporary tables, which MySQL allows (set by the
+	// catalog at COMMIT).
+	TemporaryWritesOnly bool
+	StartTS             uint64
+	ReadSet             map[WriteKey]uint64 // key → version read
+	WriteSet            map[WriteKey][]byte // key → new value (buffered writes)
 	// writeSource, when set, gives the writes COMMIT logs and publishes
 	// in place of WriteSet (SetWriteSource); readSource the read versions
 	// it validates in place of ReadSet (SetReadSource).
@@ -1338,7 +1342,7 @@ func (m *Manager) BeginWithContext(ctx context.Context, opts *Options) *Transact
 // the log records are durable; it is called after the locks are released.
 func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, error) {
 	nWrites := txn.writeCount()
-	if txn.ReadOnly && nWrites > 0 {
+	if txn.ReadOnly && nWrites > 0 && !txn.TemporaryWritesOnly {
 		return nil, ErrReadOnlyTxn
 	}
 

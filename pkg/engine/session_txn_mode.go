@@ -212,6 +212,17 @@ func (db *DB) writesTemporaryOnly(stmt query.Statement) bool {
 	return false
 }
 
+// temporaryDMLOnly is writesTemporaryOnly without CREATE/DROP TEMPORARY
+// TABLE: a read-only transaction or session changes temporary tables by
+// DML only, as MySQL's (1792 for their DDL).
+func (db *DB) temporaryDMLOnly(stmt query.Statement) bool {
+	switch stmt.(type) {
+	case *query.CreateTableStmt, *query.DropTableStmt:
+		return false
+	}
+	return db.writesTemporaryOnly(stmt)
+}
+
 // isolationLevels are transaction_isolation's values by their numbers.
 var isolationLevels = []string{"READ-UNCOMMITTED", "READ-COMMITTED", "REPEATABLE-READ", "SERIALIZABLE"}
 

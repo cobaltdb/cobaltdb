@@ -98,6 +98,18 @@ func nullToImplicitDefault(table *TableDef, row []interface{}, i int) bool {
 	return true
 }
 
+// insertNullToImplicitDefault is nullToImplicitDefault for an INSERT's
+// rows: MySQL warns once per column and statement there (its field keeps
+// the warning pushed), while UPDATE warns per row.
+func insertNullToImplicitDefault(table *TableDef, row []interface{}, i int) bool {
+	if _, toDefault := lenientWrite(); !toDefault {
+		return false
+	}
+	row[i] = lenientImplicitDefault(&table.Columns[i])
+	noteWarningOnce("1048:"+table.Name+"."+table.Columns[i].Name, fmt.Errorf("Column '%s' cannot be null", table.Columns[i].Name)) //nolint:staticcheck // MySQL's message (1048)
+	return true
+}
+
 // lenientImplicitDefault is implicitColumnDefault, with an ENUM's first
 // member (MySQL's implicit default of a NOT NULL ENUM).
 // EnumImplicitDefault is the default MySQL gives a NOT NULL ENUM column

@@ -648,6 +648,27 @@ func (c *Catalog) failPostWALApply(ts *catalogTxnState, err error) error {
 // commitTransaction validates and applies the transaction; *durable
 // receives the wait for its WAL records, called once all locks are
 // released.
+// writesTemporaryTablesOnly reports whether every write ts holds goes to
+// a temporary table (a read-only transaction may commit those).
+func (c *Catalog) writesTemporaryTablesOnly(ts *catalogTxnState) bool {
+	if ts.spill != nil {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for tree := range ts.getPendingWriteMap() {
+		name := tree
+		if i := strings.IndexByte(name, ':'); i > 0 {
+			name = name[:i]
+		}
+		t := c.tables[name]
+		if t == nil || !t.Temporary {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Catalog) commitTransaction(durable *func() error) error {
 	ts := c.getCurrentTxn()
 
@@ -677,6 +698,9 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 	// This performs conflict detection and updates the version store.
 	if ts != nil {
 		if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
+			if mt.ReadOnly {
+				mt.TemporaryWritesOnly = c.writesTemporaryTablesOnly(ts)
+			}
 			// Snapshot vector-index state for commit-time HNSW application
 			// (buffered vector-table writes refresh HNSW at commit; option A
 			// per refactor.md §1.16) BEFORE acquiring commit shards: the

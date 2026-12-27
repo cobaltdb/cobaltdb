@@ -685,10 +685,16 @@ func (db *DB) alterCopies(table string, actions []*query.AlterTableStmt) bool {
 	if algorithm == "INPLACE" {
 		return false
 	}
+	addsKey, dropsKey := false, false
 	for _, a := range actions {
 		if a.Action == "CONVERT_CHARSET" || a.Reorder {
 			copies = true
 		}
+		addsKey = addsKey || a.Action == "ADD_PRIMARY_KEY"
+		dropsKey = dropsKey || a.Action == "DROP_PRIMARY_KEY"
+	}
+	if dropsKey && !addsKey {
+		copies = true // InnoDB drops a primary key alone only by copying the table
 	}
 	return copies || addsForeignKey && !db.catalog.ForeignKeyChecksOff()
 }

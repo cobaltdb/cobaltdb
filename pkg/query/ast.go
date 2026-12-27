@@ -1142,6 +1142,8 @@ type StringLiteral struct {
 	Source *FunctionCall
 	// SysVar: as NumberLiteral.SysVar.
 	SysVar string
+	// UserVar: as NumberLiteral.UserVar.
+	UserVar string
 }
 
 // HexNumber is the unsigned big-endian number of a hex literal's bytes:
@@ -1227,6 +1229,10 @@ type NumberLiteral struct {
 	// SysVar is the system variable (@@autocommit) whose session value
 	// the parser substituted: the result column keeps the variable's type.
 	SysVar string
+	// UserVar is the user variable (@v) whose value the parser
+	// substituted: the result column is typed as MySQL types user
+	// variables (nullable, BIGINT of length 21).
+	UserVar string
 }
 
 func (e *NumberLiteral) nodeType() string { return "NumberLiteral" }

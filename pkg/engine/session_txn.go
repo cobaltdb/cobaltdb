@@ -83,6 +83,11 @@ func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.
 			}
 			return nil
 		}, nil
+	case *query.ReleaseSavepointStmt:
+		if !active {
+			// MySQL: no transaction holds the savepoint (1305).
+			return true, nil, fmt.Errorf("savepoint '%s' does not exist", s.Name)
+		}
 	case *query.SavepointStmt:
 		// MySQL: with autocommit on and no transaction a SAVEPOINT is
 		// accepted and does nothing (a later ROLLBACK TO it fails, 1305);

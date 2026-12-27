@@ -523,9 +523,9 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 	}
 	switch x := e.(type) {
 	case *query.NumberLiteral:
-		return x.SysVar == "" // @@autocommit is nullable in MySQL
+		return x.SysVar == "" && x.UserVar == "" // @@autocommit and @v are nullable in MySQL
 	case *query.StringLiteral:
-		return x.SysVar == ""
+		return x.SysVar == "" && x.UserVar == ""
 	case *query.BooleanLiteral, *query.IsNullExpr, *query.ExistsExpr:
 		return true // EXISTS (...) is 1 or 0
 	case *query.Identifier:

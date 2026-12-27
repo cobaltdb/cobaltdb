@@ -3274,6 +3274,81 @@ func (p *Parser) parseExplain() (Statement, error) {
 	return &ExplainStmt{Statement: innerStmt, Format: format, Analyze: analyze}, nil
 }
 
+// checkTransactionCharacteristics checks SET [scope] TRANSACTION's
+// characteristics (tokens from start to the current one) against MySQL's
+// grammar: ISOLATION LEVEL level, READ WRITE or READ ONLY, comma
+// separated, at most one isolation level and one access mode (1064 at
+// the first token that breaks it).
+func (p *Parser) checkTransactionCharacteristics(start int) error {
+	toks := p.tokens[start:p.pos]
+	word := func(i int) string {
+		if i >= len(toks) || toks[i].Quoted || toks[i].Type == TokenString {
+			return ""
+		}
+		return strings.ToUpper(toks[i].Literal)
+	}
+	i := 0
+	switch word(0) {
+	case "GLOBAL", "SESSION", "LOCAL", "PERSIST", "PERSIST_ONLY":
+		i++
+	}
+	if word(i) != "TRANSACTION" {
+		return nil
+	}
+	i++
+	fail := func(at int) error {
+		tok := Token{Type: TokenEOF}
+		if at < len(toks) {
+			tok = toks[at]
+		}
+		return syntaxErrorAt(errors.New("invalid SET TRANSACTION characteristics"), p.input, tok)
+	}
+	isolation, access := false, false
+	for {
+		switch word(i) {
+		case "ISOLATION":
+			if isolation || word(i+1) != "LEVEL" {
+				return fail(i)
+			}
+			isolation = true
+			switch word(i + 2) {
+			case "SERIALIZABLE":
+				i += 3
+			case "READ":
+				if w := word(i + 3); w != "COMMITTED" && w != "UNCOMMITTED" {
+					return fail(i + 3)
+				}
+				i += 4
+			case "REPEATABLE":
+				if word(i+3) != "READ" {
+					return fail(i + 3)
+				}
+				i += 4
+			default:
+				return fail(i + 2)
+			}
+		case "READ":
+			if access {
+				return fail(i)
+			}
+			if w := word(i + 1); w != "ONLY" && w != "WRITE" {
+				return fail(i + 1)
+			}
+			access = true
+			i += 2
+		default:
+			return fail(i)
+		}
+		if i >= len(toks) {
+			return nil
+		}
+		if toks[i].Type != TokenComma {
+			return fail(i)
+		}
+		i++
+	}
+}
+
 // parseSetVar parses SET <variable> = <value> (for MySQL compatibility)
 func (p *Parser) parseSetVar() (Statement, error) {
 	p.advance() // consume SET
@@ -3297,6 +3372,9 @@ func (p *Parser) parseSetVar() (Statement, error) {
 	varName := strings.Join(varParts, " ")
 
 	if p.current().Type != TokenEq {
+		if err := p.checkTransactionCharacteristics(start); err != nil {
+			return nil, err
+		}
 		return &SetVarStmt{Variable: varName, Value: ""}, nil
 	}
 

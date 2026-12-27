@@ -503,7 +503,7 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 	if db.options.CoreStorage.ReadOnly && !readOnlyTxnAllows(stmt) && !db.writesTemporaryOnly(stmt) {
 		return Result{}, fmt.Errorf("%w: %T", ErrReadOnlyDatabase, stmt)
 	}
-	if mt, ok := db.catalog.ManagerTransaction().(*txn.Transaction); ok && mt != nil && mt.ReadOnly && !readOnlyTxnAllows(stmt) && !db.writesTemporaryOnly(stmt) {
+	if mt, ok := db.catalog.ManagerTransaction().(*txn.Transaction); ok && mt != nil && mt.ReadOnly && !readOnlyTxnAllows(stmt) && !db.temporaryDMLOnly(stmt) {
 		// A transaction started READ ONLY (SQL or Tx) refuses writes and DDL
 		// as MySQL does (1792); over SQL the flag was ignored.
 		return Result{}, fmt.Errorf("%w: %T", txn.ErrReadOnlyTxn, stmt)
@@ -517,7 +517,7 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 			}
 		}()
 	}
-	if sess := sessionFrom(ctx); sess != nil && !readOnlyTxnAllows(stmt) && !explicitTxn && sess.readOnlyNow() && !db.writesTemporaryOnly(stmt) {
+	if sess := sessionFrom(ctx); sess != nil && !readOnlyTxnAllows(stmt) && !explicitTxn && sess.readOnlyNow() && !db.temporaryDMLOnly(stmt) {
 		// An autocommit statement of a read-only session (SET SESSION
 		// TRANSACTION READ ONLY, transaction_read_only = 1, or SET
 		// TRANSACTION READ ONLY before the next transaction).

@@ -576,7 +576,7 @@ func (c *Catalog) validateInsertRowSnapshot(table *TableDef, tree btree.TreeStor
 		return key, false, err
 	}
 	for i, col := range table.Columns {
-		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
+		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil && !insertNullToImplicitDefault(table, rowValues, i) {
 			return key, false, fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}
@@ -755,6 +755,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	runRows := func(valueRows insertValueSource, base int) {
 		for rowIdx := 0; rowIdx < valueRows.len(); rowIdx++ {
 			valueRow := valueRows.row(rowIdx)
+			setWarningColumns(stmt, table, stmt.Columns) // a trigger's statement may have changed it
 			setWarningRow(base + rowIdx + 1)
 			if records != nil {
 				records.N++
@@ -2003,7 +2004,7 @@ func (c *Catalog) validateInsertRow(table *TableDef, tree btree.TreeStore, stmt 
 	}
 	// Check NOT NULL constraints
 	for i, col := range table.Columns {
-		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
+		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil && !insertNullToImplicitDefault(table, rowValues, i) {
 			return key, false, fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}
@@ -2225,6 +2226,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	}()
 	for rowIdx := 0; rowIdx < valueRows.len(); rowIdx++ {
 		valueRow := valueRows.row(rowIdx)
+		setWarningColumns(stmt, table, stmt.Columns)
 		setWarningRow(rowIdx + 1)
 		if records != nil {
 			records.N++

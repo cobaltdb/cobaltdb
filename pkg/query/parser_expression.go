@@ -2057,6 +2057,13 @@ func (p *Parser) identifierExpr(name string) Expression {
 				case *StringLiteral:
 					l.SysVar = name
 				}
+			} else {
+				switch l := lit.(type) {
+				case *NumberLiteral:
+					l.UserVar = name
+				case *StringLiteral:
+					l.UserVar = name
+				}
 			}
 			return lit
 		case !strings.HasPrefix(name, "@@"):

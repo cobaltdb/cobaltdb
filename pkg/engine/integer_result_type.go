@@ -992,6 +992,16 @@ func systemVariableDecl(e query.Expression) (string, bool) {
 		}
 	case *query.NumberLiteral:
 		name = x.SysVar
+		if name == "" && x.UserVar != "" && !strings.ContainsAny(x.Raw, ".eE") {
+			// An integer user variable: BIGINT of length 21, as MySQL
+			// types it (unsigned past BIGINT).
+			if _, err := strconv.ParseInt(x.Raw, 10, 64); err == nil {
+				return sysVarDeclPrefix + "s", true
+			}
+			if _, err := strconv.ParseUint(x.Raw, 10, 64); err == nil {
+				return sysVarDeclPrefix + "u", true
+			}
+		}
 	case *query.StringLiteral:
 		name = x.SysVar
 	}

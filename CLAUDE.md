@@ -991,7 +991,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   raised, `recordFailureConditions`), words conditions with its error mapping
   (`SetConditionFormatter`, `mysqlErrorText`) and sends the count in OK/EOF
   packets. A new lenient path (a value changed instead of an error)
-  should call `noteWarning` with the strict error. Conversions used only
+  should call `noteWarning` with the strict error. A row's conditions
+  naming a column are put in the statement's assignment order when its
+  row number changes (`setWarningColumns`, `sortRowConditions`), as MySQL
+  stores fields one by one; an INSERT's 1048 is noted once per column
+  (`insertNullToImplicitDefault`, `noteWarningOnce`). Conversions used only
   for lookups use `quietArithmeticOperand`.
 - **MySQL sessions and dumps** — `engine.Session` (attached per MySQL
   and native-protocol connection with `engine.WithSession`) holds `FOREIGN_KEY_CHECKS` and
