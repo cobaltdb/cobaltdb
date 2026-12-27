@@ -41,6 +41,8 @@ func SetFilesortTies(on bool) func() {
 // filesortPlan is how MySQL's filesort orders a statement's rows.
 type filesortPlan struct {
 	estRows int64 // the optimizer's row estimate: the table's rows
+	lob     bool  // a TEXT/BLOB key or column read: no bounded queue
+	noSort  bool  // every sort key is a constant: MySQL drops the ORDER BY
 	maxRows int   // LIMIT + OFFSET; -1 without LIMIT
 	varlen  int8  // variable-length sort keys: 1 yes, 0 no, -1 unknown
 	// keyInput: the sort reads its rows in its keys' order, from a
@@ -58,6 +60,10 @@ type filesortPlan struct {
 // (256 KiB) a plan's rows must fit in: past it filesort sorts chunks and
 // merges them, which this does not follow.
 const filesortSortBufferBytes = 192 << 10
+
+// filesortMaxSortLength is MySQL's default max_sort_length: the bytes of
+// a TEXT or BLOB value its sort key holds.
+const filesortMaxSortLength = 1024
 
 // mysqlFilesortPlan returns the filesort plan of a single-table SELECT
 // MySQL reads by a table scan and sorts in memory, or nil: the WHERE and
@@ -92,6 +98,7 @@ func (c *Catalog) mysqlFilesortPlan(table *TableDef, stmt *query.SelectStmt, arg
 	if plan == nil || plan.inputCols != nil {
 		return nil // a covering index scan: rows reach the sort in its order
 	}
+	plan.noSort = constantOrderBy(stmt)
 	maxRows, ok := c.filesortMaxRows(stmt, args)
 	if !ok {
 		return nil
@@ -273,6 +280,7 @@ func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, 
 	// The record filesort keeps per row: the sort key and the columns
 	// read (addon fields).
 	rec := 8
+	lob := false // a TEXT/BLOB column in the sort record
 	for i, need := range read {
 		if !need {
 			continue
@@ -282,8 +290,9 @@ func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, 
 			return nil, false
 		}
 		rec += n
+		lob = lob || filesortLOB(&table.Columns[i])
 	}
-	plan = &filesortPlan{estRows: c.estimatedTableRows(table), maxRows: -1, keyInput: keyInput, inputCols: inputCols, inputDesc: inputDesc}
+	plan = &filesortPlan{estRows: c.estimatedTableRows(table), maxRows: -1, keyInput: keyInput, inputCols: inputCols, inputDesc: inputDesc, lob: lob}
 	for _, col := range keyCols {
 		if col == nil {
 			rec += 64
@@ -292,6 +301,7 @@ func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, 
 		}
 		n, _ := filesortColumnBytes(col)
 		rec += 2*n + 8
+		plan.lob = plan.lob || filesortLOB(col)
 		if v := filesortVarlen(col); v != 0 && plan.varlen != 1 {
 			plan.varlen = v
 		}
@@ -365,6 +375,44 @@ func (c *Catalog) refAccessIndex(table *TableDef, where query.Expression, col st
 	return found
 }
 
+// constantOrderBy reports an ORDER BY whose every item is a constant (a
+// literal, or the position or alias of a literal select item), which
+// MySQL removes: SELECT ” AS c, t ... ORDER BY 1 LIMIT 1 returns the
+// first row read.
+func constantOrderBy(stmt *query.SelectStmt) bool {
+	for _, item := range stmt.Columns {
+		if _, star := item.(*query.StarExpr); star {
+			return false // positions count the star's columns
+		}
+	}
+	for _, ob := range stmt.OrderBy {
+		e := ob.Expr
+		switch x := e.(type) {
+		case *query.NumberLiteral:
+			n, ok := toInt(x.Value)
+			if !ok || n < 1 || n > len(stmt.Columns) {
+				return false
+			}
+			e = unaliased(stmt.Columns[n-1])
+		case *query.Identifier:
+			found := false
+			for _, item := range stmt.Columns {
+				if a, ok := item.(*query.AliasExpr); ok && strings.EqualFold(a.Alias, x.Name) {
+					e, found = a.Expr, true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		if !constantExpr(e) {
+			return false
+		}
+	}
+	return len(stmt.OrderBy) > 0
+}
+
 // keyLeads reports whether key's columns start with cols.
 func keyLeads(key []string, cols []*ColumnDef) bool {
 	if len(cols) == 0 || len(cols) > len(key) {
@@ -415,23 +463,27 @@ func filesortOrderColumn(e query.Expression, i int, stmt *query.SelectStmt, sele
 }
 
 // filesortColumnBytes is the most bytes a column's value takes in a sort
-// record, false for TEXT, BLOB, JSON and spatial columns (MySQL's packed
-// records for them are not followed).
+// record, false for JSON and spatial columns (MySQL's packed records for
+// them are not followed). A TEXT or BLOB value counts as max_sort_length
+// (1024) bytes: MySQL sorts it like a VARCHAR (ORDER BY t LIMIT 3 leaves
+// ties as the bounded queue does, and a full sort of more than 16 rows
+// as std::sort does), with packed records.
 func filesortColumnBytes(col *ColumnDef) (int, bool) {
 	switch col.Type {
-	case "JSON", "BLOB", "VECTOR":
+	case "JSON", "VECTOR":
 		return 0, false
 	}
 	d, ok := mysqlDeclaredColumnType(col.SQLType)
 	if !ok {
-		if col.Type == "TEXT" {
+		if col.Type == "TEXT" || col.Type == "BLOB" {
 			return 0, false
 		}
 		return 9, true
 	}
 	switch d.dataType {
-	case "tinytext", "text", "mediumtext", "longtext", "tinyblob", "blob", "mediumblob", "longblob", "json",
-		"geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection":
+	case "text", "mediumtext", "longtext", "blob", "mediumblob", "longblob":
+		return filesortMaxSortLength + 2, true
+	case "tinytext", "tinyblob", "json", "geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection":
 		return 0, false
 	case "char", "varchar", "binary", "varbinary":
 		n, ok := toInt(d.charLen)
@@ -445,6 +497,21 @@ func filesortColumnBytes(col *ColumnDef) (int, bool) {
 		return 32, true
 	}
 	return 9, true
+}
+
+// filesortLOB reports a TEXT or BLOB column: MySQL takes no bounded
+// queue for a sort record holding one (ORDER BY c LIMIT 2 reading t
+// sorts every row, then keeps two).
+func filesortLOB(col *ColumnDef) bool {
+	d, ok := mysqlDeclaredColumnType(col.SQLType)
+	if !ok {
+		return false
+	}
+	switch d.dataType {
+	case "text", "mediumtext", "longtext", "blob", "mediumblob", "longblob":
+		return true
+	}
+	return false
 }
 
 // filesortVarlen reports a column MySQL sorts by a variable-length key:
@@ -482,7 +549,18 @@ func filesortVarlen(col *ColumnDef) int8 {
 // order, as indexes into them, cut to the plan's LIMIT + OFFSET; ok is
 // false when the plan cannot tell (the caller keeps its stable sort).
 func (p *filesortPlan) order(n int, less func(a, b int) bool) ([]int, bool) {
-	if p.maxRows > 0 && float64(p.maxRows) < float64(p.estRows)/3.0 {
+	if p.noSort {
+		// No sort: the rows in scan order, up to the LIMIT.
+		if p.maxRows >= 0 && p.maxRows < n {
+			n = p.maxRows
+		}
+		idx := make([]int, n)
+		for i := range idx {
+			idx[i] = i
+		}
+		return idx, true
+	}
+	if p.maxRows > 0 && float64(p.maxRows) < float64(p.estRows)/3.0 && !p.lob {
 		return p.sortBuffer(boundedQueueSlots(n, p.maxRows+1, less), p.maxRows, less)
 	}
 	idx := make([]int, n)
@@ -764,7 +842,37 @@ func (c *Catalog) filesortRows(rows [][]interface{}, selectCols []selectColInfo,
 // pkRangeRows counts the rows in the primary key ranges stmt's WHERE
 // allows (pkKeyRanges), MySQL's row estimate for a range read.
 func (c *Catalog) pkRangeRows(table *TableDef, stmt *query.SelectStmt, args []interface{}) (int64, bool) {
-	ranges, ok := c.pkKeyRanges(table, stmt.Where, args, []string{refAlias(stmt.From)}, true, false)
+	names := []string{refAlias(stmt.From)}
+	// pk <> v reads the ranges below and above v (MySQL's range access):
+	// the ranges of the other conjuncts less the key v.
+	where, excluded := stmt.Where, []int64(nil)
+	if len(table.PrimaryKey) == 1 {
+		isPK := pkReference(table.PrimaryKey[0], names, true)
+		var rest query.Expression
+		for _, cj := range andConjuncts(stmt.Where) {
+			if b, ok := cj.(*query.BinaryExpr); ok && b.Operator == query.TokenNeq {
+				other := b.Right
+				if !isPK(b.Left) {
+					other = b.Left
+				}
+				if isPK(b.Left) || isPK(b.Right) {
+					if v, ok := exactIntLiteral(c.extractLiteralValue(other, args)); ok {
+						excluded = append(excluded, v)
+						continue
+					}
+				}
+			}
+			if rest == nil {
+				rest = cj
+			} else {
+				rest = &query.BinaryExpr{Left: rest, Operator: query.TokenAnd, Right: cj}
+			}
+		}
+		if len(excluded) > 0 {
+			where = rest
+		}
+	}
+	ranges, ok := c.pkKeyRanges(table, where, args, names, true, len(excluded) > 0)
 	if !ok {
 		return 0, false
 	}
@@ -792,6 +900,13 @@ func (c *Catalog) pkRangeRows(table *TableDef, stmt *query.SelectStmt, args []in
 			return 0, false
 		}
 		n += int64(len(keys))
+		for _, v := range excluded {
+			if v >= lo && v <= hi {
+				if k, _, err := tree.KeysInRange([]byte(formatKey(v)), []byte(formatKey(v)), 1); err == nil && len(k) > 0 {
+					n--
+				}
+			}
+		}
 	}
 	return n, true
 }

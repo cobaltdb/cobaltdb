@@ -629,6 +629,43 @@ func markScaledResult(e Expression) {
 	}
 }
 
+// markSetOpBranchItems marks the IFNULL and COALESCE select items of a
+// set operation branch (IF and CASE are marked as every select item is):
+// MySQL writes such an item's value into a string column as the chosen
+// argument's own text (IFNULL(d, 0) is '0' or '-3.50'). The set
+// operation turns the values back into numbers for other columns
+// (catalog.SetOpScaledItem).
+func markSetOpBranchItems(s Statement) {
+	sel, ok := s.(*SelectStmt)
+	if !ok || sel == nil {
+		return
+	}
+	if len(sel.Columns) == 1 && sel.From != nil && strings.HasPrefix(sel.From.Alias, "__derived_") {
+		if star, ok := sel.Columns[0].(*StarExpr); ok && star.Table == "" {
+			if sel.From.Subquery != nil {
+				markSetOpBranchItems(sel.From.Subquery) // (SELECT ... LIMIT n)
+			}
+			return
+		}
+	}
+	for _, item := range sel.Columns {
+		if a, ok := item.(*AliasExpr); ok {
+			item = a.Expr
+		}
+		switch x := item.(type) {
+		case *CaseExpr:
+			x.SetOpItem = true
+		case *FunctionCall:
+			switch strings.ToUpper(x.Name) {
+			case "IFNULL", "COALESCE":
+				x.ScaledResult, x.SetOpItem = true, true
+			case "IF":
+				x.SetOpItem = true
+			}
+		}
+	}
+}
+
 func isNumberValue(v interface{}) bool {
 	switch v.(type) {
 	case float64, int64, int, Decimal:

@@ -1540,8 +1540,13 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 // IF(pas.wholesale_price > 0, pas.wholesale_price, ps.wholesale_price) of
 // two DECIMAL(20,6) columns printed 5.49, not 5.490000). Branches of
 // different scales or types are left alone.
+// A set operation branch's item (SetOpItem) is a DECIMAL of its widest
+// branch, integer branches counting with scale 0 (IF(c, d, 0) is
+// DECIMAL(6,2) for a DECIMAL(6,2) d), as MySQL's temporary table column
+// holds it.
 func sameScaleBranches(expr query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
 	var branches []query.Expression
+	widest := false
 	switch e := expr.(type) {
 	case *query.CaseExpr:
 		for _, w := range e.Whens {
@@ -1550,9 +1555,11 @@ func sameScaleBranches(expr query.Expression, lookup func(qualifier, column stri
 		if e.Else != nil {
 			branches = append(branches, e.Else)
 		}
+		widest = e.SetOpItem
 	case *query.FunctionCall:
 		if strings.EqualFold(e.Name, "IF") && len(e.Args) == 3 {
 			branches = e.Args[1:]
+			widest = e.SetOpItem
 		}
 	}
 	scale, found := 0, false
@@ -1561,6 +1568,13 @@ func sameScaleBranches(expr query.Expression, lookup func(qualifier, column stri
 			continue
 		}
 		sc, k := scaleOf(b, lookup, depth+1)
+		if widest && (k == scaleDecimal || k == scaleInteger) {
+			if k == scaleDecimal {
+				found = true
+			}
+			scale = maxInt(scale, sc)
+			continue
+		}
 		if k != scaleDecimal || (found && sc != scale) {
 			return 0, false
 		}

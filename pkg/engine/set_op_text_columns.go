@@ -92,6 +92,10 @@ type setOpConv struct {
 	// item (catalog.SetOpStoredText: SUM(d) keeps d's scale, AVG and
 	// quotients nine digits), nil when none.
 	stored func(interface{}) (string, bool)
+	// unscale takes the values of a catalog.SetOpScaledItem (IFNULL(d,
+	// 0) gives d's DECIMAL at its scale) back as numbers: the column is
+	// no string column.
+	unscale bool
 }
 
 // textSetOpConversions lists the text/number columns of stmt, a set
@@ -99,6 +103,31 @@ type setOpConv struct {
 // str marks the string columns of the whole tree (catalog.
 // SetOpTreeColumns): every number side of one becomes text.
 func (db *DB) textSetOpConversions(stmt *query.UnionStmt, left, right *Rows, str []bool) []setOpConv {
+	out := db.textSetOpTextConversions(stmt, left, right, str)
+	if stmt == nil {
+		return out
+	}
+	texted := map[[2]int]bool{}
+	for _, cv := range out {
+		texted[[2]int{cv.col, boolInt(cv.right)}] = true
+	}
+	for i := range left.columns {
+		for _, right := range []bool{false, true} {
+			side := stmt.Left
+			if right {
+				side = stmt.Right
+			}
+			if !texted[[2]int{i, boolInt(right)}] && catalog.SetOpScaledItem(side, i) {
+				out = append(out, setOpConv{col: i, right: right, unscale: true})
+			}
+		}
+	}
+	return out
+}
+
+// textSetOpTextConversions is textSetOpConversions' columns whose
+// numbers become text.
+func (db *DB) textSetOpTextConversions(stmt *query.UnionStmt, left, right *Rows, str []bool) []setOpConv {
 	var out []setOpConv
 	for i := range left.columns {
 		lk, rk := setOpSideKind(left, i), setOpSideKind(right, i)
@@ -127,6 +156,15 @@ func (db *DB) textSetOpConversions(stmt *query.UnionStmt, left, right *Rows, str
 // when right.
 func (db *DB) setOpConvFor(stmt *query.UnionStmt, side *Rows, i int, right bool) setOpConv {
 	cv := setOpConv{col: i, scale: -1, right: right}
+	if stmt != nil {
+		branch := stmt.Left
+		if right {
+			branch = stmt.Right
+		}
+		if catalog.SetOpScaledItem(branch, i) {
+			return cv // the chosen branch's own digits: IFNULL(d, 0) is '0'
+		}
+	}
 	if i < len(side.declTypes) {
 		if s, ok := decimalTypeScale(side.declTypes[i]); ok {
 			cv.scale = s
@@ -144,6 +182,12 @@ func (db *DB) setOpConvFor(stmt *query.UnionStmt, side *Rows, i int, right bool)
 
 // convertRow applies cv to row in place.
 func (cv setOpConv) convertRow(row []interface{}) {
+	if cv.unscale {
+		if cv.col < len(row) {
+			row[cv.col] = catalog.UnscaledBranchValue(row[cv.col])
+		}
+		return
+	}
 	if cv.col < len(row) && row[cv.col] != nil {
 		if cv.stored != nil {
 			switch row[cv.col].(type) {

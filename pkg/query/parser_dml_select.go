@@ -3300,6 +3300,8 @@ func (p *Parser) foldSetOp(left Statement, right Statement, op SetOpType, all bo
 		All:   all,
 		Op:    op,
 	}
+	markSetOpBranchItems(left)
+	markSetOpBranchItems(right)
 	switch r := right.(type) {
 	case *SelectStmt:
 		if r.OrderBy != nil {

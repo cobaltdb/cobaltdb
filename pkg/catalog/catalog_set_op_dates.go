@@ -230,27 +230,46 @@ func (c *Catalog) selectTemporalTypes(s *query.SelectStmt, depth int) []temporal
 			}
 		case *query.CastExpr:
 			out = append(out, castTemporal(e))
-		default:
-			t := temporalType{}
-			if temporalExprTyper != nil {
-				t = declaredTemporal(temporalExprTyper(e, func(q, name string) string {
-					c := column(q, name)
-					switch c.kind {
-					case "DATE":
-						return "DATE"
-					case "DATETIME":
-						if c.fsp > 0 {
-							return "DATETIME(" + strconv.Itoa(c.fsp) + ")"
-						}
-						return "DATETIME"
-					}
-					return ""
-				}))
+		case *query.FunctionCall:
+			// MIN/MAX of a column are that column's type (MAX(dt) UNION
+			// d is a string column of the DATE's text).
+			if name := strings.ToUpper(e.Name); (name == "MIN" || name == "MAX") && len(e.Args) == 1 && !e.Distinct {
+				switch a := e.Args[0].(type) {
+				case *query.Identifier:
+					out = append(out, column("", a.Name))
+					continue
+				case *query.QualifiedIdentifier:
+					out = append(out, column(a.Table, a.Column))
+					continue
+				}
 			}
-			out = append(out, t)
+			out = append(out, c.exprTemporal(e, column))
+		default:
+			out = append(out, c.exprTemporal(e, column))
 		}
 	}
 	return out
+}
+
+// exprTemporal is the static temporal type of expression e
+// (temporalExprTyper over column's types).
+func (c *Catalog) exprTemporal(e query.Expression, column func(table, name string) temporalType) temporalType {
+	if temporalExprTyper == nil {
+		return temporalType{}
+	}
+	return declaredTemporal(temporalExprTyper(e, func(q, name string) string {
+		c := column(q, name)
+		switch c.kind {
+		case "DATE":
+			return "DATE"
+		case "DATETIME":
+			if c.fsp > 0 {
+				return "DATETIME(" + strconv.Itoa(c.fsp) + ")"
+			}
+			return "DATETIME"
+		}
+		return ""
+	}))
 }
 
 // declaredTemporal is the temporal type of a declared column type.

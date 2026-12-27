@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -125,6 +126,20 @@ func (c *Catalog) resultColumnCollations(stmt query.Statement, depth int) []name
 		}
 		var right []namedCollation
 		for i := range left {
+			if lc := left[i].collation; lc == "" && isNullItem(setOpBranchItem(s.Left, i)) || strings.HasPrefix(lc, decimalMarker) {
+				// A NULL branch takes the other's DECIMAL, and two
+				// DECIMALs make the wider one (MySQL: DECIMAL(6,2) UNION
+				// DECIMAL(5,3) is DECIMAL(7,3), its values -3.500).
+				if right == nil {
+					if right = c.resultColumnCollations(s.Right, depth+1); right == nil {
+						break
+					}
+				}
+				if i < len(right) && strings.HasPrefix(right[i].collation, decimalMarker) {
+					left[i].collation = mergedDecimalMarker(lc, right[i].collation)
+					continue
+				}
+			}
 			// A number's marker (DECIMAL, UNSIGNED) is no collation:
 			// beside a text column the set operation column is text
 			// under its collation (u UNION t of an INT UNSIGNED u and a
@@ -771,4 +786,64 @@ func binarySyntaxMarker(e query.Expression) string {
 		return binaryMarker + "VARBINARY(65535)"
 	}
 	return ""
+}
+
+// setOpBranchItem is select item i of side's first query block, inside
+// its parentheses, nil when it has none (a star).
+func setOpBranchItem(side query.Statement, i int) query.Expression {
+	for depth := 0; depth < 32; depth++ {
+		switch x := side.(type) {
+		case *query.UnionStmt:
+			side = x.Left
+			continue
+		case *query.SelectStmt:
+			if inner := parenthesizedQueryOf(x); inner != nil {
+				side = inner
+				continue
+			}
+			if i >= len(x.Columns) {
+				return nil
+			}
+			for _, col := range x.Columns {
+				if _, star := col.(*query.StarExpr); star {
+					return nil
+				}
+			}
+			return unaliased(x.Columns[i])
+		}
+		return nil
+	}
+	return nil
+}
+
+func isNullItem(e query.Expression) bool {
+	_, ok := e.(*query.NullLiteral)
+	return ok
+}
+
+// mergedDecimalMarker is the DECIMAL marker of a set operation column
+// whose branches carry markers a (possibly "": a NULL branch) and b: the
+// most integer digits and the largest scale.
+func mergedDecimalMarker(a, b string) string {
+	if a == "" {
+		return b
+	}
+	pa, sa := decimalPrecisionScaleOf(strings.TrimPrefix(a, decimalMarker))
+	pb, sb := decimalPrecisionScaleOf(strings.TrimPrefix(b, decimalMarker))
+	if sa == sb && pa >= pb {
+		return a
+	}
+	scale := sa
+	if sb > scale {
+		scale = sb
+	}
+	digits := pa - sa
+	if pb-sb > digits {
+		digits = pb - sb
+	}
+	p := digits + scale
+	if p > 65 {
+		p = 65
+	}
+	return decimalMarker + "DECIMAL(" + strconv.Itoa(p) + "," + strconv.Itoa(scale) + ")"
 }

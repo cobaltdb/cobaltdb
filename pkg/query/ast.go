@@ -2356,6 +2356,11 @@ type FunctionCall struct {
 	// BranchText marks an IF read by a string function: the branch's
 	// scale is kept even next to a DOUBLE branch (markBranchText).
 	BranchText bool
+	// SetOpItem marks an IF, CASE, IFNULL or COALESCE select item of a
+	// set operation branch (markSetOpBranchItems): it is a DECIMAL of
+	// its widest branch's scale there, as MySQL's temporary table
+	// column is.
+	SetOpItem bool
 	// OuterAggregate marks an aggregate in a nested query whose arguments
 	// read only columns of an enclosing query: it is that query's
 	// aggregate, as in MySQL (SELECT (SELECT COUNT(*) FROM c WHERE c.z <
@@ -2502,7 +2507,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 				return nil, err
 			}
 			if v != nil {
-				return stringTypedBranchValue(e.Args, arg, v, ev), nil
+				v = stringTypedBranchValue(e.Args, arg, v, ev)
+				if e.ScaledResult {
+					v = scaledBranchValue(e.Args, arg, v, ev, e.BranchText)
+				}
+				return v, nil
 			}
 		}
 		return nil, nil
@@ -4603,9 +4612,10 @@ type CaseExpr struct {
 	Expr  Expression
 	Whens []*WhenClause
 	Else  Expression
-	// ScaledResult, BranchText: see FunctionCall.ScaledResult.
+	// ScaledResult, BranchText, SetOpItem: see FunctionCall.
 	ScaledResult bool
 	BranchText   bool
+	SetOpItem    bool
 }
 
 // WhenClause represents a WHEN clause in CASE

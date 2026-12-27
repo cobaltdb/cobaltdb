@@ -741,7 +741,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_filesort_ties.go`: ports of libstdc++'s std::sort and
   nth_element and of the Bounded_queue heap, chosen as filesort chooses,
   the estimate being the table's or the key range's rows,
-  `pkRangeRows`; `TestFilesortTiesMatchMySQL`; MySQL's own estimate lags
+  `pkRangeRows`, which reads `id <> v` as the ranges around v; a TEXT or
+  BLOB key or column read counts as max_sort_length bytes and takes no
+  bounded queue, `filesortLOB`; an ORDER BY of constants only, a
+  literal select item named by position or alias included, is no sort,
+  `constantOrderBy`; `TestFilesortTiesMatchMySQL`; MySQL's own estimate lags
   after bulk changes until InnoDB's statistics catch up)
   and substitutes SELECT aliases inside ORDER BY expressions. Without
   ORDER BY, a whole single-table statement whose columns a secondary
@@ -1723,7 +1727,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     operations, materialized CTEs) carry per-column collations
     (`cteResultSet.collations`, worked out from the statement by
     `resultCollations`, `catalog_result_collation.go`: column references,
-    COLLATE and collation-keeping string functions) into the ColumnDefs
+    COLLATE and collation-keeping string functions; a set operation's
+    NULL first branch takes a later branch's DECIMAL marker and two
+    DECIMAL markers merge, `mergedDecimalMarker`) into the ColumnDefs
     the outer query evaluates with (`columnsWithCollations`; CAST AS CHAR
     takes the default collation, recursive CTEs their anchor's,
     `executeRecursiveCTE`), and
@@ -1781,7 +1787,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (`widenSetOpDates` before keying in `unionOf` and the streamed
     chain; derived ones by `setOpDateWidening`,
     `catalog_set_op_dates.go`, which types columns from the statement:
-    column references, CAST, NULL, and temporal expressions through the
+    column references, MIN/MAX of one, CAST, NULL, and temporal
+    expressions through the
     engine's `staticTemporalType`, `catalog.SetTemporalExprTyper`; at the
     top level `commonSetOpType` reads a `temporalDecl`'s static type;
     `TestSetOpDatesCompareAsDatetime`); not when a branch anywhere in the
@@ -3797,7 +3804,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   prints each row's branch with its own scale: a select-item IF/CASE,
   marked `ScaledResult` by the parser, `markScaledResult`, returns a
   DECIMAL branch's float as a Decimal with the branch's scale,
-  `scaledBranchValue`, unless a branch is DOUBLE; an IF/CASE argument of
+  `scaledBranchValue`, unless a branch is DOUBLE; in a set operation
+  branch IFNULL/COALESCE items are marked too and every such item is
+  `SetOpItem`, `markSetOpBranchItems`: a DECIMAL of its widest branch
+  (`sameScaleBranches`), its values written into a string column as
+  they are and taken back as numbers in other columns,
+  `catalog.SetOpScaledItem`/`UnscaledBranchValue`, or a UNION kept
+  -3.50 and -3.5 apart; an IF/CASE argument of
   a string function in `decimalTextFunctions` is marked too and keeps its
   branch's scale next to a DOUBLE branch, `markBranchText`, as MySQL's
   val_str reads the branch) unless every non-NULL

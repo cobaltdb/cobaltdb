@@ -200,6 +200,8 @@ func (m *unionMerge) start() error {
 			m.convertLeft = append(m.convertLeft, m.c.setOpTextConvFor(m.stmt.Left, i))
 		}
 	}
+	m.convertLeft = appendUnscaled(m.convertLeft, m.stmt.Left, m.n)
+	m.convertRight = appendUnscaled(m.convertRight, m.stmt.Right, m.n)
 	if m.putRight == nil {
 		if err := m.eachLeft(m.put); err != nil {
 			return err
@@ -240,10 +242,29 @@ func (m *unionMerge) convert(row []interface{}, cols []setOpTextConv) []interfac
 	row = append([]interface{}(nil), row...)
 	for _, cv := range cols {
 		if cv.col < len(row) && row[cv.col] != nil {
-			row[cv.col] = storedNumberText(row[cv.col], cv.scale, cv.stored)
+			if cv.unscale {
+				row[cv.col] = UnscaledBranchValue(row[cv.col])
+			} else {
+				row[cv.col] = storedNumberText(row[cv.col], cv.scale, cv.stored)
+			}
 		}
 	}
 	return row
+}
+
+// appendUnscaled adds to convs the SetOpScaledItem columns of side
+// among its n that no conversion makes text, as numbers again.
+func appendUnscaled(convs []setOpTextConv, side query.Statement, n int) []setOpTextConv {
+	texted := map[int]bool{}
+	for _, cv := range convs {
+		texted[cv.col] = true
+	}
+	for i := 0; i < n; i++ {
+		if !texted[i] && SetOpScaledItem(side, i) {
+			convs = append(convs, setOpTextConv{col: i, unscale: true})
+		}
+	}
+	return convs
 }
 
 // rightSide passes stmt's right side to take a row at a time (a single

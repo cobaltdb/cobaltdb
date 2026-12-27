@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -67,7 +68,25 @@ func setOpNumberToText(v interface{}, scale int) interface{} {
 // textSetOpSides converts the number side of each text/number column to
 // text (copying the rows it changes).
 func (c *Catalog) textSetOpSides(stmt *query.UnionStmt, n int, left, right [][]interface{}) ([][]interface{}, [][]interface{}) {
+	leftTexted, rightTexted := map[int]bool{}, map[int]bool{}
+	left, right = c.textSetOpSidesMarked(stmt, n, left, right, leftTexted, rightTexted)
+	return unscaleSetOpSide(stmt.Left, left, n, leftTexted), unscaleSetOpSide(stmt.Right, right, n, rightTexted)
+}
+
+// textSetOpSidesMarked is textSetOpSides before SetOpScaledItem values of
+// other columns go back to numbers; leftTexted and rightTexted collect
+// the columns whose numbers became text.
+func (c *Catalog) textSetOpSidesMarked(stmt *query.UnionStmt, n int, left, right [][]interface{}, leftTexted, rightTexted map[int]bool) ([][]interface{}, [][]interface{}) {
 	var static []bool
+	toText := func(isRight bool, i int) {
+		if isRight {
+			rightTexted[i] = true
+			right = c.setOpSideToText(stmt.Right, right, i)
+		} else {
+			leftTexted[i] = true
+			left = c.setOpSideToText(stmt.Left, left, i)
+		}
+	}
 	treeStr := c.setOpTextOf(stmt).str
 	for i := 0; i < n; i++ {
 		lk, rk := setOpValueKind(left, i), setOpValueKind(right, i)
@@ -75,10 +94,10 @@ func (c *Catalog) textSetOpSides(stmt *query.UnionStmt, n int, left, right [][]i
 			// A string column of the whole tree: every number side
 			// becomes text with its own digits (setOpTreeColumns).
 			if lk == setOpSideNumber {
-				left = c.setOpSideToText(stmt.Left, left, i)
+				toText(false, i)
 			}
 			if rk == setOpSideNumber {
-				right = c.setOpSideToText(stmt.Right, right, i)
+				toText(true, i)
 			}
 			continue
 		}
@@ -96,17 +115,17 @@ func (c *Catalog) textSetOpSides(stmt *query.UnionStmt, n int, left, right [][]i
 				continue
 			}
 			if lk == setOpSideNumber {
-				left = c.setOpSideToText(stmt.Left, left, i)
+				toText(false, i)
 			}
 			if rk == setOpSideNumber {
-				right = c.setOpSideToText(stmt.Right, right, i)
+				toText(true, i)
 			}
 			continue
 		}
 		if rk == setOpSideNumber {
-			right = c.setOpSideToText(stmt.Right, right, i)
+			toText(true, i)
 		} else {
-			left = c.setOpSideToText(stmt.Left, left, i)
+			toText(false, i)
 		}
 	}
 	return left, right
@@ -134,16 +153,109 @@ type setOpTextConv struct {
 	col    int
 	scale  int
 	stored func(interface{}) (string, bool)
+	// unscale takes a SetOpScaledItem's values back as numbers instead
+	// (UnscaledBranchValue): the column is no string column.
+	unscale bool
 }
 
 // setOpTextConvFor is setOpTextConv of column i of side.
 func (c *Catalog) setOpTextConvFor(side query.Statement, i int) setOpTextConv {
+	if SetOpScaledItem(side, i) {
+		// The chosen branch's own digits: IFNULL(d, 0) is '0' or '-3.50'.
+		return setOpTextConv{col: i, scale: -1}
+	}
 	scale := literalDecimalScale(side, i)
 	if colls := c.resultCollations(side); i < len(colls) && strings.HasPrefix(colls[i], decimalMarker) {
 		_, s := decimalPrecisionScaleOf(strings.TrimPrefix(colls[i], decimalMarker))
 		scale = s
 	}
 	return setOpTextConv{col: i, scale: scale, stored: c.branchStoredText(side, i)}
+}
+
+// SetOpScaledItem reports that select item i of side, a set operation
+// branch (inside its parentheses), is an IF, CASE, IFNULL or COALESCE
+// returning its chosen DECIMAL branch at that branch's scale
+// (query.FunctionCall.ScaledResult). A string column takes those
+// values' text as they are; any other column takes them back as numbers
+// (UnscaledBranchValue), or -3.50 and -3.5 were two rows of a UNION.
+func SetOpScaledItem(side query.Statement, i int) bool {
+	sel, ok := side.(*query.SelectStmt)
+	for depth := 0; ok && sel != nil && depth < 32; depth++ {
+		inner := parenthesizedQueryOf(sel)
+		if inner == nil {
+			break
+		}
+		sel, ok = inner.(*query.SelectStmt)
+	}
+	if !ok || sel == nil || i >= len(sel.Columns) {
+		return false
+	}
+	for _, col := range sel.Columns {
+		if _, star := col.(*query.StarExpr); star {
+			return false
+		}
+	}
+	switch x := unaliased(sel.Columns[i]).(type) {
+	case *query.CaseExpr:
+		return x.ScaledResult
+	case *query.FunctionCall:
+		return x.ScaledResult
+	}
+	return false
+}
+
+// UnscaledBranchValue is v, a value of a SetOpScaledItem, as the number
+// the item gives unmarked: a Decimal of a double's digits becomes a
+// float64, or an int64 when whole.
+func UnscaledBranchValue(v interface{}) interface{} {
+	d, ok := v.(query.Decimal)
+	if !ok {
+		return v
+	}
+	text := string(d)
+	digits := 0
+	for i := 0; i < len(text); i++ {
+		if text[i] >= '0' && text[i] <= '9' {
+			digits++
+		}
+	}
+	if digits > 15 {
+		return v
+	}
+	f, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return v
+	}
+	if f == float64(int64(f)) && math.Abs(f) < 1e15 {
+		return int64(f)
+	}
+	return f
+}
+
+// unscaleSetOpSide is rows, side's rows, with the values of its
+// SetOpScaledItem columns that text conversions skip (texted) as
+// numbers again (copying the rows it changes).
+func unscaleSetOpSide(side query.Statement, rows [][]interface{}, n int, texted map[int]bool) [][]interface{} {
+	var cols []int
+	for i := 0; i < n; i++ {
+		if !texted[i] && SetOpScaledItem(side, i) {
+			cols = append(cols, i)
+		}
+	}
+	if len(cols) == 0 {
+		return rows
+	}
+	out := make([][]interface{}, len(rows))
+	for j, row := range rows {
+		copied := append([]interface{}(nil), row...)
+		for _, i := range cols {
+			if i < len(copied) {
+				copied[i] = UnscaledBranchValue(copied[i])
+			}
+		}
+		out[j] = copied
+	}
+	return out
 }
 
 // storedNumberText is v as the text of a string column: the branch's

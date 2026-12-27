@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A derived set operation column whose first branch is NULL takes a later branch's DECIMAL type, and two DECIMAL branches make the wider type (`SELECT * FROM (SELECT d ... UNION SELECT CAST(-3.5 AS DECIMAL(5,3))) w` gives -3.500); MIN/MAX of a date column count as dates when deciding a set operation's string columns, so `u UNION d UNION MAX(dt)` writes 5 and -3.50 as MySQL does.
+- An ORDER BY of constants only (`SELECT '' AS k, t ... ORDER BY 1 LIMIT 1`) returns rows in scan order, as MySQL drops it; the filesort emulation sorted them.
+- IF, CASE, IFNULL and COALESCE items of a set operation branch follow MySQL there: written into a string column with the chosen argument's own digits (`IFNULL(d, 0) UNION ALL SELECT 'x'` gives `0` and `-3.50`), and in other columns numbers of a DECIMAL of the widest branch, so `IF(c, d, 0) UNION SELECT -3.5` no longer returns -3.5 twice and a DOUBLE or wider DECIMAL column no longer gets the branch's text.
+- In MySQL sessions `ORDER BY` of a TEXT/BLOB column (or a sort reading one) leaves tied rows as MySQL 8.4's filesort does: such sorts take no bounded queue, a TEXT key sorts like a VARCHAR one, and `WHERE id <> v` on the primary key is estimated as the ranges around v (`ORDER BY t LIMIT 3` returned the tied rows in scan order).
 - SUM/AVG(DISTINCT) of a DOUBLE argument add the distinct values in ascending order, as MySQL's sorted tree gives them, on every path: `AVG(DISTINCT ROUND(f, 1))` is -198.14 where first-appearance order gave -198.14000000000001.
 - STD/VARIANCE/BIT_*/JSON_ARRAYAGG/JSON_OBJECTAGG(DISTINCT ...) and GROUP_CONCAT(ALL ...) are syntax errors (1064), and SUM/AVG/COUNT(DISTINCT ...) OVER and GROUP_CONCAT(...) OVER are 1235, as in MySQL; the window forms silently ignored DISTINCT.
 - A derived table's (or CTE's) FLOAT/DOUBLE/REAL columns and DOUBLE expressions stay approximate in the outer query: SUM(x) of 0.1 and 0.2 is 0.30000000000000004, as in MySQL (it was rounded to 0.3), and a FLOAT column prints as a float in string contexts.
