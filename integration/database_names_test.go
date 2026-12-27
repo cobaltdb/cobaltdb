@@ -97,8 +97,9 @@ func TestCreateAndAlterDatabaseRowsAffected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CREATE DATABASE IF NOT EXISTS existing: %v", err)
 	}
-	if res.RowsAffected != 0 {
-		t.Fatalf("CREATE DATABASE IF NOT EXISTS existing RowsAffected = %d, want 0", res.RowsAffected)
+	// MySQL 8.4 counts the row and notes 1007 ("1 row affected, 1 warning").
+	if res.RowsAffected != 1 {
+		t.Fatalf("CREATE DATABASE IF NOT EXISTS existing RowsAffected = %d, want 1", res.RowsAffected)
 	}
 
 	res, err = db.Exec(ctx, "CREATE DATABASE IF NOT EXISTS parity_third")

@@ -1286,7 +1286,8 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 			}
 		}
 		if s.IfNotExists && existed {
-			return Result{}, nil
+			// MySQL counts the row and notes 1007.
+			catalog.NoteNote(codedError(1007, "Can't create database '%s'; database exists", s.Name))
 		}
 		return Result{RowsAffected: 1}, nil
 	case *query.AlterDatabaseStmt:

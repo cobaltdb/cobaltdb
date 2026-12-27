@@ -82,6 +82,7 @@ type Session struct {
 	// number (diagnostics.go).
 	diag      []Diagnostic
 	diagCount int
+	diagRead  bool // the last statement read them (WarningCount)
 }
 
 // SetReportChangedRows makes ROW_COUNT() report the rows an UPDATE

@@ -102,6 +102,7 @@ func (db *DB) dropDatabase(ctx context.Context, stmt *query.DropDatabaseStmt) (R
 	_, used := db.databaseNames.Load(strings.ToLower(stmt.Name))
 	if !used && !strings.EqualFold(stmt.Name, current) && !strings.EqualFold(stmt.Name, catalog.DefaultSchemaName) {
 		if stmt.IfExists {
+			catalog.NoteNote(codedError(1008, "Can't drop database '%s'; database doesn't exist", stmt.Name))
 			return Result{}, nil
 		}
 		return Result{}, fmt.Errorf("can't drop database '%s'; %w", stmt.Name, ErrDatabaseNotFound)
@@ -122,6 +123,7 @@ func (db *DB) dropDatabase(ctx context.Context, stmt *query.DropDatabaseStmt) (R
 	add("EVENT", events) // MySQL drops a schema's events too
 	add("TRIGGER", mapKeys(db.catalog.ListTriggerSQL()))
 	add("PROCEDURE", mapKeys(db.catalog.ListProcedureSQL()))
+	views := len(db.catalog.ListViewSQL())
 	add("VIEW", mapKeys(db.catalog.ListViewSQL()))
 	add("MATERIALIZED VIEW", db.catalog.ListMaterializedViews())
 	mvs := make(map[string]bool)
@@ -145,7 +147,19 @@ func (db *DB) dropDatabase(ctx context.Context, stmt *query.DropDatabaseStmt) (R
 			return Result{}, fmt.Errorf("drop database: %w", err)
 		}
 	}
-	return Result{RowsAffected: int64(len(tables))}, nil
+	if !strings.EqualFold(stmt.Name, current) && !strings.EqualFold(stmt.Name, catalog.DefaultSchemaName) {
+		// The name no longer names the database: SHOW DATABASES leaves it
+		// out and DROP DATABASE IF EXISTS of it notes 1008, as in MySQL.
+		db.databaseNames.Delete(strings.ToLower(stmt.Name))
+		if err := db.catalog.ForgetSchemaName(stmt.Name); err != nil {
+			return Result{}, err
+		}
+		if err := db.persistSchema(); err != nil {
+			return Result{}, err
+		}
+	}
+	// MySQL counts the tables and views it dropped.
+	return Result{RowsAffected: int64(len(tables) + views)}, nil
 }
 
 func mapKeys(m map[string]string) []string {

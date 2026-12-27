@@ -358,7 +358,8 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 		if err := dbs.Create(s.Name); err != nil {
 			if errors.Is(err, errDatabaseExists) {
 				if s.IfNotExists {
-					return true, c.sendOKPacket(0, 0)
+					c.noteCondition(1007, fmt.Sprintf("Can't create database '%s'; database exists", s.Name))
+					return true, c.sendOKPacket(1, 0)
 				}
 				return true, c.sendErrorPacket(1007, fmt.Sprintf("Can't create database '%s'; database exists", s.Name))
 			}
@@ -426,6 +427,7 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 		}
 		if !existed {
 			if s.IfExists {
+				c.noteCondition(1008, fmt.Sprintf("Can't drop database '%s'; database doesn't exist", s.Name))
 				return true, c.sendOKPacket(0, 0)
 			}
 			return true, c.sendErrorPacket(1008, fmt.Sprintf("Can't drop database '%s'; database doesn't exist", s.Name))
@@ -468,4 +470,12 @@ func alterDatabaseCollation(ctx context.Context, dbs *Databases, name, collation
 	}
 	_, err = target.Exec(ctx, "ALTER DATABASE COLLATE "+collation)
 	return err
+}
+
+// noteCondition makes a note the statement's only condition, for a
+// statement the protocol answers itself.
+func (c *MySQLClient) noteCondition(code int, msg string) {
+	if c.session != nil {
+		c.session.RecordConditions([]engine.Diagnostic{{Level: "Note", Code: code, Message: msg}})
+	}
 }

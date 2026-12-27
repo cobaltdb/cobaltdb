@@ -2269,7 +2269,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   clause in the error, which the protocol words as MySQL does).
   Missing-table errors are named per statement kind by
   `DB.nameMissingObject` (execute and query paths): add new statement
-  kinds there.
+  kinds there. One named through a schema qualifier is reworded by
+  `DB.qualifiedMissingTable` (`qualified_missing_table.go`, deferred in
+  `DB.Exec`/`DB.Query`): 1049 for a qualifier that names no database,
+  else 1146 naming the qualifier.
 - **Parenthesized queries** — `( query )` at the start of a statement, as
   a set operation's operand, as an INSERT source (`INSERT INTO t (a)
   (SELECT ...)`; a set operation after an INSERT source is wrapped by

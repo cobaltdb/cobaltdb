@@ -16,9 +16,11 @@ import (
 type CodedError struct {
 	Code uint16
 	Msg  string
+	Err  error // the engine error it words, if any (errors.Is keeps working)
 }
 
 func (e *CodedError) Error() string { return e.Msg }
+func (e *CodedError) Unwrap() error { return e.Err }
 
 func codedError(code uint16, format string, args ...interface{}) error {
 	return &CodedError{Code: code, Msg: fmt.Sprintf(format, args...)}

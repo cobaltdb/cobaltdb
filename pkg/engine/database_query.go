@@ -545,6 +545,7 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 // Exec executes a SQL statement without returning rows
 
 func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result Result, err error) {
+	defer func() { err = db.qualifiedMissingTable(ctx, sql, err) }() // qualified_missing_table.go
 	defer func() {
 		if r := recover(); r != nil {
 			stack := debug.Stack()
@@ -650,6 +651,8 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 		sess.recordResult(stmt, result)
 		if !readsDiagnostics(stmt) {
 			sess.recordConditions(collectWarnings())
+		} else {
+			sess.noteDiagnosticsRead()
 		}
 	}
 	return result, err
@@ -658,6 +661,7 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 // Query executes a SQL query and returns rows
 
 func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows *Rows, err error) {
+	defer func() { err = db.qualifiedMissingTable(ctx, sql, err) }() // qualified_missing_table.go
 	defer func() {
 		if r := recover(); r != nil {
 			stack := debug.Stack()
@@ -751,6 +755,8 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 			}
 			if !readsDiagnostics(stmt) {
 				sess.recordConditions(collectWarnings())
+			} else {
+				sess.noteDiagnosticsRead()
 			}
 		}
 	}

@@ -132,6 +132,7 @@ func (s *Session) RecordConditions(conds []Diagnostic) {
 	defer s.mu.Unlock()
 	s.diag = append([]Diagnostic(nil), conds...)
 	s.diagCount = len(conds)
+	s.diagRead = false
 	s.setDiagnosticVarsLocked(len(conds), 0)
 }
 
@@ -142,6 +143,7 @@ func (s *Session) RecordError(code int, msg string) {
 	defer s.mu.Unlock()
 	s.diag = []Diagnostic{{Level: "Error", Code: code, Message: msg}}
 	s.diagCount = 1
+	s.diagRead = false
 	s.setDiagnosticVarsLocked(1, 1)
 	s.recordFailedLocked()
 }
@@ -180,8 +182,11 @@ func (s *Session) recordConditions(conds []catalog.Condition, total int) {
 			if _, state := routineErrorCode(c.Err); state != "" {
 				d.State = state
 			}
+			var coded *CodedError
 			if format != nil {
 				d.Code, d.Message = (*format)(c.Err, db)
+			} else if errors.As(c.Err, &coded) {
+				d.Code, d.Message = int(coded.Code), coded.Msg
 			} else if dup := (*catalog.DuplicateKeyError)(nil); errors.As(c.Err, &dup) {
 				// Without the protocol's formatter (an embedded program
 				// not linking pkg/protocol) a duplicate key skipped by
@@ -193,6 +198,7 @@ func (s *Session) recordConditions(conds []catalog.Condition, total int) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.diagRead = false
 	if total == 0 && len(s.diag) == 0 && s.diagCount == 0 {
 		return
 	}
@@ -211,10 +217,25 @@ func (s *Session) setDiagnosticVarsLocked(warnings, errors int) {
 
 // WarningCount is the number of conditions of the last statement
 // (MySQL's warning_count, errors included).
+//
+// A statement reading the conditions (SHOW WARNINGS, SHOW COUNT(*)
+// ERRORS, ...) leaves them in place but raised none itself: its OK and
+// EOF packets count 0, as MySQL's do.
 func (s *Session) WarningCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.diagRead {
+		return 0
+	}
 	return s.diagCount
+}
+
+// noteDiagnosticsRead marks the last statement as one that read the
+// conditions (readsDiagnostics).
+func (s *Session) noteDiagnosticsRead() {
+	s.mu.Lock()
+	s.diagRead = true
+	s.mu.Unlock()
 }
 
 // Diagnostics returns the last statement's conditions.

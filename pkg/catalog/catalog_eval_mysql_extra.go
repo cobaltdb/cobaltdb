@@ -202,7 +202,7 @@ var mysqlExtraHandlers = map[string]func([]interface{}) (interface{}, error){
 			f /= 1024
 			i++
 		}
-		return fmt.Sprintf("%.2f %s", f, units[i]), nil
+		return formatScaledUnit(f, units[i]), nil
 	},
 	"FORMAT_PICO_TIME": func(args []interface{}) (interface{}, error) {
 		if len(args) != 1 || args[0] == nil {
@@ -227,7 +227,7 @@ var mysqlExtraHandlers = map[string]func([]interface{}) (interface{}, error){
 			f /= s.div
 			unit = s.unit
 		}
-		return fmt.Sprintf("%.2f %s", f, unit), nil
+		return formatScaledUnit(f, unit), nil
 	},
 	"NAME_CONST": func(args []interface{}) (interface{}, error) {
 		if len(args) != 2 {
@@ -327,4 +327,13 @@ func allZero(b []byte) bool {
 		}
 	}
 	return true
+}
+
+// formatScaledUnit writes FORMAT_BYTES/FORMAT_PICO_TIME's scaled value as
+// MySQL does: two decimals, in exponent form from 100000 units up.
+func formatScaledUnit(f float64, unit string) string {
+	if math.Abs(f) >= 100000 {
+		return fmt.Sprintf("%4.2e %s", f, unit)
+	}
+	return fmt.Sprintf("%4.2f %s", f, unit)
 }
