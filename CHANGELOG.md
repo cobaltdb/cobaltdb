@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An UPDATE changing a unique key writes its rows in the order MySQL reads them through the WHERE's index range, so `UPDATE t SET a = b, b = a WHERE a > 2` frees a value before the row taking it, and 1062 names the value MySQL names.
+- A strict multi-table UPDATE or DELETE fails with 1292 when its first table's own condition meets text MySQL refuses as a number (`UPDATE a JOIN b ON ... WHERE a.s = 5` over a row 'abc'), also for a row that joins nothing, when MySQL reads that table first (its filter estimate leaves about one row); the join ran it quietly.
 - A derived set operation column whose first branch is NULL takes a later branch's DECIMAL type, and two DECIMAL branches make the wider type (`SELECT * FROM (SELECT d ... UNION SELECT CAST(-3.5 AS DECIMAL(5,3))) w` gives -3.500); MIN/MAX of a date column count as dates when deciding a set operation's string columns, so `u UNION d UNION MAX(dt)` writes 5 and -3.50 as MySQL does.
 - An ORDER BY of constants only (`SELECT '' AS k, t ... ORDER BY 1 LIMIT 1`) returns rows in scan order, as MySQL drops it; the filesort emulation sorted them.
 - IF, CASE, IFNULL and COALESCE items of a set operation branch follow MySQL there: written into a string column with the chosen argument's own digits (`IFNULL(d, 0) UNION ALL SELECT 'x'` gives `0` and `-3.50`), and in other columns numbers of a DECIMAL of the widest branch, so `IF(c, d, 0) UNION SELECT -3.5` no longer returns -3.5 twice and a DOUBLE or wider DECIMAL column no longer gets the branch's text.

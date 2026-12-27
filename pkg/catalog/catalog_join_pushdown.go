@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"context"
+	"errors"
+	"math"
 	"reflect"
 	"strings"
 
@@ -231,6 +233,73 @@ func visitColumnRefs(e query.Expression, fn func(qual, name string)) {
 // tableRowFilter screens rows of a table read under alias by cond
 // (quietRowFilter).
 func (c *Catalog) tableRowFilter(cols []ColumnDef, alias string, cond query.Expression, args []interface{}) rowFilter {
+	return c.screenRows(cols, alias, cond, args, false)
+}
+
+// mainTableRowFilter is tableRowFilter for a join's main table read
+// whole. When MySQL would read that table first, which it does when its
+// conditions leave about one row by MySQL's filter estimates
+// (mainTableReadFirst), a conversion strict mode refuses there fails a
+// strict data change (UPDATE a JOIN b ON a.id = b.id ... WHERE a.s = 5
+// over a's 'abc' is 1292 even when that row joins nothing); otherwise
+// MySQL reads the other table first and meets only joined rows.
+func (c *Catalog) mainTableRowFilter(table *TableDef, alias string, cond query.Expression, args []interface{}) rowFilter {
+	return c.screenRows(table.Columns, alias, cond, args, cond != nil && c.mainTableReadFirst(table, alias, cond))
+}
+
+// mainTableReadFirst reports whether cond's MySQL filter estimate
+// (condFilter) leaves table at most one row.
+func (c *Catalog) mainTableReadFirst(table *TableDef, alias string, cond query.Expression) bool {
+	return condFilter(cond, alias)*float64(c.estimatedTableRows(table)) <= 1
+}
+
+// condFilter is MySQL's condition filtering estimate of cond over a table
+// read without an index (COND_FILTER_EQUALITY 0.1, BETWEEN 1/9,
+// inequalities 1/3, IN lists 0.1 a value up to half, AND multiplying, OR
+// adding); conditions it does not estimate leave every row.
+func condFilter(cond query.Expression, alias string) float64 {
+	column := func(e query.Expression) bool {
+		switch x := e.(type) {
+		case *query.Identifier:
+			return true
+		case *query.QualifiedIdentifier:
+			return strings.EqualFold(x.Table, alias)
+		}
+		return false
+	}
+	switch e := cond.(type) {
+	case *query.BinaryExpr:
+		switch e.Operator {
+		case query.TokenAnd:
+			return condFilter(e.Left, alias) * condFilter(e.Right, alias)
+		case query.TokenOr:
+			l, r := condFilter(e.Left, alias), condFilter(e.Right, alias)
+			return math.Min(1, l+r-l*r)
+		}
+		if !column(e.Left) && !column(e.Right) {
+			return 1
+		}
+		switch e.Operator {
+		case query.TokenEq:
+			return 0.1
+		case query.TokenNeq:
+			return 0.9
+		case query.TokenLt, query.TokenLte, query.TokenGt, query.TokenGte:
+			return 1.0 / 3
+		}
+	case *query.BetweenExpr:
+		if column(e.Expr) && !e.Not {
+			return 1.0 / 9
+		}
+	case *query.InExpr:
+		if column(e.Expr) && !e.Not && e.Subquery == nil && e.Compare == 0 && len(e.List) > 0 {
+			return math.Min(0.5, 0.1*float64(len(e.List)))
+		}
+	}
+	return 1
+}
+
+func (c *Catalog) screenRows(cols []ColumnDef, alias string, cond query.Expression, args []interface{}, forward bool) rowFilter {
 	if cond == nil {
 		return nil
 	}
@@ -241,7 +310,7 @@ func (c *Catalog) tableRowFilter(cols []ColumnDef, alias string, cond query.Expr
 	}
 	return quietRowFilter(func(row []interface{}) (bool, error) {
 		return evaluateWhere(c, row, fcols, cond, args)
-	})
+	}, forward)
 }
 
 // quietRowFilter runs f with the calling goroutine's warnings and strict
@@ -249,7 +318,9 @@ func (c *Catalog) tableRowFilter(cols []ColumnDef, alias string, cond query.Expr
 // conditions go to a scratch collector. A row is dropped only when f
 // returns false without an error, a warning or a conversion error; the
 // statement's own evaluation then reports those for the rows it reads.
-func quietRowFilter(f rowFilter) rowFilter {
+// With forward, a conversion error under a strict outer binding is
+// recorded there too (mainTableRowFilter).
+func quietRowFilter(f rowFilter, forward bool) rowFilter {
 	return func(row []interface{}) (bool, error) {
 		gid := goroutineID()
 		prevSink, hadSink := warningSinks.Load(gid)
@@ -271,6 +342,14 @@ func quietRowFilter(f rowFilter) rowFilter {
 		}
 		if st.err != nil {
 			pendingConversions.Add(-1)
+			if forward && hadStrict {
+				if outer := prevStrict.(*strictStatement); outer.strict {
+					var conv *ConversionError
+					if errors.As(st.err, &conv) {
+						noteConversion(conv.err)
+					}
+				}
+			}
 		}
 		return ok || err != nil || sink.count > 0 || st.err != nil, nil
 	}

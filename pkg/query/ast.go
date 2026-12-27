@@ -461,6 +461,10 @@ type UpdateStmt struct {
 	// pick which matching rows are changed.
 	OrderBy []*OrderByExpr
 	Limit   Expression
+	// ReadOrder marks an OrderBy the catalog gave the statement: the
+	// order MySQL reads its rows in, whose unique keys are checked as
+	// each row is written.
+	ReadOrder bool
 	// With holds the CTEs of WITH RECURSIVE ... UPDATE (Select nil): the
 	// engine materializes them and inlines the results before the
 	// statement runs (non-recursive CTEs are inlined by the parser).

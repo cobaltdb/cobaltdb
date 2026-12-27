@@ -171,6 +171,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 		defer c.mu.RUnlock()
 		return c.updateWithJoinLocked(ctx, stmt, args)
 	}
+	stmt = c.updateInReadOrder(table, stmt)
 
 	// PK-changing SET clauses — single- or composite-column primary keys —
 	// take the buffered path as a deferred rekey (refactor.md §1.16 Phase 2
@@ -361,7 +362,7 @@ func (c *Catalog) buildUpdateSnapshot(snap *updateSnapshot, table *TableDef, stm
 		clear(snap.fkRefs)
 	}
 	snap.triggers = c.getTriggersForTableLocked(table.Name, "UPDATE")
-	snap.scanOrder = len(stmt.OrderBy) == 0 && !hasBeforeTrigger(snap.triggers)
+	snap.scanOrder = (len(stmt.OrderBy) == 0 || stmt.ReadOrder) && !hasBeforeTrigger(snap.triggers)
 	snap.done = statementRows{}
 	return nil
 }
@@ -889,6 +890,7 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 	if stmt.Alias != "" || stmt.From != nil || len(stmt.Joins) > 0 {
 		return c.updateWithJoinLocked(ctx, stmt, args)
 	}
+	stmt = c.updateInReadOrder(table, stmt)
 
 	// PK-changing SET clauses — single- or composite-column primary keys —
 	// take the buffered path as a deferred rekey (refactor.md §1.16 Phase 2
@@ -3009,4 +3011,49 @@ func conversionFirst(err error) error {
 		return cerr
 	}
 	return err
+}
+
+// updateInReadOrder is stmt ordered as MySQL writes its rows in MySQL
+// sessions: in the order it reads them through the WHERE's index range
+// (rowPickOrder), which decides whether a changed unique value is still
+// held when its row is written (UPDATE t SET a = b, b = a WHERE a > 2
+// frees a = 4 before the row taking it). Only for statements that change
+// a unique key, without their own ORDER BY or LIMIT.
+func (c *Catalog) updateInReadOrder(table *TableDef, stmt *query.UpdateStmt) *query.UpdateStmt {
+	if !updateSetSequential() || len(stmt.OrderBy) != 0 || stmt.Limit != nil || stmt.Where == nil || !c.setChangesUniqueKey(table, stmt) {
+		return stmt
+	}
+	order := c.rowPickOrder(table, &query.SelectStmt{From: &query.TableRef{Name: table.Name}, Where: stmt.Where})
+	if order == nil {
+		return stmt
+	}
+	ordered := *stmt
+	ordered.OrderBy = order
+	ordered.ReadOrder = true
+	return &ordered
+}
+
+// setChangesUniqueKey reports whether stmt sets a column of table's
+// primary key or of a unique index.
+func (c *Catalog) setChangesUniqueKey(table *TableDef, stmt *query.UpdateStmt) bool {
+	set := map[string]bool{}
+	for _, sc := range stmt.Set {
+		set[strings.ToLower(sc.Column)] = true
+	}
+	for _, name := range table.PrimaryKey {
+		if set[strings.ToLower(name)] {
+			return true
+		}
+	}
+	for _, idx := range c.indexes {
+		if idx == nil || !idx.Unique || !strings.EqualFold(idx.TableName, table.Name) {
+			continue
+		}
+		for _, name := range idx.Columns {
+			if set[strings.ToLower(name)] {
+				return true
+			}
+		}
+	}
+	return false
 }

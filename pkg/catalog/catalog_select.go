@@ -342,7 +342,7 @@ func (c *Catalog) scanMainTableRows(from *query.TableRef, scanOptions fdw.ScanOp
 		return mainTable.Columns, fmt.Errorf("select: failed to get scan trees for table %s: %w", mainTable.Name, err)
 	}
 
-	filter := c.tableRowFilter(mainTable.Columns, refAlias(from), cond, args)
+	filter := c.mainTableRowFilter(mainTable, refAlias(from), cond, args)
 	keep := bothFilters(c.rlsRowCheck(mainTable), filter)
 	// Read-your-writes: the transaction's version of a row replaces the
 	// table's in place; rows it inserted follow the table's, in key order.

@@ -1642,7 +1642,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     CAST AS DECIMAL warns DECIMAL with the text as given and reads a
     TEXT/BLOB column quietly, 1366 without a number, `decimalCastText`,
     `query.LOBColumnEvaluator`). Queries a data
-    change runs for itself (`withinDataChange`: UPDATE/DELETE ... LIMIT's
+    change runs for itself (a join's main table read whole forwards a
+    refused conversion of its own conditions to the strict binding when
+    MySQL reads it first, its filter estimate leaving at most one row,
+    `mainTableRowFilter`, `condFilter`; `withinDataChange`: UPDATE/DELETE ... LIMIT's
     row pick, INSERT's WITH query) keep its strict binding in `DB.query`. DECIMAL writes note rounded digits (`decimalRounded`, note 1265;
     `lenientDecimalText` for '2.25abc').
   - **Collations** (`catalog_collation.go`). Strings compare byte-wise
@@ -3436,8 +3439,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   triggers) the scan checks unique index keys as each row's write will,
   in scan order (`updateSnapshot.scanOrder`, `statementRows`): a key an
   earlier row took or a later row still holds fails the row, as MySQL
-  writes rows one by one (MySQL's index-order scans of a range on an
-  indexed column are not followed, so its 1062 may name another value).
+  writes rows one by one. In MySQL sessions an UPDATE changing a
+  primary or unique key reads and writes its rows in MySQL's index range
+  order (`updateInReadOrder`: `rowPickOrder` as an ORDER BY marked
+  `UpdateStmt.ReadOrder`, evaluated row by row in that order with the
+  scan-order key checks, `orderedSetEvaluation`); MySQL's choice of a
+  table scan for a range holding most rows is not followed.
 - **Objects that depend on a table by name** — triggers, RLS state and
   policies, indexes, full-text indexes and foreign keys name their table.
   DROP TABLE/VIEW drops the triggers (`dropTriggersOnLocked`); RENAME
