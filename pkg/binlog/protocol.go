@@ -1,8 +1,10 @@
 package binlog
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
+	"sort"
 )
 
 // MySQL Classic replication command bytes.
@@ -150,4 +152,67 @@ func decodeSIDBlock(block []byte, out *GTIDSet) error {
 		}
 	}
 	return nil
+}
+
+// EncodeRegisterReplica serializes a COM_REGISTER_REPLICA payload (without the
+// leading command byte 0x15).
+func EncodeRegisterReplica(req RegisterReplicaRequest) []byte {
+	var b bytes.Buffer
+	_ = binary.Write(&b, binary.LittleEndian, req.ServerID)
+	writeLenStr := func(s string) {
+		if len(s) > 255 {
+			s = s[:255]
+		}
+		b.WriteByte(byte(len(s)))
+		b.WriteString(s)
+	}
+	writeLenStr(req.Hostname)
+	writeLenStr(req.Username)
+	writeLenStr(req.Password)
+	_ = binary.Write(&b, binary.LittleEndian, req.Port)
+	_ = binary.Write(&b, binary.LittleEndian, req.Rank)
+	_ = binary.Write(&b, binary.LittleEndian, req.MasterID)
+	return b.Bytes()
+}
+
+// EncodeBinlogDumpGTID serializes a COM_BINLOG_DUMP_GTID payload (without the
+// leading command byte 0x1e).
+func EncodeBinlogDumpGTID(req BinlogDumpGTIDRequest) []byte {
+	var b bytes.Buffer
+	_ = binary.Write(&b, binary.LittleEndian, req.Flags)
+	_ = binary.Write(&b, binary.LittleEndian, req.ServerID)
+	_ = binary.Write(&b, binary.LittleEndian, uint32(len(req.Filename)))
+	b.WriteString(req.Filename)
+	_ = binary.Write(&b, binary.LittleEndian, req.Position)
+	if req.Flags&0x0001 == 0 {
+		sidBlock := encodeSIDBlock(req.GTIDSet)
+		_ = binary.Write(&b, binary.LittleEndian, uint32(len(sidBlock)))
+		b.Write(sidBlock)
+	}
+	return b.Bytes()
+}
+
+func encodeSIDBlock(set *GTIDSet) []byte {
+	snap := set.Snapshot()
+	if len(snap) == 0 {
+		var zero [8]byte
+		return zero[:]
+	}
+	uuids := make([]string, 0, len(snap))
+	for u := range snap {
+		uuids = append(uuids, u)
+	}
+	sort.Strings(uuids)
+	var b bytes.Buffer
+	_ = binary.Write(&b, binary.LittleEndian, uint64(len(uuids)))
+	for _, u := range uuids {
+		ivs := snap[u]
+		b.Write(uuidBytes(u))
+		_ = binary.Write(&b, binary.LittleEndian, uint64(len(ivs)))
+		for _, iv := range ivs {
+			_ = binary.Write(&b, binary.LittleEndian, iv.Start)
+			_ = binary.Write(&b, binary.LittleEndian, iv.End+1) // MySQL SID block end is exclusive
+		}
+	}
+	return b.Bytes()
 }

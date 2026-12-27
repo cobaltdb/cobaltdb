@@ -120,6 +120,25 @@ func (s *GTIDSet) LastGNO(serverUUID string) uint64 {
 	return ivs[len(ivs)-1].End
 }
 
+// Snapshot returns a copy of all UUID -> interval slices in the set.
+func (s *GTIDSet) Snapshot() map[string][]GTIDInterval {
+	out := make(map[string][]GTIDInterval)
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for u, ivs := range s.entries {
+		if len(ivs) == 0 {
+			continue
+		}
+		cp := make([]GTIDInterval, len(ivs))
+		copy(cp, ivs)
+		out[u] = cp
+	}
+	return out
+}
+
 // String formats the set in MySQL's canonical @@gtid_executed representation.
 func (s *GTIDSet) String() string {
 	if s == nil {

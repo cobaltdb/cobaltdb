@@ -30,6 +30,18 @@ func (db *DB) ApplyBinlogSegment(ctx context.Context, path string, startPos uint
 	return applier.ExecutedGTIDs(), nil
 }
 
+// SyncFromMySQLSource connects over TCP to a MySQL/CobaltDB primary using
+// COM_REGISTER_REPLICA + COM_BINLOG_DUMP_GTID, replays all unexecuted GTID
+// transactions into db, and returns the updated executed GTID set.
+func (db *DB) SyncFromMySQLSource(ctx context.Context, cfg binlog.ReplicaClientConfig) (*binlog.GTIDSet, error) {
+	applier := binlog.NewApplier(cfg.ExecutedGTIDs, &engineBinlogHandler{db: db})
+	cfg.ExecutedGTIDs = applier.ExecutedGTIDs()
+	if err := binlog.SyncFromSource(ctx, cfg, applier); err != nil {
+		return applier.ExecutedGTIDs(), err
+	}
+	return applier.ExecutedGTIDs(), nil
+}
+
 type engineBinlogHandler struct {
 	db *DB
 }
