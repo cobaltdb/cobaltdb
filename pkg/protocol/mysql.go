@@ -259,6 +259,7 @@ type MySQLServer struct {
 	waitTimeout        atomic.Int64            // nanoseconds; 0: defaultMySQLWaitTimeout
 	binlogDir          atomic.Pointer[string]  // optional MySQL v4 binlog directory (SetBinlogDir)
 	binlogWriter       atomic.Pointer[binlog.Writer]
+	replica            *replicaSQLState // optional inbound MySQL replica state (mysql_replica_sql.go)
 	nextID             uint32
 	auth               *auth.Authenticator
 	maxConnections     int
@@ -627,6 +628,7 @@ func (s *MySQLServer) Addr() net.Addr {
 
 // Close stops the MySQL server and all client connections
 func (s *MySQLServer) Close() error {
+	s.stopReplica()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -1742,6 +1744,9 @@ func (c *MySQLClient) handleOneQuery(sql string) error {
 		return c.processList(full)
 	}
 	if handled, err := c.handleBinlogShow(sql); handled {
+		return err
+	}
+	if handled, err := c.handleReplicaSQL(sql); handled {
 		return err
 	}
 	if handled, err := c.handleShowCreateUser(sql); handled {
