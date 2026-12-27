@@ -55,6 +55,17 @@ func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStm
 			return Result{}, nil, nil, nil, fmt.Errorf("Recursive limit 0 (as set by the max_sp_recursion_depth variable) was exceeded for routine %s", proc.Name) //nolint:staticcheck // MySQL's message (1456)
 		}
 	}
+	if len(callers) == 0 && sessionFrom(ctx) != nil {
+		// A session's CALL gives an OUT or INOUT parameter a user
+		// variable (1414 otherwise, as in MySQL; the embedded API returns
+		// OUT values as a row instead).
+		for i, param := range proc.Params {
+			if param != nil && (param.Mode == query.TokenOut || param.Mode == query.TokenInout) && i < len(stmt.Args) &&
+				stmt.Args[i].Var == "" && stmt.Args[i].Name == "" {
+				return Result{}, nil, nil, nil, fmt.Errorf("OUT or INOUT argument %d for routine %s.%s is not a variable or NEW pseudo-variable in BEFORE trigger", i+1, schemaName(ctx), proc.Name) //nolint:staticcheck // MySQL's message (1414)
+			}
+		}
+	}
 	if len(callers) >= maxProcedureCallDepth {
 		return Result{}, nil, nil, nil, fmt.Errorf("procedure calls nested deeper than %d", maxProcedureCallDepth)
 	}

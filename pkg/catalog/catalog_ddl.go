@@ -3222,7 +3222,7 @@ func (c *Catalog) CreateProcedureSQL(stmt *query.CreateProcedureStmt, sql string
 		if stmt.IsFunction {
 			return fmt.Errorf("FUNCTION %s already exists", stmt.Name)
 		}
-		return fmt.Errorf("procedure %s already exists", stmt.Name)
+		return fmt.Errorf("PROCEDURE %s already exists", stmt.Name) //nolint:staticcheck // MySQL's message (1304)
 	}
 	if c.procedureSQL == nil {
 		c.procedureSQL = make(map[string]string)

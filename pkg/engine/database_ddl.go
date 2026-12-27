@@ -1577,6 +1577,15 @@ func (db *DB) executeCreateTrigger(ctx context.Context, stmt *query.CreateTrigge
 		cp.SQLMode = &mode
 		stmt = &cp
 	}
+	// MySQL protocol sessions also refuse a body returning a result set
+	// (1415); the embedded API keeps SQLite's SELECT in trigger bodies.
+	kind := "PROCEDURE"
+	if sess := sessionFrom(ctx); sess != nil && sess.updateSetIsSequential() {
+		kind = "TRIGGER"
+	}
+	if err := query.RoutineDefinitionError(stmt.Body, kind, schemaName(ctx), stmt.Name); err != nil {
+		return Result{}, err
+	}
 	// A BEFORE/AFTER trigger needs a base table (1347 for a view, as in
 	// MySQL); INSTEAD OF triggers are for views.
 	if t := strings.ToUpper(stmt.Time); (t == "BEFORE" || t == "AFTER") && stmt.Table != "" {
@@ -1606,6 +1615,11 @@ func (db *DB) executeDropTrigger(ctx context.Context, stmt *query.DropTriggerStm
 
 // executeCreateProcedure executes CREATE PROCEDURE
 func (db *DB) executeCreateProcedure(ctx context.Context, stmt *query.CreateProcedureStmt) (Result, error) {
+	if stmt.Return == nil {
+		if err := query.RoutineDefinitionError(stmt.Body, routineKind(stmt), schemaName(ctx), stmt.Name); err != nil {
+			return Result{}, err
+		}
+	}
 	if sess := sessionFrom(ctx); sess != nil {
 		// The routine keeps the session's sql_mode (a copy: stmt may be a
 		// cached AST).
@@ -1621,6 +1635,13 @@ func (db *DB) executeCreateProcedure(ctx context.Context, stmt *query.CreateProc
 		return Result{}, err
 	}
 	return Result{RowsAffected: 0}, nil
+}
+
+func routineKind(stmt *query.CreateProcedureStmt) string {
+	if stmt.IsFunction {
+		return "FUNCTION"
+	}
+	return "PROCEDURE"
 }
 
 // executeDropProcedure executes DROP PROCEDURE

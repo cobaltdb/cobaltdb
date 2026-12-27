@@ -30,6 +30,25 @@ var mysqlSQLStates = map[uint16]string{
 	1461: "42000", // ER_MAX_PREPARED_STMT_COUNT_REACHED
 	1055: "42000", // ER_WRONG_FIELD_WITH_GROUP
 	1056: "42000", // ER_WRONG_GROUP_FIELD
+	1304: "42000", // ER_SP_ALREADY_EXISTS
+	1308: "42000", // ER_SP_LILABEL_MISMATCH
+	1309: "42000", // ER_SP_LABEL_REDEFINE
+	1310: "42000", // ER_SP_LABEL_MISMATCH
+	1313: "42000", // ER_SP_BADRETURN
+	1319: "42000", // ER_SP_COND_MISMATCH
+	1320: "42000", // ER_SP_NORETURN
+	1324: "42000", // ER_SP_CURSOR_MISMATCH
+	1325: "24000", // ER_SP_CURSOR_ALREADY_OPEN
+	1326: "24000", // ER_SP_CURSOR_NOT_OPEN
+	1331: "42000", // ER_SP_DUP_VAR
+	1332: "42000", // ER_SP_DUP_COND
+	1333: "42000", // ER_SP_DUP_CURS
+	1337: "42000", // ER_SP_VARCOND_AFTER_CURSHNDLR
+	1338: "42000", // ER_SP_CURSOR_AFTER_HANDLER
+	1407: "42000", // ER_SP_BAD_SQLSTATE
+	1413: "42000", // ER_SP_DUP_HANDLER
+	1414: "42000", // ER_SP_NOT_VAR_ARG
+	1415: "0A000", // ER_SP_NO_RETSET
 	1140: "42000", // ER_MIX_OF_GROUP_FUNC_AND_FIELDS
 	3020: "2201E", // ER_INVALID_ARGUMENT_FOR_LOGARITHM
 	1040: "08004", // ER_CON_COUNT_ERROR
@@ -507,6 +526,52 @@ func mysqlErrorCode(err error) uint16 {
 		return 3595 // ER_WINDOW_NESTED_WINDOW_FUNC_USE_IN_WINDOW_SPEC
 	case has("misplaced into clause"):
 		return 3954 // ER_MISPLACED_INTO
+	case has("this command is not supported in the prepared statement protocol yet"):
+		return 1295 // ER_UNSUPPORTED_PS
+	case msg == "query was empty":
+		return 1065 // ER_EMPTY_QUERY
+	case has("unsigned integer value is out of range in 'execute'"):
+		return 1690 // ER_DATA_OUT_OF_RANGE
+	case strings.HasPrefix(msg, "duplicate variable: "):
+		return 1331 // ER_SP_DUP_VAR
+	case has("variable or condition declaration after cursor or handler declaration"):
+		return 1337 // ER_SP_VARCOND_AFTER_CURSHNDLR
+	case has("cursor declaration after handler declaration"):
+		return 1338 // ER_SP_CURSOR_AFTER_HANDLER
+	case has("leave with no matching label: "), has("iterate with no matching label: "):
+		return 1308 // ER_SP_LILABEL_MISMATCH
+	case has("redefining label "):
+		return 1309 // ER_SP_LABEL_REDEFINE
+	case has("end-label ") && has(" without match"):
+		return 1310 // ER_SP_LABEL_MISMATCH
+	case has("return is only allowed in a function"):
+		return 1313 // ER_SP_BADRETURN
+	case has("no return found in function "):
+		return 1320 // ER_SP_NORETURN
+	case has("not allowed to return a result set from a function"), has("not allowed to return a result set from a trigger"):
+		return 1415 // ER_SP_NO_RETSET
+	case has("undefined cursor: "):
+		return 1324 // ER_SP_CURSOR_MISMATCH
+	case (strings.HasPrefix(msg, "procedure ") || strings.HasPrefix(msg, "function ")) && strings.HasSuffix(msg, " already exists") && !strings.Contains(msg, "'"):
+		return 1304 // ER_SP_ALREADY_EXISTS
+	case strings.HasPrefix(msg, "duplicate condition: "):
+		return 1332 // ER_SP_DUP_COND
+	case strings.HasPrefix(msg, "duplicate cursor: "):
+		return 1333 // ER_SP_DUP_CURS
+	case has("duplicate handler declared in the same block"):
+		return 1413 // ER_SP_DUP_HANDLER
+	case has("undefined condition: "):
+		return 1319 // ER_SP_COND_MISMATCH
+	case has("bad sqlstate: '"):
+		return 1407 // ER_SP_BAD_SQLSTATE
+	case strings.HasSuffix(msg, "cursor is already open"):
+		return 1325 // ER_SP_CURSOR_ALREADY_OPEN
+	case strings.HasSuffix(msg, "cursor is not open"):
+		return 1326 // ER_SP_CURSOR_NOT_OPEN
+	case has("incorrect number of fetch variables"):
+		return 1328 // ER_SP_WRONG_NO_OF_FETCH_ARGS
+	case has("argument ") && has(" for routine ") && has("is not a variable or new pseudo-variable in before trigger"):
+		return 1414 // ER_SP_NOT_VAR_ARG
 	case has("of grouping function is not in group by"):
 		return 3602 // ER_FIELD_IN_GROUPING_NOT_GROUP_BY
 	case strings.HasPrefix(msg, "can't group on '"):
@@ -1013,6 +1078,13 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "Incorrect usage of "); i > 0 {
 			return msg[i:] // without the parser's prefix
 		}
+	case 1308, 1309, 1310, 1319, 1407:
+		// Stored program bodies: without the parser's "parse error:
+		// error parsing procedure body: " prefixes.
+		for _, p := range []string{"parse error: ", "error parsing procedure body: "} {
+			msg = strings.TrimPrefix(msg, p)
+		}
+		return msg
 	case 3573, 3575:
 		if i := strings.Index(msg, "Recursive Common Table Expression '"); i > 0 {
 			return msg[i:] // without the engine's "recursive CTE r: "

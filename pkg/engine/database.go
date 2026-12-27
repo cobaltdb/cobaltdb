@@ -85,7 +85,7 @@ type DB struct {
 	stmtCache map[string]*cachedStmt
 	stmtMu    sync.RWMutex
 	stmtLRU   *stmtLRUList  // O(1) eviction
-	nextTxnID atomic.Uint64 // Auto-increment transaction ID counter
+	nextTxnID atomic.Uint64 // implicit transactions' IDs, from implicitTxnIDBase
 	// backupMu serializes hot backup against concurrent checkpoints. Acquiring
 	// backupMu in BeginHotBackup blocks both DB.Checkpoint and WAL auto-checkpoint.
 	backupMu sync.Mutex
@@ -465,6 +465,10 @@ var replCapturePanicHook func()
 // the window's lock releases can be verified. Production builds never set
 // this; tests opt in explicitly.
 var commitWindowPanicHook func()
+
+// implicitTxnIDBase is the first ID of implicit transactions, above any ID
+// the transaction manager gives a Tx.
+const implicitTxnIDBase = 1 << 62
 
 // ErrReadOnlyDatabase is returned when a write or DDL statement is attempted on
 // a database opened with CoreStorage.ReadOnly enabled.

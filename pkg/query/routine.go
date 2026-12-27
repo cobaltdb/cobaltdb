@@ -65,6 +65,10 @@ func (s *CloseCursorStmt) statementNode()   {}
 type BlockStmt struct {
 	Label string
 	Body  []Statement
+	// Condition names a DECLARE ... CONDITION, which parses to an empty
+	// block (it runs nothing) that keeps its place among the
+	// declarations (RoutineDefinitionError checks their order).
+	Condition string
 }
 
 func (s *BlockStmt) nodeType() string { return "BlockStmt" }
@@ -290,7 +294,10 @@ func (p *Parser) expectEnd(kind, label string) error {
 		}
 		p.advance()
 	}
-	if label != "" && p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, label) {
+	if label != "" && p.current().Type == TokenIdentifier {
+		if !strings.EqualFold(p.current().Literal, label) {
+			return fmt.Errorf("End-label %s without match", p.current().Literal) //nolint:staticcheck // MySQL's message (1310)
+		}
 		p.advance()
 	}
 	return nil
@@ -415,7 +422,7 @@ func (p *Parser) parseDeclare() (Statement, error) {
 			p.conditions = map[string]string{}
 		}
 		p.conditions[strings.ToLower(names[0])] = cond
-		return &BlockStmt{}, nil
+		return &BlockStmt{Condition: names[0]}, nil
 	}
 	stmt := &DeclareVarStmt{Names: names, Type: p.declaredTypeText()}
 	if stmt.Type == "" {
@@ -490,7 +497,7 @@ func (p *Parser) parseHandlerCondition() (string, error) {
 		p.advance() // a name from DECLARE ... CONDITION
 		return cond, nil
 	}
-	return "", fmt.Errorf("handler condition %q is not supported", tok.Literal)
+	return "", fmt.Errorf("Undefined CONDITION: %s", tok.Literal) //nolint:staticcheck // MySQL's message (1319)
 }
 
 // parseCaseStatement parses the CASE statement.

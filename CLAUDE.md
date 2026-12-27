@@ -394,8 +394,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`ErrLockWaitTimeout`, 1205; `SetRowLockWaitTimeout`), or after the
   session's innodb_lock_wait_timeout (`DB.lockWaitContext`,
   `catalog.WithLockWaitTimeout`). Owners are
-  identified by `lockOwner`, not the transaction ID: Tx and autocommit IDs
-  come from different counters and overlap. `SELECT ... FOR UPDATE` of a
+  identified by `lockOwner`, not the transaction ID. Implicit
+  transactions take catalog IDs from `implicitTxnIDBase` (2^62) up, Tx
+  ones the manager's from 1: `BindTransactionToCurrentGoroutine` finds a
+  transaction by ID, and an implicit one sharing a parked Tx's ID was
+  rolled back in its place. `SELECT ... FOR UPDATE` of a
   simple single-table query in a transaction locks every row it returns
   (`recordForUpdateReads`, reading the index/PK candidates of the WHERE
   like the SELECT does, `useIndexForQueryWithArgs`, and the whole table
@@ -3403,6 +3406,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CREATE and error messages show the given name. `query.CloneStatement`
   keeps shared nodes shared (`astCloner`): a multi-table DELETE pairs its
   JOIN tables and USING list by pointer.
+- **Stored program definitions** are checked at CREATE PROCEDURE/
+  FUNCTION/TRIGGER by `query.RoutineDefinitionError`
+  (`pkg/query/routine_validate.go`, MySQL's sp_head checks: duplicate
+  declarations per block, declaration order, labels, RETURN, cursors,
+  SQLSTATE '00', result sets in functions and triggers); a DECLARE ...
+  CONDITION parses to a `BlockStmt` with `Condition` set, kept for the
+  order checks. A session's CALL refuses a non-variable OUT/INOUT
+  argument (1414, `runCallProcedure`).
 - **Stored programs** — compound statements (`pkg/query/routine.go`:
   DeclareVar/Cursor/Handler, Open/Fetch/Close, Block, While, Repeat, Loop,
   Leave, Iterate, Return, the CASE statement; `SelectStmt.Into`; labels

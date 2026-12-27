@@ -470,6 +470,13 @@ func Open(path string, opts *Options) (*DB, error) {
 		indexAdvisor: advisor.NewIndexAdvisor(),
 		status:       newServerStatus(),
 	}
+	// Implicit transactions (autocommit statements, locking reads) take
+	// catalog transaction IDs from a range of their own: the transaction
+	// manager numbers Tx transactions from 1, and an implicit transaction
+	// sharing a Tx's ID was found by the Tx's Rollback from another
+	// goroutine (BindTransactionToCurrentGoroutine matches IDs), which
+	// rolled the wrong one back and left the Tx's row locks held.
+	db.nextTxnID.Store(implicitTxnIDBase)
 
 	// Initialize audit logger if configured
 	if opts.Security.AuditConfig != nil && opts.Security.AuditConfig.Enabled {

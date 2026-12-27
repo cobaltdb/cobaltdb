@@ -188,7 +188,7 @@ func (p *Parser) parseSignal() (Statement, error) {
 		}
 	}
 	if len(state.Literal) != 5 || strings.HasPrefix(state.Literal, "00") {
-		return nil, fmt.Errorf("bad SQLSTATE: '%s'", state.Literal)
+		return nil, fmt.Errorf("Bad SQLSTATE: '%s'", state.Literal) //nolint:staticcheck // MySQL's message (1407)
 	}
 	stmt := &SignalStmt{SQLState: state.Literal, Resignal: resignal}
 	return stmt, p.parseSignalItems(stmt)

@@ -481,6 +481,9 @@ func (r *routineExec) run(stmt query.Statement) error {
 		}
 		row := c.rows[c.pos]
 		c.pos++
+		if len(row) != len(s.Into) {
+			return fmt.Errorf("Incorrect number of FETCH variables") //nolint:staticcheck // MySQL's message (1328)
+		}
 		return r.assignRow(s.Into, row)
 	case *query.CloseCursorStmt:
 		c, err := r.cursor(s.Name)

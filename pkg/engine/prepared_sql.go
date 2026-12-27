@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
@@ -65,11 +66,21 @@ func (db *DB) executePrepare(ctx context.Context, s *query.PrepareStmt) error {
 		v, _ := sess.variable(s.FromVariable)
 		str, ok := v.(string)
 		if !ok {
-			return fmt.Errorf("PREPARE %s FROM %s: the variable does not hold statement text", s.Name, s.FromVariable)
+			// MySQL reads the variable's value as the statement's text: a
+			// number or NULL is a syntax error near it.
+			shown := "NULL"
+			if v != nil {
+				shown = fmt.Sprint(v)
+			}
+			return &query.SyntaxError{Err: fmt.Errorf("PREPARE %s FROM %s: the variable does not hold statement text", s.Name, s.FromVariable), Near: shown, Line: 1}
 		}
 		text = str
 	}
 	text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), ";"))
+	if text == "" {
+		sess.deallocate(s.Name)
+		return errEmptyQuery
+	}
 	if err := db.prepareCheck(ctx, text); err != nil {
 		// A PREPARE that fails leaves no statement of that name, also when
 		// one existed (MySQL: "if the new statement contains an error and
@@ -88,6 +99,15 @@ func (db *DB) prepareCheck(ctx context.Context, text string) error {
 	stmt, err := db.parseForSession(ctx, text, make([]interface{}, placeholders))
 	if err != nil {
 		return err
+	}
+	if notPreparable(stmt, text) {
+		return errNotPreparable
+	}
+	if call, ok := stmt.(*query.CallProcedureStmt); ok {
+		// MySQL resolves CALL's procedure at PREPARE (1305).
+		if _, err := db.catalog.GetProcedure(call.Name); err != nil {
+			return err
+		}
 	}
 	if missing := db.preparedMissingTable(ctx, stmt); missing != "" {
 		// MySQL resolves a prepared statement's tables at PREPARE (1146);
@@ -217,6 +237,111 @@ func (db *DB) preparedMissingTable(ctx context.Context, stmt query.Statement) st
 	return ""
 }
 
+// errEmptyQuery is MySQL's 1065 for PREPARE of no statement.
+var errEmptyQuery = errors.New("Query was empty") //nolint:staticcheck // MySQL's message
+
+// errNotPreparable is MySQL's 1295 for PREPARE of a statement the
+// prepared statement protocol does not take.
+var errNotPreparable = errors.New("This command is not supported in the prepared statement protocol yet") //nolint:staticcheck // MySQL's message
+
+// notPreparable reports a statement MySQL 8.4 refuses to PREPARE (1295;
+// after parsing it, so a syntax error wins): transaction and session
+// control other than COMMIT/ROLLBACK, stored program DDL and bodies'
+// statements, diagnostics, CHECK TABLE, LOAD DATA and the prepared
+// statement statements themselves.
+func notPreparable(stmt query.Statement, text string) bool {
+	switch s := stmt.(type) {
+	case *query.BeginStmt, *query.SavepointStmt, *query.ReleaseSavepointStmt, *query.UseStmt,
+		*query.CreateProcedureStmt, *query.DropProcedureStmt, *query.AlterRoutineStmt,
+		*query.CreateTriggerStmt, *query.DropTriggerStmt,
+		*query.CreateEventStmt, *query.DropEventStmt, *query.AlterEventStmt,
+		*query.XAStmt, *query.LoadDataStmt, *query.SignalStmt, *query.GetDiagnosticsStmt,
+		*query.PrepareStmt, *query.ExecutePreparedStmt, *query.DeallocatePrepareStmt:
+		return true
+	case *query.RollbackStmt:
+		return s.ToSavepoint != ""
+	case *query.LockTablesStmt:
+		return !s.Global // FLUSH TABLES WITH READ LOCK is taken
+	case *query.ShowInfoStmt:
+		switch s.Kind {
+		case "WARNINGS", "ERRORS", "COUNT WARNINGS", "COUNT ERRORS":
+			return true
+		}
+	case *query.TableMaintenanceStmt:
+		return s.Op == "CHECK"
+	case *query.FlushStmt:
+		upper := strings.ToUpper(strings.Join(strings.Fields(text), " "))
+		return strings.HasPrefix(upper, "LOCK INSTANCE") || strings.HasPrefix(upper, "UNLOCK INSTANCE")
+	}
+	return false
+}
+
+// rowCountArguments checks EXECUTE's values for LIMIT/OFFSET placeholders
+// as MySQL does: an integer (a negative one is 1690), NULL reads as 0, any
+// other type is 1210.
+func rowCountArguments(stmt query.Statement, args []interface{}) error {
+	var err error
+	seen := map[uintptr]bool{}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if err != nil || !v.IsValid() {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Pointer:
+			if v.IsNil() || seen[v.Pointer()] {
+				return
+			}
+			seen[v.Pointer()] = true
+			walk(v.Elem())
+		case reflect.Interface:
+			walk(v.Elem())
+		case reflect.Slice, reflect.Array:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		case reflect.Struct:
+			t := v.Type()
+			for i := 0; i < v.NumField(); i++ {
+				if !t.Field(i).IsExported() {
+					continue
+				}
+				f := v.Field(i)
+				if name := t.Field(i).Name; name == "Limit" || name == "Offset" {
+					if p, ok := f.Interface().(*query.PlaceholderExpr); ok && p != nil {
+						if p.Index >= 0 && p.Index < len(args) {
+							err = rowCountArgument(&args[p.Index])
+						}
+						continue
+					}
+				}
+				walk(f)
+			}
+		}
+	}
+	walk(reflect.ValueOf(stmt))
+	return err
+}
+
+func rowCountArgument(arg *interface{}) error {
+	switch v := (*arg).(type) {
+	case nil:
+		*arg = int64(0)
+	case int64:
+		if v < 0 {
+			return fmt.Errorf("unsigned integer value is out of range in 'EXECUTE'")
+		}
+	case int:
+		if v < 0 {
+			return fmt.Errorf("unsigned integer value is out of range in 'EXECUTE'")
+		}
+	case uint64:
+	default:
+		return errExecuteArguments
+	}
+	return nil
+}
+
 // preparedExecution returns the statement EXECUTE runs and its arguments.
 func (db *DB) preparedExecution(ctx context.Context, s *query.ExecutePreparedStmt) (string, query.Statement, []interface{}, error) {
 	sess := sessionFrom(ctx)
@@ -236,6 +361,9 @@ func (db *DB) preparedExecution(ctx context.Context, s *query.ExecutePreparedStm
 	}
 	stmt, err := db.parseForSession(ctx, text, args)
 	if err != nil {
+		return "", nil, nil, err
+	}
+	if err := rowCountArguments(stmt, args); err != nil {
 		return "", nil, nil, err
 	}
 	// The session's temporary tables are read by their own names, as
