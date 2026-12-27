@@ -2274,7 +2274,11 @@ func padLooseDatetime(s string) string {
 
 func (ctx *EvalContext) EvalSubquery(q *query.SelectStmt) (interface{}, error) {
 	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
+	// A scalar subquery's rows come in a covering index's order, which
+	// decides its LIMIT's row and GROUP_CONCAT's order.
+	unmark := markWholeStatement(subq)
 	cols, rows, err := ctx.Catalog.runSubquery(q, subq, ctx.Args)
+	unmark()
 	if err != nil {
 		return nil, err
 	}

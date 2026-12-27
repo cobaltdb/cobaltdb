@@ -246,7 +246,7 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 			// view lookup) consume the renamed result, and also lets later CTEs
 			// reference the declared names.
 			if len(stmt.CTEs) > 1 || len(cte.Columns) > 0 {
-				cols, rows, err := c.selectLocked(selectQuery, args)
+				cols, rows, err := c.selectBlock(selectQuery, args)
 				if err != nil {
 					return nil, nil, fmt.Errorf("CTE %s: %w", cte.Name, err)
 				}
@@ -271,7 +271,7 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 	}
 
 	// Execute the main query (already holding lock)
-	columns, rows, err := c.selectLocked(stmt.Select, args)
+	columns, rows, err := c.selectBlock(stmt.Select, args)
 
 	return columns, rows, err
 }
@@ -413,7 +413,7 @@ func (c *Catalog) executeDerivedTableRows(ref *query.TableRef, args []interface{
 		case *query.UnionStmt:
 			return c.executeCTEUnion(s, args)
 		case *query.SelectStmt:
-			return c.selectLocked(s, args)
+			return c.selectBlock(s, args)
 		case *query.SelectStmtWithCTE:
 			return c.executeNestedCTE(s, args)
 		default:
@@ -421,7 +421,7 @@ func (c *Catalog) executeDerivedTableRows(ref *query.TableRef, args []interface{
 		}
 	}
 	if ref.Subquery != nil {
-		return c.selectLocked(ref.Subquery, args)
+		return c.selectBlock(ref.Subquery, args)
 	}
 	return nil, nil, fmt.Errorf("derived table has no subquery")
 }
@@ -451,7 +451,7 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 	var err error
 	switch l := stmt.Left.(type) {
 	case *query.SelectStmt:
-		leftCols, leftRows, err = c.selectLocked(l, args)
+		leftCols, leftRows, err = c.selectBlock(l, args)
 	case *query.UnionStmt:
 		leftCols, leftRows, err = c.executeCTEUnion(l, args)
 	default:
@@ -483,7 +483,7 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 	var rightRows [][]interface{}
 	switch r := stmt.Right.(type) {
 	case *query.SelectStmt:
-		rightCols, rightRows, err = c.selectLocked(r, args)
+		rightCols, rightRows, err = c.selectBlock(r, args)
 	case *query.UnionStmt:
 		rightCols, rightRows, err = c.executeCTEUnion(r, args)
 	default:
@@ -657,12 +657,12 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 	anchorStmt := anchors[0]
 
 	// Step 1: Execute the anchor members
-	anchorCols, anchorRows, err := c.selectLocked(anchorStmt, args)
+	anchorCols, anchorRows, err := c.selectBlock(anchorStmt, args)
 	if err != nil {
 		return fmt.Errorf("anchor member: %w", err)
 	}
 	for _, a := range anchors[1:] {
-		_, more, err := c.selectLocked(a, args)
+		_, more, err := c.selectBlock(a, args)
 		if err != nil {
 			return fmt.Errorf("anchor member: %w", err)
 		}

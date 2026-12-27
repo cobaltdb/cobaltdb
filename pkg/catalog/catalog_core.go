@@ -1101,7 +1101,7 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}, wh
 				return true, cols, rows, nil, err
 			}
 		}
-		viewCols, viewRows, err := cat.selectLocked(view, args)
+		viewCols, viewRows, err := cat.selectBlock(view, args)
 		if err != nil {
 			return true, nil, nil, nil, err
 		}
@@ -1534,7 +1534,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// SELECT source is one too (MySQL inserts its rows in that order): the
 	// ORDER BY standing for the order keeps it from streaming, and its rows
 	// are inserted at the end (streamInsertSelect).
-	whole := canReleaseLock || isWholeStatement(stmt) && (sink == nil || sink.client || sink.probeRows > 0)
+	whole := canReleaseLock || isWholeStatement(stmt)
 	// The source a qualified reference of a nested query may name to read
 	// this statement's row (catalog_qualified_outer.go).
 	defer cat.pushOuterSource(stmt)()
@@ -1692,9 +1692,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			// The outer query reads the derived rows as they come when it
 			// can (catalog_derived_stream.go).
 			from := stmt.From
+			unmark := markOrderFreeDerived(stmt, from)
 			cols, rows, handled, innerErr, err := cat.streamOuterQuery(stmt, args, cat.refCollations(from), sink, !canReleaseLock, func(fn batchFunc) error {
 				return cat.eachDerivedBatch(from, args, fn)
 			})
+			unmark()
 			if innerErr != nil {
 				return nil, nil, fmt.Errorf("error in derived table '%s': %w", from.Alias, innerErr)
 			}

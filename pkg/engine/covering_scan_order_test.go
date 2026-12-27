@@ -56,6 +56,13 @@ func TestCoveringIndexScanOrder(t *testing.T) {
 		{"SELECT * FROM c4", "5,<nil> 4,1 2,3 1,5 3,9"},                      // ka holds every column with the key
 		{"SELECT * FROM cv", "1,3,a,0.1 2,1,b,0.2 3,<nil>,c,0.3 4,2,d,0.001 5,1,e,7 6,3,f,<nil> 7,2,g,0.7 8,1,h,2.5"},
 		{"SELECT GROUP_CONCAT(v ORDER BY n) FROM ci", "1,3,5,9,5,4,2,1,3"},
+		// Query blocks of their own read through the index too: derived
+		// tables, CTEs, set operation branches, scalar subqueries.
+		{"SELECT * FROM (SELECT id FROM cv) d", "3 2 5 8 4 7 1 6"},
+		{"SELECT d.id FROM (SELECT id FROM cv LIMIT 3) d", "3 2 5"},
+		{"WITH w AS (SELECT id FROM cv) SELECT * FROM w", "3 2 5 8 4 7 1 6"},
+		{"SELECT * FROM (SELECT id FROM cv UNION ALL SELECT 100) d", "3 2 5 8 4 7 1 6 100"},
+		{"SELECT (SELECT GROUP_CONCAT(id) FROM cv), (SELECT id FROM cv LIMIT 1)", "3,2,5,8,4,7,1,6,3"},
 	}
 	for _, c := range cases {
 		if got := queryRowsText(t, db, ctx, c.q); got != c.want {

@@ -105,7 +105,7 @@ func (c *Catalog) eachSelectBatch(sel *query.SelectStmt, args []interface{}, fn 
 		derivedBatches.Add(1)
 		return fn(cols, rows)
 	})
-	cols, rows, err := c.selectLocked(sel, args)
+	cols, rows, err := c.selectBlock(sel, args)
 	unbind()
 	if err != nil || called {
 		return err

@@ -259,7 +259,7 @@ func (c *Catalog) rightSide(stmt *query.UnionStmt, n int, args []interface{}, ta
 		return nil
 	}
 	unbind := BindRowSink(right, sink)
-	rightCols, rightRows, err := c.selectLocked(right, args)
+	rightCols, rightRows, err := c.selectBlock(right, args)
 	unbind()
 	if err != nil {
 		return nil, err
