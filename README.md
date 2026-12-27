@@ -214,17 +214,23 @@ install on MySQL.
 
 ### Known differences from MySQL
 
-- Isolation is read committed with lost-update prevention. There is no
-  repeatable read except for transactions started `WITH CONSISTENT
-  SNAPSHOT`, whose reads see one snapshot; `SERIALIZABLE` is refused.
-- `INTEGER` is a 64-bit type (as in SQLite); `INT`, `SMALLINT` and the other
-  declared integer types keep MySQL's ranges.
-- `MATCH ... AGAINST` follows InnoDB's rules but reads every row: `FULLTEXT`
-  indexes do not speed it up yet.
-- `ONLY_FULL_GROUP_BY` is reported, not enforced.
-- Replication uses CobaltDB's own protocol, not binlogs or GTIDs.
-- Buffers and set operations of lines and polygons (`ST_Buffer` of a
-  polygon, `ST_Union`, ...) are not implemented.
+- **Schemas:** Single shared database namespace by default; pass
+  `-multi-database` for isolated per-database namespaces under
+  `<data>/databases/<name>`.
+- **Full-text postings:** `MATCH ... AGAINST` follows InnoDB's rules and uses
+  bounded in-memory inverted postings (not persisted across restarts); beyond
+  that limit it falls back to scanning rows.
+- **Replication:** Native replication uses CobaltDB's own protocol. Outbound
+  MySQL v4 ROW-format binlog + GTID streaming is available via `-binlog-dir`
+  (`COM_BINLOG_DUMP_GTID`, `SHOW BINARY LOG STATUS`, `FLUSH BINARY LOGS`), but
+  inbound MySQL replica applier (`CHANGE REPLICATION SOURCE`) is not
+  implemented.
+- **Spatial:** Cartesian `ST_Union`, `ST_Intersection`, `ST_Difference`,
+  `ST_SymDifference` and `ST_Buffer` are supported; geographic SRS operations
+  are refused.
+- **Legacy client accommodations:** `mysql_native_password` remains `ACTIVE`
+  (alongside the `caching_sha2_password` default) and `@@have_ssl` /
+  `@@default_authentication_plugin` remain readable for older connectors.
 
 [docs/MYSQL_COMPATIBILITY.md](docs/MYSQL_COMPATIBILITY.md) has the details.
 

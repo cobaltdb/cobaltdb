@@ -22,7 +22,7 @@ on MySQL.
 | Area | Status | Coverage |
 |---|---|---|
 | Handshake | Supported | Protocol version, server version, connection ID |
-| Authentication | Supported | `mysql_native_password` and `caching_sha2_password` (fast path, full authentication over TLS or RSA); other client plugins get an AuthSwitchRequest (`-mysql-auth-plugin`) |
+| Authentication | Supported | `caching_sha2_password` (default, fast path + full auth over TLS or RSA) and `mysql_native_password` (`ACTIVE` for legacy clients); other client plugins get an AuthSwitchRequest (`-mysql-auth-plugin`) |
 | TLS | Supported | `CLIENT_SSL` upgrade with `-tls`, or optional TLS with an auto-generated certificate (`-mysql-auto-tls`) |
 | `COM_CHANGE_USER` / `COM_SET_OPTION` | Supported | Re-authentication with a session reset; multi-statement toggle |
 | Multi-statements | Supported | `CLIENT_MULTI_STATEMENTS` splits a `COM_QUERY`; `CALL` returns each SELECT as a result set (`CLIENT_MULTI_RESULTS`) |
@@ -123,11 +123,13 @@ These MySQL SQL forms are covered by parser and engine regression tests:
 
 | Area | Behavior |
 |---|---|
-| Isolation | Read committed with lost-update prevention by default; `global`, `session` and next-transaction isolation scopes are bound; `REPEATABLE READ` and `SERIALIZABLE` read consistent snapshots with gap locks (and `SERIALIZABLE` locks reads like InnoDB) |
+| Isolation | `REPEATABLE-READ` by default (consistent read views with gap locks, matching MySQL 8.4); `global`, `session` and next-transaction isolation scopes are bound (`READ-COMMITTED` via `-transaction-isolation=READ-COMMITTED`, `SERIALIZABLE` locks reads like InnoDB) |
 | `INTEGER` | MySQL 32-bit signed (`-2147483648..2147483647`) and unsigned (`0..4294967295`) range, matching `INT`; use `BIGINT` for 64-bit integers |
+| Default collation | `utf8mb4_0900_ai_ci` by default (override via `-default-collation=utf8mb4_bin` for legacy byte-wise comparisons) |
+| Schemas | Single shared database namespace by default; pass `-multi-database` for isolated per-database namespaces |
 | Full-text | Matching and relevance follow InnoDB; live inverted postings are kept in memory (bounded, not persisted across restarts) and `MATCH` falls back to scanning rows past the limit |
-| `ONLY_FULL_GROUP_BY` | Reported in `sql_mode`, not enforced |
-| Replication | CobaltDB's own protocol; no binlog, GTIDs or `CHANGE REPLICATION SOURCE` |
+| `ONLY_FULL_GROUP_BY` | Enforced by default in MySQL sessions (`1055`/`1140`) with functional dependency checks |
+| Replication | Native replication protocol plus optional outbound MySQL v4 ROW-format binlog & GTID streaming (`-binlog-dir`, `COM_BINLOG_DUMP_GTID`, `SHOW BINARY LOG STATUS`, `FLUSH BINARY LOGS`); inbound `CHANGE REPLICATION SOURCE` applier is not implemented |
 | Spatial | MySQL's internal format, relations, measurements, Cartesian `ST_Union` / `ST_Intersection` / `ST_Difference` / `ST_SymDifference` and `ST_Buffer`; geographic spatial reference systems are refused |
 | Character sets | Storage is UTF-8; connection character sets are converted through `pkg/charset` (MySQL 8.4 tables) |
 | Window functions | `FROM LAST`, `IGNORE NULLS` and `GROUPS` frames are 1235, as in MySQL |
