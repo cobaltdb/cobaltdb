@@ -117,6 +117,8 @@ func TestOrderByCoveringIndexTies(t *testing.T) {
 		{"SELECT c4, id FROM ob ORDER BY c4 DESC", "2025-12-31,1 2024-01-01,2 2024-01-01,6 2023-05-05,5 2023-05-05,4 <nil>,3"},
 		{"SELECT c4, id FROM ob WHERE c4 > '2000-01-01' ORDER BY c4", "2023-05-05,4 2023-05-05,5 2024-01-01,6 2024-01-01,2 2025-12-31,1"},
 		{"SELECT c4, v FROM ob ORDER BY c4", "<nil>,c 2023-05-05,d 2023-05-05,e 2024-01-01,b 2024-01-01,f 2025-12-31,a"}, // not covered
+		{"SELECT c4 AS x, id FROM ob ORDER BY x", "<nil>,3 2023-05-05,4 2023-05-05,5 2024-01-01,6 2024-01-01,2 2025-12-31,1"},
+		{"SELECT DISTINCT c4 FROM ob ORDER BY c4 DESC", "2025-12-31 2024-01-01 2023-05-05 <nil>"},
 	}
 	for _, c := range cases {
 		if got := queryRowsText(t, db, ctx, c.q); got != c.want {

@@ -52,19 +52,19 @@ func TestTransactionVariableScopes(t *testing.T) {
 	}
 	a := WithSession(context.Background(), NewSession())
 	exec(a, "SET PERSIST_ONLY transaction_isolation = 'SERIALIZABLE'")
-	if got := catalog.ServerTransactionIsolation(); got != "READ-COMMITTED" {
+	if got := catalog.ServerTransactionIsolation(); got != catalog.DefaultTransactionIsolation {
 		t.Fatalf("PERSIST_ONLY changed the server's level: %s", got)
 	}
-	exec(a, "SET PERSIST transaction_isolation = 'REPEATABLE-READ'")
+	exec(a, "SET PERSIST transaction_isolation = 'READ-COMMITTED'")
 	exec(a, "SET PERSIST transaction_read_only = ON")
-	if got := one(a, "SELECT @@transaction_isolation, @@transaction_read_only"); got != "READ-COMMITTED 0;" {
+	if got := one(a, "SELECT @@transaction_isolation, @@transaction_read_only"); got != "REPEATABLE-READ 0;" {
 		t.Errorf("the session kept its values: got %q", got)
 	}
-	if got := one(a, "SHOW GLOBAL VARIABLES LIKE 'transaction_%'"); got != "transaction_isolation REPEATABLE-READ;transaction_read_only ON;" {
+	if got := one(a, "SHOW GLOBAL VARIABLES LIKE 'transaction_%'"); got != "transaction_isolation READ-COMMITTED;transaction_read_only ON;" {
 		t.Errorf("SHOW GLOBAL VARIABLES: got %q", got)
 	}
 	b := WithSession(context.Background(), NewSession())
-	if got := one(b, "SELECT @@tx_isolation, @@tx_read_only, @@session.transaction_isolation"); got != "REPEATABLE-READ 1 REPEATABLE-READ;" {
+	if got := one(b, "SELECT @@tx_isolation, @@tx_read_only, @@session.transaction_isolation"); got != "READ-COMMITTED 1 READ-COMMITTED;" {
 		t.Errorf("a new session: got %q", got)
 	}
 	exec(b, "SET tx_isolation = 2")

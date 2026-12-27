@@ -267,6 +267,11 @@ func storableExprText(text string, cols []ColumnDef) error {
 	return nil
 }
 
+// UnknownColumnIn is unknownColumnIn for the engine's ALTER TABLE checks.
+func UnknownColumnIn(expr query.Expression, cols []ColumnDef) string {
+	return unknownColumnIn(expr, cols)
+}
+
 // unknownColumnIn is the first column name expr reads outside subqueries
 // that is none of cols or extra, or "": MySQL refuses CHECK and generated
 // column expressions naming a missing column (1054, 3820, 3813), which

@@ -157,10 +157,10 @@ func (c *Catalog) groupsReadBackward(table *TableDef, stmt *query.SelectStmt, sp
 
 // groupIndexRead returns the GROUP BY columns of stmt when MySQL groups
 // its rows by reading an index: they lead an index of the table and the
-// WHERE (if any) names that index's columns only; nil otherwise. For an
-// ORDER BY the index scan also saves (ordered), a WHERE on other columns
-// is filtered during the scan unless it names a column leading another
-// key, whose range MySQL reads instead.
+// WHERE (if any) names that index's columns only, or other columns, which
+// the scan filters, unless one leads another key, whose range MySQL reads
+// instead (EXPLAIN on 20,000 rows: index, Using where); nil otherwise.
+// ordered (an ORDER BY the index scan also saves) no longer changes it.
 //
 // JSON_ARRAYAGG and JSON_OBJECTAGG make MySQL sort the rows instead.
 func (c *Catalog) groupIndexRead(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec, ordered bool) []string {
@@ -214,7 +214,7 @@ func (c *Catalog) groupIndexRead(table *TableDef, stmt *query.SelectStmt, specs 
 				break
 			}
 		}
-		if inIndex || (ordered && !c.whereLeadsOtherKey(table, stmt.Where, idx.Name)) {
+		if inIndex || !c.whereLeadsOtherKey(table, stmt.Where, idx.Name) {
 			return cols
 		}
 	}

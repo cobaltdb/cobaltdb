@@ -332,6 +332,81 @@ func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableS
 	return nil
 }
 
+// checkAddedCheckColumns gives MySQL's 1054 for an ALTER TABLE's ADD
+// CHECK naming a column the table lacks once the statement's column
+// actions are applied (dropped, or renamed by CHANGE/RENAME COLUMN;
+// added columns count). MySQL refuses it when it prepares the statement,
+// after the other name checks and before any row is converted, so a
+// MODIFY whose conversion would fail does not report first. Unnamed
+// checks are named as MySQL names them: past the highest <t>_chk_N the
+// statement keeps, in statement order.
+func (db *DB) checkAddedCheckColumns(table string, actions []*query.AlterTableStmt) error {
+	def, err := db.catalog.GetTable(table)
+	if err != nil {
+		return nil
+	}
+	dropped := map[string]bool{}
+	renamed := map[string]string{}
+	checksDropped := map[string]bool{}
+	var added []catalog.ColumnDef
+	hasCheck := false
+	for _, a := range actions {
+		switch a.Action {
+		case "DROP":
+			name := a.Column.Name
+			if name == "" {
+				name = a.NewName
+			}
+			dropped[strings.ToLower(name)] = true
+		case "CHANGE":
+			renamed[strings.ToLower(a.OldName)] = a.Column.Name
+		case "RENAME_COLUMN":
+			renamed[strings.ToLower(a.OldName)] = a.NewName
+		case "ADD":
+			if a.Column.Name != "" {
+				added = append(added, catalog.ColumnDef{Name: a.Column.Name})
+			}
+		case "DROP_CONSTRAINT":
+			if a.ConstraintType == "CHECK" {
+				checksDropped[strings.ToLower(a.ConstraintName)] = true
+			}
+		case "ADD_CONSTRAINT":
+			hasCheck = hasCheck || a.ConstraintCheck != nil
+		}
+	}
+	if !hasCheck {
+		return nil
+	}
+	var cols []catalog.ColumnDef
+	for _, col := range def.Columns {
+		lower := strings.ToLower(col.Name)
+		if col.Hidden || dropped[lower] {
+			continue
+		}
+		name := col.Name
+		if n, ok := renamed[lower]; ok {
+			name = n
+		}
+		cols = append(cols, catalog.ColumnDef{Name: name})
+	}
+	cols = append(cols, added...)
+	next := db.catalog.HighestCheckNumber(table, checksDropped)
+	for _, a := range actions {
+		if a.Action != "ADD_CONSTRAINT" || a.ConstraintCheck == nil {
+			continue
+		}
+		name := a.ConstraintName
+		if name == "" {
+			next++
+			name = fmt.Sprintf("%s_chk_%d", def.Name, next)
+		}
+		if bad := catalog.UnknownColumnIn(a.ConstraintCheck, cols); bad != "" {
+			return fmt.Errorf("Unknown column '%s' in 'check constraint %s expression'", bad, name) //nolint:staticcheck // MySQL's message (1054)
+		}
+	}
+	return nil
+}
+
 // foreignKeyOnTable reports a foreign key of def known by name (its
 // name, or the t_ibfk_N name SHOW CREATE TABLE gives an unnamed one).
 func (db *DB) foreignKeyOnTable(def *catalog.TableDef, name string) bool {

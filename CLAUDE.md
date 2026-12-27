@@ -1548,7 +1548,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     ONLY_FULL_GROUP_BY is enforced for MySQL protocol sessions whose
     sql_mode has it (`catalog_group_check.go`, `checkOnlyFullGroupBy`:
     1055/1140 from definitions and the statement only, functional
-    dependencies as MySQL proves them); embedded calls are not checked.
+    dependencies as MySQL proves them; a nullable UNIQUE key counts once
+    a WHERE, inner ON or, for its null-supplying table, outer ON rejects
+    NULL for its columns, `nullRejectedColumns`); embedded calls are not checked.
   - **Strict mode** — sessions are strict (STRICT_TRANS_TABLES) until
     they set sql_mode (SET x = DEFAULT restores the server's value:
     `setAssignmentValue` passes "DEFAULT"; `@@GLOBAL.x` reads the

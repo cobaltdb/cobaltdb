@@ -630,10 +630,22 @@ func (c *Catalog) coveringOrderTies(table *TableDef, stmt *query.SelectStmt, has
 	if !c.coveringShape(table, &cp, hasWindowFuncs, false) || stmt.AsOf != nil {
 		return nil
 	}
-	aliases := map[string]bool{}
+	// A select alias names its column when it is a plain one, else no
+	// column ("").
+	aliases := map[string]string{}
 	for _, e := range stmt.Columns {
 		if ae, ok := e.(*query.AliasExpr); ok {
-			aliases[strings.ToLower(ae.Alias)] = true
+			col := ""
+			switch x := ae.Expr.(type) {
+			case *query.Identifier:
+				col = x.Name
+			case *query.QualifiedIdentifier:
+				col = x.Column
+			}
+			if prev, dup := aliases[strings.ToLower(ae.Alias)]; dup && !strings.EqualFold(prev, col) {
+				col = ""
+			}
+			aliases[strings.ToLower(ae.Alias)] = col
 		}
 	}
 	names := make([]string, len(stmt.OrderBy))
@@ -647,7 +659,13 @@ func (c *Catalog) coveringOrderTies(table *TableDef, stmt *query.SelectStmt, has
 		default:
 			return nil
 		}
-		if aliases[strings.ToLower(name)] || table.GetColumnIndex(name) < 0 || ob.NullsSpecified {
+		if col, ok := aliases[strings.ToLower(name)]; ok {
+			if _, plain := ob.Expr.(*query.Identifier); !plain || col == "" {
+				return nil
+			}
+			name = col
+		}
+		if table.GetColumnIndex(name) < 0 || ob.NullsSpecified {
 			return nil
 		}
 		names[i] = name

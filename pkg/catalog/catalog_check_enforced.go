@@ -3,6 +3,7 @@ package catalog
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -236,4 +237,31 @@ func (c *Catalog) HasTableCheck(tableName, name string) bool {
 		}
 	}
 	return false
+}
+
+// HighestCheckNumber is the highest N of table's checks named
+// <table>_chk_N, skipping the checks named in except (an ALTER TABLE
+// dropping them): the ALTER's unnamed ADD CHECKs take N+1, N+2, ... in
+// statement order, the names MySQL's errors give them.
+func (c *Catalog) HighestCheckNumber(tableName string, except map[string]bool) int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	table, err := c.getTableLocked(tableName)
+	if err != nil {
+		return 0
+	}
+	prefix := strings.ToLower(table.Name) + "_chk_"
+	highest := 0
+	for _, chk := range tableChecks(table) {
+		lower := strings.ToLower(chk.name)
+		if except[lower] {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(lower, prefix); ok {
+			if n, err := strconv.Atoi(rest); err == nil && n > highest {
+				highest = n
+			}
+		}
+	}
+	return highest
 }

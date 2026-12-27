@@ -603,6 +603,42 @@ func (b *gcBlock) nullRejected(e query.Expression) map[int]bool {
 	return out
 }
 
+// nullRejectedColumns lists the columns a condition is never true for
+// when they are NULL (nullRejected's cases, and NOT (c IS NULL)).
+func (b *gcBlock) nullRejectedColumns(e query.Expression) []gcCol {
+	var out []gcCol
+	note := func(x query.Expression) {
+		if col, ok := b.resolve(x); ok {
+			out = append(out, col)
+		}
+	}
+	switch x := e.(type) {
+	case *query.BinaryExpr:
+		switch x.Operator {
+		case query.TokenEq, query.TokenNeq, query.TokenLt, query.TokenLte, query.TokenGt, query.TokenGte:
+			note(x.Left)
+			note(x.Right)
+		}
+	case *query.InExpr:
+		if !x.Not || (x.Subquery == nil && x.Compare == 0) {
+			note(x.Expr)
+		}
+	case *query.BetweenExpr:
+		note(x.Expr)
+	case *query.LikeExpr:
+		note(x.Expr)
+	case *query.IsNullExpr:
+		if x.Not {
+			note(x.Expr)
+		}
+	case *query.UnaryExpr:
+		if n, ok := x.Expr.(*query.IsNullExpr); ok && x.Operator == query.TokenNot && !n.Not {
+			note(n.Expr)
+		}
+	}
+	return out
+}
+
 // dependencies works out the determined columns: grouped columns, then
 // (without ROLLUP) constants, equalities and keys to a fixpoint.
 func (b *gcBlock) dependencies() error {
@@ -651,6 +687,7 @@ func (b *gcBlock) dependencies() error {
 	}
 	var edges []gcEdge
 	var inner []query.Expression
+	rejected := map[gcCol]bool{}
 	inner = conjuncts(stmt.Where, inner)
 	for i, j := range stmt.Joins {
 		src := i + 1
@@ -674,6 +711,13 @@ func (b *gcBlock) dependencies() error {
 			lu := toLowerFast(u)
 			if l, r, ok := b.usingPair(lu, src); ok {
 				edges = append(edges, gcEdge{[]gcCol{l}, r})
+			}
+		}
+		for _, cond := range conjuncts(j.Condition, nil) {
+			for _, col := range b.nullRejectedColumns(cond) {
+				if col.src == nullSrc {
+					rejected[col] = true
+				}
 			}
 		}
 		// Equalities give the null-supplying table's column from a
@@ -720,7 +764,16 @@ func (b *gcBlock) dependencies() error {
 			}
 		}
 	}
-	keys := b.keys()
+	// A column an inner condition rejects NULL for is NOT NULL in the
+	// result, so a UNIQUE key over it determines its row (MySQL: WHERE
+	// c IS NOT NULL, c <> 'x', c = c, c LIKE 'p%'); an outer join's ON
+	// does so for its null-supplying table, whose other NULLs are padding.
+	for _, cond := range inner {
+		for _, col := range b.nullRejectedColumns(cond) {
+			rejected[col] = true
+		}
+	}
+	keys := b.keys(rejected)
 	for changed := true; changed; {
 		changed = false
 		for _, e := range edges {
@@ -785,13 +838,13 @@ func (b *gcBlock) usingPair(name string, src int) (gcCol, gcCol, bool) {
 // keys lists each source's keys that determine its rows: the primary key,
 // and UNIQUE keys whose columns are all NOT NULL and indexed whole (no
 // prefix, no functional part).
-func (b *gcBlock) keys() map[int][][]string {
+func (b *gcBlock) keys(rejected map[gcCol]bool) map[int][][]string {
 	out := map[int][][]string{}
 	for i, s := range b.srcs {
 		def := s.def
 		notNull := map[string]bool{}
 		for _, col := range def.Columns {
-			if col.NotNull || col.PrimaryKey {
+			if col.NotNull || col.PrimaryKey || rejected[gcCol{i, toLowerFast(col.Name)}] {
 				notNull[toLowerFast(col.Name)] = true
 			}
 		}
