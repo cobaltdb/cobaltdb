@@ -566,7 +566,7 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	}
 	defer release()
 
-	db.status.countStatement(stmt)
+	db.status.countStatement(sessionFrom(runCtx), stmt, 1)
 	defer func() { db.status.observe(time.Since(start)) }()
 	defer func() {
 		if err == nil {
@@ -717,7 +717,7 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 			return nil, perr
 		}
 		if done {
-			db.status.countStatement(stmt)
+			db.status.countStatement(sess, stmt, 1)
 			return NewRows(nil, nil), nil
 		}
 	}
@@ -728,13 +728,16 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 		queryCtx, cancel = context.WithTimeout(runCtx, limit)
 		defer cancel()
 	}
+	// Counted before it runs, so SHOW STATUS counts itself as MySQL's
+	// does; a statement that is no query is taken back (the caller runs
+	// it again through Exec, which counts).
+	db.status.countStatement(sessionFrom(runCtx), stmt, 1)
 	rows, err = db.query(queryCtx, sql, stmt, args)
 	if err != nil && limit > 0 && errors.Is(queryCtx.Err(), context.DeadlineExceeded) && runCtx.Err() == nil {
 		err = errMaxExecutionTime
 	}
-	if !errors.Is(err, errNotAQuery) {
-		// Not a query: the caller runs it again through Exec, which counts.
-		db.status.countStatement(stmt)
+	if errors.Is(err, errNotAQuery) {
+		db.status.countStatement(sessionFrom(runCtx), stmt, -1)
 	}
 	if err == nil {
 		if sess := sessionFrom(runCtx); sess != nil {

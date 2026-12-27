@@ -1784,7 +1784,7 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		}
 	}
 
-	if err := checkFunctionArity(toUpperFast(name), len(args)); err != nil {
+	if err := checkFunctionArity(toUpperFast(name), name, len(args)); err != nil {
 		if p.pos > 0 && p.pos <= len(p.tokens) {
 			// MySQL reports it at the call's closing parenthesis.
 			return nil, syntaxErrorAt(err, p.input, p.tokens[p.pos-1])

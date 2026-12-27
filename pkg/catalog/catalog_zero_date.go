@@ -881,6 +881,13 @@ func (ctx *EvalContext) TemporalComparandOf(col query.Expression, colVal, other 
 	}
 	if timeOperand && def != nil && def.SQLType != "" {
 		if l := declaredLimitsFor(def.SQLType); l.isTime {
+			if _, isText := other.(string); isText && !constant {
+				// Another column's text is compared as a string, as MySQL
+				// compares a TIME (no date) with a string that is no
+				// constant: a TIME '10:00:00' is not a VARCHAR
+				// '10:00:00.000'.
+				return colVal, other, false
+			}
 			if t, ok := timeComparandOf(other, l.timeFSP, constant); ok {
 				return colVal, t, true
 			}

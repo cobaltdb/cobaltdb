@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- JSON functions called with a wrong number of arguments (JSON_OBJECT with an odd count, JSON_SET without a value, JSON_KEYS with three, ...) are 1582 when the statement is parsed, and 1582 names the function as the statement writes it, as MySQL does
+- A date-time text with more than six fractional digits rounds to microseconds in date functions, as MySQL does (DATE('2024-01-01 23:59:59.9999995') is 2024-01-02, TIME() of it 24:00:00.000000; the digits were cut)
+- TIME values compared with strings follow MySQL: a TIME expression (CAST AS TIME, a TIME literal, TIME functions) or a TIME column compared with a string that is no constant compares the strings, and strings shaped like times compare as strings ('10:05:03' = '10:05:03.000' and '100:00:00' > '99:00:00' are false); only a TIME column compared with a constant converts it
+- SHOW [SESSION] STATUS and SESSION_STATUS report the session's own Questions and Com_* counts (they reported the server's), and a query counts itself before it runs, so SHOW STATUS includes itself as in MySQL
+- CREATE TABLE IF NOT EXISTS ... SELECT of an existing table answers a plain OK, without a Records line, as MySQL does
+- A row UPDATE IGNORE skips still counts as matched, so the OK packet reads "Rows matched: 1  Changed: 0" as in MySQL
 - CHECK constraint names are unique in the schema, case ignored (3822 for a CREATE TABLE repeating a name or using another table's, and for ALTER TABLE ADD CHECK naming another table's), table and column names past 64 characters are 1059, a table name ending in a space is 1103, and 6125 names an unnamed foreign key by its place among the table's unnamed keys, as MySQL does
 - CHAR's codes, CONV's bases and INTERVAL amounts read from text warn 1292 as MySQL does (a SECOND amount as a DECIMAL, '1.5x' SECOND adding 1.5 seconds), and CAST of a DECIMAL past BIGINT to SIGNED/UNSIGNED warns 1292; strict data changes refuse them
 - OK packets carry MySQL's "Records: n  Duplicates: d  Warnings: w" info for multi-row INSERT/REPLACE, INSERT ... SELECT (IGNORE's skipped rows and REPLACE's and ON DUPLICATE KEY UPDATE's duplicates counted as MySQL does), ALTER TABLE, CREATE/DROP INDEX and CREATE TABLE ... SELECT; an ALTER TABLE MySQL runs by copying (type changes, enforced CHECKs, STORED columns, CONVERT TO, ALGORITHM=COPY, ORDER BY) reports the rows copied, ALTER TABLE ... ORDER BY of a clustered table warns 1105, and TRUNCATE TABLE reports no affected rows

@@ -41,6 +41,11 @@ func (db *DB) recordsInfoFor(stmt query.Statement) *recordsInfo {
 		return &recordsInfo{}
 	case *query.CreateTableStmt:
 		if s.AsSelect != nil {
+			if s.IfNotExists {
+				if _, err := db.catalog.GetTable(s.Table); err == nil {
+					return nil // skipped with note 1050: a plain OK
+				}
+			}
 			return &recordsInfo{ctas: true}
 		}
 	}

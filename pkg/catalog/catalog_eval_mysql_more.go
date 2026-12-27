@@ -126,9 +126,11 @@ func parseTimeValueMode(v interface{}, lenient bool) (time.Duration, bool) {
 		return hhmmssNumber(n)
 	}
 	s := strings.TrimSpace(ValueToStringKey(v))
-	if t, ok := parseFlexibleTime(s); ok && strings.ContainsAny(s, "-/") && len(s) >= 10 {
-		return time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute +
-			time.Duration(t.Second())*time.Second + time.Duration(t.Nanosecond()), true
+	if t, ok := parseFlexibleTimeDigits(s, true); ok && strings.ContainsAny(s, "-/") && len(s) >= 10 &&
+		!(t.Year() == 0 && t.Month() == time.February && t.Day() == 29) {
+		d := time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute +
+			time.Duration(t.Second())*time.Second + time.Duration(t.Nanosecond())
+		return d.Round(time.Microsecond), true
 	}
 	neg := strings.HasPrefix(s, "-")
 	s = strings.TrimPrefix(s, "-")

@@ -28,6 +28,7 @@ func TestRecordsInfo(t *testing.T) {
 		{"CREATE INDEX ix ON r1 (v)", 0, 0, 0, true},
 		{"DROP INDEX ix ON r1", 0, 0, 0, true},
 		{"CREATE TABLE r2 AS SELECT * FROM r1", 12, 12, 0, true},
+		{"CREATE TABLE IF NOT EXISTS r2 AS SELECT * FROM r1", 0, 0, 0, false},
 		{"TRUNCATE TABLE r2", 0, 0, 0, false},
 	} {
 		res, err := db.Exec(ctx, c.sql)

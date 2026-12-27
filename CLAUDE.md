@@ -2631,7 +2631,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   kind, no NULL; another column's value keeps its digits:
   `query.TemporalOperandEvaluator`, `TemporalComparandOf`'s constant
   flag); TIME texts of different digits compare and join equal
-  (`padTimeFractions`, `canonicalJoinString`); a non-canonical date string ('2001-2-5',
+  (`padTimeFractions`, `canonicalJoinString`), except in comparisons
+  MySQL makes between strings: a TIME expression or column against
+  text that is no constant, or two untyped time-shaped strings
+  (`untypedTimeTexts`, `timeAgainstText`; only a TIME column converts a
+  constant); a non-canonical date string ('2001-2-5',
   '20010205') compared with a DATE/DATETIME/TIMESTAMP column is converted
   to its canonical text (`canonicalTemporalText`, `looseTemporalText`, in
   `TemporalComparand` and `datetimeSearchValue`; digit text by part
@@ -4302,8 +4306,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   values the engine computes from `DB.StatusVariables` (`pkg/engine/status.go`, wired into the
   catalog with `SetStatusProvider`; Com_* by statement kind,
   `comCounterFor`): `Exec` counts each statement, `Query`
-  counts unless it returns `errNotAQuery` (the caller falls back to Exec),
-  so a statement is counted once; protocol servers add their connection
+  counts before it runs and takes the count back when it returns
+  `errNotAQuery` (the caller falls back to Exec), so a statement is
+  counted once; sessions keep their own Questions and Com_* counts
+  (`Session.SessionStatus`, read through `catalog.SessionStatusReader`
+  for SESSION_STATUS); protocol servers add their connection
   counters with `DB.AddStatusSource` (`pkg/protocol/mysql_status.go`;
   Aborted_clients counts connections that end without COM_QUIT,
   `MySQLClient.quit`); the catalog reports Innodb_row_lock_* and

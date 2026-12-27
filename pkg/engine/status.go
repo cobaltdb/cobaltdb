@@ -56,15 +56,53 @@ func newServerStatus() *serverStatus {
 	return &serverStatus{started: time.Now(), com: make([]atomic.Int64, len(comCounters))}
 }
 
-// countStatement records one statement a client ran.
-func (s *serverStatus) countStatement(stmt query.Statement) {
+// countStatement records one statement a client ran (n is 1, or -1 to
+// take back a count), in the server's counters and the session's.
+func (s *serverStatus) countStatement(sess *Session, stmt query.Statement, n int64) {
 	if s == nil {
 		return
 	}
-	s.questions.Add(1)
-	if name := comCounterFor(stmt); name != "" {
-		s.com[comCounterIndex[name]].Add(1)
+	name := comCounterFor(stmt)
+	s.questions.Add(n)
+	if name != "" {
+		s.com[comCounterIndex[name]].Add(n)
 	}
+	if sess != nil {
+		st := sess.statementCounters()
+		st.questions.Add(n)
+		if name != "" {
+			st.com[comCounterIndex[name]].Add(n)
+		}
+	}
+}
+
+// sessionStatus is a session's own statement counters: SHOW [SESSION]
+// STATUS and SESSION_STATUS report them for Questions and the
+// Com_* variables, as MySQL counts them per connection.
+type sessionStatus struct {
+	questions atomic.Int64
+	com       []atomic.Int64
+}
+
+func (s *Session) statementCounters() *sessionStatus {
+	s.statusOnce.Do(func() {
+		s.status = &sessionStatus{com: make([]atomic.Int64, len(comCounters))}
+	})
+	return s.status
+}
+
+// SessionStatus is the session's value of a status variable it counts
+// itself (catalog.SessionStatusReader).
+func (s *Session) SessionStatus(name string) (int64, bool) {
+	st := s.statementCounters()
+	switch name {
+	case "Questions": // Queries stays the server's, as in MySQL
+		return st.questions.Load(), true
+	}
+	if i, ok := comCounterIndex[name]; ok {
+		return st.com[i].Load(), true
+	}
+	return 0, false
 }
 
 // countRows records the rows a successful DML statement wrote, for the

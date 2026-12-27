@@ -20,6 +20,11 @@ import (
 // (WithSession); without a session, SET statements are accepted and have no
 // effect, as before.
 type Session struct {
+	// statusOnce makes status, the session's statement counters
+	// (statementCounters).
+	statusOnce sync.Once
+	status     *sessionStatus
+
 	mu sync.Mutex
 	// handlers are the session's open HANDLERs by lower-case name
 	// (handler.go).

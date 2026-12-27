@@ -1715,6 +1715,9 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if r, ok := untypedDateTexts(ev, e, rightExpr, left, right); ok {
 			return r, nil
 		}
+		if r, ok := untypedTimeTexts(ev, e, rightExpr, left, right); ok {
+			return r, nil
+		}
 	}
 	v, err := ev.EvalBinaryExpr(left, right, e.Operator)
 	if err != nil {
@@ -1910,6 +1913,101 @@ func untypedDateTexts(ev Evaluator, e *BinaryExpr, rightExpr Expression, left, r
 	return nil, false
 }
 
+// untypedTimeTexts compares two strings shaped like TIME values that the
+// evaluator would compare as durations (fractions padded, hours past 99
+// or negative ordered as times) when MySQL compares them as strings:
+// unless both are TIME-typed, or one is a TIME column compared with a
+// constant (which it converts to its type), '10:05:03' = '10:05:03.000',
+// CAST('10:00' AS TIME) = '10:00:00.0' and a TIME column '10:00:00' =
+// a VARCHAR column '10:00:00.000' are false, '100:00:00' > '99:00:00' too.
+func untypedTimeTexts(ev Evaluator, e *BinaryExpr, rightExpr Expression, left, right interface{}) (interface{}, bool) {
+	a, ok := textArgument(left)
+	if !ok || !isTextValue(left) || !timeShapedText(a) {
+		return nil, false
+	}
+	b, ok := textArgument(right)
+	if !ok || !isTextValue(right) || !timeShapedText(b) {
+		return nil, false
+	}
+	if len(a) == len(b) && !longTimeText(a) && !longTimeText(b) {
+		return nil, false // the texts compare as the times do
+	}
+	lt, rt := comparedTemporalType(ev, e.Left, left), comparedTemporalType(ev, rightExpr, right)
+	switch {
+	case lt == "TIME" && rt == "TIME":
+		return nil, false
+	case lt == "TIME" && isColumnRef(e.Left) && constantOperand(rightExpr),
+		rt == "TIME" && isColumnRef(rightExpr) && constantOperand(e.Left):
+		return nil, false
+	case lt != "" && lt != "TIME", rt != "" && rt != "TIME":
+		return nil, false
+	}
+	c := strings.Compare(a, b)
+	switch e.Operator {
+	case TokenEq, TokenNullSafeEq:
+		return c == 0, true
+	case TokenNeq:
+		return c != 0, true
+	case TokenLt:
+		return c < 0, true
+	case TokenGt:
+		return c > 0, true
+	case TokenLte:
+		return c <= 0, true
+	case TokenGte:
+		return c >= 0, true
+	}
+	return nil, false
+}
+
+// comparedTemporalType is the temporal type of a compared operand: a
+// temporal CAST's, else the evaluator's (TemporalTypeEvaluator).
+func comparedTemporalType(ev Evaluator, e Expression, v interface{}) string {
+	if kind, _, ok := temporalCastKind(e); ok {
+		return kind
+	}
+	if tt, ok := ev.(TemporalTypeEvaluator); ok && e != nil {
+		return tt.TemporalType(e, v)
+	}
+	return ""
+}
+
+// timeShapedText reports text shaped like a TIME value: [-]h...:mm:ss[.f].
+func timeShapedText(s string) bool {
+	s = strings.TrimPrefix(s, "-")
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 || len(s) < i+6 || s[i] != ':' || s[i+3] != ':' {
+		return false
+	}
+	for _, j := range [...]int{i + 1, i + 2, i + 4, i + 5} {
+		if s[j] < '0' || s[j] > '9' {
+			return false
+		}
+	}
+	rest := s[i+6:]
+	if rest == "" {
+		return true
+	}
+	if rest[0] != '.' {
+		return false
+	}
+	for _, c := range rest[1:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// longTimeText reports a TIME text that does not sort as its time: a
+// negative one or one past 99 hours.
+func longTimeText(s string) bool {
+	return strings.HasPrefix(s, "-") || strings.Index(s, ":") > 2
+}
+
 // dateShapedText reports text starting with YYYY-MM-DD.
 func dateShapedText(s string) bool {
 	if len(s) < 10 || s[4] != '-' || s[7] != '-' {
@@ -1975,13 +2073,35 @@ func temporalComparands(tc TemporalComparisonEvaluator, le, re Expression, left,
 	// string as a value of its type, as MySQL does: '2024-3-5' = DATE
 	// '2024-03-05' is true (the texts differ).
 	if ce, ok := tc.(TemporalCastEvaluator); ok {
-		if kind, fsp, isTemporal := temporalComparisonKind(tc, le, right); isTemporal && !timeAgainstDate(tc, kind, re, right) {
+		if kind, fsp, isTemporal := temporalComparisonKind(tc, le, right); isTemporal && !timeAgainstDate(tc, kind, re, right) && !timeAgainstText(tc, kind, re, right) {
 			right = castTemporalText(ce, right, kind, fsp, castDateAsDatetime(tc, le, re, right))
-		} else if kind, fsp, isTemporal := temporalComparisonKind(tc, re, left); isTemporal && !timeAgainstDate(tc, kind, le, left) {
+		} else if kind, fsp, isTemporal := temporalComparisonKind(tc, re, left); isTemporal && !timeAgainstDate(tc, kind, le, left) && !timeAgainstText(tc, kind, le, left) {
 			left = castTemporalText(ce, left, kind, fsp, castDateAsDatetime(tc, re, le, left))
 		}
 	}
 	return left, right
+}
+
+// timeAgainstText reports a TIME expression (a CAST AS TIME, a TIME
+// literal) compared with text that is not TIME-typed: MySQL compares
+// them as strings, a TIME having no date (CAST('10:00' AS TIME) > '9:00'
+// is false); only a TIME column converts a constant to its type.
+func timeAgainstText(ev interface{}, kind string, e Expression, v interface{}) bool {
+	if kind != "TIME" {
+		return false
+	}
+	switch v.(type) {
+	case string, fmt.Stringer:
+	default:
+		return false
+	}
+	if te, ok := ev.(TemporalTypeEvaluator); ok && te.TemporalType(e, v) == "TIME" {
+		return false
+	}
+	if _, _, isCast := temporalCastKind(e); isCast {
+		return false
+	}
+	return true
 }
 
 // timeAgainstDate reports a TIME kind compared with a DATE/DATETIME/

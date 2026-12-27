@@ -679,6 +679,13 @@ func parseFlexibleTime(s string) (time.Time, bool) {
 }
 
 func parseFlexibleTimeAny(s string) (time.Time, bool) {
+	return parseFlexibleTimeDigits(s, false)
+}
+
+// parseFlexibleTimeDigits is parseFlexibleTimeAny, keeping a fraction's
+// digits past microseconds when keepNanos is set (TIME() rounds the time
+// of day alone: TIME('2024-01-01 23:59:59.9999995') is 24:00:00.000000).
+func parseFlexibleTimeDigits(s string, keepNanos bool) (time.Time, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return time.Time{}, false
@@ -708,6 +715,12 @@ func parseFlexibleTimeAny(s string) (time.Time, bool) {
 	}
 	for _, f := range formats {
 		if t, err := time.Parse(f, s); err == nil {
+			if t.Nanosecond()%1000 != 0 && !keepNanos {
+				// Past six digits a fraction rounds to microseconds, as
+				// MySQL's str_to_datetime does: DATE('2024-01-01
+				// 23:59:59.9999995') is 2024-01-02.
+				t = t.Round(time.Microsecond)
+			}
 			return t, true
 		}
 	}

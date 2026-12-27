@@ -38,3 +38,69 @@ func TestIntegerTextArgumentWarnings(t *testing.T) {
 		}
 	}
 }
+
+// TestUpdateIgnoreSkippedRowsCountAsMatched: a row UPDATE IGNORE skips is
+// still matched ("Rows matched: 1  Changed: 0"), as in MySQL.
+func TestUpdateIgnoreSkippedRowsCountAsMatched(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE ui (id INT PRIMARY KEY, a INT UNIQUE)",
+		"INSERT INTO ui VALUES (1, 1), (2, 2)",
+	)
+	res, err := db.Exec(ctx, "UPDATE IGNORE ui SET a = 2 WHERE a = 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RowsAffected != 1 || res.ChangedRows() != 0 || !res.IsUpdate() {
+		t.Fatalf("matched %d changed %d update %v, want 1 0 true", res.RowsAffected, res.ChangedRows(), res.IsUpdate())
+	}
+}
+
+// TestTimeExpressionAgainstText: a TIME expression compared with text
+// compares the strings, as in MySQL (CAST('10:00' AS TIME) > '9:00' is
+// false), while a TIME column converts a constant to TIME.
+func TestTimeExpressionAgainstText(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE tt (t TIME, s VARCHAR(10))",
+		"INSERT INTO tt VALUES ('10:00:00', '9:00')",
+	)
+	q := "SELECT CAST('10:00' AS TIME) > '9:00', TIME '10:00' = '10:00', CAST('10:00' AS TIME) = '10:00:00', t > '9:00', t = '10:00', CAST(t AS TIME) > s, CAST(s AS TIME) < t FROM tt"
+	if got, want := queryRowsText(t, db, ctx, q), "false,false,true,true,true,false,true"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+// TestFractionPastMicrosecondsRounds: a date-time text with more than six
+// fractional digits rounds to microseconds, as MySQL's str_to_datetime
+// does; TIME() rounds the time of day alone.
+func TestFractionPastMicrosecondsRounds(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	q := "SELECT TIME('2024-01-01 23:59:59.9999995'), DATE('2024-01-01 23:59:59.9999995'), TIMESTAMP('2024-01-01 23:59:59.9999995'), TIME('2024-01-01 10:00:00.1234567')"
+	if got, want := queryRowsText(t, db, ctx, q), "24:00:00.000000,2024-01-02,2024-01-02 00:00:00.000000,10:00:00.123457"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+// TestJSONFunctionArity: JSON functions called with a wrong number of
+// arguments are MySQL's 1582 at parse time, naming the function as
+// written.
+func TestJSONFunctionArity(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	for q, name := range map[string]string{
+		"SELECT JSON_OBJECT('a', 1, 'b')":    "JSON_OBJECT",
+		"SELECT JSON_SET('[1]', '$[0]')":     "JSON_SET",
+		"SELECT json_keys('{}', '$', '$')":   "json_keys",
+		"SELECT Json_Extract('[1]')":         "Json_Extract",
+		"SELECT abs(1, 2)":                   "abs",
+		"SELECT JSON_CONTAINS('1')":          "JSON_CONTAINS",
+		"SELECT JSON_MERGE_PATCH('[1]')":     "JSON_MERGE_PATCH",
+		"SELECT JSON_SEARCH('[]', 'one')":    "JSON_SEARCH",
+		"SELECT JSON_ARRAY_INSERT('[1]', 1)": "JSON_ARRAY_INSERT",
+	} {
+		_, err := db.Query(ctx, q)
+		if err == nil || !strings.Contains(err.Error(), "Incorrect parameter count in the call to native function '"+name+"'") {
+			t.Errorf("%s: %v", q, err)
+		}
+	}
+}

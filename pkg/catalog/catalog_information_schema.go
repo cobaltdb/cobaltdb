@@ -162,6 +162,20 @@ func (c *Catalog) registerInformationSchemaTables(stmt *query.SelectStmt) (func(
 	return cleanup, nil
 }
 
+// SessionStatusReader is implemented by a bound user variable store (the
+// engine's session) that counts some status variables itself
+// (SESSION_STATUS: Questions, the Com_* counters).
+type SessionStatusReader interface {
+	SessionStatus(name string) (int64, bool)
+}
+
+func sessionStatusValue(session SessionStatusReader, table, name string) (int64, bool) {
+	if session == nil || table != "session_status" {
+		return 0, false
+	}
+	return session.SessionStatus(name)
+}
+
 // SetStatusProvider sets the source of information_schema.GLOBAL_STATUS
 // and SESSION_STATUS (fn(true) for GLOBAL_STATUS)
 // and SESSION_STATUS (SHOW STATUS): name/value pairs, sorted by name.
@@ -606,7 +620,11 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 	case "session_status", "global_status":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
 		if fn, _ := c.statusProvider.Load().(func(bool) [][2]string); fn != nil {
+			session, _ := boundUserVariables().(SessionStatusReader)
 			for _, kv := range fn(table == "global_status") {
+				if v, ok := sessionStatusValue(session, table, kv[0]); ok {
+					kv[1] = strconv.FormatInt(v, 10) // the session's own count
+				}
 				add(kv[0], kv[1])
 			}
 		}

@@ -81,7 +81,7 @@ func (db *DB) executeUpdateIgnore(ctx context.Context, stmt *query.UpdateStmt, a
 	if err != nil || !ok {
 		return Result{}, false, err
 	}
-	var total Result
+	total := Result{changedKnown: true}
 	defer catalog.SetWarningRowOffset(0)
 	for i, key := range keys {
 		cp := *stmt
@@ -92,14 +92,16 @@ func (db *DB) executeUpdateIgnore(ctx context.Context, stmt *query.UpdateStmt, a
 		res, err := db.executeUpdate(ctx, &cp, args)
 		if err != nil {
 			if ignorableRowError(err) {
-				catalog.NoteWarning(err) // MySQL turns the error into a warning
+				// MySQL turns the error into a warning; the row still
+				// counts as matched ("Rows matched: 1  Changed: 0").
+				catalog.NoteWarning(err)
+				total.RowsAffected++
 				continue
 			}
 			return Result{}, true, err
 		}
 		total.RowsAffected += res.RowsAffected
 		total.rowsChanged += res.rowsChanged
-		total.changedKnown = true
 	}
 	return total, true, nil
 }

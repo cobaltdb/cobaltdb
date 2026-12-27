@@ -14,6 +14,14 @@ type functionArity struct {
 	grammar  bool
 }
 
+// functionArityParity is 1 for functions whose count must be odd (a
+// document and path/value pairs: JSON_SET), 2 for even (key/value pairs:
+// JSON_OBJECT).
+var functionArityParity = map[string]int{
+	"JSON_OBJECT": 2, "JSON_SET": 1, "JSON_INSERT": 1, "JSON_REPLACE": 1,
+	"JSON_ARRAY_APPEND": 1, "JSON_ARRAY_INSERT": 1,
+}
+
 // nativeFunctionArity lists the builtins whose argument count is checked
 // when a call is parsed, as MySQL does: ABS(1, 2) is an error, where the
 // extra arguments were ignored (ABS(1, 2) was 1). Functions with SQLite
@@ -82,6 +90,19 @@ func init() {
 	} {
 		nativeFunctionArity[f] = a
 	}
+	for f, a := range map[string]functionArity{
+		"JSON_OBJECT": {0, -1, false}, "JSON_SET": {3, -1, false}, "JSON_INSERT": {3, -1, false},
+		"JSON_REPLACE": {3, -1, false}, "JSON_ARRAY_APPEND": {3, -1, false},
+		"JSON_ARRAY_INSERT": {3, -1, false}, "JSON_MERGE_PATCH": {2, -1, false},
+		"JSON_MERGE_PRESERVE": {2, -1, false}, "JSON_MERGE": {2, -1, false},
+		"JSON_REMOVE": {2, -1, false}, "JSON_EXTRACT": {2, -1, false},
+		"JSON_CONTAINS": {2, 3, false}, "JSON_CONTAINS_PATH": {3, -1, false},
+		"JSON_KEYS": {1, 2, false}, "JSON_LENGTH": {1, 2, false},
+		"JSON_SEARCH": {3, -1, false}, "JSON_OVERLAPS": {2, 2, false},
+		"JSON_SCHEMA_VALID": {2, 2, false}, "JSON_SCHEMA_VALIDATION_REPORT": {2, 2, false},
+	} {
+		nativeFunctionArity[f] = a
+	}
 	nativeFunctionArity["CURDATE"] = functionArity{0, 0, true}
 	nativeFunctionArity["NOW"] = functionArity{0, 1, true}
 	nativeFunctionArity["DATABASE"] = functionArity{0, 0, true}
@@ -98,15 +119,17 @@ func IsNativeFunction(name string) bool {
 	return ok && !a.grammar
 }
 
-func checkFunctionArity(name string, n int) error {
+// written is the name as the statement spells it, which MySQL's message
+// repeats.
+func checkFunctionArity(name, written string, n int) error {
 	a, ok := nativeFunctionArity[name]
-	if !ok || (n >= a.min && (a.max < 0 || n <= a.max)) {
+	if !ok || (n >= a.min && (a.max < 0 || n <= a.max) && (functionArityParity[name] == 0 || n%2 == functionArityParity[name]%2)) {
 		return nil
 	}
 	if a.grammar {
 		return fmt.Errorf("syntax error near '%s(': wrong number of arguments", strings.ToLower(name))
 	}
-	return &ArityError{Name: name}
+	return &ArityError{Name: written}
 }
 
 // ArityError is MySQL's 1582: a native function called with the wrong
