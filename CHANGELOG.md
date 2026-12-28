@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-28
+
+### Security & Hardening
+
+- **`pkg/storage`:** Made `PauseBackgroundFlusher` wait for any in-flight
+  `flushDirtyPages` pass (`flushPassMu` + per-page suspend check); serialized
+  `WAL.CheckpointBefore` file reopen against unlocked `flushPendingLocked`
+  `file.Sync()` via `WAL.fileMu` (eliminating `fs.ErrClosed` WAL poisoning);
+  hardened `RotateEncryptedDatabase` to check `WALHasUncheckpointedRecords`
+  and persist the new salt before `os.Rename` with rollback on rename failure.
+- **`pkg/btree` & `pkg/binlog`:** Guarded overflow page chains (`readOverflow`,
+  `freeOverflow`, `pageIDs`) against cycles and zero-length corruption; replaced
+  O(GNO) per-GNO loop in `decodeSIDBlock` with O(1) interval insertion (closing
+  `COM_BINLOG_DUMP_GTID` CPU DoS); rejected path-traversal entries in
+  `StreamIndex.ListSegments`.
+- **`pkg/protocol`, `pkg/auth` & `pkg/audit`:** Enforced database-level
+  privileges on `USE` / `COM_INIT_DB` before lookup (MySQL `1044`, preventing
+  `1049` database enumeration); added `SetLocalInfileEnabled` (error `3948`)
+  and `SetMaxLocalInfileBytes` stream cap on `MySQLServer`; verified current
+  password on `SET PASSWORD ... REPLACE 'current'`; wired `Config.LogQueries`,
+  `LogDDL`, `LogConnections`, and `LogFailedLogins` in audit logger and fixed
+  escaped-quote (`\'`, `''`) and `SET PASSWORD FOR ... REPLACE` password
+  masking.
+- **`pkg/metrics`, `pkg/txn` & `cmd/cobaltdb-server`:** Cached
+  `runtime.ReadMemStats` (1s TTL) in Prometheus handler to avoid STW scrape
+  DoS; fixed `BeginWithContext` missing `RecordTxnStart()`, skipped unnecessary
+  WAL fsync on 0-write commits, and updated `versionShard.peak` on single-write
+  fast paths; omitted empty wire listen log when disabled, cleaned up auto-TLS
+  temp directory on stop, and checked live MySQL listener in
+  `MySQLServerComponent.Health()`.
+
 ### Fixed
 
 - CAST/CONVERT of a DATE value (column, DATE literal, CURDATE(), LAST_DAY(), ...) AS TIME is 00:00:00, as in MySQL; the date was read as its number (2024-01-31 gave 00:20:24).
