@@ -2524,6 +2524,9 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		if !ok {
 			length = 65535
 		}
+		if n, known := typeLengthArg(sqlType); known && normalized == "LONGBLOB" {
+			length = n // a binary string function's bytes: CONCAT(blob_col, 'x') is 65,539
+		}
 		return MySQLTypeBlob, mysqlCharsetBinary, length, 0, mysqlColumnFlagBlob | mysqlColumnFlagBinary
 	default:
 		return MySQLTypeVarString, mysqlCharsetUTF8GeneralCI, 65535, 0, 0
@@ -3190,10 +3193,15 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 		seq++
 	}
 
+	// The cached definitions are the engine's (utf8mb4_general_ci text);
+	// the response names character_set_results' collation and lengths, as
+	// a result set's does.
+	sentDefs := append([]mysqlColumnDefinition(nil), columnDefs...)
+	c.resultConversionFor(sentDefs)
 	for i := 0; i < numColumns; i++ {
 		var colPkt []byte
-		if i < len(columnDefs) {
-			colPkt = c.buildColumnDefPacketWithDefinition(columnDefs[i])
+		if i < len(sentDefs) {
+			colPkt = c.buildColumnDefPacketWithDefinition(sentDefs[i])
 		} else {
 			colPkt = c.buildColumnDefPacket(fmt.Sprintf("col%d", i))
 		}

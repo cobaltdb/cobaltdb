@@ -772,7 +772,7 @@ func ctasDefaultColumnsSelected(e query.Expression, selected map[string]bool) bo
 func ctasColumnDef(name string, declTypes []string, data [][]interface{}, i int) *query.ColumnDef {
 	if i < len(declTypes) && plainLongText(declTypes[i]) != declTypes[i] {
 		declTypes = append([]string(nil), declTypes...)
-		declTypes[i] = "LONGTEXT" // UPPER(text_col): a longtext column, as MySQL makes it
+		declTypes[i] = plainLongText(declTypes[i]) // UPPER(text_col): a longtext column, as MySQL makes it
 	}
 	if i < len(declTypes) && declTypes[i] == jsonExtractDecl {
 		declTypes = append([]string(nil), declTypes...)

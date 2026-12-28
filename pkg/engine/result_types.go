@@ -805,6 +805,9 @@ func declaredHint(sqlType string) string {
 		}
 		return "BIGINT" // also when every value is NULL (it was VARCHAR)
 	case "TINYBLOB", "MEDIUMBLOB", "LONGBLOB":
+		if plainLongText(upper) != upper {
+			return upper // LONGBLOB(n) of a binary string function: sent with its length
+		}
 		return hintBase(upper) // sent with their byte limits, as MySQL does
 	case "BINARY", "VARBINARY":
 		// MySQL's (VAR)STRING type with the binary character set and n

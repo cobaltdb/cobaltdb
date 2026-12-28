@@ -35,7 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column, CAST(text_col AS CHAR) and `text_col COLLATE c` are sent with
   the column's length too; CREATE TABLE ... AS SELECT makes CAST(text_col
   AS CHAR) a text column and `text_col COLLATE c` a longtext one, as
-  MySQL does.
+  MySQL does. A binary string function past 65,535 bytes is sent with
+  its length too (CONCAT(blob_col, 'x') is a MEDIUM_BLOB of 65,539
+  bytes; it was a LONG_BLOB of 4 GiB).
 - CAST AS CHAR and string functions of a DECIMAL value past 45 integer digits keep MySQL's nine words of digits too (a product with 70 integer digits has 9 decimals), as the protocol's results already did.
 - max_sp_recursion_depth is honored: a procedure may call itself that many times (up to 255), and 1456 names the session's limit; every recursive CALL was refused.
 - show_create_table_verbosity = 1 makes SHOW CREATE TABLE show ROW_FORMAT=DYNAMIC for a table created without a row format, as MySQL does.

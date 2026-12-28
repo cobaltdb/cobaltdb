@@ -41,8 +41,13 @@ func stringFunctionType(fc *query.FunctionCall, lookup func(qualifier, column st
 		if b, bok := binaryResultBytes(fc, lookup); bok {
 			n, ok = b, true
 		}
-		if !ok || n > 65535 {
-			return "LONGBLOB", true // CONCAT(blob_col, 'x'): MySQL's CTAS longblob
+		if !ok || n >= jsonTextChars {
+			return "LONGBLOB", true
+		}
+		if n > 65535 {
+			// CONCAT(blob_col, 'x'): MySQL's CTAS longblob, sent as a
+			// MEDIUM_BLOB of 65,539 bytes (plainLongText drops the length).
+			return "LONGBLOB(" + strconv.Itoa(n) + ")", true
 		}
 		return "VARBINARY(" + strconv.Itoa(n) + ")", true
 	}
@@ -72,10 +77,11 @@ func longTextDecl(n int) string {
 	return "LONGTEXT(" + strconv.Itoa(n) + ")"
 }
 
-// plainLongText is t without longTextDecl's length.
+// plainLongText is t without longTextDecl's length (or a binary
+// string function's LONGBLOB(n)).
 func plainLongText(t string) string {
-	if len(t) > 9 && strings.EqualFold(t[:9], "LONGTEXT(") {
-		return "LONGTEXT"
+	if len(t) > 9 && (strings.EqualFold(t[:9], "LONGTEXT(") || strings.EqualFold(t[:9], "LONGBLOB(")) {
+		return strings.ToUpper(t[:8])
 	}
 	return t
 }

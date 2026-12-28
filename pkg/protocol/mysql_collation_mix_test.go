@@ -818,10 +818,12 @@ func TestMySQLTextResultLengths(t *testing.T) {
 	exec("CREATE TABLE tl2 AS SELECT CONCAT(t, 'x') a, UPPER(mt) b FROM tl")
 	exec("CREATE TABLE tl3 AS SELECT CAST(t AS CHAR) a, t COLLATE utf8mb4_bin b, IF(1, t, c) d FROM tl")
 	exec("CREATE TABLE tl4 AS SELECT CAST(t AS CHAR) a FROM tl UNION SELECT c FROM tl")
-	if got, want := rowsOf("SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME IN ('tl1', 'tl2', 'tl3', 'tl4') ORDER BY TABLE_NAME, ORDINAL_POSITION"), "a|mediumtext;a|longtext;b|longtext;a|text;b|longtext;d|longtext;a|mediumtext"; got != want {
+	exec("CREATE TABLE tb (b BLOB)")
+	exec("CREATE TABLE tl5 AS SELECT CONCAT(b, 'x') a FROM tb")
+	if got, want := rowsOf("SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME IN ('tl1', 'tl2', 'tl3', 'tl4', 'tl5') ORDER BY TABLE_NAME, ORDINAL_POSITION"), "a|mediumtext;a|longtext;b|longtext;a|text;b|longtext;d|longtext;a|mediumtext;a|longblob"; got != want {
 		t.Errorf("CTAS types = %q, want %q", got, want)
 	}
-	cases := map[string]uint32{"TINYTEXT": 1020, "DECLTEXT": 262140, "MEDIUMTEXT": 67108860, "LONGTEXT": 4294967295, "LONGTEXT(65535)": 1048560, "LONGTEXT(16777215)": 67108860 * 4}
+	cases := map[string]uint32{"TINYTEXT": 1020, "DECLTEXT": 262140, "MEDIUMTEXT": 67108860, "LONGTEXT": 4294967295, "LONGTEXT(65535)": 1048560, "LONGTEXT(16777215)": 67108860 * 4, "LONGBLOB(65539)": 65539}
 	for hint, want := range cases {
 		if _, _, length, _, _ := mysqlColumnTypeForSQL(hint); length != want {
 			t.Errorf("%s: length %d, want %d", hint, length, want)
