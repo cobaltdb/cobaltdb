@@ -246,20 +246,24 @@ func (p *Parser) skipSelectModifiers() (calcFoundRows bool) {
 
 // skipIndexHints consumes MySQL index hints after a table reference:
 // {USE | FORCE | IGNORE} {INDEX | KEY} [FOR {JOIN | ORDER BY | GROUP BY}]
-// (names). The planner chooses indexes itself, so they are ignored.
-func (p *Parser) skipIndexHints() error {
+// (names), recorded in ref.IndexHints. The planner chooses indexes
+// itself.
+func (p *Parser) skipIndexHints(ref *TableRef) error {
 	for {
 		cur := p.current()
 		isHint := cur.Type == TokenUse || cur.Type == TokenIgnore || isKeywordIdentifier(cur, "FORCE")
 		if !isHint || (p.peek().Type != TokenIndex && p.peek().Type != TokenKey) {
 			return nil
 		}
+		hint := IndexHintClause{Kind: strings.ToUpper(cur.Literal)}
 		p.advance()
 		p.advance()
 		if p.match(TokenFor) {
 			switch {
 			case p.match(TokenJoin):
+				hint.For = "JOIN"
 			case p.current().Type == TokenOrder || p.current().Type == TokenGroup:
+				hint.For = strings.ToUpper(p.current().Literal) + " BY"
 				p.advance()
 				if _, err := p.expect(TokenBy); err != nil {
 					return err
@@ -275,9 +279,13 @@ func (p *Parser) skipIndexHints() error {
 			if p.current().Type == TokenEOF {
 				return fmt.Errorf("unterminated index hint")
 			}
+			if p.current().Type != TokenComma {
+				hint.Names = append(hint.Names, p.current().Literal)
+			}
 			p.advance()
 		}
 		p.advance()
+		ref.IndexHints = append(ref.IndexHints, hint)
 	}
 }
 
@@ -824,7 +832,7 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 		return nil, err
 	}
 
-	if err := p.skipIndexHints(); err != nil {
+	if err := p.skipIndexHints(ref); err != nil {
 		return nil, err
 	}
 	// Alias?
@@ -854,7 +862,7 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	if err := p.parseTableIndexHint(ref); err != nil {
 		return nil, err
 	}
-	if err := p.skipIndexHints(); err != nil {
+	if err := p.skipIndexHints(ref); err != nil {
 		return nil, err
 	}
 

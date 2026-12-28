@@ -1030,6 +1030,15 @@ type ForeignKeyDef struct {
 	OnUpdate          string
 }
 
+// IndexHintClause is one MySQL index hint: Kind USE, FORCE or IGNORE,
+// For "", JOIN, ORDER BY or GROUP BY, and the index names (PRIMARY for
+// the primary key; none for USE INDEX ()).
+type IndexHintClause struct {
+	Kind  string
+	For   string
+	Names []string
+}
+
 // TableRef represents a table reference
 type TableRef struct {
 	Name         string
@@ -1038,6 +1047,10 @@ type TableRef struct {
 	SubqueryStmt Statement   // non-nil for derived tables with UNION: FROM (SELECT ... UNION ...) AS alias
 	IndexHint    string      // hint for index usage (e.g., "auto", "primary", "idx_name")
 	NotIndexed   bool        // SQLite-style NOT INDEXED table hint
+	// IndexHints are MySQL's {USE | FORCE | IGNORE} INDEX hints, in
+	// statement order. The planner chooses indexes itself; they decide
+	// only whether the order MySQL reads the rows in follows an index.
+	IndexHints []IndexHintClause
 	// JoinGroup is a parenthesized join used as one table,
 	// JOIN (a JOIN b ON ...) ON ...: its From and Joins (Columns is *).
 	// Name holds a generated name; the catalog runs the group as a derived

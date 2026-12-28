@@ -177,8 +177,25 @@ func (db *DB) explainAccessRowWithInfo(id int64, selectType, table, alias string
 			typ = "ref"
 		}
 	}
-	if typ == "range" || acc.PrefixRecheck {
-		extras = append(extras, "Using where")
+	filtered := 100.0
+	switch {
+	case acc.Covering || acc.PrefixRecheck:
+		if typ == "range" || acc.PrefixRecheck {
+			extras = append(extras, "Using where")
+		}
+	case typ != "const":
+		refCol := ""
+		if typ == "ref" {
+			refCol = col
+		}
+		icp, usingWhere, f := db.explainConditions(table, index, where, refCol, acc.TableRows)
+		if icp {
+			extras = append(extras, "Using index condition")
+		}
+		if usingWhere {
+			extras = append(extras, "Using where")
+		}
+		filtered = f
 	}
 	if acc.Covering {
 		extras = append(extras, "Using index")
@@ -187,7 +204,23 @@ func (db *DB) explainAccessRowWithInfo(id int64, selectType, table, alias string
 		extras = append(extras, "Using filesort")
 	}
 	keyLen := db.explainKeyLen(table, col)
-	return []interface{}{id, selectType, alias, partitionsVal, typ, index, index, keyLen, ref, rows, explainFiltered(100), explainExtra(extras)}
+	shown := db.explainKeyName(table, index)
+	return []interface{}{id, selectType, alias, partitionsVal, typ, shown, shown, keyLen, ref, rows, explainFiltered(filtered), explainExtra(extras)}
+}
+
+// explainKeyName is the name EXPLAIN shows for index (a catalog index
+// name or PRIMARY): its in-table name, which differs from the catalog's
+// when another table has a key of that name.
+func (db *DB) explainKeyName(table, index string) string {
+	if index == catalog.PrimaryKeyAccess {
+		return index
+	}
+	for _, idx := range db.catalog.GetTableIndexes(table) {
+		if idx.Name == index {
+			return idx.DisplayName()
+		}
+	}
+	return index
 }
 
 func explainExtra(extras []string) interface{} {
@@ -231,7 +264,8 @@ func (db *DB) mysqlExplainJoin(ctx context.Context, id int64, selectType string,
 	if other := joinEqualityOther(j.Condition, name, col); other != "" {
 		ref = schemaName(ctx) + "." + other
 	}
-	return []interface{}{id, selectType, name, partitionsVal, typ, index, index, db.explainKeyLen(t.Name, col), ref, rows, explainFiltered(100), nil}
+	shown := db.explainKeyName(t.Name, index)
+	return []interface{}{id, selectType, name, partitionsVal, typ, shown, shown, db.explainKeyLen(t.Name, col), ref, rows, explainFiltered(100), nil}
 }
 
 // mysqlExplainWrite is the row of an UPDATE or DELETE: MySQL reads a

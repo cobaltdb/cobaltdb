@@ -3448,7 +3448,27 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   traditional twelve columns from the same calls (`explain_mysql.go`);
   FORMAT=JSON / TREE and EXPLAIN ANALYZE (`ExplainStmt.Format`) are built
   from those rows (`explainAsJSON`, `explainAsTreeWithActual`, `explain_formats.go`;
-  costs estimated from the row counts).
+  costs estimated from the row counts). Keys are shown by their in-table
+  names (`explainKeyName`); an index read's leftover conjuncts give
+  Extra and filtered as MySQL's (`explainConditions`,
+  `explain_conditions.go`: conjuncts over a secondary index's columns
+  and the primary key's are "Using index condition", others "Using
+  where", filtered the product of MySQL's default selectivities over
+  columns no index starts with, at least one row).
+  Candidates of a lookup of several values or a range of a secondary
+  index (one value too for a composite index) are put in the index's
+  order before the scan reads them (`orderIndexCandidates`,
+  `catalog_index_candidate_order.go`: by the index columns' folded
+  values, then row key; not with ORDER BY, past `maxOrderedCandidates`,
+  for ENUM/SET key parts, when MySQL's hints keep the read off the
+  index, `TableRef.IndexHints`, or when a primary key range reads no
+  more rows, `primaryKeyRangeCheaper`; LIKE prefixes,
+  `likeLookupColumn`, and ORs bounding one column, `orLookupColumn`,
+  count), as MySQL's range read meets them: unordered results, LIMIT
+  without ORDER BY, GROUP_CONCAT and DOUBLE sums follow it (the
+  aggregate path and the SUM/AVG fast path through
+  `orderIndexCandidatesBy`); MySQL protocol sessions only
+  (`updateSetSequential`); `SetIndexOrderedCandidates`.
   Composite indexes are searched by prefix, unique ones too. AS OF queries
   never use indexes (they hold live rows only). Any change here should be
   run against `integration/index_differential_test.go`.

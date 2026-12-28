@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Rows read through a secondary index's range (IN lists, ranges, LIKE prefixes, ORs over one column, one value of a composite index) come in the index's order, as MySQL's range read gives them: unordered results, LIMIT without ORDER BY, GROUP_CONCAT and DOUBLE sums' last digits follow it; USE/FORCE/IGNORE INDEX hints decide whether the read follows the index, and a primary key range that reads no more rows keeps key order
+- EXPLAIN shows keys by their in-table names (a key named like another table's showed the catalog's prefixed name), "Using index condition" for conditions an index read pushes down, and MySQL's filtered estimate for the conditions left over; a LIKE prefix's range names its index
 - An ALTER TABLE adding a key named like one whose columns it drops (ADD UNIQUE a (c), DROP COLUMN a) is accepted, as MySQL drops that key with its columns; it failed with 1061
 - A multi-action ALTER TABLE reports generated column errors where MySQL does: 1221 first, then 3821, then 3108 for a dropped or renamed column a kept generated column reads and 3106 for a changed STORED status, in column order and before the other name checks; dropping a column together with the generated columns that read it succeeds
 

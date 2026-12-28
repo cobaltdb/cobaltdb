@@ -501,6 +501,21 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 	// An index or primary key range serving the WHERE gives the candidate
 	// rows (the WHERE is still applied to each); SUM(k) WHERE id BETWEEN
 	// ... used to read the whole table while COUNT(*) used the range.
+	// COUNT, MIN and MAX, and SUM/AVG of integers, do not depend on the
+	// order of the rows; float sums do (in their last bits), so they keep
+	// the table order (or a lookup's index order) and stay reproducible.
+	orderFree := true
+	for _, spec := range specs {
+		if (spec.funcName == "SUM" || spec.funcName == "AVG") && table.Columns[spec.colIdx].Type != "INTEGER" {
+			orderFree = false
+		}
+		// MIN/MAX of a case-insensitive column returns the first of the
+		// values that compare equal ('Apple' before 'apple', as MySQL
+		// does in key order); an unordered scan picked any.
+		if (spec.funcName == "MIN" || spec.funcName == "MAX") && spec.colIdx >= 0 && spec.colIdx < len(table.Columns) && columnFolds(&table.Columns[spec.colIdx]) {
+			orderFree = false
+		}
+	}
 	var iter btree.TreeIterator
 	if stmt.Where != nil {
 		keys, useIndex, err := cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args, stmt.From.Alias)
@@ -508,27 +523,15 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 			return nil, nil, true, err
 		}
 		if useIndex {
+			if !orderFree && !partitioned {
+				keys = cat.orderIndexCandidates(table, stmt, args, append([]string(nil), keys...), tree)
+			}
 			iter = &keyListIterator{tree: tree, keys: keys}
 		}
 	}
 	if iter == nil {
 		cat.selectScans.Add(1)
 		var err error
-		// COUNT, MIN and MAX, and SUM/AVG of integers, do not depend on
-		// the order of the rows; float sums do (in their last bits), so they
-		// keep the table order and stay reproducible.
-		orderFree := true
-		for _, spec := range specs {
-			if (spec.funcName == "SUM" || spec.funcName == "AVG") && table.Columns[spec.colIdx].Type != "INTEGER" {
-				orderFree = false
-			}
-			// MIN/MAX of a case-insensitive column returns the first of
-			// the values that compare equal ('Apple' before 'apple', as
-			// MySQL does in key order); an unordered scan picked any.
-			if (spec.funcName == "MIN" || spec.funcName == "MAX") && spec.colIdx >= 0 && spec.colIdx < len(table.Columns) && columnFolds(&table.Columns[spec.colIdx]) {
-				orderFree = false
-			}
-		}
 		switch {
 		case partitioned:
 			iter = &partitionChainIterator{trees: parts, unordered: orderFree}

@@ -299,6 +299,11 @@ func (c *Catalog) computeAggregatesOrdered(table *TableDef, stmt *query.SelectSt
 				effectiveKeys = append(effectiveKeys, k)
 			}
 			sort.Strings(effectiveKeys)
+			if indexed && !coveringUsed && sortPlan == nil && !rollupIndexOrder {
+				// Index candidates in the index's order, as MySQL's range
+				// read meets them (a DOUBLE sum's last digits).
+				effectiveKeys = c.orderIndexCandidatesBy(table, stmt, args, effectiveKeys, func(k string) []byte { return effectiveData[k] })
+			}
 			for _, k := range effectiveKeys {
 				allValues = append(allValues, effectiveData[k])
 			}

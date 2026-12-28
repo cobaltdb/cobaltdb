@@ -25,6 +25,7 @@ type SelectAccessInfo struct {
 	PrefixRecheck bool // true when served by a prefix-keyed index requiring table predicate recheck
 	Rows          int64
 	Partitions    []string // non-nil for partitioned tables: surviving partition names after pruning
+	TableRows     int64    // the table's rows (EXPLAIN's filtered estimate is at least one of them)
 }
 
 // matchExprInWhere returns the first top-level AND conjunct that is a positive
@@ -91,6 +92,9 @@ func (c *Catalog) TableAccessInfo(tableName, alias string, where query.Expressio
 			info.PrefixRecheck = true
 		}
 	}
+	if table, ok := c.tables[tableName]; ok {
+		info.TableRows = int64(c.tableRowCount(table))
+	}
 	if table, ok := c.tables[tableName]; ok && table.Partition != nil {
 		treeNames, partNames, _ := c.prunePartitionTreeNames(table, alias, where, nil)
 		info.Partitions = partNames
@@ -144,6 +148,8 @@ func (c *Catalog) tableAccessLocked(tableName, alias string, where query.Express
 		} else {
 			index = c.lookupIndexFor(table.Name, name)
 		}
+	} else if col := c.likeLookupColumn(table, unqualified, nil); col >= 0 {
+		index = c.lookupIndexFor(table.Name, table.Columns[col].Name) // a LIKE prefix's range
 	}
 	if index == "__PK__" {
 		index = PrimaryKeyAccess
@@ -181,6 +187,7 @@ func (c *Catalog) SelectAccess(stmt *query.SelectStmt) SelectAccessInfo {
 	if !ok {
 		return info
 	}
+	info.TableRows = int64(c.tableRowCount(table))
 	if table.Partition != nil {
 		treeNames, partNames, _ := c.prunePartitionTreeNames(table, alias, stmt.Where, nil)
 		info.Partitions = partNames

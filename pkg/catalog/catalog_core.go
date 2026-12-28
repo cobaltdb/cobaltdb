@@ -2584,6 +2584,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	} else if useIndex {
 		if table.Partition != nil && len(stmt.OrderBy) == 0 {
 			indexMatches = cat.orderPartitionCandidates(table, stmt, args, append([]string(nil), indexMatches...))
+		} else if len(stmt.OrderBy) == 0 && len(trees) == 1 {
+			indexMatches = cat.orderIndexCandidates(table, stmt, args, append([]string(nil), indexMatches...), trees[0])
 		}
 		// A single tree reads the candidates a chunk at a time (GetMany: a
 		// paged tree reads neighbors in one leaf without a descent each).
@@ -2657,9 +2659,11 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				windowFullRows = append(windowFullRows, fullRowCopy)
 			}
 			// LIMIT without ORDER BY stops at the rows it needs, as the
-			// full scan does: index candidates are in key order, so the
-			// result is the same, without reading and decoding every
-			// candidate row (WHERE s = ? LIMIT 5 read all of s's rows).
+			// full scan does: index candidates are in the order the read
+			// gives them (key order, or a secondary index's range order,
+			// orderIndexCandidates), so the result is the same, without
+			// reading and decoding every candidate row (WHERE s = ? LIMIT
+			// 5 read all of s's rows).
 			if stop || (earlyLimit > 0 && len(rows) >= earlyLimit) {
 				break
 			}

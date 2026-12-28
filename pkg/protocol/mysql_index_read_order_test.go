@@ -1,0 +1,39 @@
+package protocol
+
+import "testing"
+
+// Rows read through a secondary index's range come in the index's order,
+// and EXPLAIN shows MySQL's Extra and filtered for the conditions left
+// over. Results are MySQL 8.4's (statistics fresh: ANALYZE TABLE).
+func TestMySQLIndexReadOrder(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE iq (id INT PRIMARY KEY, a INT, b INT, f DOUBLE, s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci, KEY ka (a, b), KEY ks (s))")
+	exec("INSERT INTO iq VALUES (1, 3, 1, 0.1, 'b'), (2, 2, 1, 0.2, 'A'), (3, 1, 2, 0.3, 'a'), (4, 9, 9, 9, 'x'), (5, 8, 8, 8, 'y'), " +
+		"(6, 7, 7, 7, 'z'), (7, 6, 6, 6, 'w'), (8, 5, 5, 5, 'v'), (9, 4, 4, 4, 'u'), (10, 1, 1, 1, 'ab')")
+	// A key of this name on another table: EXPLAIN shows the table's own.
+	exec("CREATE TABLE iq2 (id INT PRIMARY KEY, s INT, KEY ks (s))")
+	for _, c := range []struct{ q, want string }{
+		{"SELECT id FROM iq WHERE a IN (3, 2, 1)", "10;3;2;1"},
+		{"SELECT id FROM iq WHERE a = 1", "10;3"},
+		{"SELECT id FROM iq WHERE s IN ('b', 'a', 'A')", "2;3;1"},
+		{"SELECT id FROM iq WHERE s LIKE 'a%'", "2;3;10"},
+		{"SELECT id FROM iq WHERE a IN (3, 2, 1) LIMIT 2", "10;3"},
+		{"SELECT SUM(f) FROM iq WHERE a IN (3, 2) OR a = 1 AND b = 2", "0.6"},
+		{"SELECT SUM(f) FROM iq WHERE a IN (3, 2, 1) AND b > 1 OR a IN (3, 2)", "0.6"},
+		{"SELECT SUM(f) FROM iq WHERE a IN (1, 2, 3) AND id < 4", "0.6000000000000001"},
+		{"SELECT SUM(f), COUNT(*) FROM iq WHERE a IN (3, 2) OR a = 1 AND b = 2", "0.6|3"},
+		{"SELECT SUM(f) FROM iq IGNORE INDEX (ka) WHERE a IN (3, 2) OR a = 1 AND b = 2", "0.6000000000000001"},
+		{"SELECT SUM(f) FROM iq USE INDEX (PRIMARY) WHERE a IN (3, 2) OR a = 1 AND b = 2", "0.6000000000000001"},
+		{"SELECT SUM(f) FROM iq FORCE INDEX (ka) WHERE a IN (3, 2) OR a = 1 AND b = 2", "0.6"},
+		{"EXPLAIN SELECT id, f FROM iq WHERE a = 1 AND f > 0.5", "1|SIMPLE|iq||ref|ka|ka|5|const|2|33.33|Using where"},
+		{"EXPLAIN SELECT id, f FROM iq WHERE a = 1 AND b + 1 > 2", "1|SIMPLE|iq||ref|ka|ka|5|const|2|100.00|Using index condition"},
+		{"EXPLAIN SELECT id, f FROM iq WHERE a = 1 AND f = 1 AND f > 0", "1|SIMPLE|iq||ref|ka|ka|5|const|2|10.00|Using where"},
+		{"EXPLAIN SELECT id, f FROM iq WHERE a = 1 AND NOT (f = 1)", "1|SIMPLE|iq||ref|ka|ka|5|const|2|90.00|Using where"},
+		{"EXPLAIN SELECT id, f FROM iq WHERE a = 1 AND f IN (1, 2, 3, 4, 5, 6, 7)", "1|SIMPLE|iq||ref|ka|ka|5|const|2|50.00|Using where"},
+		{"EXPLAIN SELECT id, f FROM iq WHERE s LIKE 'x%'", "1|SIMPLE|iq||range|ks|ks|43||1|100.00|Using index condition"},
+	} {
+		if got := rowsOf(c.q); got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.q, got, c.want)
+		}
+	}
+}
