@@ -27,6 +27,9 @@ func ListSegments(dir, baseName string) ([]string, error) {
 		if name == "" {
 			continue
 		}
+		if strings.Contains(name, "/") || strings.Contains(name, "\\") || strings.Contains(name, "..") || filepath.Base(name) != name {
+			return nil, fmt.Errorf("invalid binlog segment name %q in index", name)
+		}
 		out = append(out, name)
 	}
 	return out, nil

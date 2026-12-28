@@ -143,12 +143,12 @@ func decodeSIDBlock(block []byte, out *GTIDSet) error {
 			start := binary.LittleEndian.Uint64(block[off : off+8])
 			endExcl := binary.LittleEndian.Uint64(block[off+8 : off+16])
 			off += 16
-			if endExcl <= start {
+			if start == 0 || endExcl <= start {
 				return fmt.Errorf("invalid GTID interval [%d, %d)", start, endExcl)
 			}
-			for g := start; g < endExcl; g++ {
-				out.Add(uuid, g)
-			}
+			out.mu.Lock()
+			out.entries[uuid] = addInterval(out.entries[uuid], GTIDInterval{Start: start, End: endExcl - 1})
+			out.mu.Unlock()
 		}
 	}
 	return nil
