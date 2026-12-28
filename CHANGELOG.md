@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-28
+
+### Security, Durability & Tooling
+
+- **`pkg/storage` & `pkg/txn`:** Preserved pending transactions across WAL
+  archive segment boundaries in `ReplayWALArchive`; streamed rollback journal
+  recovery with a single reusable buffer (eliminating O(modified-bytes) RAM
+  spikes during crash recovery); aligned `TransactionManager.GetCurrentVersion`
+  with `*Manager` and added compile-time interface assertions.
+- **`pkg/auth` & `pkg/server`:** Added account lockout and constant-cost decoy
+  Argon2id hashing to `ValidateCredentials` (closing brute-force and username
+  timing enumeration); fixed `Lifecycle.setupSignalHandling` goroutine and
+  `os/signal` registration leak; added optional TLS (`HealthTLSConfig`) to the
+  health/metrics/admin HTTP server.
+- **`cmd/cobaltdb-server`, `cmd/cobaltdb-migrate` & `cmd/cobaltdb-bench`:**
+  Added configurable `-server-id` (`COBALTDB_SERVER_ID`) for MySQL binlog
+  replication and graceful `pprof` HTTP server shutdown; enabled
+  `migrate down -version 0` and aligned `create` header comments with
+  timestamp versions; drained `SELECT` rows and added error/bounds checks in
+  `cobaltdb-bench`.
+- **CI & Java SDK:** Added `govulncheck` + `gosec` `security` job to
+  `.github/workflows/ci.yml` and a core test gate to
+  `.github/workflows/release.yml`; updated `sdk/java` to
+  `com.mysql:mysql-connector-j:8.4.0` with `sslMode=PREFERRED` / `REQUIRED`.
+
 ### Fixed
 
 - Result metadata names character_set_results' collation as it was
