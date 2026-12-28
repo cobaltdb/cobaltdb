@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-28
+
+### Added
+
+- **Persistent replica state (`replica.json`) & auto-resume:**
+  `MySQLServer.SetReplicaStatePath` (automatically wired to
+  `<data>/replica.json` in `cobaltdb-server` disk mode) atomically persists
+  `CHANGE REPLICATION SOURCE TO` configuration, running state, and
+  `executed_gtid_set` (`0600` permissions) and automatically resumes
+  background GTID replication after server restarts.
+- **Production soak & crash-recovery integration test:** Added
+  `TestProductionSoakConcurrentTransfersCheckpointAndCrashRecovery` exercising
+  concurrent transactional writers, concurrent `REPEATABLE-READ` invariant
+  readers, live checkpoints, abrupt crash + WAL recovery, and secondary index
+  verification.
+
 ### Fixed
 
 - Nested IN/EXISTS subqueries, chains of CTEs each joining the one before, and chains of views each joining the one before no longer take time exponential in their depth (uncorrelated subqueries were copied per row and missed the subquery caches, a CTE's collations and a view's result column metadata were worked out again per reference), and a JSON_TABLE document may read an outer query's column, qualified or by its bare name, as MySQL's outer references allow

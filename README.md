@@ -1,7 +1,7 @@
 # CobaltDB
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v0.16.0-blue?style=flat-square" alt="Release v0.16.0">
+  <img src="https://img.shields.io/badge/release-v0.17.0-blue?style=flat-square" alt="Release v0.17.0">
   <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26+">
   <img src="https://img.shields.io/badge/MySQL-8.4_compatible-4479A1?style=flat-square&logo=mysql&logoColor=white" alt="MySQL 8.4 compatible">
   <img src="https://img.shields.io/badge/CGO-free-555?style=flat-square" alt="CGO-free">
@@ -46,7 +46,7 @@ holds a bounded page cache and each statement's working set.
   health endpoints.
 - A single static binary, cross-compiled for Linux, macOS and Windows.
 
-> **Status:** v0.16.0 is a production candidate for single-node use. It is
+> **Status:** v0.17.0 is a production candidate for single-node use. It is
 > not a clustered database: replication has no automatic failover. See
 > [Known differences from MySQL](#known-differences-from-mysql) and
 > [Limitations](#limitations).
@@ -467,8 +467,9 @@ Layout:
 - Full-text inverted postings are maintained in memory (bounded, not
   persisted across restarts); beyond that limit `MATCH` falls back to
   scanning rows.
-- A hash join's build side and a `GROUP BY` that returns every group are
-  still held in memory.
+- `INNER`/`LEFT` joins past 64 MiB and `GROUP BY` states past 32 MiB spill
+  to scratch files; `RIGHT`/`FULL` joins, joined derived tables/CTEs/views,
+  and final `GROUP BY` result sets without `LIMIT` are still held in memory.
 - Encryption keys support offline rotation via `cobaltdb-cli rekey`;
   online/in-place rotation is not yet supported.
 
