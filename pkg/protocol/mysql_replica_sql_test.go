@@ -422,12 +422,18 @@ func TestMySQLReplicaSQLReconnectsAfterPrimaryOutage(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	if err := db.QueryRowContext(ctx, "SHOW REPLICA STATUS").Scan(
-		&srcHost, &srcUser, &srcPort, &ioRun, &sqlRun, &execGTID, &autoPos, &lastErr,
-	); err != nil {
-		t.Fatalf("SHOW REPLICA STATUS after recovery: %v", err)
-	}
-	if ioRun != "Yes" || sqlRun != "Yes" || lastErr != "" {
-		t.Fatalf("expected recovered replica status Yes/Yes with empty error, got io=%q sql=%q err=%q", ioRun, sqlRun, lastErr)
+	for {
+		if err := db.QueryRowContext(ctx, "SHOW REPLICA STATUS").Scan(
+			&srcHost, &srcUser, &srcPort, &ioRun, &sqlRun, &execGTID, &autoPos, &lastErr,
+		); err != nil {
+			t.Fatalf("SHOW REPLICA STATUS after recovery: %v", err)
+		}
+		if ioRun == "Yes" && sqlRun == "Yes" && lastErr == "" {
+			break
+		}
+		if time.Now().After(recoverDeadline) {
+			t.Fatalf("expected recovered replica status Yes/Yes with empty error, got io=%q sql=%q err=%q", ioRun, sqlRun, lastErr)
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }

@@ -318,16 +318,34 @@ func (c *MySQLClient) handleReplicaSQL(sql string) (bool, error) {
 	switch {
 	case strings.HasPrefix(norm, "CHANGE REPLICATION SOURCE TO "),
 		strings.HasPrefix(norm, "CHANGE MASTER TO "):
+		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN"); !ok {
+			return true, err
+		}
 		return true, c.handleChangeReplicationSource(trimmed)
 	case norm == "START REPLICA" || norm == "START SLAVE":
+		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN"); !ok {
+			return true, err
+		}
 		return true, c.handleStartReplica()
 	case norm == "STOP REPLICA" || norm == "STOP SLAVE":
+		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN"); !ok {
+			return true, err
+		}
 		return true, c.handleStopReplica()
 	case norm == "RESET REPLICA" || norm == "RESET SLAVE":
+		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN"); !ok {
+			return true, err
+		}
 		return true, c.handleResetReplica(false)
 	case norm == "RESET REPLICA ALL" || norm == "RESET SLAVE ALL":
+		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN"); !ok {
+			return true, err
+		}
 		return true, c.handleResetReplica(true)
 	case norm == "SHOW REPLICA STATUS" || norm == "SHOW SLAVE STATUS":
+		if ok, err := c.requireReplicationAdmin("REPLICATION CLIENT"); !ok {
+			return true, err
+		}
 		return c.handleShowReplicaStatus()
 	default:
 		return false, nil

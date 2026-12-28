@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,6 +83,23 @@ func (c *MySQLClient) recordBinlogStatement(sql string, rowsAffected uint64) {
 	_, _ = bw.WriteQuery(c.database, sql, time.Now().UTC())
 }
 
+// requireReplicationAdmin enforces admin/replication privileges when server
+// authentication is enabled, returning MySQL error 1227 (42000) otherwise.
+func (c *MySQLClient) requireReplicationAdmin(privName string) (bool, error) {
+	if c == nil || c.server == nil {
+		return true, nil
+	}
+	authenticator, enabled := c.server.authSnapshot()
+	if !enabled || authenticator == nil {
+		return true, nil
+	}
+	user, err := authenticator.GetUser(c.username)
+	if err == nil && user != nil && user.IsAdmin {
+		return true, nil
+	}
+	return false, c.sendErrorPacket(1227, fmt.Sprintf("Access denied; you need (at least one of) the %s privilege(s) for this operation", privName))
+}
+
 // handleBinlogShow serves SHOW BINARY LOG STATUS / SHOW MASTER STATUS and
 // SHOW BINARY LOGS when a live binlog writer or directory is configured.
 func (c *MySQLClient) handleBinlogShow(sql string) (bool, error) {
@@ -95,6 +113,9 @@ func (c *MySQLClient) handleBinlogShow(sql string) (bool, error) {
 		if bw == nil {
 			return false, nil
 		}
+		if ok, err := c.requireReplicationAdmin("RELOAD"); !ok {
+			return true, err
+		}
 		if err := bw.Rotate(); err != nil {
 			return true, c.sendErrorPacket(1236, err.Error())
 		}
@@ -104,6 +125,9 @@ func (c *MySQLClient) handleBinlogShow(sql string) (bool, error) {
 		if bw == nil {
 			return false, nil
 		}
+		if ok, err := c.requireReplicationAdmin("REPLICATION CLIENT"); !ok {
+			return true, err
+		}
 		cols := []string{"File", "Position", "Binlog_Do_DB", "Binlog_Ignore_DB", "Executed_Gtid_Set"}
 		rows := [][]interface{}{{bw.CurrentFile(), int64(bw.CurrentPosition()), "", "", bw.ExecutedGTIDs()}}
 		return true, c.sendResultSetFromRows(engine.NewRows(cols, rows))
@@ -111,6 +135,9 @@ func (c *MySQLClient) handleBinlogShow(sql string) (bool, error) {
 		dir := c.server.BinlogDir()
 		if dir == "" {
 			return false, nil
+		}
+		if ok, err := c.requireReplicationAdmin("REPLICATION CLIENT"); !ok {
+			return true, err
 		}
 		segs, err := binlog.ListSegments(dir, "")
 		if err != nil {
@@ -132,6 +159,9 @@ func (c *MySQLClient) handleBinlogShow(sql string) (bool, error) {
 }
 
 func (c *MySQLClient) handleRegisterReplica(data []byte) error {
+	if ok, err := c.requireReplicationAdmin("REPLICATION SLAVE"); !ok {
+		return err
+	}
 	if _, err := binlog.DecodeRegisterReplica(data); err != nil {
 		return c.sendErrorPacket(1047, "Malformed COM_REGISTER_REPLICA")
 	}
@@ -139,6 +169,9 @@ func (c *MySQLClient) handleRegisterReplica(data []byte) error {
 }
 
 func (c *MySQLClient) handleBinlogDumpGTID(data []byte) error {
+	if ok, err := c.requireReplicationAdmin("REPLICATION SLAVE"); !ok {
+		return err
+	}
 	req, err := binlog.DecodeBinlogDumpGTID(data)
 	if err != nil {
 		return c.sendErrorPacket(1047, "Malformed COM_BINLOG_DUMP_GTID")
