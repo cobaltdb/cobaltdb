@@ -81,6 +81,10 @@ type Session struct {
 	// clientCharset and resultsCharset are character_set_client and
 	// character_set_results (session_charset.go); "" is the default.
 	clientCharset, resultsCharset string
+	// resultsCollation is the collation character_set_results was set
+	// with (the handshake's, SET NAMES cs COLLATE c); "" is the set's
+	// default collation (ResultsCollationID).
+	resultsCollation string
 	// clientCodec/resultsCodec are their converters (nil: UTF-8 or
 	// binary), read by the protocol per statement without the mutex.
 	clientCodec, resultsCodec atomic.Pointer[charset.Codec]

@@ -4601,7 +4601,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`introducedHexText`, lexer; the CONVERT a charset cast of the literal,
   `parseConvert`, so it keeps cs's collation), not binary strings; `_binary` and the
   wide sets stay binary.
-- Text result columns are utf8mb4 (charset 45); declared VARCHAR/CHAR/
+- Text result columns are utf8mb4, sent with character_set_results'
+  collation as it was set (`Session.ResultsCollationID`: the handshake's,
+  SET NAMES cs COLLATE c, else the set's default, utf8mb4 255; 45 inside
+  the engine until `resultConversionFor` rewrites it); declared VARCHAR/CHAR/
   TEXT/ENUM/SET columns get typed hints (`declaredHint`: VARCHAR(n),
   CHAR(n), DECLTEXT for a declared TEXT, TINY/MEDIUM/LONGTEXT, ENUM(n)/
   SET(n) with their display length) that `mysqlColumnTypeForSQL` maps to

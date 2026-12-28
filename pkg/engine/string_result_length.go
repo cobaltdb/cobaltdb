@@ -426,6 +426,13 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 			return 512, true // without RETURNING: VARCHAR(512)
 		}
 		return 0, false
+	case strings.ToUpper(query.CollateFunction):
+		// x COLLATE c: x's length (t COLLATE utf8mb4_bin of a TEXT column
+		// is MySQL's 65,535-character LONGTEXT, a CTAS longtext).
+		if len(args) != 2 {
+			return 0, false
+		}
+		return stringOperandLength(args[0], lookup, depth)
 	case "UPPER", "LOWER", "UCASE", "LCASE", "TRIM", "LTRIM", "RTRIM", "REVERSE", "REPLACE", "MYSQL_TRIM":
 		if len(args) == 0 {
 			return 0, false
@@ -1377,7 +1384,7 @@ func stringBranchType(e query.Expression, lookup func(qualifier, column string) 
 		}
 	}
 	if longest > maxVarcharChars {
-		return "LONGTEXT", true
+		return longTextDecl(longest), true // IF(c, text_col, v): 65,535 characters
 	}
 	return "VARCHAR(" + strconv.Itoa(longest) + ")", true
 }

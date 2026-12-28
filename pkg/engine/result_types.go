@@ -505,7 +505,7 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				case known && n <= maxVarcharChars:
 					out = append(out, fmt.Sprintf("VARCHAR(%d)", n))
 				case n > maxVarcharChars:
-					out = append(out, "LONGTEXT")
+					out = append(out, longTextDecl(n)) // sent with its length; CTAS: ctasCastTextType
 				default:
 					out = append(out, "")
 				}
@@ -732,7 +732,13 @@ func branchColumnType(e query.Expression, lookup func(qualifier, column string) 
 	case "BINARY", "VARBINARY":
 		return "VARBINARY" + strings.TrimPrefix(strings.TrimPrefix(upper, "VAR"), "BINARY"), true
 	case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT":
-		return "LONGTEXT", true // IF(c, body, NULL) is a LONGTEXT
+		// IF(c, body, NULL) is a LONGTEXT, sent with the TEXT type's
+		// length (a TEXT's 65,535 characters: 1,048,560 in utf8mb4
+		// results, as MySQL sends it).
+		if n, ok := declaredStringLength(upper); ok {
+			return longTextDecl(n), true
+		}
+		return "LONGTEXT", true
 	case "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB":
 		return "LONGBLOB", true
 	case "JSON":

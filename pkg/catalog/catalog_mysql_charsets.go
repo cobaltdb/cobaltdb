@@ -3,6 +3,8 @@
 
 package catalog
 
+import "strings"
+
 // mysqlCharacterSet is a row of MySQL 8.4's information_schema.CHARACTER_SETS.
 type mysqlCharacterSet struct {
 	name, defaultCollation, description string
@@ -352,4 +354,27 @@ var mysqlCollations = []mysqlCollation{
 	{"utf8mb4_gl_0900_as_cs", "utf8mb4", 321, false, 0, true},
 	{"utf8mb4_mn_cyrl_0900_ai_ci", "utf8mb4", 322, false, 0, true},
 	{"utf8mb4_mn_cyrl_0900_as_cs", "utf8mb4", 323, false, 0, true},
+}
+
+// MySQLCollationID is the id of one of MySQL 8.4's collations (0 for a
+// name it does not know): result metadata names the character set of
+// character_set_results by it.
+func MySQLCollationID(name string) uint16 {
+	for _, c := range mysqlCollations {
+		if strings.EqualFold(c.name, name) {
+			return uint16(c.id)
+		}
+	}
+	return 0
+}
+
+// MySQLDefaultCollation is a character set's default collation in MySQL
+// 8.4 ("" for a name it does not know): utf8mb4's is utf8mb4_0900_ai_ci.
+func MySQLDefaultCollation(charset string) string {
+	for _, c := range mysqlCollations {
+		if c.isDefault && strings.EqualFold(c.charset, charset) {
+			return c.name
+		}
+	}
+	return ""
 }

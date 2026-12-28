@@ -16,6 +16,11 @@ import (
 // Columns are named through ev when it is an ErrorColumnNamer.
 func errorExprText(ev Evaluator, e Expression) (string, bool) {
 	switch x := e.(type) {
+	case *BooleanLiteral:
+		if x.Value {
+			return "true", true // conv(true,10,2), as MySQL writes TRUE
+		}
+		return "false", true
 	case *NumberLiteral:
 		if x.Session != "" {
 			return sessionFunctionText(x.Session), true
@@ -230,7 +235,7 @@ func absOverflow(ev Evaluator, fc *FunctionCall, args []interface{}) error {
 // the expression as written, as MySQL does: '(`db`.`t`.`a` + 1)'.
 func namedRangeError(ev Evaluator, e *BinaryExpr, err error) error {
 	msg := err.Error()
-	for _, prefix := range []string{"BIGINT value is out of range in '(", "DOUBLE value is out of range in '("} {
+	for _, prefix := range []string{"BIGINT value is out of range in '(", "BIGINT UNSIGNED value is out of range in '(", "DOUBLE value is out of range in '("} {
 		if strings.HasPrefix(msg, prefix) {
 			if text, ok := errorExprText(ev, e); ok {
 				return fmt.Errorf("%s%s'", prefix[:len(prefix)-1], text)

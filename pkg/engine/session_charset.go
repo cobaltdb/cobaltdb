@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/charset"
 )
 
@@ -24,7 +25,34 @@ func (s *Session) SetConnectionCharset(cs string) {
 	defer s.mu.Unlock()
 	cs = normalizeCharsetName(cs)
 	s.clientCharset, s.resultsCharset = cs, cs
+	s.resultsCollation = ""
 	s.reportCharsetsLocked(true)
+}
+
+// ResultsCollationID is the collation id result metadata gives text
+// columns: character_set_results' collation as it was set (MySQL keeps
+// the handshake's or SET NAMES cs COLLATE c's, else the set's default:
+// utf8mb4_0900_ai_ci, 255); 0 when character_set_results is NULL or
+// unset.
+func (s *Session) ResultsCollationID() uint16 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.resultsCharset == "" {
+		return 0
+	}
+	name := s.resultsCollation
+	if name == "" {
+		name = catalog.MySQLDefaultCollation(s.resultsCharset)
+	}
+	return catalog.MySQLCollationID(name)
+}
+
+// collationOfCharset reports whether collation name belongs to cs.
+func collationOfCharset(name, cs string) bool {
+	if cs == "binary" {
+		return strings.EqualFold(name, "binary")
+	}
+	return strings.HasPrefix(strings.ToLower(name), cs+"_")
 }
 
 // SetConnectionCollation sets collation_connection to the collation the
@@ -40,6 +68,9 @@ func (s *Session) SetConnectionCollation(name string) {
 		s.systemVars = make(map[string]interface{})
 	}
 	s.systemVars["COLLATION_CONNECTION"] = name
+	if collationOfCharset(name, s.resultsCharset) {
+		s.resultsCollation = name
+	}
 }
 
 // ClientCodec converts statement text from character_set_client; nil when
@@ -186,11 +217,16 @@ func (s *Session) charsetStatementLocked(variable string) bool {
 	}
 	cs = normalizeCharsetName(cs)
 	s.clientCharset, s.resultsCharset = cs, cs
+	s.resultsCollation = ""
 	s.reportCharsetsLocked(true)
-	// SET NAMES cs COLLATE c: @@collation_connection reads c.
+	// SET NAMES cs COLLATE c: @@collation_connection reads c, and result
+	// metadata names c.
 	if strings.EqualFold(fields[0], "NAMES") && len(fields) >= 4 && strings.EqualFold(fields[2], "COLLATE") {
 		if c := normalizeCollationName(fields[3]); c != "" {
 			s.systemVars["COLLATION_CONNECTION"] = c
+			if collationOfCharset(c, cs) {
+				s.resultsCollation = c
+			}
 		}
 	}
 	return true
@@ -207,7 +243,7 @@ func (s *Session) setCharsetVariableLocked(name string, v interface{}) bool {
 	case "CHARACTER_SET_CLIENT":
 		s.clientCharset = cs
 	case "CHARACTER_SET_RESULTS":
-		s.resultsCharset = cs
+		s.resultsCharset, s.resultsCollation = cs, ""
 	default:
 		return false
 	}

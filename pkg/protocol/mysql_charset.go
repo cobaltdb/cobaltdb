@@ -86,15 +86,33 @@ type resultConversion struct {
 // else nil. Their definitions are rewritten to that set (its default
 // collation's id, and byte lengths of its longest character).
 func (c *MySQLClient) resultConversionFor(defs []mysqlColumnDefinition) *resultConversion {
+	// Text columns name character_set_results' collation as it was set,
+	// as MySQL's metadata does (255 after a utf8mb4_0900_ai_ci
+	// handshake or SET NAMES utf8mb4, 46 after SET NAMES utf8mb4 COLLATE
+	// utf8mb4_bin).
+	var resultsID uint16
+	if c.session != nil {
+		resultsID = c.session.ResultsCollationID()
+	}
 	rc := c.resultsCodec()
 	if rc == nil {
+		if resultsID != 0 {
+			for i := range defs {
+				if defs[i].charset == mysqlCharsetUTF8GeneralCI {
+					defs[i].charset = resultsID
+				}
+			}
+		}
 		return nil
+	}
+	if resultsID == 0 {
+		resultsID = rc.CollationID()
 	}
 	conv := &resultConversion{codec: rc, cols: make([]bool, len(defs))}
 	for i := range defs {
 		if defs[i].charset == mysqlCharsetUTF8GeneralCI {
 			conv.cols[i] = true
-			defs[i].charset = rc.CollationID()
+			defs[i].charset = resultsID
 			if defs[i].typ == MySQLTypeBlob {
 				// A text BLOB's length is its byte limit times the longest
 				// character (mysqlColumnTypeForSQL); a capped one stays capped.

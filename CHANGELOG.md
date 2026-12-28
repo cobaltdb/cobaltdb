@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Result metadata names character_set_results' collation as it was
+  set, as MySQL's does: 255 (utf8mb4_0900_ai_ci) after a client's
+  utf8mb4_0900_ai_ci handshake or SET NAMES utf8mb4, 46 after SET NAMES
+  utf8mb4 COLLATE utf8mb4_bin, 63 with binary results. Text columns were
+  always sent as utf8mb4_general_ci (45), or the results set's default
+  collation.
+- Out-of-range errors (1690) write TRUE and FALSE as MySQL does
+  (`conv(true,10,2)`, it was the value 1), and a BIGINT UNSIGNED
+  overflow of + - * names the expression as written
+  (`cast(18446744073709551615 as unsigned) + true`), not its values.
 - DELETE ... ORDER BY ... LIMIT deletes the rows MySQL 8.4 does when
   ORDER BY values tie: the rows of its WHERE's index range (BETWEEN, IN,
   ORs of one column) reach the sort in the index's order, even when
@@ -21,7 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ... AS SELECT column is mediumtext, not longtext. Text BLOB result
   lengths are their byte limits times the result character set's
   longest character, as MySQL sends them (a TEXT column in utf8mb4
-  results is 262,140, a TINYTEXT 1,020).
+  results is 262,140, a TINYTEXT 1,020). IF/CASE/ELT over a TEXT
+  column, CAST(text_col AS CHAR) and `text_col COLLATE c` are sent with
+  the column's length too; CREATE TABLE ... AS SELECT makes CAST(text_col
+  AS CHAR) a text column and `text_col COLLATE c` a longtext one, as
+  MySQL does.
 - CAST AS CHAR and string functions of a DECIMAL value past 45 integer digits keep MySQL's nine words of digits too (a product with 70 integer digits has 9 decimals), as the protocol's results already did.
 - max_sp_recursion_depth is honored: a procedure may call itself that many times (up to 255), and 1456 names the session's limit; every recursive CALL was refused.
 - show_create_table_verbosity = 1 makes SHOW CREATE TABLE show ROW_FORMAT=DYNAMIC for a table created without a row format, as MySQL does.

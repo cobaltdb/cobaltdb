@@ -454,6 +454,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 				}
 				declTypes = ctasYearFunctionType(declTypes, stmt.AsSelect, i)
 				declTypes = ctasGroupConcatType(declTypes, stmt.AsSelect, i)
+				declTypes = ctasCastTextType(declTypes, stmt.AsSelect, i)
 				declTypes = ctasNullType(declTypes, stmt.AsSelect, i)
 				def := ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i)
 				db.ctasColumnDefault(def, origins, i, selected)
@@ -559,6 +560,44 @@ func ctasNullType(declTypes []string, sel query.Statement, i int) []string {
 	}
 	out := append([]string(nil), declTypes...)
 	out[i] = "VARBINARY(0)"
+	return out
+}
+
+// ctasCastTextType sizes the CTAS column of a CAST(x AS CHAR) or
+// CONVERT(x USING cs) item past VARCHAR's (LONGTEXT(n), longTextDecl) by
+// n bytes, as MySQL creates it: CAST(text_col AS CHAR) is text, where
+// UPPER(text_col) is longtext.
+func ctasCastTextType(declTypes []string, sel query.Statement, i int) []string {
+	s, ok := sel.(*query.SelectStmt)
+	if !ok || i >= len(declTypes) || len(s.Columns) != len(declTypes) || plainLongText(declTypes[i]) == declTypes[i] {
+		return declTypes
+	}
+	item := s.Columns[i]
+	if a, isAlias := item.(*query.AliasExpr); isAlias {
+		item = a.Expr
+	}
+	c, isCast := item.(*query.CastExpr)
+	if !isCast || c.Length > 0 {
+		return declTypes
+	}
+	switch strings.ToUpper(c.TypeName) {
+	case "CHAR", "NCHAR", "VARCHAR":
+	default:
+		return declTypes
+	}
+	n, ok := typeLength(strings.ToUpper(declTypes[i]))
+	if !ok {
+		return declTypes
+	}
+	out := append([]string(nil), declTypes...)
+	switch {
+	case n <= 65535:
+		out[i] = "TEXT"
+	case n <= 16777215:
+		out[i] = "MEDIUMTEXT"
+	default:
+		out[i] = "LONGTEXT"
+	}
 	return out
 }
 
