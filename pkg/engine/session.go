@@ -467,8 +467,25 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 // globalScope reports a SET target of GLOBAL or PERSIST scope (SET GLOBAL
 // x, @@GLOBAL.x, SET PERSIST x, PERSIST_ONLY).
 func globalScope(name string) bool {
+	switch variableScope(name) {
+	case "GLOBAL", "PERSIST", "PERSIST_ONLY":
+		return true
+	}
+	return false
+}
+
+// variableScope is the scope a SET assignment's name is written with:
+// GLOBAL, PERSIST, PERSIST_ONLY, SESSION, LOCAL, or "" for none. The
+// scope word must be followed by '.' or a space, so
+// global_connection_memory_limit names a variable.
+func variableScope(name string) string {
 	n := strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(name), "@@"))
-	return strings.HasPrefix(n, "GLOBAL") || strings.HasPrefix(n, "PERSIST")
+	for _, p := range []string{"PERSIST_ONLY", "PERSIST", "GLOBAL", "SESSION", "LOCAL"} {
+		if len(n) > len(p) && strings.HasPrefix(n, p) && (n[len(p)] == '.' || n[len(p)] == ' ') {
+			return p
+		}
+	}
+	return ""
 }
 
 // Autocommit reports whether each statement commits on its own (MySQL
@@ -672,7 +689,10 @@ func (s *Session) SetUserVariableScaled(name string, v interface{}, scale int) {
 func systemVarName(name string) string {
 	n := strings.ToUpper(strings.TrimPrefix(name, "@@"))
 	for _, p := range []string{"SESSION.", "LOCAL.", "GLOBAL.", "PERSIST_ONLY.", "PERSIST.", "SESSION", "LOCAL", "GLOBAL", "PERSIST_ONLY", "PERSIST"} {
-		if strings.HasPrefix(n, p) && len(n) > len(p) {
+		// A scope written without a separator ("SESSIONx" once spaces are
+		// removed) is no scope of a name that goes on with '_':
+		// SESSION_TRACK_GTIDS and LOCAL_INFILE are names.
+		if strings.HasPrefix(n, p) && len(n) > len(p) && n[len(p)] != '_' {
 			n = n[len(p):]
 			break
 		}

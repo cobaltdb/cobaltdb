@@ -880,6 +880,16 @@ func mysqlErrorCode(err error) uint16 {
 		"' for function unhex", "' for function inet_aton", "' for function inet6_aton",
 		"' for function inet_ntoa", "' for function inet6_ntoa"):
 		return 1411 // ER_WRONG_VALUE_FOR_TYPE
+	case has("kdf option size is invalid"):
+		return 3238 // ER_AES_INVALID_KDF_OPTION_SIZE
+	case has("kdf method name is not valid"):
+		return 3235 // ER_AES_INVALID_KDF_NAME
+	case has("for kdf method pbkdf2_hmac iterations value less than 1000"):
+		return 3236 // ER_AES_INVALID_KDF_ITERATIONS
+	case msg == "<iv> option ignored":
+		return 1618 // ER_WARN_OPTION_IGNORED
+	case has("is too short. must be at least 16 bytes long"):
+		return 1882 // ER_AES_INVALID_IV
 	case has("incorrect parameter count in the call to native function"):
 		return 1582 // ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT (checked by the parser)
 	case strings.HasPrefix(msg, "parse error: unknown column '"):
@@ -1073,6 +1083,14 @@ func mysqlErrorCode(err error) uint16 {
 		return 3899 // ER_UNSUPPORTED_SQL_MODE
 	case has("when the system variable 'sql_require_primary_key' is set"):
 		return 3750 // ER_TABLE_WITHOUT_PK
+	case strings.HasPrefix(msg, "invalid default collation ") && strings.HasSuffix(msg, ": utf8mb4_0900_ai_ci or utf8mb4_general_ci expected"):
+		return 3721 // ER_INVALID_DEFAULT_UTF8MB4_COLLATION
+	case strings.HasPrefix(msg, "variable '") && strings.HasSuffix(msg, "' is a read only variable"):
+		return 1238 // ER_INCORRECT_GLOBAL_LOCAL_VAR
+	case strings.HasPrefix(msg, "variable '") && strings.HasSuffix(msg, "' is a session variable and can't be used with set global"):
+		return 1228 // ER_LOCAL_VARIABLE
+	case strings.HasPrefix(msg, "variable '") && strings.HasSuffix(msg, "' is a global variable and should be set with set global"):
+		return 1229 // ER_GLOBAL_VARIABLE
 	case has("is read-only. use set global to assign the value"):
 		return 1621 // ER_VARIABLE_IS_READONLY
 	case has("unknown or incorrect time zone"):

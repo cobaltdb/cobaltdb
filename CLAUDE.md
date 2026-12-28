@@ -1106,7 +1106,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   still answer, read and SET), and integer variables check SET values against their
   ranges (`catalog.IntegerVariableValue`, `mysqlIntegerVariables`: 1232,
   clamped with 1292), switches take 0, 1, ON or OFF
-  (`catalog.BooleanVariableValue`: 1231, a fraction 1232). sql_require_primary_key refuses CREATE TABLE without a primary
+  (`catalog.BooleanVariableValue`: 1231, a fraction 1232), ENUM variables
+  their names or indexes (`EnumVariableValue`, `mysqlEnumVariables`),
+  optimizer_switch/optimizer_trace merge flag items into the current value
+  (`FlagSetVariableValue`), and block_encryption_mode, which AES_ENCRYPT
+  reads (`catalog_aes_modes.go`), only MySQL's modes; scope comes first
+  (`catalog.VariableScopeError`, the generated
+  `catalog_mysql_variable_scopes.go`: 1229/1228/1238; `variableScope`
+  needs the scope word followed by '.' or a space). sql_require_primary_key refuses CREATE TABLE without a primary
   key and DROP PRIMARY KEY (3750, `requirePrimaryKey`). `SELECT @...` is
   executed by the engine, not answered by the protocol.
   MySQL protocol sessions (`updateSetIsSequential`) refuse a subquery of

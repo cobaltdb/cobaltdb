@@ -1254,6 +1254,11 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 				if !isUserVariable(a.Name) && !catalog.IsSystemVariable(strings.ReplaceAll(systemVarName(strings.ReplaceAll(a.Name, " ", "")), " ", "")) {
 					return Result{}, catalog.UnknownSystemVariableError(unscopedVariableName(a.Name))
 				}
+				if !isUserVariable(a.Name) {
+					if err := catalog.VariableScopeError(unscopedVariableName(a.Name), variableScope(a.Name)); err != nil {
+						return Result{}, err
+					}
+				}
 				if kind := transactionVariable(a.Name); kind != "" {
 					if err := db.setTransactionVariable(ctx, sess, a, args, kind, explicitTxn); err != nil {
 						return Result{}, err
@@ -1280,9 +1285,35 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 					if v, err = catalog.BooleanVariableValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
 						return Result{}, err
 					}
+					if v, err = catalog.EnumVariableValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
+						return Result{}, err
+					}
+					if v, err = catalog.BlockEncryptionModeValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
+						return Result{}, err
+					}
+					if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); n == "OPTIMIZER_SWITCH" || n == "OPTIMIZER_TRACE" {
+						current, _ := sess.SystemVariable(n)
+						text, isText := current.(string)
+						if !isText {
+							text = catalog.SystemVariableDefaultText(n)
+						}
+						if v, err = catalog.FlagSetVariableValue(n, text, v); err != nil {
+							return Result{}, err
+						}
+					}
 				}
 				if v, err = numericCharsetValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
 					return Result{}, err
+				}
+				if !isUserVariable(a.Name) && v != "DEFAULT" {
+					if v, err = catalog.CharsetCollationVariableValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
+						return Result{}, err
+					}
+				}
+				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "LC_MESSAGES" {
+					if v, err = localeVariableValue("lc_messages", v); err != nil {
+						return Result{}, err
+					}
 				}
 				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "LC_TIME_NAMES" {
 					if v, err = lcTimeNamesValue(v); err != nil {

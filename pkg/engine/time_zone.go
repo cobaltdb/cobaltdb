@@ -235,9 +235,15 @@ func (s *Session) lcTimeNames() string {
 // integer is MySQL's locale id, text a name (case ignored); others are
 // 1649, NULL 1231 and a DOUBLE or DECIMAL 1232, as in MySQL.
 func lcTimeNamesValue(v interface{}) (interface{}, error) {
+	return localeVariableValue("lc_time_names", v)
+}
+
+// localeVariableValue is lcTimeNamesValue for variable (lc_time_names,
+// lc_messages).
+func localeVariableValue(variable string, v interface{}) (interface{}, error) {
 	switch x := v.(type) {
 	case nil:
-		return nil, fmt.Errorf("Variable 'lc_time_names' can't be set to the value of 'NULL'") //nolint:staticcheck // MySQL's message (1231)
+		return nil, fmt.Errorf("Variable '%s' can't be set to the value of 'NULL'", variable) //nolint:staticcheck // MySQL's message (1231)
 	case int64:
 		if name, ok := catalog.LocaleByID(x); ok {
 			return name, nil
@@ -254,7 +260,7 @@ func lcTimeNamesValue(v interface{}) (interface{}, error) {
 		}
 		return "en_US", nil
 	case float64, float32, query.Decimal:
-		return nil, fmt.Errorf("Incorrect argument type to variable 'lc_time_names'") //nolint:staticcheck // MySQL's message (1232)
+		return nil, fmt.Errorf("Incorrect argument type to variable '%s'", variable) //nolint:staticcheck // MySQL's message (1232)
 	default:
 		text := fmt.Sprint(v)
 		if strings.EqualFold(text, "DEFAULT") {

@@ -442,3 +442,348 @@ func errConvText(s string) string {
 	}
 	return b.String()
 }
+
+// mysqlEnumVariables are MySQL 8.4's session ENUM variables with their
+// values in order (read from a MySQL server by assigning each index).
+// transaction_isolation and sql_mode have checks of their own.
+var mysqlEnumVariables = map[string][]string{
+	"binlog_format":                   {"MIXED", "STATEMENT", "ROW"},
+	"binlog_row_image":                {"MINIMAL", "NOBLOB", "FULL"},
+	"completion_type":                 {"NO_CHAIN", "CHAIN", "RELEASE"},
+	"explain_format":                  {"TRADITIONAL", "TRADITIONAL_STRICT", "TREE", "JSON"},
+	"group_replication_consistency":   {"EVENTUAL", "BEFORE_ON_PRIMARY_FAILOVER", "BEFORE", "AFTER", "BEFORE_AND_AFTER"},
+	"internal_tmp_mem_storage_engine": {"MEMORY", "TempTable"},
+	"myisam_stats_method":             {"nulls_unequal", "nulls_equal", "nulls_ignored"},
+	"rbr_exec_mode":                   {"STRICT", "IDEMPOTENT"},
+	"resultset_metadata":              {"FULL", "NONE"},
+	"session_track_gtids":             {"OFF", "OWN_GTID", "ALL_GTIDS"},
+	"session_track_transaction_info":  {"OFF", "STATE", "CHARACTERISTICS"},
+	"terminology_use_previous":        {"NONE", "BEFORE_8_0_26", "BEFORE_8_2_0"},
+	"updatable_views_with_limit":      {"NO", "YES"},
+	"use_secondary_engine":            {"OFF", "ON", "FORCED"},
+}
+
+// mysqlStorageEngines are the engines MySQL 8.4 runs, as it names them
+// (default_storage_engine takes them in any case; others are 1286).
+var mysqlStorageEngines = []string{"MEMORY", "InnoDB", "PERFORMANCE_SCHEMA", "MyISAM", "MRG_MYISAM", "BLACKHOLE", "CSV", "ARCHIVE"}
+
+// EnumVariableValue checks a value SET assigns to one of MySQL's ENUM
+// variables and returns the value as MySQL names it: a name in any case,
+// or its index. Another string, a numeric string, an index out of range
+// and NULL are 1231, a fraction 1232. default_storage_engine and
+// default_tmp_storage_engine take an engine's name (1286 otherwise).
+func EnumVariableValue(name string, v interface{}) (interface{}, error) {
+	n := bareSystemVariable(name)
+	if n == "default_storage_engine" || n == "default_tmp_storage_engine" {
+		text, ok := v.(string)
+		if sb, isBox := v.(StringBox); isBox {
+			text, ok = sb.String(), true
+		}
+		if !ok {
+			return v, nil
+		}
+		for _, e := range mysqlStorageEngines {
+			if strings.EqualFold(e, text) {
+				return e, nil
+			}
+		}
+		return nil, fmt.Errorf("Unknown storage engine '%s'", text) //nolint:staticcheck // MySQL's message (1286)
+	}
+	values, ok := mysqlEnumVariables[n]
+	if !ok {
+		return v, nil
+	}
+	refuse := func(text string) (interface{}, error) {
+		return nil, fmt.Errorf("Variable '%s' can't be set to the value of '%s'", n, errConvText(text)) //nolint:staticcheck // MySQL's message (1231)
+	}
+	index := func(i int64) (interface{}, error) {
+		if i < 0 || i >= int64(len(values)) {
+			return refuse(strconv.FormatInt(i, 10))
+		}
+		return values[i], nil
+	}
+	switch x := v.(type) {
+	case nil:
+		return refuse("NULL")
+	case bool:
+		if x {
+			return index(1)
+		}
+		return index(0)
+	case int64:
+		return index(x)
+	case int:
+		return index(int64(x))
+	case uint64:
+		if x > uint64(len(values)) {
+			return refuse(strconv.FormatUint(x, 10))
+		}
+		return index(int64(x))
+	case float64, float32, query.Decimal:
+		return nil, fmt.Errorf("Incorrect argument type to variable '%s'", n) //nolint:staticcheck // MySQL's message (1232)
+	case StringBox:
+		return EnumVariableValue(name, x.String())
+	case string:
+		for _, val := range values {
+			if strings.EqualFold(val, x) {
+				return val, nil
+			}
+		}
+		return refuse(x)
+	}
+	return v, nil
+}
+
+// flagSetVariables are MySQL's flag-set variables (Sys_var_flagset),
+// whose defaults name their flags in order.
+var flagSetVariables = map[string]bool{"optimizer_switch": true, "optimizer_trace": true}
+
+// FlagSetVariableValue applies a value SET assigns to a flag-set variable
+// to its current value, as MySQL's Sys_var_flagset does: comma-separated
+// items "flag=on|off|default" (flags in any case) or "default", which
+// makes the defaults the base; a flag named twice, an unknown flag or
+// value, and whitespace are 1231 naming the text from that item on; ""
+// changes nothing; an integer is a bit mask of the flags in order; NULL
+// is 1231 and a fraction 1232.
+func FlagSetVariableValue(name, current string, v interface{}) (interface{}, error) {
+	n := bareSystemVariable(name)
+	if !flagSetVariables[n] {
+		return v, nil
+	}
+	def, _ := mysqlVariableDefaults[n].(string)
+	var flags []string
+	defOn := map[string]bool{}
+	for _, item := range strings.Split(def, ",") {
+		f, val, _ := strings.Cut(item, "=")
+		flags = append(flags, f)
+		defOn[f] = val == "on"
+	}
+	refuse := func(text string) (interface{}, error) {
+		return nil, fmt.Errorf("Variable '%s' can't be set to the value of '%s'", n, errConvText(text)) //nolint:staticcheck // MySQL's message (1231)
+	}
+	write := func(on map[string]bool) string {
+		parts := make([]string, len(flags))
+		for i, f := range flags {
+			state := "off"
+			if on[f] {
+				state = "on"
+			}
+			parts[i] = f + "=" + state
+		}
+		return strings.Join(parts, ",")
+	}
+	switch x := v.(type) {
+	case nil:
+		return refuse("NULL")
+	case float64, float32, query.Decimal:
+		return nil, fmt.Errorf("Incorrect argument type to variable '%s'", n) //nolint:staticcheck // MySQL's message (1232)
+	case int64, int, uint64, bool:
+		var mask uint64
+		switch y := x.(type) {
+		case int64:
+			if y < 0 {
+				return refuse(strconv.FormatInt(y, 10))
+			}
+			mask = uint64(y)
+		case int:
+			if y < 0 {
+				return refuse(strconv.Itoa(y))
+			}
+			mask = uint64(y)
+		case uint64:
+			mask = y
+		case bool:
+			if y {
+				mask = 1
+			}
+		}
+		if len(flags) < 64 && mask>>uint(len(flags)) != 0 {
+			return refuse(strconv.FormatUint(mask, 10))
+		}
+		on := map[string]bool{}
+		for i, f := range flags {
+			on[f] = mask&(1<<uint(i)) != 0
+		}
+		return write(on), nil
+	case StringBox:
+		return FlagSetVariableValue(name, current, x.String())
+	case string:
+		if x == "" {
+			return current, nil
+		}
+		base := map[string]bool{}
+		for _, item := range strings.Split(current, ",") {
+			f, val, _ := strings.Cut(item, "=")
+			base[strings.ToLower(f)] = val == "on"
+		}
+		set, clear, seen := map[string]bool{}, map[string]bool{}, map[string]bool{}
+		useDefault := false
+		pos := 0
+		for _, item := range strings.Split(x, ",") {
+			rest := x[pos:]
+			pos += len(item) + 1
+			if strings.EqualFold(item, "default") {
+				if useDefault {
+					return refuse(rest)
+				}
+				useDefault = true
+				continue
+			}
+			f, val, ok := strings.Cut(item, "=")
+			f = strings.ToLower(f)
+			if _, known := defOn[f]; !ok || !known || seen[f] {
+				return refuse(rest)
+			}
+			seen[f] = true
+			switch strings.ToLower(val) {
+			case "on":
+				set[f] = true
+			case "off":
+				clear[f] = true
+			case "default":
+				if defOn[f] {
+					set[f] = true
+				} else {
+					clear[f] = true
+				}
+			default:
+				return refuse(rest)
+			}
+		}
+		if useDefault {
+			base = defOn
+		}
+		on := map[string]bool{}
+		for _, f := range flags {
+			on[f] = (base[f] && !clear[f]) || set[f]
+		}
+		return write(on), nil
+	}
+	return v, nil
+}
+
+// BlockEncryptionModeValue checks a value SET assigns to
+// block_encryption_mode: aes-128, aes-192 or aes-256 with a mode MySQL
+// takes, any case, stored in lower case (1231 otherwise).
+func BlockEncryptionModeValue(name string, v interface{}) (interface{}, error) {
+	if bareSystemVariable(name) != "block_encryption_mode" {
+		return v, nil
+	}
+	text, ok := v.(string)
+	if sb, isBox := v.(StringBox); isBox {
+		text, ok = sb.String(), true
+	}
+	if !ok {
+		if v == nil {
+			return nil, fmt.Errorf("Variable 'block_encryption_mode' can't be set to the value of 'NULL'") //nolint:staticcheck // MySQL's message (1231)
+		}
+		return v, nil
+	}
+	low := strings.ToLower(text)
+	if key, mode, found := strings.Cut(strings.TrimPrefix(low, "aes-"), "-"); found && strings.HasPrefix(low, "aes-") {
+		switch key {
+		case "128", "192", "256":
+			switch mode {
+			case "ecb", "cbc", "cfb1", "cfb8", "cfb128", "ofb":
+				return low, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("Variable 'block_encryption_mode' can't be set to the value of '%s'", errConvText(text)) //nolint:staticcheck // MySQL's message (1231)
+}
+
+// SystemVariableDefaultText is MySQL 8.4's default of a text system
+// variable, "" for others.
+func SystemVariableDefaultText(name string) string {
+	s, _ := mysqlVariableDefaults[bareSystemVariable(name)].(string)
+	return s
+}
+
+// VariableScopeError is MySQL's error for a SET of system variable name
+// in scope ("" or SESSION/LOCAL, GLOBAL, PERSIST, PERSIST_ONLY) that the
+// variable does not take, checked before its value: 1238 for a read-only
+// variable (PERSIST_ONLY may set it), 1228 for a session variable set
+// GLOBAL or PERSIST, 1229 for a global variable set in the session.
+func VariableScopeError(name, scope string) error {
+	n := bareSystemVariable(name)
+	global := scope == "GLOBAL" || scope == "PERSIST" || scope == "PERSIST_ONLY"
+	switch {
+	case mysqlReadOnlyVariables[n] && scope != "PERSIST_ONLY":
+		return fmt.Errorf("Variable '%s' is a read only variable", n) //nolint:staticcheck // MySQL's message (1238)
+	case global && mysqlSessionOnlyVariables[n]:
+		return fmt.Errorf("Variable '%s' is a SESSION variable and can't be used with SET GLOBAL", n) //nolint:staticcheck // MySQL's message (1228)
+	case !global && mysqlGlobalOnlyVariables[n]:
+		return fmt.Errorf("Variable '%s' is a GLOBAL variable and should be set with SET GLOBAL", n) //nolint:staticcheck // MySQL's message (1229)
+	}
+	return nil
+}
+
+// CharsetCollationVariableValue checks a value SET assigns to
+// character_set_server/_database/_filesystem (a character set, 1115
+// otherwise; utf8 is utf8mb3), collation_connection/_server/_database (a
+// collation, 1273 otherwise; utf8_x is utf8mb3_x) or
+// default_collation_for_utf8mb4 (utf8mb4_0900_ai_ci or
+// utf8mb4_general_ci, 3721 for another collation), returning MySQL's
+// name; NULL is 1231. A DOUBLE variable refuses text (1232). Integers
+// (collation ids) are read by the engine first.
+func CharsetCollationVariableValue(name string, v interface{}) (interface{}, error) {
+	n := bareSystemVariable(name)
+	if sb, ok := v.(StringBox); ok {
+		v = sb.String()
+	}
+	text, isText := v.(string)
+	if SystemVariableKind(n) == 'd' && isText {
+		return nil, fmt.Errorf("Incorrect argument type to variable '%s'", n) //nolint:staticcheck // MySQL's message (1232)
+	}
+	collation := func(t string) (string, bool) {
+		low := strings.ToLower(strings.TrimSpace(t))
+		if rest, ok := strings.CutPrefix(low, "utf8_"); ok {
+			low = "utf8mb3_" + rest
+		}
+		for _, c := range mysqlCollations {
+			if c.name == low {
+				return low, true
+			}
+		}
+		return "", false
+	}
+	switch n {
+	case "character_set_server", "character_set_database", "character_set_filesystem",
+		"collation_connection", "collation_server", "collation_database", "default_collation_for_utf8mb4":
+	default:
+		return v, nil
+	}
+	if v == nil {
+		return nil, fmt.Errorf("Variable '%s' can't be set to the value of 'NULL'", n) //nolint:staticcheck // MySQL's message (1231)
+	}
+	if !isText {
+		return v, nil
+	}
+	switch n {
+	case "character_set_server", "character_set_database", "character_set_filesystem":
+		low := strings.ToLower(strings.TrimSpace(text))
+		if low == "utf8" {
+			low = "utf8mb3"
+		}
+		for _, cs := range mysqlCharacterSets {
+			if cs.name == low {
+				return low, nil
+			}
+		}
+		return nil, fmt.Errorf("Unknown character set: '%s'", text) //nolint:staticcheck // MySQL's message (1115)
+	case "default_collation_for_utf8mb4":
+		c, ok := collation(text)
+		if !ok {
+			return nil, fmt.Errorf("Unknown collation: '%s'", text) //nolint:staticcheck // MySQL's message (1273)
+		}
+		if c != "utf8mb4_0900_ai_ci" && c != "utf8mb4_general_ci" {
+			return nil, fmt.Errorf("Invalid default collation %s: utf8mb4_0900_ai_ci or utf8mb4_general_ci expected", c) //nolint:staticcheck // MySQL's message (3721)
+		}
+		return c, nil
+	}
+	c, ok := collation(text)
+	if !ok {
+		return nil, fmt.Errorf("Unknown collation: '%s'", text) //nolint:staticcheck // MySQL's message (1273)
+	}
+	return c, nil
+}

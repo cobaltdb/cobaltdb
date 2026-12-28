@@ -1,6 +1,9 @@
 package protocol
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Comparisons of strings whose collations MySQL cannot aggregate are 1267
 // (two operands) or 1270 (three), in queries and data changes; a column
@@ -554,5 +557,90 @@ func TestMySQLDecimalWordLimit(t *testing.T) {
 	got := rowsOf("SELECT CAST('99999999999999999999999999999999999' AS DECIMAL(65,30)) * CAST('99999999999.123456789012345678901234567' AS DECIMAL(65,30))")
 	if want := "9999999999912345678899999999999999900000000000.876543211000000000000000000"; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// ENUM and flag-set system variables check their values, and
+// AES_ENCRYPT/AES_DECRYPT follow block_encryption_mode. Results are
+// MySQL 8.4's.
+func TestMySQLEnumVariablesAndAESModes(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	fails("SET completion_type = 'xyz'", 1231)
+	fails("SET completion_type = 5", 1231)
+	fails("SET explain_format = 2.0", 1232)
+	fails("SET session_track_gtids = 'xyz'", 1231)
+	fails("SET default_storage_engine = 'nope'", 1286)
+	fails("SET optimizer_switch = 'mrr=off,mrr=on'", 1231)
+	fails("SET block_encryption_mode = 'aes-512-cbc'", 1231)
+	exec("SET completion_type = 0")
+	exec("SET explain_format = 'tree'")
+	exec("SET default_storage_engine = 'myisam'")
+	exec("SET optimizer_trace = 'enabled=on'")
+	if got := rowsOf("SELECT @@completion_type, @@explain_format, @@default_storage_engine, @@optimizer_trace"); got != "NO_CHAIN|TREE|MyISAM|enabled=on,one_line=off" {
+		t.Errorf("variables: got %q", got)
+	}
+	for mode, want := range map[string]string{
+		"aes-192-cfb1":   "4325BA87",
+		"aes-128-cfb8":   "06D5B87BC21FFA71D2C2FFF468735C2F2DD4BD33F19A9F",
+		"aes-128-ofb":    "068817FEBDF5663B577B6E6287A22428A5978C2DD7C1F4",
+		"aes-256-cfb128": "",
+	} {
+		exec("SET block_encryption_mode = '" + mode + "'")
+		text := "textlonger than sixteen"
+		if mode == "aes-192-cfb1" {
+			text = "text"
+		}
+		got := rowsOf("SELECT HEX(AES_ENCRYPT('" + text + "', 'key', '1234567890123456')), AES_DECRYPT(AES_ENCRYPT('" + text + "', 'key', '1234567890123456'), 'key', '1234567890123456')")
+		if want != "" && got != want+"|"+text {
+			t.Errorf("%s: got %q", mode, got)
+		}
+		if !strings.HasSuffix(got, "|"+text) {
+			t.Errorf("%s: no round trip, %q", mode, got)
+		}
+	}
+	exec("SET block_encryption_mode = 'aes-256-cbc'")
+	if got := rowsOf("SELECT HEX(AES_ENCRYPT('text', 'a much longer key than thirty two bytes long ok', '1234567890123456'))"); got != "22965363629DD297FB7057F5C28CFABE" {
+		t.Errorf("cbc: got %q", got)
+	}
+	fails("SELECT AES_ENCRYPT('text', 'key')", 1582)
+	fails("SELECT AES_ENCRYPT('text', 'key', '123')", 1882)
+	// Key derivation functions.
+	for q, want := range map[string]string{
+		"SELECT HEX(AES_ENCRYPT('text', 'key', '1234567890123456', 'hkdf', 'salt', 'info'))":                     "8EC3809A498FD3573159A00EC7861637",
+		"SELECT HEX(AES_ENCRYPT('text', 'key', '1234567890123456', 'pbkdf2_hmac', 'salt', 10000))":               "078D4A056E4D82C77AD3B22733217E07",
+		"SELECT AES_DECRYPT(AES_ENCRYPT('t', 'k', '1234567890123456', 'hkdf'), 'k', '1234567890123456', 'hkdf')": "t",
+	} {
+		if got := rowsOf(q); got != want {
+			t.Errorf("%s: got %q, want %q", q, got, want)
+		}
+	}
+	exec("SET block_encryption_mode = DEFAULT")
+	fails("SELECT AES_ENCRYPT('text', 'key', NULL, 'HKDF')", 3235)
+	fails("SELECT AES_ENCRYPT('text', 'key', NULL, 'pbkdf2_hmac', 'salt', 10)", 3236)
+	fails("SELECT AES_ENCRYPT('text', 'key', NULL, 'hkdf', NULL)", 3238)
+	if got := rowsOf("SELECT HEX(AES_ENCRYPT('text', 'key'))"); got != "15E36637363712FC2E699B9C95B75393" {
+		t.Errorf("ecb: got %q", got)
+	}
+}
+
+// SET checks a variable's scope before its value, and character set,
+// collation and DOUBLE variables check theirs. Results are MySQL 8.4's.
+func TestMySQLVariableScopes(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	fails("SET max_connections = 10", 1229)
+	fails("SET SESSION max_connections = 10", 1229)
+	fails("SET GLOBAL timestamp = 1", 1228)
+	fails("SET port = 3", 1238)
+	fails("SET GLOBAL version = 'x'", 1238)
+	fails("SET SESSION character_set_server = 'nope'", 1115)
+	fails("SET SESSION collation_server = 'nope'", 1273)
+	fails("SET SESSION collation_server = NULL", 1231)
+	fails("SET SESSION default_collation_for_utf8mb4 = 'utf8mb4_bin'", 3721)
+	fails("SET SESSION long_query_time = '2.5'", 1232)
+	exec("SET SESSION session_track_gtids = OWN_GTID")
+	exec("SET SESSION character_set_database = 'utf8'")
+	exec("SET SESSION collation_database = 'UTF8_BIN'")
+	if got := rowsOf("SELECT @@session_track_gtids, @@character_set_database, @@collation_database"); got != "OWN_GTID|utf8mb3|utf8mb3_bin" {
+		t.Errorf("got %q", got)
 	}
 }

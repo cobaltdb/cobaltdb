@@ -63,6 +63,8 @@ func init() {
 	nativeFunctionArity["MASTER_POS_WAIT"] = functionArity{2, 4, false}
 	nativeFunctionArity["ATAN"] = functionArity{1, 2, false}
 	nativeFunctionArity["RAND"] = functionArity{0, 1, false}
+	nativeFunctionArity["AES_ENCRYPT"] = functionArity{2, 6, false}
+	nativeFunctionArity["AES_DECRYPT"] = functionArity{2, 6, false}
 	for _, f := range []string{"ASCII", "REVERSE", "DAY", "HOUR", "MICROSECOND", "MINUTE",
 		"MONTH", "QUARTER", "SECOND", "YEAR"} {
 		nativeFunctionArity[f] = functionArity{1, 1, true}
