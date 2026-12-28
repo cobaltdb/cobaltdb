@@ -2358,6 +2358,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `capGroupConcat`; embedded calls without a session are not cut) and
   collation_connection when set (`BindConnectionCollation`: the fold of
   literal-only comparisons, `Catalog.literalFold`) and
+  div_precision_increment (`SQLModeFlags.DivPrecisionIncrement`, read by
+  `catalog.DivPrecisionIncrement` and `query.DivPrecisionIncrement`: the
+  digits / and AVG add, never a literal 4) and
   default_week_format (`BindDefaultWeekFormat`, WEEK(date)'s mode; lent
   to parallel workers with the clock) and lc_time_names
   (`BindLCTimeNames`, `catalog_locale.go`: the month and weekday names of
@@ -2365,7 +2368,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   MySQL server; SET checks it by name or id, `lcTimeNamesValue`, as
   `sqlModeValue` reads sql_mode's bit mask and `numericCharsetValue`
   collation ids) and the sql_mode switches the
-  evaluator reads (`BindSQLModeFlags`: NO_UNSIGNED_SUBTRACTION through
+  evaluator reads (`BindSQLModeFlags`: ALLOW_INVALID_DATES in
+  `normalizeTemporalValue`, `temporalParts.invalidDay`, date functions
+  still read such dates as no date; HIGH_NOT_PRECEDENCE and REAL_AS_FLOAT
+  reach the parser as `ParseOptions` through `Session.parserModes`, and
+  REAL is stored as FLOAT, `EngineDialectText`; NO_UNSIGNED_SUBTRACTION through
   `query.UnsignedSubtractionEvaluator`, TIME_TRUNCATE_FRACTIONAL in
   `normalizeDatetimeText`/`normalizeTimeColumnValue`). max_execution_time
   (or a `/*+ MAX_EXECUTION_TIME(n) */` hint) gives a top-level SELECT a
@@ -3852,7 +3859,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   moves a parenthesized query's, WITH query's or set operation's INTO
   onto SELECT * FROM (statement) and refuses others (3954). Loops stop after 10M iterations; a CALL of a
   procedure already running (the context's `procedureCallStackKey`) fails
-  with 1456, and calls nest at most 64 deep (unbounded recursion overflowed
+  with 1456 past the session's max_sp_recursion_depth
+  (`Session.maxSPRecursionDepth`), and calls nest at most 300 deep (unbounded recursion overflowed
   the Go stack and killed the process).
 - **Events** — `pkg/query/event.go` parses CREATE/ALTER/DROP EVENT; the
   catalog stores `EventDef` (times resolved to UTC at creation, body text)
@@ -4662,7 +4670,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   has no INSERT triggers), and a row refused by its column checks or a BEFORE INSERT
   trigger gives its AUTO_INCREMENT value back (`releaseAutoIncrementOnCheck`; the counter stops at the int64 maximum,
   `nextAutoIncrement`: a BIGINT key then repeats it, 1062, and a BIGINT
-  UNSIGNED one, raised there by a value past it, fails with 1467; duplicate keys
+  UNSIGNED one, raised there by a value past it, fails with 1467;
+  auto_increment_increment/_offset bound in `SQLModeFlags` give the
+  series, `autoIncrementAfter`, and the counter holds InnoDB's next value
+  less one, `autoIncrementCounterAfter`, `autoIncrementRaiseTarget`:
+  compare a counter with a generated value through them, never v - 1; duplicate keys
   and foreign keys keep it, as in InnoDB; an explicit value raises the
   counter only for a row that is stored, `explicitAutoRaise`; a row INSERT IGNORE skips gives
   it to the statement's next row, and the statement uses up one value per

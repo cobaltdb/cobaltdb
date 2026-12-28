@@ -51,11 +51,23 @@ func DecimalAverage(sum *big.Rat, count int64, frac int) interface{} {
 	return ExactFraction(truncateRat(q, divisionFrac(frac, 0)))
 }
 
+// divPrecisionIncrement gives the statement's div_precision_increment
+// (the catalog binds it per statement; MySQL's default 4 otherwise).
+var divPrecisionIncrement = func() int { return 4 }
+
+// SetDivPrecisionIncrementSource sets where DivPrecisionIncrement reads
+// the statement's div_precision_increment (the catalog's binding).
+func SetDivPrecisionIncrementSource(f func() int) { divPrecisionIncrement = f }
+
+// DivPrecisionIncrement is the statement's div_precision_increment: the
+// digits a division and AVG add to their scale.
+func DivPrecisionIncrement() int { return divPrecisionIncrement() }
+
 // divisionFrac is the number of fraction digits do_div_mod keeps for
 // operands with fa and fb fraction digits.
 func divisionFrac(fa, fb int) int {
 	f1, f2 := roundUpWords(fa)*9, roundUpWords(fb)*9
-	incr := max(0, 4-(f1-fa)-(f2-fb))
+	incr := max(0, DivPrecisionIncrement()-(f1-fa)-(f2-fb))
 	return roundUpWords(f1+f2+incr) * 9
 }
 

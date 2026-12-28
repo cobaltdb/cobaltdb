@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -170,6 +171,7 @@ func (s *Session) RecordError(code int, msg string) {
 // it failed for RecordError, which puts its error after them, as MySQL's
 // diagnostics area holds a failed statement's warnings.
 func (s *Session) recordFailureConditions(conds []catalog.Condition, total int) {
+	conds, total = s.limitConditions(conds, total)
 	diag := s.formatConditions(conds)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -200,6 +202,7 @@ func (s *Session) recordFailedLocked() {
 // recordConditions replaces the session's conditions with a successful
 // statement's (none clears them).
 func (s *Session) recordConditions(conds []catalog.Condition, total int) {
+	conds, total = s.limitConditions(conds, total)
 	diag := s.formatConditions(conds)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -211,6 +214,37 @@ func (s *Session) recordConditions(conds []catalog.Condition, total int) {
 	s.diag = diag
 	s.diagCount = total
 	s.setDiagnosticVarsLocked(total, 0)
+}
+
+// limitConditions applies the session's sql_notes and max_error_count to
+// a statement's conditions, as MySQL's diagnostics area does: with
+// sql_notes off notes are neither kept nor counted, and only the first
+// max_error_count conditions are kept while warning_count counts them all.
+func (s *Session) limitConditions(conds []catalog.Condition, total int) ([]catalog.Condition, int) {
+	s.mu.Lock()
+	notes, hasNotes := s.systemVars["SQL_NOTES"]
+	limit, hasLimit := s.systemVars["MAX_ERROR_COUNT"]
+	s.mu.Unlock()
+	if hasNotes && fmt.Sprint(notes) == "0" {
+		kept := conds[:0:0]
+		for _, c := range conds {
+			if strings.EqualFold(c.Level, "Note") {
+				total--
+				continue
+			}
+			kept = append(kept, c)
+		}
+		conds = kept
+	}
+	if hasLimit {
+		if n, err := strconv.Atoi(fmt.Sprint(limit)); err == nil && n >= 0 && n < len(conds) {
+			conds = conds[:n]
+		}
+	}
+	if total < len(conds) {
+		total = len(conds)
+	}
+	return conds, total
 }
 
 // formatConditions words conds as the session's diagnostics.

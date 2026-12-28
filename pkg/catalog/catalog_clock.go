@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // Statement clock and session time zone. NOW(), CURRENT_TIMESTAMP,
@@ -385,9 +387,38 @@ type SQLModeFlags struct {
 	// ERROR_FOR_DIVISION_BY_ZERO, so a division by zero is NULL with no
 	// warning or error, in data changes too.
 	NoDivisionByZeroCheck bool
+	// DivPrecisionIncrement is the session's @@div_precision_increment
+	// plus one (0: unset, MySQL's default 4): the digits a division and
+	// AVG add to their scale (DivPrecisionIncrement()).
+	DivPrecisionIncrement int
+	// AllowInvalidDates: a DATE or DATETIME column takes any day 1-31 of
+	// any month ('2024-02-31'), as MySQL's ALLOW_INVALID_DATES does.
+	AllowInvalidDates bool
+	// HighNotPrecedence and RealAsFloat are sql_mode's
+	// HIGH_NOT_PRECEDENCE and REAL_AS_FLOAT, read by the parser
+	// (query.ParseOptions).
+	HighNotPrecedence bool
+	RealAsFloat       bool
+	// AutoIncrementIncrement and AutoIncrementOffset are the session's
+	// auto_increment_increment and auto_increment_offset (0: 1), the
+	// series generated AUTO_INCREMENT values take (autoIncrementStep).
+	AutoIncrementIncrement int64
+	AutoIncrementOffset    int64
 }
 
 var sqlModeFlagSet sync.Map // goroutine id -> SQLModeFlags
+
+// DivPrecisionIncrement is the bound statement's div_precision_increment
+// (MySQL's default 4 unbound): a division's scale is the dividend's plus
+// it, AVG's the argument's plus it, and do_div_mod computes with it.
+func DivPrecisionIncrement() int {
+	if f := boundSQLModeFlags(); f.DivPrecisionIncrement > 0 {
+		return f.DivPrecisionIncrement - 1
+	}
+	return 4
+}
+
+func init() { query.SetDivPrecisionIncrementSource(DivPrecisionIncrement) }
 
 // BindSQLModeFlags binds the session's sql_mode switches on the calling
 // goroutine; the returned function restores the outer binding.

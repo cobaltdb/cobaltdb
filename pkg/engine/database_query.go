@@ -211,6 +211,7 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 		opts.NoBackslashEscapes = true
 	}
 	opts.MySQLGroupConcat = mysqlGroupConcatSession(sess, sql)
+	opts.HighNotPrecedence, opts.RealAsFloat = sess.parserModes(sql)
 	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() && !query.DefinesStoredProgram(sql) {
 		// A trigger, procedure, function or event body keeps its
 		// @variables: it reads the variables of the session running it.
@@ -225,7 +226,7 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 	}
 	var stmt query.Statement
 	var err error
-	if opts.DoubleQuotedStrings || opts.PipesAsOr || opts.NoBackslashEscapes || opts.MySQLGroupConcat || opts.Variables != nil || assigns {
+	if opts.DoubleQuotedStrings || opts.PipesAsOr || opts.NoBackslashEscapes || opts.MySQLGroupConcat || opts.HighNotPrecedence || opts.RealAsFloat || opts.Variables != nil || assigns {
 		if n := query.CountPlaceholders(sql); n > len(args) {
 			return nil, fmt.Errorf("parse error: statement has %d placeholder(s) but %d argument(s) were provided", n, len(args))
 		}
@@ -269,6 +270,7 @@ func (db *DB) ValidateSQLForSession(ctx context.Context, sql string) error {
 		opts.NoBackslashEscapes = true
 	}
 	opts.MySQLGroupConcat = mysqlGroupConcatSession(sess, sql)
+	opts.HighNotPrecedence, opts.RealAsFloat = sess.parserModes(sql)
 	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() && !query.DefinesStoredProgram(sql) {
 		opts.Variables = sess.parseVariable
 	}
@@ -528,6 +530,7 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 				return parseErr
 			}
 		}
+		stmt = db.applyAutoIsNull(ctx, sql, stmt) // sql_auto_is_null (auto_is_null.go)
 		// Feed statement to index advisor for pattern analysis
 		if db.indexAdvisor != nil {
 			db.indexAdvisor.Analyze(stmt)

@@ -1700,7 +1700,8 @@ func (c *Catalog) defaultPrimaryKeyKey(table *TableDef, row []interface{}, hasPr
 }
 
 func (c *Catalog) releaseAutoIncrement(table *TableDef, v int64) bool {
-	return v > 0 && atomic.CompareAndSwapInt64(&table.AutoIncSeq, v, v-1)
+	inc, _ := autoIncrementStep()
+	return v > 0 && atomic.CompareAndSwapInt64(&table.AutoIncSeq, autoIncrementCounterAfter(v, inc), v-1)
 }
 
 // ignoredAutoIncrements counts the AUTO_INCREMENT values an INSERT IGNORE
@@ -1878,8 +1879,9 @@ func (g *ignoredAutoIncrements) finish(err error) {
 		// end (ha_partition::release_auto_increment).
 		return
 	}
+	inc, _ := autoIncrementStep()
 	if g.released > 0 && !g.bulk {
-		atomic.AddInt64(&g.table.AutoIncSeq, g.released)
+		atomic.AddInt64(&g.table.AutoIncSeq, g.released*inc)
 	}
 	var reserved int64
 	switch {
@@ -1892,7 +1894,7 @@ func (g *ignoredAutoIncrements) finish(err error) {
 		// rows reserves three values, not seven.
 		used := g.count
 		if g.maxGen >= g.first {
-			used = g.maxGen - g.first + 1
+			used = (g.maxGen-g.first)/inc + 1 // values of the series, not their span
 		}
 		reserved = bulkReserved(used)
 	case err != nil && g.rows > 1:
@@ -1900,7 +1902,7 @@ func (g *ignoredAutoIncrements) finish(err error) {
 	default:
 		return
 	}
-	last := g.first + reserved - 1
+	last := g.first + reserved*inc - 1 // the counter after the last reserved value
 	for {
 		cur := atomic.LoadInt64(&g.table.AutoIncSeq)
 		if cur < g.first && !g.bulk || cur >= last {
@@ -1927,6 +1929,7 @@ type explicitAutoRaise struct {
 
 // raise lifts table's counter to v when it is below v.
 func (r *explicitAutoRaise) raise(table *TableDef, v int64) {
+	v = autoIncrementRaiseTarget(v)
 	for {
 		cur := atomic.LoadInt64(&table.AutoIncSeq)
 		if v <= cur {
@@ -4152,7 +4155,7 @@ func (c *Catalog) compositeAutoIncrement(table *TableDef, insertColIndices []int
 				if n, ok := exactIntegerValue(val); ok {
 					for {
 						cur := atomic.LoadInt64(&table.AutoIncSeq)
-						if n <= cur || atomic.CompareAndSwapInt64(&table.AutoIncSeq, cur, n) {
+						if n = autoIncrementRaiseTarget(n); n <= cur || atomic.CompareAndSwapInt64(&table.AutoIncSeq, cur, n) {
 							break
 						}
 					}
@@ -4161,7 +4164,10 @@ func (c *Catalog) compositeAutoIncrement(table *TableDef, insertColIndices []int
 			}
 		}
 	}
-	return atomic.AddInt64(&table.AutoIncSeq, 1)
+	if v, err := nextAutoIncrement(table); err == nil {
+		return v
+	}
+	return atomic.LoadInt64(&table.AutoIncSeq)
 }
 
 // autoIncrementPlaceholder reports whether v given for an AUTO_INCREMENT

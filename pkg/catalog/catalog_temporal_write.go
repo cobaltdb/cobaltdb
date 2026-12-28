@@ -83,6 +83,16 @@ func (p temporalParts) zeroInDate() bool {
 	return p.day <= 31 && (p.month == 0 || p.day == 0 || p.day <= daysIn(p.year, time.Month(p.month)))
 }
 
+// invalidDay reports a date whose day passes its month's last but not 31
+// ('2024-02-31'), which DATE and DATETIME columns store as written under
+// sql_mode ALLOW_INVALID_DATES.
+func (p temporalParts) invalidDay() bool {
+	if !boundSQLModeFlags().AllowInvalidDates || p.month < 1 || p.month > 12 || p.day < 1 || p.day > 31 {
+		return false
+	}
+	return p.hour <= 23 && p.min <= 59 && p.sec <= 59
+}
+
 func daysIn(year int, m time.Month) int {
 	if year == 0 && m == time.February {
 		return 28 // MySQL's year 0 is no leap year
@@ -253,7 +263,7 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 		// DATE column too, as MySQL does: it was 1292 there.
 		p, ok = temporalWithOffset(text)
 	}
-	if !ok || (!p.valid() && !(p.zeroInDate() && k != temporalTimestamp && zeroInDateKept())) {
+	if !ok || (!p.valid() && !(p.zeroInDate() && k != temporalTimestamp && zeroInDateKept()) && !(k != temporalTimestamp && p.invalidDay())) {
 		return nil, incorrectTemporal(k, text)
 	}
 	if k == temporalTimestamp && p.zero() && (p.hour != 0 || p.min != 0 || p.sec != 0 || strings.Trim(p.frac, "0") != "") {

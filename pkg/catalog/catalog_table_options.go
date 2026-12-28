@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -86,6 +87,11 @@ func showCreateTableOptions(t *TableDef) string {
 	var b strings.Builder
 	for _, name := range showCreateOptionOrder {
 		v, ok := tableOptionValue(t, name)
+		if !ok && name == "ROW_FORMAT" && showCreateTableVerbose() {
+			// show_create_table_verbosity shows InnoDB's row format when
+			// none was given.
+			v, ok = "DYNAMIC", true
+		}
 		if !ok {
 			continue
 		}
@@ -95,6 +101,17 @@ func showCreateTableOptions(t *TableDef) string {
 		b.WriteString(" " + name + "=" + v)
 	}
 	return b.String()
+}
+
+// showCreateTableVerbose reports the bound session's
+// show_create_table_verbosity.
+func showCreateTableVerbose() bool {
+	if r, ok := boundUserVariables().(SessionVariableReader); ok {
+		if v, ok := r.SessionSystemVariable("show_create_table_verbosity"); ok {
+			return fmt.Sprint(v) == "1"
+		}
+	}
+	return false
 }
 
 // tableCreateOptions is information_schema.TABLES.CREATE_OPTIONS.

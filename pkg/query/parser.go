@@ -34,6 +34,7 @@ type Parser struct {
 	input                  string                                // the SQL text, for result column names
 	noBackslashEscapes     bool                                  // ParseOptions.NoBackslashEscapes
 	mysqlGroupConcat       bool                                  // ParseOptions.MySQLGroupConcat
+	highNotPrecedence      bool                                  // ParseOptions.HighNotPrecedence
 	// conditions maps the names of DECLARE ... CONDITION to the handler
 	// conditions they stand for ("ERRNO:1136", "SQLSTATE:42S98").
 	conditions map[string]string
@@ -1124,6 +1125,12 @@ type ParseOptions struct {
 	// expression (AssignsUserVariables), is where its @variables are read
 	// and written at evaluation time; nil gives it a store of its own.
 	UserVariables UserVariables
+	// HighNotPrecedence binds NOT as tightly as !, as MySQL does with
+	// sql_mode HIGH_NOT_PRECEDENCE: NOT 1 BETWEEN -5 AND 5 is
+	// (NOT 1) BETWEEN -5 AND 5.
+	HighNotPrecedence bool
+	// RealAsFloat reads the type REAL as FLOAT (sql_mode REAL_AS_FLOAT).
+	RealAsFloat bool
 }
 
 // ParseWith parses sql with opts.
@@ -1146,6 +1153,13 @@ func ParseWith(sql string, opts ParseOptions) (Statement, error) {
 			}
 		}
 	}
+	if opts.RealAsFloat {
+		for i := range tokens {
+			if tokens[i].Type == TokenReal && strings.EqualFold(tokens[i].Literal, "REAL") {
+				tokens[i].Literal = "FLOAT"
+			}
+		}
+	}
 	parser := NewParser(tokens)
 	if opts.Strict {
 		parser = NewParserStrict(tokens)
@@ -1153,6 +1167,7 @@ func ParseWith(sql string, opts ParseOptions) (Statement, error) {
 	parser.variables = opts.Variables
 	parser.noBackslashEscapes = opts.NoBackslashEscapes
 	parser.mysqlGroupConcat = opts.MySQLGroupConcat
+	parser.highNotPrecedence = opts.HighNotPrecedence
 	if parser.userVars != nil && opts.UserVariables != nil {
 		parser.userVars = opts.UserVariables
 	}

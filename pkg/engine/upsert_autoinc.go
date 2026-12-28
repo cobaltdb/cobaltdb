@@ -62,25 +62,26 @@ func (r *upsertAutoIncReservation) after(inserted bool, explicit int64) {
 		r.base, r.inserted, r.trailingDup = 0, 0, false // an explicit value moved the counter
 		return
 	}
-	if now != r.prev+1 {
+	gen := catalog.NextAutoIncrementAfter(r.prev)
+	if inc := catalog.AutoIncrementIncrement(); gen == r.prev || now != gen+inc-1 {
 		return // no value generated
 	}
 	if r.base == 0 {
-		r.base = now
+		r.base = gen
 	}
 	r.trailingDup = !inserted
 	if inserted {
 		r.inserted++
 	}
 	if !inserted {
-		r.db.catalog.ReleaseAutoIncrementValue(r.table, now)
+		r.db.catalog.ReleaseAutoIncrementValue(r.table, gen)
 	}
 }
 
 // finish raises the counter past the reservation.
 func (r *upsertAutoIncReservation) finish() {
 	if r.on && r.base > 0 && r.rows > 0 {
-		_ = r.db.catalog.SetAutoIncrementStart(r.table, r.base+r.rows)
+		_ = r.db.catalog.SetAutoIncrementStart(r.table, r.base+r.rows*catalog.AutoIncrementIncrement())
 	}
 	if r.on && r.base > 0 && r.rows == 0 {
 		needed := r.inserted
@@ -91,8 +92,9 @@ func (r *upsertAutoIncReservation) finish() {
 		for batch := int64(1); reserved < needed; batch *= 2 {
 			reserved += batch
 		}
-		if now, _ := r.db.catalog.AutoIncrementCounter(r.table); r.base+reserved > now+1 {
-			_ = r.db.catalog.SetAutoIncrementStart(r.table, r.base+reserved)
+		end := r.base + reserved*catalog.AutoIncrementIncrement()
+		if now, _ := r.db.catalog.AutoIncrementCounter(r.table); end > now+1 {
+			_ = r.db.catalog.SetAutoIncrementStart(r.table, end)
 		}
 	}
 }

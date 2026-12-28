@@ -3121,7 +3121,15 @@ func (db *DB) executeExplainQuery(ctx context.Context, stmt *query.ExplainStmt, 
 					}
 				}
 			}
-			switch stmt.Format {
+			format := stmt.Format
+			if format == "" && !stmt.Analyze && sess != nil {
+				// EXPLAIN without FORMAT takes the session's explain_format
+				// (TRADITIONAL_STRICT is TRADITIONAL).
+				if v, ok := sess.SystemVariable("explain_format"); ok {
+					format = strings.ToUpper(fmt.Sprint(v))
+				}
+			}
+			switch format {
 			case "JSON":
 				return explainAsJSON(rows), nil // explain_formats.go
 			case "TREE":

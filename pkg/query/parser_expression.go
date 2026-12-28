@@ -154,7 +154,7 @@ func (p *Parser) parseAnd() (Expression, error) {
 
 // parseNot parses NOT expressions
 func (p *Parser) parseNot() (Expression, error) {
-	if p.current().Type == TokenNot {
+	if p.current().Type == TokenNot && !p.highNotPrecedence {
 		// Check for NOT EXISTS - handle directly as ExistsExpr{Not: true}
 		if p.peek().Type == TokenExists {
 			p.advance() // consume NOT

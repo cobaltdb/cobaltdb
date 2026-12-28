@@ -89,7 +89,7 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 			rs, rok = 0, true
 		}
 		if x.Operator == TokenSlash && (lok || integerOperand(x.Left, ev)) && (rok || integerOperand(x.Right, ev)) {
-			return ls + 4, true // 10/4 is DECIMAL 2.5000, even of integers (columns too)
+			return ls + DivPrecisionIncrement(), true // 10/4 is DECIMAL 2.5000, even of integers (columns too)
 		}
 		if !lok || !rok {
 			return 0, false
@@ -100,7 +100,7 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 		case TokenStar:
 			return ls + rs, true
 		case TokenSlash:
-			return ls + 4, true // div_precision_increment
+			return ls + DivPrecisionIncrement(), true
 		}
 		return 0, false
 	case *UnaryExpr:
@@ -127,10 +127,10 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 		case "AVG":
 			if len(x.Args) == 1 {
 				if sc, ok := decimalScaleOf(x.Args[0], ev); ok {
-					return sc + 4, true
+					return sc + DivPrecisionIncrement(), true
 				}
 				if integerOperand(x.Args[0], ev) {
-					return 4, true // AVG of integers is a DECIMAL: AVG(LENGTH(s)) is 0.8636
+					return DivPrecisionIncrement(), true // AVG of integers is a DECIMAL: AVG(LENGTH(s)) is 0.8636
 				}
 			}
 		case "UNIX_TIMESTAMP":

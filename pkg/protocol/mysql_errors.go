@@ -1085,6 +1085,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3750 // ER_TABLE_WITHOUT_PK
 	case strings.HasPrefix(msg, "invalid default collation ") && strings.HasSuffix(msg, ": utf8mb4_0900_ai_ci or utf8mb4_general_ci expected"):
 		return 3721 // ER_INVALID_DEFAULT_UTF8MB4_COLLATION
+	case strings.HasPrefix(msg, "variable '") && (strings.HasSuffix(msg, "' is a global variable") || strings.HasSuffix(msg, "' is a session variable")):
+		return 1238 // ER_INCORRECT_GLOBAL_LOCAL_VAR
 	case strings.HasPrefix(msg, "variable '") && strings.HasSuffix(msg, "' is a read only variable"):
 		return 1238 // ER_INCORRECT_GLOBAL_LOCAL_VAR
 	case strings.HasPrefix(msg, "variable '") && strings.HasSuffix(msg, "' is a session variable and can't be used with set global"):
@@ -1113,7 +1115,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 3762
 	case strings.HasPrefix(msg, "expression of functional index '") && has("contains a disallowed function."):
 		return 3758
-	case strings.HasPrefix(msg, "recursive limit 0 (as set by the max_sp_recursion_depth"):
+	case strings.HasPrefix(msg, "recursive limit ") && strings.Contains(msg, " (as set by the max_sp_recursion_depth variable)"):
 		return 1456
 	case strings.HasPrefix(msg, "undeclared variable: "):
 		return 1327

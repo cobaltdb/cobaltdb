@@ -150,8 +150,8 @@ func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertS
 		single.Values = [][]query.Expression{row}
 		before := atomic.LoadInt64(&table.AutoIncSeq)
 		id, n, err := c.Insert(rowCtx, &single, args)
-		if after := atomic.LoadInt64(&table.AutoIncSeq); after == before+1 {
-			reservation.generated(after)
+		if gen := NextAutoIncrementAfter(before); atomic.LoadInt64(&table.AutoIncSeq) == autoIncrementCounterAfter(gen, AutoIncrementIncrement()) && gen != before {
+			reservation.generated(gen)
 		}
 		if err != nil {
 			return lastID, inserted, err
@@ -212,6 +212,7 @@ func (c *Catalog) replaceAttemptAutoIncrement(table *TableDef, pos map[string]in
 	default:
 		return
 	}
+	v = autoIncrementRaiseTarget(v)
 	for {
 		cur := atomic.LoadInt64(&table.AutoIncSeq)
 		if v <= cur || atomic.CompareAndSwapInt64(&table.AutoIncSeq, cur, cappedAutoIncrement(table, v)) {

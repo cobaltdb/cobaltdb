@@ -1326,7 +1326,7 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		case query.TokenSlash:
 			// Division is DECIMAL even of integers (7 / 2 = 3.5000):
 			// the dividend's scale plus div_precision_increment (4).
-			return min(ls+4, maxDecimalScale), scaleDecimal
+			return min(ls+catalog.DivPrecisionIncrement(), maxDecimalScale), scaleDecimal
 		}
 	case *query.SubqueryExpr:
 		// (SELECT SUM(v) FROM t) + 1 has the subquery column's scale.
@@ -1394,7 +1394,7 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		case "AVG":
 			if len(e.Args) == 1 {
 				if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k != scaleUnknown {
-					return min(s+4, maxDecimalScale), scaleDecimal
+					return min(s+catalog.DivPrecisionIncrement(), maxDecimalScale), scaleDecimal
 				}
 			}
 		case "UNIX_TIMESTAMP":
@@ -1660,7 +1660,7 @@ func groupedAggregateWindowScale(e *query.WindowExpr, lookup func(qualifier, col
 		return 0, scaleUnknown, false
 	}
 	if fn == "AVG" {
-		return 4, scaleDecimal, true
+		return catalog.DivPrecisionIncrement(), scaleDecimal, true
 	}
 	return 0, scaleDecimal, true
 }
@@ -2204,7 +2204,7 @@ func fixedFloatArithmeticDecimals(expr query.Expression, lookup func(qualifier, 
 		return 0, false
 	}
 	if be.Operator == query.TokenSlash {
-		return min(maxInt(ld, rd)+4, 30), true // div_precision_increment
+		return min(maxInt(ld, rd)+catalog.DivPrecisionIncrement(), 30), true
 	}
 	return maxInt(ld, rd), true
 }
@@ -2237,7 +2237,7 @@ func fixedFloatAggregateType(fc *query.FunctionCall, lookup func(qualifier, colu
 		return "", false
 	}
 	if name == "AVG" {
-		d = min(d+4, 30)
+		d = min(d+catalog.DivPrecisionIncrement(), 30)
 	}
 	return fmt.Sprintf("DOUBLE(53,%d)", d), true
 }
@@ -2519,7 +2519,7 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		case query.TokenSlash:
 			// MySQL: the dividend's precision plus the divisor's scale plus
 			// div_precision_increment (4): DECIMAL(5,2) / 3 is (9,6).
-			return capP(lp + rs + 4), true
+			return capP(lp + rs + catalog.DivPrecisionIncrement()), true
 		case query.TokenPercent:
 			// MySQL's Item_func_mod: the larger precision (a remainder is
 			// below the divisor): DECIMAL(5,2) % INT is DECIMAL(10,2).
@@ -2581,7 +2581,7 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		case "SUM":
 			return capP(p + 22), true
 		case "AVG":
-			return capP(p + 4), true
+			return capP(p + catalog.DivPrecisionIncrement()), true
 		case "MIN", "MAX", "ABS":
 			return p, true
 		}

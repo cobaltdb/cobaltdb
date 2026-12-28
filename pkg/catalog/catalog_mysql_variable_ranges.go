@@ -787,3 +787,17 @@ func CharsetCollationVariableValue(name string, v interface{}) (interface{}, err
 	}
 	return c, nil
 }
+
+// VariableReadScopeError is MySQL's 1238 for @@SESSION.x (or @@LOCAL.x)
+// of a global variable and @@GLOBAL.x of a session-only one.
+func VariableReadScopeError(name string) error {
+	up := strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(name), "@@"))
+	n := bareSystemVariable(name)
+	switch {
+	case (strings.HasPrefix(up, "SESSION.") || strings.HasPrefix(up, "LOCAL.")) && mysqlGlobalScopeVariables[n]:
+		return fmt.Errorf("Variable '%s' is a GLOBAL variable", n) //nolint:staticcheck // MySQL's message (1238)
+	case strings.HasPrefix(up, "GLOBAL.") && mysqlSessionOnlyVariables[n]:
+		return fmt.Errorf("Variable '%s' is a SESSION variable", n) //nolint:staticcheck // MySQL's message (1238)
+	}
+	return nil
+}

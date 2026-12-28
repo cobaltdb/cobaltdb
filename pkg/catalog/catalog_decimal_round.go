@@ -133,13 +133,13 @@ func (a *sumAccumulator) average(count int64) interface{} {
 		// An exact integer sum (past BIGINT, or a Decimal with no
 		// decimals): MySQL's AVG of it has scale 4.
 		q := new(big.Rat).Quo(a.exact, new(big.Rat).SetInt64(count))
-		return query.ExactFraction(query.RoundRat(q, a.scale+4))
+		return query.ExactFraction(query.RoundRat(q, a.scale+DivPrecisionIncrement()))
 	}
 	if !a.isFloat && (a.isum >= 1<<53 || a.isum <= -(1<<53)) {
 		// An integer sum past 2^53: divided exactly (MySQL's AVG of
 		// integers has scale 4), as a float64 loses its digits.
 		q := new(big.Rat).Quo(new(big.Rat).SetInt64(a.isum), new(big.Rat).SetInt64(count))
-		return query.ExactFraction(query.RoundRat(q, 4))
+		return query.ExactFraction(query.RoundRat(q, DivPrecisionIncrement()))
 	}
 	if !a.isFloat && !a.approx {
 		// An integer sum: MySQL's quotient of a DECIMAL with nine

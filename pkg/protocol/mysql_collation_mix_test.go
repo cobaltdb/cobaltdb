@@ -574,6 +574,10 @@ func TestMySQLEnumVariablesAndAESModes(t *testing.T) {
 	fails("SET block_encryption_mode = 'aes-512-cbc'", 1231)
 	exec("SET completion_type = 0")
 	exec("SET explain_format = 'tree'")
+	exec("CREATE TABLE ef (id INT PRIMARY KEY, v INT)")
+	if got := rowsOf("EXPLAIN SELECT v FROM ef"); !strings.HasPrefix(got, "-> ") {
+		t.Errorf("EXPLAIN under explain_format TREE: got %q", got)
+	}
 	exec("SET default_storage_engine = 'myisam'")
 	exec("SET optimizer_trace = 'enabled=on'")
 	if got := rowsOf("SELECT @@completion_type, @@explain_format, @@default_storage_engine, @@optimizer_trace"); got != "NO_CHAIN|TREE|MyISAM|enabled=on,one_line=off" {
@@ -637,10 +641,162 @@ func TestMySQLVariableScopes(t *testing.T) {
 	fails("SET SESSION collation_server = NULL", 1231)
 	fails("SET SESSION default_collation_for_utf8mb4 = 'utf8mb4_bin'", 3721)
 	fails("SET SESSION long_query_time = '2.5'", 1232)
+	fails("SELECT @@SESSION.max_connections", 1238)
+	fails("SELECT @@LOCAL.version", 1238)
+	fails("SELECT @@GLOBAL.timestamp", 1238)
 	exec("SET SESSION session_track_gtids = OWN_GTID")
 	exec("SET SESSION character_set_database = 'utf8'")
 	exec("SET SESSION collation_database = 'UTF8_BIN'")
 	if got := rowsOf("SELECT @@session_track_gtids, @@character_set_database, @@collation_database"); got != "OWN_GTID|utf8mb3|utf8mb3_bin" {
 		t.Errorf("got %q", got)
 	}
+}
+
+// div_precision_increment sets the digits a division and AVG add to their
+// scale (do_div_mod computes with it). Results are MySQL 8.4's.
+func TestMySQLDivPrecisionIncrement(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE dp (id INT PRIMARY KEY, d DECIMAL(6,2), i INT)")
+	exec("INSERT INTO dp VALUES (1, 1.25, 3), (2, 2.50, 4), (3, 0.33, 7)")
+	exec("SET div_precision_increment = 2")
+	if got := rowsOf("SELECT 1/3, 10/4, AVG(d), AVG(i) FROM dp"); got != "0.33|2.50|1.3600|4.67" {
+		t.Errorf("increment 2: got %q", got)
+	}
+	exec("SET div_precision_increment = 0")
+	if got := rowsOf("SELECT 1/3, 7/2, AVG(i) FROM dp"); got != "0|3|4" {
+		t.Errorf("increment 0: got %q", got)
+	}
+	exec("SET div_precision_increment = 10")
+	if got := rowsOf("SELECT 2/7"); got != "0.2857142857" {
+		t.Errorf("increment 10: got %q", got)
+	}
+}
+
+// sql_notes = 0 keeps notes out of the diagnostics area and its count;
+// max_error_count caps the conditions kept, not warning_count. Results are
+// MySQL 8.4's.
+func TestMySQLSQLNotesAndMaxErrorCount(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("SET sql_notes = 0")
+	exec("DROP TABLE IF EXISTS zz1")
+	if got := rowsOf("SELECT @@warning_count"); got != "0" {
+		t.Errorf("sql_notes = 0: warning_count %q", got)
+	}
+	exec("SET sql_notes = 1")
+	exec("SET max_error_count = 1")
+	exec("DROP TABLE IF EXISTS zz1, zz2, zz3")
+	if got := rowsOf("SHOW WARNINGS"); strings.Contains(got, ";") || !strings.HasPrefix(got, "Note|1051|") || !strings.HasSuffix(got, ".zz1'") {
+		t.Errorf("max_error_count = 1: SHOW WARNINGS %q", got)
+	}
+	if got := rowsOf("SELECT @@warning_count"); got != "3" {
+		t.Errorf("max_error_count = 1: warning_count %q", got)
+	}
+}
+
+// sql_mode ALLOW_INVALID_DATES, HIGH_NOT_PRECEDENCE and REAL_AS_FLOAT.
+// Results are MySQL 8.4's.
+func TestMySQLSQLModeParserAndDateSwitches(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("SET sql_mode = 'HIGH_NOT_PRECEDENCE'")
+	if got := rowsOf("SELECT NOT 1 BETWEEN -5 AND 5, NOT 0 = 1, NOT 1 + 1"); got != "1|1|1" {
+		t.Errorf("HIGH_NOT_PRECEDENCE: got %q", got)
+	}
+	exec("SET sql_mode = DEFAULT")
+	if got := rowsOf("SELECT NOT 1 BETWEEN -5 AND 5, NOT 0 = 1, NOT 1 + 1"); got != "0|1|0" {
+		t.Errorf("default precedence: got %q", got)
+	}
+	exec("SET sql_mode = 'REAL_AS_FLOAT'")
+	exec("CREATE TABLE rf (r REAL)")
+	if got := rowsOf("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'rf'"); got != "float" {
+		t.Errorf("REAL_AS_FLOAT: column type %q", got)
+	}
+	exec("SET sql_mode = 'ALLOW_INVALID_DATES,STRICT_TRANS_TABLES'")
+	exec("CREATE TABLE ad (d DATE, dt DATETIME)")
+	exec("INSERT INTO ad VALUES ('2024-02-31', '2023-04-31 10:00:00')")
+	fails("INSERT INTO ad (d) VALUES ('2024-02-32')", 1292)
+	if got := rowsOf("SELECT d, dt FROM ad"); got != "2024-02-31|2023-04-31 10:00:00" {
+		t.Errorf("ALLOW_INVALID_DATES: got %q", got)
+	}
+	exec("SET sql_mode = DEFAULT")
+	fails("INSERT INTO ad (d) VALUES ('2024-02-31')", 1292)
+}
+
+// auto_increment_increment and auto_increment_offset: generated values
+// follow the series, and the counter keeps InnoDB's next value. Results
+// are MySQL 8.4's.
+func TestMySQLAutoIncrementIncrementOffset(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE TABLE ai5 (id INT AUTO_INCREMENT PRIMARY KEY, v INT UNIQUE)")
+	exec("SET SESSION auto_increment_increment = 3, auto_increment_offset = 2")
+	exec("INSERT INTO ai5 (v) VALUES (1), (2)")
+	exec("INSERT IGNORE INTO ai5 (v) VALUES (1), (3)")
+	exec("INSERT INTO ai5 (v) VALUES (4), (1) ON DUPLICATE KEY UPDATE v = v + 10")
+	exec("INSERT INTO ai5 (v) SELECT 50 UNION ALL SELECT 51 UNION ALL SELECT 52")
+	exec("REPLACE INTO ai5 (v) VALUES (50), (60)")
+	fails("INSERT INTO ai5 (v) VALUES (70), (70)", 1062)
+	exec("INSERT INTO ai5 (v) VALUES (71)")
+	if got := rowsOf("SELECT GROUP_CONCAT(id ORDER BY id) FROM ai5"); got != "2,5,8,14,23,26,29,32,41" {
+		t.Errorf("series: got %q", got)
+	}
+	exec("INSERT INTO ai5 (id, v) VALUES (100, 80)")
+	exec("SET SESSION auto_increment_increment = 1, auto_increment_offset = 1")
+	exec("INSERT INTO ai5 (v) VALUES (81)") // InnoDB's next value after 100 was 101 (series 2, 5, ...)
+	exec("SET SESSION auto_increment_increment = 5, auto_increment_offset = 10")
+	exec("INSERT INTO ai5 (v) VALUES (82)") // an offset past the increment: multiples of it
+	if got := rowsOf("SELECT GROUP_CONCAT(id ORDER BY id) FROM ai5 WHERE v >= 80"); got != "100,101,105" {
+		t.Errorf("after explicit value: got %q", got)
+	}
+}
+
+// sql_auto_is_null = 1: WHERE auto_col IS NULL finds LAST_INSERT_ID()'s
+// row. Results are MySQL 8.4's.
+func TestMySQLSQLAutoIsNull(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE an (id INT AUTO_INCREMENT PRIMARY KEY, v INT)")
+	exec("INSERT INTO an (v) VALUES (5), (6), (7)")
+	if got := rowsOf("SELECT id FROM an WHERE id IS NULL"); got != "" {
+		t.Errorf("sql_auto_is_null off: got %q", got)
+	}
+	exec("SET sql_auto_is_null = 1")
+	if got := rowsOf("SELECT id FROM an WHERE id IS NULL"); got != "1" {
+		t.Errorf("IS NULL: got %q", got)
+	}
+	if got := rowsOf("SELECT id FROM an WHERE id IS NULL AND v > 0"); got != "" {
+		t.Errorf("IS NULL inside AND: got %q", got)
+	}
+	exec("INSERT INTO an (v) VALUES (8)")
+	if got := rowsOf("SELECT x.id FROM an x JOIN an y ON x.id = y.id WHERE x.id IS NULL"); got != "4" {
+		t.Errorf("join: got %q", got)
+	}
+}
+
+// show_create_table_verbosity shows InnoDB's ROW_FORMAT=DYNAMIC when the
+// table gave none, as MySQL 8.4 does.
+func TestMySQLShowCreateTableVerbosity(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE vb (a INT)")
+	exec("SET SESSION show_create_table_verbosity = 1")
+	if got := rowsOf("SHOW CREATE TABLE vb"); !strings.HasSuffix(got, " ROW_FORMAT=DYNAMIC") {
+		t.Errorf("verbose: got %q", got)
+	}
+	exec("SET SESSION show_create_table_verbosity = 0")
+	if got := rowsOf("SHOW CREATE TABLE vb"); strings.Contains(got, "ROW_FORMAT") {
+		t.Errorf("not verbose: got %q", got)
+	}
+}
+
+// max_sp_recursion_depth allows that many recursive CALLs (1456 past it,
+// naming the limit). Results are MySQL 8.4's.
+func TestMySQLMaxSPRecursionDepth(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE PROCEDURE fact(IN n INT, INOUT r BIGINT) BEGIN IF n > 1 THEN SET r = r * n; CALL fact(n - 1, r); END IF; END")
+	exec("SET @r = 1")
+	fails("CALL fact(5, @r)", 1456)
+	exec("SET max_sp_recursion_depth = 10")
+	exec("CALL fact(5, @r)")
+	if got := rowsOf("SELECT @r"); got != "120" {
+		t.Errorf("depth 10: got %q", got)
+	}
+	exec("SET max_sp_recursion_depth = 2")
+	fails("CALL fact(5, @r)", 1456)
 }

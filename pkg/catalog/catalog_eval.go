@@ -1206,6 +1206,9 @@ func (ctx *EvalContext) EvalIdentifier(name string) (interface{}, error) {
 		if strings.HasPrefix(name, "@@") && !IsSystemVariable(name) {
 			return nil, UnknownSystemVariableError(name)
 		}
+		if err := VariableReadScopeError(name); err != nil {
+			return nil, err
+		}
 		return ctx.Catalog.systemVariable(name), nil
 	}
 	for i, col := range ctx.Columns {

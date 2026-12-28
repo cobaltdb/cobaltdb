@@ -348,6 +348,12 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 				s.modeFlags.NoUnsignedSubtraction = true
 			case "TIME_TRUNCATE_FRACTIONAL":
 				s.modeFlags.TimeTruncateFractional = true
+			case "ALLOW_INVALID_DATES":
+				s.modeFlags.AllowInvalidDates = true
+			case "HIGH_NOT_PRECEDENCE":
+				s.modeFlags.HighNotPrecedence = true
+			case "REAL_AS_FLOAT":
+				s.modeFlags.RealAsFloat = true
 			case "ERROR_FOR_DIVISION_BY_ZERO":
 				s.modeFlags.NoDivisionByZeroCheck = false
 			case "STRICT_TRANS_TABLES", "STRICT_ALL_TABLES":
@@ -606,6 +612,10 @@ func (s *Session) variable(name string) (interface{}, bool) {
 // variable's plain value: the wrapper reached them as a value and
 // arithmetic on it failed ("cannot add non-numeric values").
 func (s *Session) parseVariable(name string) (interface{}, bool) {
+	if strings.HasPrefix(name, "@@") && catalog.VariableReadScopeError(name) != nil {
+		// Left to the catalog, which refuses the scope (1238).
+		return nil, false
+	}
 	v, ok := s.variable(name)
 	if !ok || strings.HasPrefix(name, "@@") {
 		return v, ok
@@ -1050,7 +1060,36 @@ func (s *Session) sqlModeFlags() catalog.SQLModeFlags {
 			}
 		}
 	}
+	if v, ok := s.systemVars["DIV_PRECISION_INCREMENT"]; ok {
+		if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n >= 0 && n <= 30 {
+			f.DivPrecisionIncrement = int(n) + 1
+		}
+	}
+	for name, field := range map[string]*int64{"AUTO_INCREMENT_INCREMENT": &f.AutoIncrementIncrement, "AUTO_INCREMENT_OFFSET": &f.AutoIncrementOffset} {
+		if v, ok := s.systemVars[name]; ok {
+			if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n >= 1 && n <= 65535 {
+				*field = n
+			}
+		}
+	}
 	return f
+}
+
+// parserModes are the sql_mode switches the parser reads for sql:
+// HIGH_NOT_PRECEDENCE when it has a NOT, REAL_AS_FLOAT when it names
+// REAL (statements without them keep the statement cache).
+func (s *Session) parserModes(sql string) (highNot, realAsFloat bool) {
+	if s == nil {
+		return false, false
+	}
+	s.mu.Lock()
+	f := s.modeFlags
+	s.mu.Unlock()
+	if !f.HighNotPrecedence && !f.RealAsFloat {
+		return false, false
+	}
+	up := strings.ToUpper(sql)
+	return f.HighNotPrecedence && strings.Contains(up, "NOT"), f.RealAsFloat && strings.Contains(up, "REAL")
 }
 
 // unscopedVariableName is a SET assignment's system variable name as
