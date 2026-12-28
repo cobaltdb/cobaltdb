@@ -772,10 +772,8 @@ func (c *Catalog) streamTableValues(table *TableDef, fn func([][]byte) error) er
 	}
 	pending := map[string][]byte{}
 	if ts := c.getCurrentTxn(); ts != nil {
-		for _, m := range ts.pendingWriteMapsFor(table) {
-			for _, pw := range m.all() {
-				pending[pw.Key] = pw.Value
-			}
+		for k, pw := range ts.pendingRowWrites(table) {
+			pending[k] = pw.Value
 		}
 	}
 	pkeys := make([]string, 0, len(pending))
@@ -803,6 +801,7 @@ func (c *Catalog) streamTableValues(table *TableDef, fn func([][]byte) error) er
 		return nil
 	}
 	pi := 0
+	used := map[string]bool{}
 	for _, tree := range trees {
 		iter, err := tree.Scan(nil, nil)
 		if err != nil {
@@ -822,6 +821,14 @@ func (c *Catalog) streamTableValues(table *TableDef, fn func([][]byte) error) er
 				pi++
 			}
 			if pv, own := pending[k]; own {
+				if len(trees) > 1 {
+					// A key in two partition trees (a moved row's
+					// tombstone): the transaction's version once.
+					if used[k] {
+						continue
+					}
+					used[k] = true
+				}
 				v = pv // the transaction's version of the row
 				if pi < len(pkeys) && pkeys[pi] == k {
 					pi++

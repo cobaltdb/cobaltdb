@@ -218,6 +218,7 @@ func (db *DB) updatePartitions(s *query.UpdateStmt) error {
 			return err
 		}
 		s.Where = andConditions(cond, s.Where)
+		s.PartitionSet = s.Partitions
 		s.Partitions = nil
 	}
 	if from := s.From; from != nil && len(from.Partitions) > 0 && from.Subquery == nil && from.SubqueryStmt == nil {

@@ -19,6 +19,10 @@ import (
 // version is injected at build time via -ldflags="-X main.version=...".
 var version = "dev"
 
+// buildVersion is the version the binary was built with (main's flag
+// variable of the same name hides the package variable there).
+func buildVersion() string { return version }
+
 // Migration represents a single migration
 type Migration struct {
 	Version   int64
@@ -40,11 +44,16 @@ func main() {
 		driver  = flag.String("driver", "mysql", `Driver: "mysql" (a running server over the MySQL protocol) or "cobaltdb" (an embedded database file)`)
 		dsn     = flag.String("dsn", "", `Connection string (required). mysql: "user:pass@tcp(host:3307)/db"; cobaltdb: "database=/path/to/db"`)
 		dir     = flag.String("dir", "./migrations", "Migrations directory")
-		command = flag.String("cmd", "up", "Command: up, down, status, create")
+		command = flag.String("cmd", "up", "Command: up, down, status, create, version")
 		version = flag.Int64("version", 0, "Target version for up/down")
 		name    = flag.String("name", "", "Migration name for create command")
 	)
 	flag.Parse()
+
+	if *command == "version" {
+		fmt.Println("cobaltdb-migrate", buildVersion())
+		return
+	}
 
 	// Scaffolding new migration files does not require a database connection.
 	if *command == "create" {

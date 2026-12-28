@@ -133,6 +133,13 @@ func (ctx *EvalContext) comparisonFoldKind(a, b query.Expression) foldKind {
 	case explicitB:
 		return foldB
 	}
+	if foldA == foldNone && foldB == foldNone && ctx.Catalog != nil &&
+		(ctx.implicitCharOperand(a) && ctx.binaryLiteralOperand(b) || ctx.implicitCharOperand(b) && ctx.binaryLiteralOperand(a)) {
+		// A binary literal is coercible: CAST(x AS CHAR) (implicit)
+		// decides, so CAST('St' AS CHAR) = 0x7374 holds under a _ci
+		// connection collation while 'St' = 0x7374 compares bytes.
+		return ctx.Catalog.literalFold()
+	}
 	if foldA == foldNone && foldB == foldNone && ctx.Catalog != nil && ctx.isLiteralOperand(a) && ctx.isLiteralOperand(b) {
 		// Two literals (or bound values) compare under the default
 		// collation, MySQL's connection collation: 'a' = 'A' is true
@@ -248,6 +255,56 @@ func (ctx *EvalContext) isLiteralOperand(e query.Expression) bool {
 			text = true
 		}
 		return text
+	}
+	return false
+}
+
+// binaryLiteralOperand reports a hex or bit literal or a _binary
+// literal, or a collation-keeping function of literals one of which is
+// such (ELT(2, 'abc', 0x61FF62)): a binary string of coercible derivation.
+func (ctx *EvalContext) binaryLiteralOperand(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.StringLiteral:
+		return x.Hex || strings.EqualFold(x.Introducer, "_binary")
+	case *query.FunctionCall:
+		name := strings.ToUpper(x.Name)
+		if !literalStringFunctions[name] && (!collationKeepingFunctions[name] || name == "MIN" || name == "MAX" || name == "ANY_VALUE") {
+			return false
+		}
+		binary := false
+		for _, a := range collationArgs(x) {
+			switch {
+			case ctx.binaryLiteralOperand(a):
+				binary = true
+			case ctx.isLiteralOperand(a):
+			default:
+				if _, isNumber := a.(*query.NumberLiteral); !isNumber {
+					return false
+				}
+			}
+		}
+		return binary
+	}
+	return false
+}
+
+// implicitCharOperand reports a character string of implicit derivation
+// that takes the connection's collation: CAST(x AS CHAR), or a
+// collation-keeping function of one (LOWER(CAST(x AS CHAR))).
+func (ctx *EvalContext) implicitCharOperand(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.CastExpr:
+		return query.IsCharCast(x) && x.Charset == ""
+	case *query.FunctionCall:
+		name := strings.ToUpper(x.Name)
+		if !collationKeepingFunctions[name] || name == "MIN" || name == "MAX" || name == "ANY_VALUE" {
+			return false
+		}
+		for _, a := range collationArgs(x) {
+			if ctx.implicitCharOperand(a) {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -1107,7 +1164,10 @@ func namedCharsetCollation(e query.Expression) (string, bool) {
 		}
 		if n := strings.ToUpper(x.Name); collationKeepingFunctions[n] || literalStringFunctions[n] {
 			for _, arg := range collationArgs(x) {
-				if name, ok := namedCharsetCollation(arg); ok {
+				// A binary argument decides only when the call is a binary
+				// string (IsBinaryString, asked first): CONCAT(CAST('a' AS
+				// CHAR), _binary 'x') is the connection's collation.
+				if name, ok := namedCharsetCollation(arg); ok && name != "binary" {
 					return name, true
 				}
 			}

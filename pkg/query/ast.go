@@ -476,6 +476,9 @@ type UpdateStmt struct {
 	// Partitions: UPDATE t PARTITION (p, ...) changes only those
 	// partitions' rows.
 	Partitions []string
+	// PartitionSet keeps Partitions once the engine has turned them into
+	// a condition: a row the UPDATE moves must stay in them (1748).
+	PartitionSet []string
 }
 
 func (s *UpdateStmt) nodeType() string { return "UpdateStmt" }
@@ -3718,6 +3721,8 @@ func textArgument(v interface{}) (string, bool) {
 	switch x := v.(type) {
 	case string:
 		return x, true
+	case []byte:
+		return string(x), true
 	case fmt.Stringer:
 		return x.String(), true
 	}

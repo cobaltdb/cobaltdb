@@ -2003,6 +2003,10 @@ func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt 
 	if err := StrictConversionError(); err != nil {
 		return err // its WHERE or SET met a conversion strict mode refuses
 	}
+	entries, err := c.updatePartitionTargets(table, stmt, entries)
+	if err != nil {
+		return err
+	}
 	pkColIdx := -1
 	if len(table.PrimaryKey) > 0 {
 		pkColIdx = table.GetColumnIndex(table.PrimaryKey[0])
@@ -2108,6 +2112,9 @@ func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt 
 			if target != entry.treeName {
 				entry.targetTree = target
 				pkChanged = true
+				if k, fresh := movedRowKey(table); fresh {
+					newKey = []byte(k)
+				}
 				if tt := c.tableTrees[target]; tt != nil {
 					checkTree = tt
 				}
@@ -2564,6 +2571,17 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 	if k, changed := rekeyedPrimaryKey(table, entry); changed {
 		newRowKey = k
 	}
+	// A keyless row moving to another partition takes a new row id.
+	movedKey := ""
+	if len(table.PrimaryKey) == 0 && table.Partition != nil {
+		if v, err := c.partitionValue(table, entry.newRow); err == nil {
+			if name, err := table.partitionForValue(v); err == nil && name != entry.treeName {
+				if k, fresh := movedRowKey(table); fresh {
+					movedKey, newRowKey = k, k
+				}
+			}
+		}
+	}
 
 	var idxUpdates []PendingIndexUpdate
 	for idxName, idxDef := range c.indexes {
@@ -2670,6 +2688,8 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			newKeyStr, ok := string(entry.key), true
 			if len(table.PrimaryKey) > 0 {
 				newKeyStr, ok = buildCompositePK(table, entry.newRow)
+			} else if movedKey != "" && partitionMoved {
+				newKeyStr = movedKey
 			}
 			if !ok {
 				return nil, nil, fmt.Errorf("PRIMARY KEY constraint failed: primary key value is NULL")
@@ -2764,6 +2784,10 @@ func (c *Catalog) attachUpdateRead(entries []updateEntry, n int, rd readSig, tre
 func (c *Catalog) bufferUpdateEntries(table *TableDef, stmt *query.UpdateStmt, entries []updateEntry, ts *catalogTxnState, after func(*updateEntry) error) error {
 	if err := StrictConversionError(); err != nil {
 		return err // its WHERE or SET met a conversion strict mode refuses
+	}
+	entries, err := c.updatePartitionTargets(table, stmt, entries)
+	if err != nil {
+		return err
 	}
 	fke := NewForeignKeyEnforcer(c)
 	untrackReferenceRows := fke.trackUpdatingReferenceRows(stmt.Table, entries)
@@ -3058,4 +3082,65 @@ func (c *Catalog) setChangesUniqueKey(table *TableDef, stmt *query.UpdateStmt) b
 		}
 	}
 	return false
+}
+
+// updatePartitionTargets checks where an UPDATE of a partitioned table
+// moves its rows: a row leaving the statement's PARTITION (...) set is
+// 1748, and under UPDATE IGNORE that row, or one no partition takes
+// (1526), is dropped with the error as a warning, as MySQL does. A table
+// with a primary key runs IGNORE row by row in the engine (dml_ignore.go);
+// a keyless one failed as a whole, and the set was not checked at all.
+func (c *Catalog) updatePartitionTargets(table *TableDef, stmt *query.UpdateStmt, entries []updateEntry) ([]updateEntry, error) {
+	if stmt == nil || table.Partition == nil || (!stmt.Ignore && len(stmt.PartitionSet) == 0) {
+		return entries, nil
+	}
+	var selected map[string]bool
+	if len(stmt.PartitionSet) > 0 {
+		var err error
+		if selected, err = selectedPartitions(table, stmt.PartitionSet); err != nil {
+			return nil, err
+		}
+	}
+	kept := entries[:0:0]
+	for i := range entries {
+		v, err := c.partitionValue(table, entries[i].newRow)
+		var target string
+		if err == nil {
+			target, err = table.partitionForValue(v)
+		}
+		if err == nil && selected != nil && !selected[target] {
+			err = errRowNotInPartitionSet
+		}
+		if IsPartitionMiss(err) {
+			if !stmt.Ignore {
+				return nil, err
+			}
+			noteWarning(err)
+			continue
+		}
+		kept = append(kept, entries[i])
+	}
+	return kept, nil
+}
+
+// movedRowKey is the key a keyless row takes when an UPDATE moves it to
+// another partition: a new row id, as InnoDB inserts the row there with a
+// new DB_ROW_ID (it then follows the partition's other rows in a scan, and
+// no tombstone of the old partition shares its key). A table with an
+// AUTO_INCREMENT column keeps the row's key: its row ids share that
+// counter, which an UPDATE must not advance.
+func movedRowKey(table *TableDef) (string, bool) {
+	if len(table.PrimaryKey) > 0 {
+		return "", false
+	}
+	for i := range table.Columns {
+		if table.Columns[i].AutoIncrement {
+			return "", false
+		}
+	}
+	next, err := nextAutoIncrement(table)
+	if err != nil {
+		return "", false
+	}
+	return formatKey(next), true
 }

@@ -154,18 +154,15 @@ func (c *Catalog) effectiveTableDataWhere(table *TableDef, where query.Expressio
 		iter.Close()
 	}
 	if ts := c.getCurrentTxn(); ts != nil {
-		for _, m := range ts.pendingWriteMapsFor(table) {
-			for _, pw := range m.all() {
-				k := string(pw.Key)
-				ok, err := match(pw.Value)
-				if err != nil {
-					return nil, err
-				}
-				if ok {
-					result[k] = pw.Value
-				} else {
-					delete(result, k)
-				}
+		for k, pw := range ts.pendingRowWrites(table) {
+			ok, err := match(pw.Value)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				result[k] = pw.Value
+			} else {
+				delete(result, k)
 			}
 		}
 	}

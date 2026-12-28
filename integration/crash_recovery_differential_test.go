@@ -87,7 +87,7 @@ func runCrashScenarios(t *testing.T, opts func() *engine.Options) {
 			setup: []string{"CREATE TABLE pc (id INT NOT NULL, a INT, b VARCHAR(5), PRIMARY KEY (id)) PARTITION BY HASH(id) PARTITIONS 3",
 				"INSERT INTO pc VALUES (1, 1, 'x'), (2, 2, 'y'), (3, 3, 'z')"},
 			after: []string{"ALTER TABLE pc ADD COLUMN d INT DEFAULT 7", "ALTER TABLE pc DROP COLUMN b", "ALTER TABLE pc MODIFY a VARCHAR(10)",
-				"CREATE INDEX ia ON pc (a)", "INSERT INTO pc VALUES (4, '4', 8)"},
+				"CREATE INDEX ia ON pc (a)", "INSERT INTO pc VALUES (4, '4', 8)", "ALTER TABLE pc DROP PRIMARY KEY", "INSERT INTO pc VALUES (4, '5', 9)"},
 			checks: []string{"SELECT * FROM pc ORDER BY id", "SELECT id FROM pc WHERE a = '2'", "CHECK TABLE pc"},
 		},
 		"partition-move": {

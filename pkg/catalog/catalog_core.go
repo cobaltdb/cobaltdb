@@ -684,6 +684,39 @@ func (ts *catalogTxnState) pendingWriteMapsFor(table *TableDef) []*pendingTreeWr
 	return maps
 }
 
+// pendingRowWrites yields the transaction's final write of each key of
+// table. A partitioned table's key may be written in two partition trees
+// (a keyless row, or one whose primary key leaves out the partitioning
+// columns, moved by an UPDATE and maybe back): its write is then the live
+// row, else a tombstone. Read in partition order, a later partition's
+// tombstone deleted the row (COUNT(*) missed it).
+func (ts *catalogTxnState) pendingRowWrites(table *TableDef) func(yield func(string, PendingWrite) bool) {
+	maps := ts.pendingWriteMapsFor(table)
+	return func(yield func(string, PendingWrite) bool) {
+		if len(maps) == 1 {
+			for k, pw := range maps[0].all() {
+				if !yield(k, pw) {
+					return
+				}
+			}
+			return
+		}
+		final := map[string]PendingWrite{}
+		for _, m := range maps {
+			for k, pw := range m.all() {
+				if cur, ok := final[k]; !ok || !storedRowLive(cur.Value, len(table.Columns)) {
+					final[k] = pw
+				}
+			}
+		}
+		for k, pw := range final {
+			if !yield(k, pw) {
+				return
+			}
+		}
+	}
+}
+
 // PendingWrite buffers a DML operation for commit-time application when the
 // txn.Manager bridge is active. This avoids holding Catalog.mu during DML.
 type PendingWrite struct {
@@ -2560,22 +2593,30 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 					valueData, found = v, true
 				}
 			} else {
+				// A partitioned table's key may be in two trees: a keyless
+				// row an UPDATE moved leaves its tombstone in the first
+				// partition, which hid the live row.
 				for _, tree := range trees {
 					data, err := tree.Get([]byte(pk))
 					if err == nil {
 						valueData = data
 						found = true
-						break
+						if len(trees) == 1 || storedRowLive(data, len(table.Columns)) {
+							break
+						}
 					}
 				}
 			}
 			// Read-your-writes: pending writes override committed data.
 			if ts := cat.getCurrentTxn(); ts != nil {
-				for _, m := range ts.pendingWriteMapsFor(table) {
+				maps := ts.pendingWriteMapsFor(table)
+				for _, m := range maps {
 					if pw, ok2 := m.get(pk); ok2 {
 						valueData = pw.Value
 						found = true
-						break
+						if len(maps) == 1 || storedRowLive(pw.Value, len(table.Columns)) {
+							break
+						}
 					}
 				}
 			}
@@ -2776,8 +2817,58 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			for _, tree := range trees {
 				totalSize += tree.Size()
 			}
+			if !hasPending && !(canParallel && totalSize >= parallelThreshold) {
+				// A partitioned table without the transaction's writes:
+				// its partitions are read in order, each in key order, and
+				// a LIMIT stops the read (every partition was read first:
+				// LIMIT 5 of 200,000 rows took 45 ms).
+				done := false
+				for _, tree := range trees {
+					if done {
+						break
+					}
+					iter, err := tree.Scan(nil, nil)
+					if err != nil {
+						return nil, nil, fmt.Errorf("select: failed to scan table %s: %w", table.Name, err)
+					}
+					for iter.HasNext() {
+						if cc.canceled() {
+							iter.Close()
+							return nil, nil, cc.err()
+						}
+						_, valueData, err := iter.NextString()
+						if err != nil {
+							iter.Close()
+							return nil, nil, fmt.Errorf("select: failed to read table %s: %w", table.Name, err)
+						}
+						selectedRow, fullRow, ok, err := cat.filterAndProjectRow(valueData, table, stmt, selectCols, args, queryTime, hasWindowFuncs, readCols)
+						if err != nil {
+							iter.Close()
+							return nil, nil, err
+						}
+						if !ok {
+							continue
+						}
+						stop := keep(selectedRow, fullRow)
+						if hasWindowFuncs && sorted == nil {
+							fullRowCopy := make([]interface{}, len(fullRow))
+							copy(fullRowCopy, fullRow)
+							windowFullRows = append(windowFullRows, fullRowCopy)
+						}
+						if stop || (earlyLimit > 0 && len(rows) >= earlyLimit) {
+							done = true
+							break
+						}
+					}
+					iter.Close()
+				}
+				goto scanned
+			}
 			pairs := make([]kvPair, 0, totalSize)
 			seen := make(map[string]int, totalSize)
+			// A key in more than one partition tree (a keyless row an UPDATE
+			// moved leaves its tombstone behind): every position.
+			var dups map[string][]int
 
 			for _, tree := range trees {
 				iter, err := tree.Scan(nil, nil)
@@ -2795,6 +2886,15 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 						return nil, nil, fmt.Errorf("select: failed to read table %s: %w", table.Name, err)
 					}
 					pairs = append(pairs, kvPair{k, valueData})
+					if prev, dup := seen[k]; dup {
+						if dups == nil {
+							dups = map[string][]int{}
+						}
+						if len(dups[k]) == 0 {
+							dups[k] = []int{prev}
+						}
+						dups[k] = append(dups[k], len(pairs)-1)
+					}
 					seen[k] = len(pairs) - 1
 				}
 				iter.Close()
@@ -2803,13 +2903,38 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			// Read-your-writes: overlay buffered writes (INSERT, UPDATE, DELETE).
 			if hasPending {
 				added := false
-				for _, m := range ts.pendingWriteMapsFor(table) {
+				maps := ts.pendingWriteMapsFor(table)
+				var final map[string][]byte
+				if len(maps) > 1 {
+					// A key written in two partitions (a row moved): a live
+					// row wins over the tombstone it left; otherwise the row
+					// was deleted.
+					final = map[string][]byte{}
+					for _, m := range maps {
+						for _, pw := range m.all() {
+							k := string(pw.Key)
+							if cur, ok := final[k]; !ok || !storedRowLive(cur, len(table.Columns)) {
+								final[k] = pw.Value
+							}
+						}
+					}
+				}
+				for _, m := range maps {
 					for _, pw := range m.all() {
 						k := string(pw.Key)
+						value := pw.Value
+						if final != nil {
+							value = final[k]
+						}
 						if idx, ok := seen[k]; ok {
-							pairs[idx].value = pw.Value
+							pairs[idx].value = value
+							for _, j := range dups[k] {
+								if j != idx {
+									pairs[j].value = nil // the key's other copies
+								}
+							}
 						} else {
-							pairs = append(pairs, kvPair{k, pw.Value})
+							pairs = append(pairs, kvPair{k, value})
 							seen[k] = len(pairs) - 1
 							added = true
 						}
@@ -2825,6 +2950,15 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				}
 			}
 
+			if dups != nil && hasPending {
+				kept := pairs[:0]
+				for _, p := range pairs {
+					if p.value != nil {
+						kept = append(kept, p)
+					}
+				}
+				pairs = kept
+			}
 			canParallel = canParallel && len(pairs) >= parallelThreshold
 
 			if canParallel {
@@ -2884,6 +3018,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			}
 		}
 	}
+scanned:
 
 	for _, next := range chain {
 		if sorted == nil || streamErr != nil {
@@ -2975,14 +3110,32 @@ func (cat *Catalog) filterAndProjectRow(valueData []byte, table *TableDef, stmt 
 // otherwise: SELECT k % 10, COUNT(*) ... WHERE id BETWEEN ... took 270 ms
 // on 100,000 rows.
 func (c *Catalog) effectiveTableDataForWhere(table *TableDef, stmt *query.SelectStmt, args []interface{}) (map[string][]byte, bool, error) {
-	if stmt.Where == nil || stmt.AsOf != nil || table.Partition != nil || table.Type == "foreign" {
+	if stmt.Where == nil || stmt.AsOf != nil || table.Type == "foreign" {
 		return nil, false, nil
 	}
-	tree, exists := c.tableTrees[table.Name]
-	if !exists {
-		return nil, false, nil
+	// A partitioned table's rows are in its partition trees (read only
+	// while the transaction has no writes to them: those are keyed by
+	// partition tree).
+	var trees []btree.TreeStore
+	if table.Partition != nil {
+		ts := c.getCurrentTxn()
+		for _, name := range table.getPartitionTreeNames() {
+			if ts != nil && ts.pendingLen() > 0 {
+				if _, has := ts.getPendingWriteMap()[name]; has {
+					return nil, false, nil
+				}
+			}
+			if t, ok := c.tableTrees[name]; ok {
+				trees = append(trees, c.tableTreeForRead(name, t))
+			}
+		}
+	} else {
+		tree, exists := c.tableTrees[table.Name]
+		if !exists {
+			return nil, false, nil
+		}
+		trees = []btree.TreeStore{c.tableTreeForRead(table.Name, tree)}
 	}
-	tree = c.tableTreeForRead(table.Name, tree)
 	alias := ""
 	if stmt.From != nil {
 		alias = stmt.From.Alias
@@ -2997,7 +3150,14 @@ func (c *Catalog) effectiveTableDataForWhere(table *TableDef, stmt *query.Select
 	}
 	result := make(map[string][]byte, len(keys))
 	for _, k := range keys {
-		value, err := tree.Get([]byte(k))
+		var value []byte
+		var err error
+		for _, tree := range trees {
+			// A moved keyless row's tombstone may share its key.
+			if value, err = tree.Get([]byte(k)); err == nil && (len(trees) == 1 || storedRowLive(value, len(table.Columns))) {
+				break
+			}
+		}
 		if pw, ok := pending.get(k); ok {
 			value, err = pw.Value, nil
 		}
@@ -3068,18 +3228,15 @@ func (c *Catalog) getEffectiveTableData(table *TableDef) (map[string][]byte, err
 		// deliberately still nil (appendPendingWriteTs materializes it only
 		// from the second write on), so reading the raw field here silently
 		// skipped read-your-writes for aggregates and joins.
-		for _, m := range ts.pendingWriteMapsFor(table) {
-			for _, pw := range m.all() {
-				k := string(pw.Key)
-				vrow, err := decodeVersionedRow(pw.Value, len(table.Columns))
-				if err != nil {
-					return nil, fmt.Errorf("select: failed to decode pending row in join table %s: %w", table.Name, err)
-				}
-				if vrow.Version.DeletedAt > 0 {
-					delete(result, k)
-				} else {
-					result[k] = pw.Value
-				}
+		for k, pw := range ts.pendingRowWrites(table) {
+			vrow, err := decodeVersionedRow(pw.Value, len(table.Columns))
+			if err != nil {
+				return nil, fmt.Errorf("select: failed to decode pending row in join table %s: %w", table.Name, err)
+			}
+			if vrow.Version.DeletedAt > 0 {
+				delete(result, k)
+			} else {
+				result[k] = pw.Value
 			}
 		}
 	}

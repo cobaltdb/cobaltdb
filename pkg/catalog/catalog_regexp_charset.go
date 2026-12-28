@@ -124,16 +124,21 @@ func binaryStringExpr(e query.Expression, ctx *EvalContext, depth int, blob bool
 			return ok && strings.EqualFold(lit.Value, "binary")
 		}
 		if positions, ok := binaryArgPositions[name]; ok {
-			for _, a := range positionedArgs(x.Args, positions) {
-				if _, null := a.(*query.NullLiteral); !null && binaryStringExpr(a, ctx, depth+1, blob) {
+			args := positionedArgs(x.Args, positions)
+			implicit := ctx.implicitTextAmong(args)
+			for _, a := range args {
+				if _, null := a.(*query.NullLiteral); !null && binaryStringExpr(a, ctx, depth+1, blob) &&
+					!(implicit && ctx.binaryLiteralOperand(unaliased(a))) {
 					return true
 				}
 			}
 			return false
 		}
 		if collationKeepingFunctions[name] {
-			for _, a := range collationArgs(x) {
-				if binaryStringExpr(a, ctx, depth+1, blob) {
+			args := collationArgs(x)
+			implicit := ctx.implicitTextAmong(args)
+			for _, a := range args {
+				if binaryStringExpr(a, ctx, depth+1, blob) && !(implicit && ctx.binaryLiteralOperand(unaliased(a))) {
 					return true
 				}
 			}
@@ -146,6 +151,30 @@ func binaryStringExpr(e query.Expression, ctx *EvalContext, depth int, blob bool
 		}
 		if x.Else != nil && binaryStringExpr(x.Else, ctx, depth+1, blob) {
 			return true
+		}
+	}
+	return false
+}
+
+// implicitTextAmong reports a character string of implicit derivation
+// among args (a CHAR/VARCHAR/TEXT/ENUM/SET column, CAST(x AS CHAR), a
+// string function of one): its collation beats a coercible binary
+// literal's in MySQL's aggregation, so CONCAT(c, 0x41) is c's collation,
+// not binary.
+func (ctx *EvalContext) implicitTextAmong(args []query.Expression) bool {
+	if ctx == nil {
+		return false
+	}
+	for _, a := range args {
+		a = unaliased(a)
+		if ctx.IsTextColumn(a) || ctx.implicitCharOperand(a) {
+			return true
+		}
+		if fc, ok := a.(*query.FunctionCall); ok {
+			if n := strings.ToUpper(fc.Name); collationKeepingFunctions[n] && n != "MIN" && n != "MAX" && n != "ANY_VALUE" &&
+				ctx.implicitTextAmong(collationArgs(fc)) {
+				return true
+			}
 		}
 	}
 	return false

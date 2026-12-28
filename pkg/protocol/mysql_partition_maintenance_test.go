@@ -370,3 +370,97 @@ func TestMySQLPartitionColumnsCollation(t *testing.T) {
 		t.Errorf("rc2 p1 = %q", got)
 	}
 }
+
+// An UPDATE ... PARTITION (...) moving a row out of the named set is 1748
+// (it moved it), and UPDATE IGNORE of a keyless partitioned table skips
+// the rows no partition takes instead of failing as a whole.
+func TestMySQLPartitionUpdateTargets(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE TABLE ku (a INT, b INT, c VARCHAR(5)) PARTITION BY LIST (a) (PARTITION p0 VALUES IN (1, 2), PARTITION p1 VALUES IN (3, 4))")
+	exec("INSERT INTO ku VALUES (1, 1, 'x'), (2, 2, 'y'), (3, 3, 'z')")
+	exec("UPDATE IGNORE ku SET a = a + 1")
+	if got := rowsOf("SELECT a, c FROM ku ORDER BY c"); got != "2|x;3|y;4|z" {
+		t.Errorf("ku = %q", got)
+	}
+	fails("UPDATE ku PARTITION (p0) SET a = 4 WHERE c = 'x'", 1748)
+	exec("UPDATE IGNORE ku PARTITION (p0) SET a = 4 WHERE c = 'x'")
+	if got := rowsOf("SHOW WARNINGS"); got != "Warning|1748|Found a row not matching the given partition set" {
+		t.Errorf("warnings = %q", got)
+	}
+	exec("UPDATE ku PARTITION (p1) SET a = 4 WHERE c = 'y'")
+	if got := rowsOf("SELECT a, c FROM ku ORDER BY c"); got != "2|x;4|y;4|z" {
+		t.Errorf("ku = %q", got)
+	}
+}
+
+// ADD/DROP PRIMARY KEY of a partitioned table rekey the rows in their
+// partition trees (1105 before); a key leaving out a partitioning column
+// is 1503, and KEY () partitioning needs its key (1488).
+func TestMySQLPartitionedPrimaryKeyChange(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE TABLE pk1 (id INT NOT NULL, a INT NOT NULL, c VARCHAR(5), PRIMARY KEY (id, a)) PARTITION BY HASH(a) PARTITIONS 3")
+	exec("INSERT INTO pk1 VALUES (1, 1, 'x'), (2, 2, 'y'), (3, 3, 'z'), (1, 2, 'w')")
+	exec("UPDATE pk1 SET a = 4 WHERE id = 3")
+	exec("ALTER TABLE pk1 DROP PRIMARY KEY")
+	if got := rowsOf("SELECT id, c FROM pk1 PARTITION (p2) ORDER BY id"); got != "1|w;2|y" {
+		t.Errorf("p2 = %q", got)
+	}
+	fails("ALTER TABLE pk1 ADD PRIMARY KEY (id)", 1503)
+	exec("ALTER TABLE pk1 ADD PRIMARY KEY (a, id)")
+	fails("INSERT INTO pk1 VALUES (1, 2, 'dup')", 1062)
+	if got := rowsOf("SELECT c FROM pk1 WHERE a = 4 AND id = 3"); got != "z" {
+		t.Errorf("lookup = %q", got)
+	}
+	if got := rowsOf("CHECK TABLE pk1"); !strings.HasSuffix(got, "|OK") {
+		t.Errorf("CHECK TABLE = %q", got)
+	}
+	exec("CREATE TABLE pk2 (id INT NOT NULL PRIMARY KEY, c INT) PARTITION BY KEY() PARTITIONS 2")
+	fails("ALTER TABLE pk2 DROP PRIMARY KEY", 1488)
+}
+
+// A keyless row an UPDATE moves to another partition takes a new row id,
+// as InnoDB inserts it there (it follows the partition's other rows).
+// Its old key's tombstone in the first partition hid it from index
+// lookups, and a transaction moving it back lost it from COUNT(*).
+func TestMySQLPartitionMovedKeylessRows(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE mv (a INT, s VARCHAR(5), KEY ks (s)) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)")
+	exec("INSERT INTO mv VALUES (15, 'x'), (5, 'y'), (6, 'z')")
+	exec("UPDATE mv SET a = 3 WHERE s = 'x'")
+	exec("UPDATE mv SET a = 20 WHERE s = 'y'")
+	for q, want := range map[string]string{
+		"SELECT a FROM mv WHERE s = 'y'":                "20",
+		"SELECT a, s FROM mv":                           "6|z;3|x;20|y",
+		"SELECT a, s FROM mv LIMIT 1":                   "6|z",
+		"SELECT COUNT(*) FROM mv WHERE s IN ('x', 'y')": "2",
+	} {
+		if got := rowsOf(q); got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+	exec("BEGIN")
+	exec("UPDATE mv SET a = 30 WHERE s = 'z'")
+	exec("UPDATE mv SET a = 8 WHERE s = 'z'")
+	if got := rowsOf("SELECT COUNT(*), SUM(a) FROM mv"); got != "3|31" {
+		t.Errorf("in transaction: %q", got)
+	}
+	exec("COMMIT")
+	if got := rowsOf("SELECT a, s FROM mv"); got != "3|x;8|z;20|y" {
+		t.Errorf("after commit: %q", got)
+	}
+	// Grouped reads through the index (each partition's rows by the
+	// WHERE's index), committed and with the transaction's writes.
+	exec("INSERT INTO mv VALUES (40, 'x'), (2, 'z')")
+	if got := rowsOf("SELECT s, COUNT(*), SUM(a) FROM mv WHERE s IN ('x', 'z') GROUP BY s ORDER BY s"); got != "x|2|43;z|2|10" {
+		t.Errorf("grouped: %q", got)
+	}
+	exec("BEGIN")
+	exec("UPDATE mv SET a = 50 WHERE a = 2")
+	if got := rowsOf("SELECT s, COUNT(*), SUM(a) FROM mv WHERE s = 'z' GROUP BY s"); got != "z|2|58" {
+		t.Errorf("grouped in transaction: %q", got)
+	}
+	exec("ROLLBACK")
+	if got := rowsOf("CHECK TABLE mv"); !strings.HasSuffix(got, "|OK") {
+		t.Errorf("CHECK TABLE = %q", got)
+	}
+}

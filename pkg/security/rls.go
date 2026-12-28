@@ -879,7 +879,6 @@ func matchingOuterParen(expr string) int {
 	return -1
 }
 
-// parseComplexExpression handles AND/OR combinations with proper precedence and parentheses
 func notPolicyExpr(inner PolicyExpr) PolicyExpr {
 	return func(ctx context.Context, row map[string]interface{}) (bool, error) {
 		result, err := inner(ctx, row)
@@ -914,14 +913,6 @@ func orPolicyExpr(leftExpr, rightExpr PolicyExpr) PolicyExpr {
 		}
 		return rightExpr(ctx, row)
 	}
-}
-
-func (m *Manager) parseComplexExpression(expr string) (PolicyExpr, error) {
-	parsed, ok, err := m.parseComplexExpressionDepth(expr, 0)
-	if !ok {
-		return nil, fmt.Errorf("could not parse complex expression")
-	}
-	return parsed, err
 }
 
 func (m *Manager) parseComplexExpressionDepth(expr string, depth int) (PolicyExpr, bool, error) {
