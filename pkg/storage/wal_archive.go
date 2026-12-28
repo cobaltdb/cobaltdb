@@ -224,19 +224,24 @@ func ReplayWALArchive(archiveDir string, bp *BufferPool, c cipher.AEAD, maxLSN u
 		return result, nil
 	}
 
+	var totalArchiveBytes int64
+	for _, segPath := range segments {
+		if info, statErr := os.Stat(segPath); statErr == nil && info != nil {
+			totalArchiveBytes += info.Size()
+		}
+	}
+
 	replayer := &WAL{cipher: c}
+	pendingTxns := make(map[uint64][]*WALRecord)
+	pendingTracker := walRecoveryBufferTracker{maxBytes: totalArchiveBytes}
 	for _, segPath := range segments {
 		// #nosec G304 -- segPath comes from ListWALArchiveSegments(archiveDir).
 		f, err := os.Open(segPath)
 		if err != nil {
 			return nil, fmt.Errorf("open WAL archive segment %s: %w", filepath.Base(segPath), err)
 		}
-		var fileSize int64
-		if info, statErr := f.Stat(); statErr == nil && info != nil {
-			fileSize = info.Size()
-		}
 		replayer.replayOps = nil
-		hitBound, lastLSN, recErr := replayer.recoverFromReader(bp, bufio.NewReader(f), fileSize, maxLSN, maxTime)
+		hitBound, lastLSN, recErr := replayer.recoverFromReaderWithState(bp, bufio.NewReader(f), pendingTxns, &pendingTracker, maxLSN, maxTime)
 		closeErr := f.Close()
 		if recErr != nil {
 			return nil, fmt.Errorf("replay WAL archive segment %s: %w", filepath.Base(segPath), recErr)

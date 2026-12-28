@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -72,6 +73,7 @@ type ProductionConfig struct {
 	EnableLoadShedding   bool
 	LoadShedQueueDepth   int
 	AllowRemoteMetrics   bool
+	HealthTLSConfig      *tls.Config
 	AdminToken           string
 	Logger               *logger.Logger
 }
@@ -307,6 +309,10 @@ func (ps *ProductionServer) startHealthServer() error {
 	listener, err := net.Listen("tcp", ps.Config.HealthAddr)
 	if err != nil {
 		return fmt.Errorf("failed to listen on %s: %w", ps.Config.HealthAddr, err)
+	}
+	if ps.Config.HealthTLSConfig != nil {
+		ps.healthServer.TLSConfig = ps.Config.HealthTLSConfig.Clone()
+		listener = tls.NewListener(listener, ps.healthServer.TLSConfig)
 	}
 
 	ps.wg.Add(1)

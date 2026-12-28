@@ -1798,9 +1798,12 @@ func (w *WAL) RecoverWithBounds(bp *BufferPool, maxLSN uint64, maxTime time.Time
 // a PITR bound (maxLSN or maxTime) halted replay and the highest LSN processed.
 // Caller holds w.mu (or owns an unshared temporary WAL).
 func (w *WAL) recoverFromReader(bp *BufferPool, reader *bufio.Reader, fileSize int64, maxLSN uint64, maxTime time.Time) (hitBound bool, lastLSN uint64, err error) {
-	var pendingTxns = make(map[uint64][]*WALRecord)
-	var pendingTracker walRecoveryBufferTracker
-	pendingTracker.maxBytes = fileSize
+	pendingTxns := make(map[uint64][]*WALRecord)
+	pendingTracker := walRecoveryBufferTracker{maxBytes: fileSize}
+	return w.recoverFromReaderWithState(bp, reader, pendingTxns, &pendingTracker, maxLSN, maxTime)
+}
+
+func (w *WAL) recoverFromReaderWithState(bp *BufferPool, reader *bufio.Reader, pendingTxns map[uint64][]*WALRecord, pendingTracker *walRecoveryBufferTracker, maxLSN uint64, maxTime time.Time) (hitBound bool, lastLSN uint64, err error) {
 	var headerBuf [walHeaderSize]byte // reusable header buffer across readRecord calls
 	var maxTimeNano int64
 	if !maxTime.IsZero() {
