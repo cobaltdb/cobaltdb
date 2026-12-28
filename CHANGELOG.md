@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-28
+
+### Added
+
+- **Live TCP MySQL v4 binlog replication client & SQL control (`P06.2`):**
+  - `pkg/binlog`: Added `EncodeRegisterReplica`, `EncodeBinlogDumpGTID`,
+    `GTIDSet.Snapshot`, `PullBinlogGTID`, and `SyncFromSource` for live TCP
+    replication over MySQL Classic handshake (`caching_sha2_password`,
+    `mysql_native_password`, `AuthSwitchRequest`), `COM_REGISTER_REPLICA`,
+    and `COM_BINLOG_DUMP_GTID` with CRC32 verification and GTID idempotency.
+  - `pkg/engine`: Added `DB.SyncFromMySQLSource` to pull and apply live
+    MySQL v4 GTID binlog streams directly into a CobaltDB database.
+  - `cmd/cobaltdb-cli`: Added `binlog-sync` subcommand
+    (`-source <host:port> [-user root] [-password pw] [-server-id 2] [-executed-gtid <set>] [-timeout 30s]`).
+  - `pkg/protocol`: Wired `CHANGE REPLICATION SOURCE TO ...`,
+    `START REPLICA`, `STOP REPLICA`, `RESET REPLICA [ALL]`, and
+    `SHOW REPLICA STATUS` (plus legacy `CHANGE MASTER TO` / `SLAVE` aliases)
+    with background GTID sync loop and clean shutdown on `MySQLServer.Close()`.
+
 ### Fixed
 
 - RELEASE SAVEPOINT in a session with no transaction is 1305, DROP INDEX `PRIMARY` ON t drops the primary key, DROP PRIMARY KEY alone reports the table copy's records, an index declared USING HASH gets note 3502, and a non-strict INSERT warns 1048 once per NOT NULL column it writes NULLs to (UPDATE per row), a row's warnings come in the order the statement assigns its columns, and an INSERT ... SELECT ... ON DUPLICATE KEY UPDATE value naming target.col is 1052 when the SELECT reads the target unaliased, SET TRANSACTION with a repeated or malformed characteristic is 1064, a read-only session or transaction refuses CREATE/DROP TEMPORARY TABLE (1792) while its COMMIT of temporary table writes succeeds, user variable result columns are nullable, integers LONGLONG of length 21, and JSON wildcard and range paths list the JSON nulls they reach, as in MySQL

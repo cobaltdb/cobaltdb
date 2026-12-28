@@ -129,7 +129,7 @@ These MySQL SQL forms are covered by parser and engine regression tests:
 | Schemas | Single shared database namespace by default; pass `-multi-database` for isolated per-database namespaces |
 | Full-text | Matching and relevance follow InnoDB; live inverted postings are kept in memory (bounded, not persisted across restarts) and `MATCH` falls back to scanning rows past the limit |
 | `ONLY_FULL_GROUP_BY` | Enforced by default in MySQL sessions (`1055`/`1140`) with functional dependency checks |
-| Replication | Native replication protocol plus optional outbound MySQL v4 ROW-format binlog & GTID streaming (`-binlog-dir`, `COM_BINLOG_DUMP_GTID`, `SHOW BINARY LOG STATUS`, `FLUSH BINARY LOGS`); inbound `CHANGE REPLICATION SOURCE` applier is not implemented |
+| Replication | Native replication protocol plus outbound MySQL v4 ROW-format binlog & GTID streaming (`-binlog-dir`, `COM_BINLOG_DUMP_GTID`, `SHOW BINARY LOG STATUS`, `FLUSH BINARY LOGS`) and inbound GTID pull replication (`CHANGE REPLICATION SOURCE TO`, `START/STOP/RESET REPLICA`, `SHOW REPLICA STATUS`, `cobaltdb-cli binlog-apply`/`binlog-sync`) |
 | Spatial | MySQL's internal format, relations, measurements, Cartesian `ST_Union` / `ST_Intersection` / `ST_Difference` / `ST_SymDifference` and `ST_Buffer`; geographic spatial reference systems are refused |
 | Character sets | Storage is UTF-8; connection character sets are converted through `pkg/charset` (MySQL 8.4 tables) |
 | Window functions | `FROM LAST`, `IGNORE NULLS` and `GROUPS` frames are 1235, as in MySQL |

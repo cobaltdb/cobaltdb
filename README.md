@@ -1,7 +1,7 @@
 # CobaltDB
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v0.15.0-blue?style=flat-square" alt="Release v0.15.0">
+  <img src="https://img.shields.io/badge/release-v0.16.0-blue?style=flat-square" alt="Release v0.16.0">
   <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26+">
   <img src="https://img.shields.io/badge/MySQL-8.4_compatible-4479A1?style=flat-square&logo=mysql&logoColor=white" alt="MySQL 8.4 compatible">
   <img src="https://img.shields.io/badge/CGO-free-555?style=flat-square" alt="CGO-free">
@@ -46,7 +46,7 @@ holds a bounded page cache and each statement's working set.
   health endpoints.
 - A single static binary, cross-compiled for Linux, macOS and Windows.
 
-> **Status:** v0.15.0 is a production candidate for single-node use. It is
+> **Status:** v0.16.0 is a production candidate for single-node use. It is
 > not a clustered database: replication has no automatic failover. See
 > [Known differences from MySQL](#known-differences-from-mysql) and
 > [Limitations](#limitations).
@@ -222,9 +222,11 @@ install on MySQL.
   that limit it falls back to scanning rows.
 - **Replication:** Native replication uses CobaltDB's own protocol. Outbound
   MySQL v4 ROW-format binlog + GTID streaming is available via `-binlog-dir`
-  (`COM_BINLOG_DUMP_GTID`, `SHOW BINARY LOG STATUS`, `FLUSH BINARY LOGS`), but
-  inbound MySQL replica applier (`CHANGE REPLICATION SOURCE`) is not
-  implemented.
+  (`COM_BINLOG_DUMP_GTID`, `SHOW BINARY LOG STATUS`, `FLUSH BINARY LOGS`), and
+  inbound GTID-based replication is supported via `CHANGE REPLICATION SOURCE TO`
+  / `START REPLICA` / `STOP REPLICA` / `SHOW REPLICA STATUS` as well as
+  `cobaltdb-cli binlog-apply` and `binlog-sync` (polling-based; no automatic
+  failover or multi-source channels).
 - **Spatial:** Cartesian `ST_Union`, `ST_Intersection`, `ST_Difference`,
   `ST_SymDifference` and `ST_Buffer` are supported; geographic SRS operations
   are refused.
