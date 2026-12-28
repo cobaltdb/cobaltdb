@@ -30,13 +30,6 @@ func RotateEncryptedDatabase(dbPath string, oldCfg, newCfg *EncryptionConfig) er
 		return fmt.Errorf("new encryption config: %w", err)
 	}
 
-	walPath := dbPath + ".wal"
-	if info, err := os.Stat(walPath); err == nil && info.Size() > 0 {
-		return fmt.Errorf("cannot rotate key while uncheckpointed WAL exists (%s, %d bytes); open read-write and checkpoint first", walPath, info.Size())
-	} else if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("stat WAL: %w", err)
-	}
-
 	oldCopy := cloneEncryptionConfig(oldCfg)
 	if len(oldCopy.Salt) == 0 {
 		salt, err := LoadSaltReadOnly(dbPath)
@@ -57,6 +50,13 @@ func RotateEncryptedDatabase(dbPath string, oldCfg, newCfg *EncryptionConfig) er
 		return fmt.Errorf("initialize old cipher: %w", err)
 	}
 	defer func() { _ = srcEnc.Close() }()
+
+	walPath := dbPath + ".wal"
+	if hasUncheckpointed, err := WALHasUncheckpointedRecords(walPath, srcEnc.cipher); err != nil {
+		return fmt.Errorf("check WAL: %w", err)
+	} else if hasUncheckpointed {
+		return fmt.Errorf("cannot rotate key while uncheckpointed WAL exists (%s); open read-write and checkpoint first", walPath)
+	}
 
 	rawSize := srcDisk.Size()
 	encPageSize := int64(PageSize + srcEnc.cipher.NonceSize() + srcEnc.cipher.Overhead())
@@ -119,14 +119,15 @@ func RotateEncryptedDatabase(dbPath string, oldCfg, newCfg *EncryptionConfig) er
 		return fmt.Errorf("close source database: %w", err)
 	}
 
-	if err := os.Rename(tmpPath, dbPath); err != nil {
-		return fmt.Errorf("replace database file: %w", err)
-	}
-	cleanupTmp = false
-
 	if err := PersistSalt(dbPath, dstEnc.config.Salt); err != nil {
 		return fmt.Errorf("persist new salt: %w", err)
 	}
+	if err := os.Rename(tmpPath, dbPath); err != nil {
+		// Restore previous salt on rename failure so the existing DB stays readable.
+		_ = PersistSalt(dbPath, oldCopy.Salt)
+		return fmt.Errorf("replace database file: %w", err)
+	}
+	cleanupTmp = false
 	if err := syncDir(dir); err != nil {
 		return fmt.Errorf("sync directory: %w", err)
 	}

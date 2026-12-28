@@ -10,7 +10,22 @@ import (
 
 // PrometheusMetrics provides Prometheus-compatible metrics export
 type PrometheusMetrics struct {
-	startTime time.Time
+	startTime  time.Time
+	memStatsMu sync.Mutex
+	memStats   runtime.MemStats
+	memStatsAt time.Time
+}
+
+const memStatsCacheTTL = time.Second
+
+func (p *PrometheusMetrics) cachedMemStats() runtime.MemStats {
+	p.memStatsMu.Lock()
+	defer p.memStatsMu.Unlock()
+	if p.memStatsAt.IsZero() || time.Since(p.memStatsAt) >= memStatsCacheTTL {
+		runtime.ReadMemStats(&p.memStats)
+		p.memStatsAt = time.Now()
+	}
+	return p.memStats
 }
 
 // StorageMetrics contains the storage counters exported by Prometheus.
@@ -110,8 +125,7 @@ func (p *PrometheusMetrics) writeTransactionMetrics(w http.ResponseWriter) {
 
 // writeSystemMetrics writes system/runtime metrics
 func (p *PrometheusMetrics) writeSystemMetrics(w http.ResponseWriter) {
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
+	m := p.cachedMemStats()
 
 	// Uptime
 	fmt.Fprintf(w, "# HELP cobaltdb_uptime_seconds Time since server started\n")
