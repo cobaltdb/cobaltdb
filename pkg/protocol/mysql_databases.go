@@ -243,6 +243,16 @@ func (c *MySQLClient) engineDB() *engine.DB {
 // mode it binds the connection to that database's engine and fails with
 // MySQL's 1049 for an unknown name.
 func (c *MySQLClient) selectDatabase(name string) error {
+	if name != "" && !strings.EqualFold(name, "information_schema") && c.server != nil {
+		if authenticator, enabled := c.server.authSnapshot(); enabled && authenticator != nil {
+			if !authenticator.HasAnyPrivilegeOnDatabase(c.username, name) {
+				return &mysqlCodeError{
+					code: 1044,
+					msg:  fmt.Sprintf("Access denied for user '%s'@'%%' to database '%s'", c.username, name),
+				}
+			}
+		}
+	}
 	dbs := c.server.databaseSet()
 	if dbs == nil || name == "" {
 		c.useDatabase(name)

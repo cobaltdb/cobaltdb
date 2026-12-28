@@ -950,6 +950,33 @@ func (a *Authenticator) HasActionOnAnyTable(username, action string) bool {
 	return false
 }
 
+// HasAnyPrivilegeOnDatabase reports whether the user holds any privilege on
+// database (a global grant or any database-/table-scoped grant in database).
+// Protocol USE / COM_INIT_DB uses it to enforce MySQL 1044 before lookup.
+func (a *Authenticator) HasAnyPrivilegeOnDatabase(username, database string) bool {
+	if validateUsername(username) != nil || len(database) > maxPermissionTargetBytes {
+		return false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	user, exists := a.users[username]
+	if !exists {
+		return false
+	}
+	if user.IsAdmin {
+		return true
+	}
+	for _, perm := range user.Permissions {
+		if len(perm.Actions) == 0 {
+			continue
+		}
+		if perm.Database == "" || strings.EqualFold(perm.Database, database) {
+			return true
+		}
+	}
+	return false
+}
+
 // HasAnyPrivilegeOnTable reports whether the user holds some privilege on
 // table (a global grant counts). information_schema lists only such tables,
 // as MySQL does.

@@ -469,6 +469,13 @@ func (al *Logger) Log(eventType EventType, user, action string, opts ...LogOptio
 	}
 }
 
+// categoryFiltersActive reports whether the caller explicitly configured any of
+// the boolean category toggles (as opposed to leaving all four at Go's zero value).
+func (al *Logger) categoryFiltersActive() bool {
+	cfg := al.config
+	return cfg != nil && (cfg.LogQueries || cfg.LogDDL || cfg.LogConnections || cfg.LogFailedLogins)
+}
+
 func (al *Logger) writer() {
 	defer al.wg.Done()
 
@@ -678,15 +685,18 @@ func (al *Logger) maskSensitiveData(event *Event) {
 
 	query := event.Query
 
-	// Mask passwords in CREATE/ALTER USER statements
-	// Pattern: PASSWORD '...' or PASSWORD "..."
+	// Mask passwords in CREATE/ALTER USER and SET PASSWORD statements
+	// Pattern: PASSWORD '...' or PASSWORD "..." or SET PASSWORD FOR <account> = '...'
+	query = maskSetPasswordFor(query)
 	query = maskPasswordPattern(query, "PASSWORD")
 	query = maskPasswordPattern(query, "password")
 
-	// Mask passwords in IDENTIFIED BY clauses
-	// Pattern: IDENTIFIED BY '...' or IDENTIFIED BY "..."
+	// Mask passwords in IDENTIFIED BY and REPLACE clauses
+	// Pattern: IDENTIFIED BY '...' or REPLACE '...'
 	query = maskPasswordPattern(query, "IDENTIFIED BY")
 	query = maskPasswordPattern(query, "identified by")
+	query = maskPasswordPattern(query, "REPLACE")
+	query = maskPasswordPattern(query, "replace")
 
 	// Mask API keys and tokens
 	query = maskPasswordPattern(query, "API_KEY")
@@ -702,6 +712,51 @@ func (al *Logger) maskSensitiveData(event *Event) {
 	query = maskKeyValuePair(query, "pwd")
 
 	event.Query = query
+}
+
+// maskSetPasswordFor masks the password literal in `SET PASSWORD FOR <user> = '...'`.
+func maskSetPasswordFor(query string) string {
+	idx := indexIgnoreCase(query, "SET PASSWORD")
+	if idx == -1 {
+		return query
+	}
+	rest := query[idx+len("SET PASSWORD"):]
+	forIdx := indexIgnoreCase(rest, "FOR")
+	if forIdx == -1 {
+		return query
+	}
+	eqIdx := strings.IndexByte(rest[forIdx:], '=')
+	if eqIdx == -1 {
+		return query
+	}
+	pos := idx + len("SET PASSWORD") + forIdx + eqIdx + 1
+	for pos < len(query) && (query[pos] == ' ' || query[pos] == '\t') {
+		pos++
+	}
+	if pos >= len(query) || (query[pos] != '\'' && query[pos] != '"') {
+		return query
+	}
+	quote := query[pos]
+	start := pos
+	pos++
+	for pos < len(query) {
+		if query[pos] == '\\' && pos+1 < len(query) {
+			pos += 2
+			continue
+		}
+		if query[pos] == quote {
+			if pos+1 < len(query) && query[pos+1] == quote {
+				pos += 2
+				continue
+			}
+			break
+		}
+		pos++
+	}
+	if pos < len(query) {
+		return query[:start+1] + "***" + query[pos:]
+	}
+	return query
 }
 
 // maskPasswordPattern masks passwords after specific keywords
@@ -728,8 +783,19 @@ func maskPasswordPattern(query, keyword string) string {
 			start := pos
 			pos++
 
-			// Find closing quote
-			for pos < len(result) && result[pos] != quote {
+			// Find closing quote, skipping backslash-escaped (\', \") and doubled ('', "") quotes.
+			for pos < len(result) {
+				if result[pos] == '\\' && pos+1 < len(result) {
+					pos += 2
+					continue
+				}
+				if result[pos] == quote {
+					if pos+1 < len(result) && result[pos+1] == quote {
+						pos += 2
+						continue
+					}
+					break
+				}
 				pos++
 			}
 
@@ -906,6 +972,9 @@ func WithMetadata(key string, value interface{}) LogOption {
 
 // LogQuery logs a query event
 func (al *Logger) LogQuery(user, query string, duration time.Duration, rowsAffected int64, err error) {
+	if al.categoryFiltersActive() && !al.config.LogQueries {
+		return
+	}
 	opts := []LogOption{
 		WithQuery(query),
 		WithDuration(duration),
@@ -919,6 +988,9 @@ func (al *Logger) LogQuery(user, query string, duration time.Duration, rowsAffec
 
 // LogDDL logs a DDL event
 func (al *Logger) LogDDL(user, action, query string, err error) {
+	if al.categoryFiltersActive() && !al.config.LogDDL {
+		return
+	}
 	opts := []LogOption{WithQuery(query)}
 	if err != nil {
 		opts = append(opts, WithError(err))
@@ -928,6 +1000,9 @@ func (al *Logger) LogDDL(user, action, query string, err error) {
 
 // LogAuth logs an authentication event
 func (al *Logger) LogAuth(user, action string, success bool, clientIP string, err error) {
+	if (!success || err != nil) && al.categoryFiltersActive() && !al.config.LogFailedLogins {
+		return
+	}
 	opts := []LogOption{WithClientIP(clientIP)}
 	if !success {
 		opts = append(opts, WithError(fmt.Errorf("authentication failed")))
@@ -940,6 +1015,9 @@ func (al *Logger) LogAuth(user, action string, success bool, clientIP string, er
 
 // LogConnection logs a connection event
 func (al *Logger) LogConnection(clientIP, action string, err error) {
+	if al.categoryFiltersActive() && !al.config.LogConnections {
+		return
+	}
 	opts := []LogOption{WithClientIP(clientIP)}
 	if err != nil {
 		opts = append(opts, WithError(err))

@@ -248,22 +248,24 @@ type mysqlColumnTypeHintProvider interface {
 type MySQLServer struct {
 	// databases is the database set in multi-database mode (nil: one
 	// database, db; mysql_databases.go).
-	databases          *Databases
-	db                 *engine.DB
-	listener           net.Listener
-	version            string
-	mu                 sync.Mutex
-	clients            map[uint32]net.Conn
-	sessions           map[uint32]*MySQLClient // for KILL and SHOW PROCESSLIST
-	maxAllowedPacket   atomic.Int64            // 0: defaultMaxAllowedPacket
-	waitTimeout        atomic.Int64            // nanoseconds; 0: defaultMySQLWaitTimeout
-	binlogDir          atomic.Pointer[string]  // optional MySQL v4 binlog directory (SetBinlogDir)
-	binlogWriter       atomic.Pointer[binlog.Writer]
-	replica            *replicaSQLState // optional inbound MySQL replica state (mysql_replica_sql.go)
-	nextID             uint32
-	auth               *auth.Authenticator
-	maxConnections     int
-	allowCleartextAuth bool
+	databases           *Databases
+	db                  *engine.DB
+	listener            net.Listener
+	version             string
+	mu                  sync.Mutex
+	clients             map[uint32]net.Conn
+	sessions            map[uint32]*MySQLClient // for KILL and SHOW PROCESSLIST
+	maxAllowedPacket    atomic.Int64            // 0: defaultMaxAllowedPacket
+	waitTimeout         atomic.Int64            // nanoseconds; 0: defaultMySQLWaitTimeout
+	localInfileDisabled atomic.Bool             // true when SetLocalInfileEnabled(false)
+	maxLocalInfileBytes atomic.Int64            // >0 caps total LOAD DATA LOCAL INFILE stream bytes
+	binlogDir           atomic.Pointer[string]  // optional MySQL v4 binlog directory (SetBinlogDir)
+	binlogWriter        atomic.Pointer[binlog.Writer]
+	replica             *replicaSQLState // optional inbound MySQL replica state (mysql_replica_sql.go)
+	nextID              uint32
+	auth                *auth.Authenticator
+	maxConnections      int
+	allowCleartextAuth  bool
 	// tlsConfig enables TLS (CLIENT_SSL); requireTLS refuses clients that do
 	// not upgrade (MySQL's require_secure_transport).
 	tlsConfig  *tls.Config
@@ -384,6 +386,28 @@ func (s *MySQLServer) maxPacket() int {
 		return int(n)
 	}
 	return defaultMaxAllowedPacket
+}
+
+// SetLocalInfileEnabled controls whether clients may run LOAD DATA LOCAL INFILE
+// (MySQL's local_infile server-side switch). Enabled by default for compatibility;
+// operators can set false to refuse all LOCAL INFILE transfers with error 3948.
+func (s *MySQLServer) SetLocalInfileEnabled(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.localInfileDisabled.Store(!enabled)
+}
+
+// SetMaxLocalInfileBytes bounds the total payload bytes accepted in a single
+// LOAD DATA LOCAL INFILE stream; limit <= 0 leaves streaming uncapped.
+func (s *MySQLServer) SetMaxLocalInfileBytes(limit int64) {
+	if s == nil {
+		return
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	s.maxLocalInfileBytes.Store(limit)
 }
 
 // SetAuthenticator sets the authenticator for the MySQL server.
