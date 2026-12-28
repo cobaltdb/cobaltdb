@@ -25,6 +25,7 @@ type persistedReplicaState struct {
 	Password     string `json:"password,omitempty"`
 	AutoPosition bool   `json:"auto_position"`
 	ServerID     uint32 `json:"server_id"`
+	ConnectRetry int    `json:"connect_retry_sec,omitempty"`
 	ExecutedGTID string `json:"executed_gtid_set"`
 	Running      bool   `json:"running"`
 }
@@ -39,8 +40,10 @@ type replicaSQLState struct {
 	password     string
 	autoPosition bool
 	serverID     uint32
+	connectRetry int // max backoff in seconds (default 5)
 	executed     *binlog.GTIDSet
 	running      bool
+	connected    bool
 	lastError    string
 	cancel       context.CancelFunc
 	done         chan struct{}
@@ -106,6 +109,7 @@ func (s *MySQLServer) SetReplicaStatePath(path string) error {
 	r.password = ps.Password
 	r.autoPosition = ps.AutoPosition
 	r.serverID = ps.ServerID
+	r.connectRetry = ps.ConnectRetry
 	r.executed = execSet
 	shouldResume := ps.Running && ps.Configured && ps.Host != "" && s.db != nil
 	r.mu.Unlock()
@@ -133,6 +137,7 @@ func (r *replicaSQLState) stop(persistStopped bool) {
 	cancel := r.cancel
 	done := r.done
 	r.running = false
+	r.connected = false
 	r.cancel = nil
 	r.done = nil
 	if persistStopped {
@@ -159,6 +164,7 @@ func (r *replicaSQLState) saveLocked() error {
 		Password:     r.password,
 		AutoPosition: r.autoPosition,
 		ServerID:     r.serverID,
+		ConnectRetry: r.connectRetry,
 		ExecutedGTID: r.executed.String(),
 		Running:      r.running,
 	}
@@ -225,7 +231,10 @@ func (r *replicaSQLState) startBackgroundLoop(db *engine.DB) {
 
 	go func() {
 		defer close(done)
-		syncOnce := func() {
+		const baseInterval = 250 * time.Millisecond
+		backoff := baseInterval
+
+		syncOnce := func() bool {
 			r.mu.Lock()
 			prevGTID := r.executed.String()
 			pollCfg := binlog.ReplicaClientConfig{
@@ -245,27 +254,54 @@ func (r *replicaSQLState) startBackgroundLoop(db *engine.DB) {
 			if nextSet != nil {
 				r.executed = nextSet
 			}
+			ok := err == nil
 			if err != nil && loopCtx.Err() == nil {
+				r.connected = false
 				r.lastError = err.Error()
 			} else if err == nil {
+				r.connected = true
 				r.lastError = ""
 			}
 			if r.executed.String() != prevGTID {
 				_ = r.saveLocked()
 			}
 			r.mu.Unlock()
+			return ok
 		}
 
-		// Immediate sync on resume/start, then poll periodically.
-		syncOnce()
-		ticker := time.NewTicker(250 * time.Millisecond)
-		defer ticker.Stop()
+		maxBackoff := func() time.Duration {
+			r.mu.Lock()
+			sec := r.connectRetry
+			r.mu.Unlock()
+			if sec <= 0 {
+				return 5 * time.Second
+			}
+			return time.Duration(sec) * time.Second
+		}
+
+		// Immediate sync on resume/start, then poll with exponential backoff on errors.
+		if !syncOnce() {
+			backoff = baseInterval * 2
+			if capDur := maxBackoff(); backoff > capDur {
+				backoff = capDur
+			}
+		}
+		timer := time.NewTimer(backoff)
+		defer timer.Stop()
 		for {
 			select {
 			case <-loopCtx.Done():
 				return
-			case <-ticker.C:
-				syncOnce()
+			case <-timer.C:
+				if syncOnce() {
+					backoff = baseInterval
+				} else {
+					backoff *= 2
+					if capDur := maxBackoff(); backoff > capDur {
+						backoff = capDur
+					}
+				}
+				timer.Reset(backoff)
 			}
 		}
 	}()
@@ -336,8 +372,14 @@ func (c *MySQLClient) handleChangeReplicationSource(sql string) error {
 			r.password = v
 		case "SOURCE_AUTO_POSITION", "MASTER_AUTO_POSITION":
 			r.autoPosition = v == "1" || strings.EqualFold(v, "TRUE") || strings.EqualFold(v, "ON")
+		case "SOURCE_CONNECT_RETRY", "MASTER_CONNECT_RETRY":
+			sec, serr := strconv.Atoi(v)
+			if serr != nil || sec < 0 || sec > 86400 {
+				return c.sendErrorPacket(1210, fmt.Sprintf("Invalid SOURCE_CONNECT_RETRY: %q", v))
+			}
+			r.connectRetry = sec
 		case "GET_SOURCE_PUBLIC_KEY", "GET_MASTER_PUBLIC_KEY",
-			"SOURCE_SSL", "MASTER_SSL", "SOURCE_CONNECT_RETRY", "MASTER_CONNECT_RETRY",
+			"SOURCE_SSL", "MASTER_SSL",
 			"SOURCE_RETRY_COUNT", "MASTER_RETRY_COUNT":
 			// Accepted for compatibility with MySQL 8.4 tooling.
 		default:
@@ -387,6 +429,7 @@ func (c *MySQLClient) handleStartReplica() error {
 		return c.sendErrorPacket(1236, fmt.Sprintf("START REPLICA initial sync failed: %v", syncErr))
 	}
 	r.lastError = ""
+	r.connected = true
 	r.mu.Unlock()
 
 	r.startBackgroundLoop(db)
@@ -433,8 +476,12 @@ func (c *MySQLClient) handleShowReplicaStatus() (bool, error) {
 	ioRunning := "No"
 	sqlRunning := "No"
 	if r.running {
-		ioRunning = "Yes"
 		sqlRunning = "Yes"
+		if r.connected {
+			ioRunning = "Yes"
+		} else {
+			ioRunning = "Connecting"
+		}
 	}
 	autoPos := int64(0)
 	if r.autoPosition {

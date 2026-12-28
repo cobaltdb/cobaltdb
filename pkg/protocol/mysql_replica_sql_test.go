@@ -291,3 +291,143 @@ func TestMySQLReplicaSQLPersistsAndResumesAcrossRestart(t *testing.T) {
 		t.Fatalf("unexpected resumed SHOW REPLICA STATUS: io=%q sql=%q gtid=%q err=%q", ioRun, sqlRun, execGTID, lastErr)
 	}
 }
+
+func TestMySQLReplicaSQLReconnectsAfterPrimaryOutage(t *testing.T) {
+	dir := t.TempDir()
+	primaryPath := filepath.Join(dir, "primary.db")
+	replicaPath := filepath.Join(dir, "replica.db")
+	binlogDir := filepath.Join(dir, "binlog")
+
+	primary, err := engine.Open(primaryPath, nil)
+	if err != nil {
+		t.Fatalf("open primary: %v", err)
+	}
+	defer func() { _ = primary.Close() }()
+
+	bw, err := binlog.OpenWriter(binlog.Config{
+		Dir:        binlogDir,
+		BaseName:   "binlog",
+		ServerID:   1,
+		ServerUUID: primary.ServerUUID(),
+	})
+	if err != nil {
+		t.Fatalf("OpenWriter: %v", err)
+	}
+	defer func() { _ = bw.Close() }()
+	primary.SetBinlogWriter(bw)
+	defer primary.SetBinlogWriter(nil)
+
+	ctx := context.Background()
+	ddl := `CREATE TABLE heartbeats (id INT PRIMARY KEY, tag VARCHAR(32))`
+	if _, err := primary.Exec(ctx, ddl); err != nil {
+		t.Fatalf("CREATE TABLE: %v", err)
+	}
+	if _, err := bw.WriteQuery("app", ddl, time.Now().UTC()); err != nil {
+		t.Fatalf("WriteQuery: %v", err)
+	}
+	if _, err := primary.Exec(ctx, `INSERT INTO heartbeats VALUES (1, 'before-outage')`); err != nil {
+		t.Fatalf("INSERT 1: %v", err)
+	}
+	if _, err := primary.FlushCommittedBinlogRows("app"); err != nil {
+		t.Fatalf("flush 1: %v", err)
+	}
+
+	primarySrv1 := NewMySQLServer(primary, "8.4.6-CobaltDB")
+	primarySrv1.SetBinlogDir(binlogDir)
+	primarySrv1.SetBinlogWriter(bw)
+	if err := primarySrv1.Listen("127.0.0.1:0"); err != nil {
+		t.Fatalf("primarySrv1 Listen: %v", err)
+	}
+	primaryAddr := primarySrv1.Addr().String()
+	_, portStr, err := net.SplitHostPort(primaryAddr)
+	if err != nil {
+		t.Fatalf("SplitHostPort: %v", err)
+	}
+
+	replica, err := engine.Open(replicaPath, nil)
+	if err != nil {
+		t.Fatalf("open replica: %v", err)
+	}
+	defer func() { _ = replica.Close() }()
+
+	replicaSrv := NewMySQLServer(replica, "8.4.6-CobaltDB")
+	if err := replicaSrv.Listen("127.0.0.1:0"); err != nil {
+		t.Fatalf("replicaSrv Listen: %v", err)
+	}
+	defer func() { _ = replicaSrv.Close() }()
+
+	db, err := sql.Open("mysql", fmt.Sprintf("root@tcp(%s)/app?tls=false", replicaSrv.Addr().String()))
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.ExecContext(ctx, fmt.Sprintf(
+		"CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=%s, SOURCE_USER='root', SOURCE_AUTO_POSITION=1, SOURCE_CONNECT_RETRY=1",
+		portStr,
+	)); err != nil {
+		t.Fatalf("CHANGE REPLICATION SOURCE TO: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "START REPLICA"); err != nil {
+		t.Fatalf("START REPLICA: %v", err)
+	}
+
+	// Simulate primary outage by closing primarySrv1.
+	_ = primarySrv1.Close()
+
+	// Wait for replica to observe the outage and report Replica_IO_Running = "Connecting".
+	var srcHost, srcUser, ioRun, sqlRun, execGTID, lastErr string
+	var srcPort, autoPos int
+	outageDeadline := time.Now().Add(3 * time.Second)
+	for {
+		if err := db.QueryRowContext(ctx, "SHOW REPLICA STATUS").Scan(
+			&srcHost, &srcUser, &srcPort, &ioRun, &sqlRun, &execGTID, &autoPos, &lastErr,
+		); err != nil {
+			t.Fatalf("SHOW REPLICA STATUS during outage: %v", err)
+		}
+		if ioRun == "Connecting" && lastErr != "" {
+			break
+		}
+		if time.Now().After(outageDeadline) {
+			t.Fatalf("expected Connecting + non-empty Last_Error during outage, got io=%q err=%q", ioRun, lastErr)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// Bring primary back on the same address and write row 2.
+	if _, err := primary.Exec(ctx, `INSERT INTO heartbeats VALUES (2, 'after-outage')`); err != nil {
+		t.Fatalf("INSERT 2: %v", err)
+	}
+	if _, err := primary.FlushCommittedBinlogRows("app"); err != nil {
+		t.Fatalf("flush 2: %v", err)
+	}
+	primarySrv2 := NewMySQLServer(primary, "8.4.6-CobaltDB")
+	primarySrv2.SetBinlogDir(binlogDir)
+	primarySrv2.SetBinlogWriter(bw)
+	if err := primarySrv2.Listen(primaryAddr); err != nil {
+		t.Fatalf("primarySrv2 Listen(%s): %v", primaryAddr, err)
+	}
+	defer func() { _ = primarySrv2.Close() }()
+
+	// Replica must automatically reconnect, replicate row 2, and clear Last_Error.
+	recoverDeadline := time.Now().Add(5 * time.Second)
+	var tag string
+	for {
+		if err := db.QueryRowContext(ctx, "SELECT tag FROM heartbeats WHERE id = 2").Scan(&tag); err == nil && tag == "after-outage" {
+			break
+		}
+		if time.Now().After(recoverDeadline) {
+			t.Fatalf("timed out waiting for replica to reconnect and replicate row 2")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	if err := db.QueryRowContext(ctx, "SHOW REPLICA STATUS").Scan(
+		&srcHost, &srcUser, &srcPort, &ioRun, &sqlRun, &execGTID, &autoPos, &lastErr,
+	); err != nil {
+		t.Fatalf("SHOW REPLICA STATUS after recovery: %v", err)
+	}
+	if ioRun != "Yes" || sqlRun != "Yes" || lastErr != "" {
+		t.Fatalf("expected recovered replica status Yes/Yes with empty error, got io=%q sql=%q err=%q", ioRun, sqlRun, lastErr)
+	}
+}
