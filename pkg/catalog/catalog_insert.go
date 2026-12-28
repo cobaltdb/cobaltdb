@@ -941,6 +941,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			key, skipRow, insertErr = c.validateInsertRowSnapshot(table, rowTree, stmt, rowValues, args, compositePK || triggerKeyed, key, ts, snap.indexes, snap.fkRefs)
 			if insertErr != nil {
 				c.releaseAutoIncrementOnCheck(table, autoIncValue, insertErr)
+				if refusedBeforeWrite(insertErr) {
+					ignored.ungenerated(autoIncValue) // no value allocated
+				}
 				break
 			}
 			if k, ok := c.defaultPrimaryKeyKey(table, rowValues, hasPrimaryKey, compositePK, autoIncValue); ok {
@@ -1721,6 +1724,7 @@ type ignoredAutoIncrements struct {
 	bulk     bool  // reserved in doubling batches (INSERT ... SELECT)
 	first    int64 // the statement's first generated value
 	count    int64 // values generated
+	maxGen   int64 // the largest value generated
 }
 
 // newAutoIncrementReservation tracks an INSERT's AUTO_INCREMENT values;
@@ -1754,6 +1758,9 @@ func (g *ignoredAutoIncrements) generated(v int64) {
 		g.first = v
 	}
 	g.count++
+	if v > g.maxGen {
+		g.maxGen = v
+	}
 }
 
 // ungenerated takes back a value generated tells of: a BEFORE INSERT
@@ -1765,6 +1772,9 @@ func (g *ignoredAutoIncrements) ungenerated(v int64) {
 	g.count--
 	if g.first == v {
 		g.first = 0
+	}
+	if g.maxGen == v {
+		g.maxGen = v - 1
 	}
 }
 
@@ -1868,7 +1878,7 @@ func (g *ignoredAutoIncrements) finish(err error) {
 		// end (ha_partition::release_auto_increment).
 		return
 	}
-	if g.released > 0 {
+	if g.released > 0 && !g.bulk {
 		atomic.AddInt64(&g.table.AutoIncSeq, g.released)
 	}
 	var reserved int64
@@ -1876,7 +1886,15 @@ func (g *ignoredAutoIncrements) finish(err error) {
 	case g.first == 0:
 		return
 	case g.bulk:
-		reserved = bulkReserved(g.count)
+		// The batches cover the values the rows used: a skipped row's
+		// value went to the next row (InnoDB's restore_auto_increment),
+		// so INSERT IGNORE ... SELECT of two duplicates and three new
+		// rows reserves three values, not seven.
+		used := g.count
+		if g.maxGen >= g.first {
+			used = g.maxGen - g.first + 1
+		}
+		reserved = bulkReserved(used)
 	case err != nil && g.rows > 1:
 		reserved = g.rows
 	default:
@@ -1885,8 +1903,10 @@ func (g *ignoredAutoIncrements) finish(err error) {
 	last := g.first + reserved - 1
 	for {
 		cur := atomic.LoadInt64(&g.table.AutoIncSeq)
-		if cur < g.first || cur >= last {
-			return // the first value was given back: nothing was reserved
+		if cur < g.first && !g.bulk || cur >= last {
+			// The first value was given back: nothing was reserved (a
+			// bulk insert's batch stays used even then).
+			return
 		}
 		if atomic.CompareAndSwapInt64(&g.table.AutoIncSeq, cur, last) {
 			return
@@ -1944,12 +1964,19 @@ func (r *explicitAutoRaise) keep() {
 // foreign key violations keep the value, as InnoDB consumes it when the
 // write itself fails.
 func (c *Catalog) releaseAutoIncrementOnCheck(table *TableDef, v int64, err error) {
-	var dup *DuplicateKeyError
-	var fk *ForeignKeyError
-	if errors.As(err, &dup) || errors.As(err, &fk) {
+	if !refusedBeforeWrite(err) {
 		return
 	}
 	c.releaseAutoIncrement(table, v)
+}
+
+// refusedBeforeWrite reports a row error MySQL raises while it fills the
+// row, before the handler allocates an AUTO_INCREMENT value: anything but
+// a duplicate key or a foreign key violation.
+func refusedBeforeWrite(err error) bool {
+	var dup *DuplicateKeyError
+	var fk *ForeignKeyError
+	return err != nil && !errors.As(err, &dup) && !errors.As(err, &fk)
 }
 
 func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insertColumns []string, valueRow []query.Expression, args []interface{}, autoIncValue int64, rowValues []interface{}, checkDefaults bool) error {
@@ -2375,7 +2402,9 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 			ctx, table, stmt, args, valueRow, numInsertCols,
 			insertColIndices, insertColumns, compositePK, ts, tree, &raise,
 		)
-		ignored.generated(autoIncValue)
+		if !refusedBeforeWrite(rowErr) {
+			ignored.generated(autoIncValue) // a row refused while filled allocates none
+		}
 		if rowErr != nil {
 			insertErr = rowErr
 			break

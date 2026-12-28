@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- CONVERT(X'..' USING cs) of a hex constant keeps cs's default collation, as MySQL's: COLLATION() reports it (latin1_swedish_ci, utf8mb4_0900_ai_ci under any connection collation), it wins a comparison with a literal, and a regular expression function's 3995 names it.
+- A recursive CTE member that names the CTE twice, in a derived table or in another subquery is 3577, as in MySQL; it ran (a self-join of the CTE failed with 1052 instead).
+- INSERT IGNORE ... SELECT and REPLACE ... SELECT reserve InnoDB's AUTO_INCREMENT batches for the values their rows use (a skipped row's value goes to the next row), not one per row read, and a statement of duplicates only still uses one value.
+- INSERT ... SELECT ... ON DUPLICATE KEY UPDATE leaves the AUTO_INCREMENT counter where InnoDB does: a duplicate row's value goes to the next row, and the counter ends past the bulk reservations of 1, 2, 4, ... values (two duplicate rows use one value, five new rows seven); duplicates used no value at all.
+- DROP TABLE of several tables, more than one of them missing, is 1051 naming every missing table ('db.a,db.b') and drops none, as MySQL 8's atomic DDL does; DROP VIEW's list of missing views is qualified the same way.
+- A session whose sql_mode lacks ERROR_FOR_DIVISION_BY_ZERO (SET sql_mode = '' or 'STRICT_TRANS_TABLES') gets NULL for a division by zero with no 1365 warning, and a strict INSERT/UPDATE stores the NULL instead of failing, as in MySQL.
+
 ## [0.20.0] - 2026-12-28
 
 ### Security & Hardening

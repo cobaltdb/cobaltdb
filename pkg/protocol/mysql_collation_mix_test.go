@@ -358,3 +358,123 @@ func TestMySQLExecuteDecimalVariable(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// Without ERROR_FOR_DIVISION_BY_ZERO in sql_mode a division by zero is
+// NULL with no warning, in strict data changes too. Results are MySQL
+// 8.4's.
+func TestMySQLDivisionByZeroMode(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE TABLE dz (id INT PRIMARY KEY, v INT)")
+	exec("SET sql_mode = 'STRICT_TRANS_TABLES'")
+	exec("INSERT INTO dz VALUES (1, 1/0)")
+	if got := rowsOf("SELECT COUNT(*) FROM dz WHERE v IS NULL"); got != "1" {
+		t.Errorf("insert: got %q", got)
+	}
+	if got := rowsOf("SELECT 1/0, 5 MOD 0"); got != "|" {
+		t.Errorf("select: got %q", got)
+	}
+	if got := rowsOf("SHOW WARNINGS"); got != "" {
+		t.Errorf("warnings: got %q", got)
+	}
+	exec("SET sql_mode = 'TRADITIONAL'")
+	fails("INSERT INTO dz VALUES (2, 1/0)", 1365)
+	exec("SET sql_mode = DEFAULT")
+	fails("INSERT INTO dz VALUES (3, 1/0)", 1365)
+}
+
+// DROP TABLE of several missing tables names them all and drops none.
+// Results are MySQL 8.4's.
+func TestMySQLDropTablesNamesEveryMissing(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE TABLE dz1 (id INT)")
+	fails("DROP TABLE dz1, nope3, nope4", 1051)
+	if got := rowsOf("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_NAME = 'dz1'"); got != "1" {
+		t.Errorf("dz1 dropped: %q", got)
+	}
+}
+
+// INSERT ... SELECT ... ON DUPLICATE KEY UPDATE uses InnoDB's bulk
+// AUTO_INCREMENT reservations: duplicates give their value to the next
+// row, and the counter ends past the batches of 1, 2, 4, ... values.
+// Results are MySQL 8.4's.
+func TestMySQLUpsertSelectAutoIncrement(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE ai1 (id INT AUTO_INCREMENT PRIMARY KEY, u INT UNIQUE, n INT DEFAULT 0)")
+	exec("CREATE TABLE ai2 (a INT)")
+	exec("INSERT INTO ai1 (u) VALUES (1),(2),(3),(4),(5)")
+	exec("INSERT INTO ai2 VALUES (1),(2)")
+	exec("INSERT INTO ai1 (u) SELECT a FROM ai2 ON DUPLICATE KEY UPDATE n = n + 1")
+	exec("INSERT INTO ai1 (u) VALUES (10)")
+	exec("INSERT INTO ai2 VALUES (3),(4),(20)")
+	exec("INSERT INTO ai1 (u) SELECT a FROM ai2 ORDER BY a ON DUPLICATE KEY UPDATE n = n + 1")
+	exec("INSERT INTO ai1 (u) SELECT a + 100 FROM ai2 ORDER BY a ON DUPLICATE KEY UPDATE n = n + 1")
+	exec("INSERT INTO ai1 (u) VALUES (13)")
+	if got := rowsOf("SELECT GROUP_CONCAT(id ORDER BY id) FROM ai1 WHERE u IN (10, 20, 101, 120, 13)"); got != "7,8,9,13,16" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// INSERT IGNORE ... SELECT reserves InnoDB's batches for the values its
+// rows use: a skipped row's value goes to the next row, and a statement
+// of duplicates only still uses one. Results are MySQL 8.4's.
+func TestMySQLIgnoreSelectAutoIncrement(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE ai1 (id INT AUTO_INCREMENT PRIMARY KEY, u INT UNIQUE)")
+	exec("CREATE TABLE ai2 (a INT)")
+	exec("INSERT INTO ai1 (u) VALUES (1),(2),(3)")
+	exec("INSERT INTO ai2 VALUES (1),(2)")
+	exec("INSERT IGNORE INTO ai1 (u) SELECT a FROM ai2")
+	exec("INSERT INTO ai1 (u) VALUES (50)")
+	exec("INSERT INTO ai2 VALUES (7),(8),(9)")
+	exec("INSERT IGNORE INTO ai1 (u) SELECT a FROM ai2 ORDER BY a")
+	exec("INSERT INTO ai1 (u) VALUES (51)")
+	if got := rowsOf("SELECT GROUP_CONCAT(id ORDER BY id) FROM ai1"); got != "1,2,3,5,6,7,8,9" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// A recursive CTE member naming the CTE twice or in a subquery is 3577.
+// Results are MySQL 8.4's.
+func TestMySQLRecursiveTableReferencedOnce(t *testing.T) {
+	_, rowsOf, fails := partitionTestConn(t)
+	fails("WITH RECURSIVE r AS (SELECT 1 n UNION ALL SELECT r.n + 1 FROM r, r AS r2 WHERE r.n < 3) SELECT * FROM r", 3577)
+	fails("WITH RECURSIVE r AS (SELECT 1 n UNION ALL SELECT n + 1 FROM (SELECT * FROM r) d WHERE n < 3) SELECT * FROM r", 3577)
+	fails("WITH RECURSIVE r AS (SELECT 1 n UNION ALL SELECT n + 1 FROM r WHERE n IN (SELECT n FROM r) AND n < 3) SELECT * FROM r", 3577)
+	if got := rowsOf("WITH RECURSIVE r AS (SELECT 1 n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT * FROM r"); got != "1;2;3" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// CONVERT(hex USING cs) of a constant keeps cs's default collation, which
+// wins a comparison with a literal. Results are MySQL 8.4's.
+func TestMySQLConvertHexKeepsCharsetCollation(t *testing.T) {
+	_, rowsOf, fails := partitionTestConn(t)
+	if got := rowsOf("SELECT COLLATION(CONVERT(X'E282' USING latin1)), COLLATION(CONVERT(X'C3A7' USING utf8mb4)), CHARSET(CONVERT(X'E7' USING latin2))"); got != "latin1_swedish_ci|utf8mb4_0900_ai_ci|latin2" {
+		t.Errorf("collations: got %q", got)
+	}
+	if got := rowsOf("SELECT 'a\\\\b' < CONVERT(X'E282' USING latin1), 'b' < CONVERT(X'82' USING latin1)"); got != "1|1" {
+		t.Errorf("comparisons: got %q", got)
+	}
+	fails("SELECT REGEXP_REPLACE(CONVERT('%' USING latin1), 'a', 0x616263)", 3995)
+}
+
+// An INSERT ... SELECT row refused while its values are filled (1264,
+// 3140) allocates no AUTO_INCREMENT value; a duplicate row does. Results
+// are MySQL 8.4's.
+func TestMySQLRefusedSelectRowAutoIncrement(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE TABLE js (id INT PRIMARY KEY, i INT)")
+	exec("INSERT INTO js VALUES (1, 5), (2, 6)")
+	exec("CREATE TABLE jn (id INT AUTO_INCREMENT PRIMARY KEY, c JSON, u INT UNIQUE, t TINYINT)")
+	fails("INSERT INTO jn (c) SELECT i FROM js", 3140)
+	exec("INSERT INTO jn (c) VALUES ('1')")
+	fails("INSERT INTO jn (c, t) SELECT '1', i * 100 FROM js", 1264)
+	exec("INSERT INTO jn (c) VALUES ('1')")
+	fails("INSERT INTO jn (c, u) SELECT '1', 7 FROM js", 1062)
+	exec("INSERT INTO jn (c) VALUES ('1')")
+	fails("INSERT INTO jn (c, t) SELECT '1', IF(i = 6, 1000, 1) FROM js", 1264)
+	exec("INSERT INTO jn (c) VALUES ('1')")
+	if got := rowsOf("SELECT GROUP_CONCAT(id ORDER BY id) FROM jn"); got != "1,2,6,8" {
+		t.Errorf("got %q", got)
+	}
+}

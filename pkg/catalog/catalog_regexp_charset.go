@@ -255,7 +255,7 @@ func (ctx *EvalContext) RegexpOperandCharset(e query.Expression) (string, bool, 
 	if ctx == nil || ctx.Catalog == nil {
 		return "", false, false
 	}
-	if name, ok := ctx.ExprCollationName(unaliased(e)); ok && name != "binary" {
+	if name, ok := ctx.ReportedCollationName(unaliased(e)); ok && name != "binary" {
 		return name, false, true
 	}
 	return "", false, false

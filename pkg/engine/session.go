@@ -330,7 +330,7 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 		}
 		s.ansiQuotes, s.noAutoValueOnZero, s.pipesAsConcat = false, false, false
 		s.noBackslashEscapes = false
-		s.modeFlags = catalog.SQLModeFlags{}
+		s.modeFlags = catalog.SQLModeFlags{NoDivisionByZeroCheck: true}
 		strict := false
 		for _, m := range strings.Split(mode, ",") {
 			switch m = strings.TrimSpace(m); m {
@@ -348,8 +348,12 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 				s.modeFlags.NoUnsignedSubtraction = true
 			case "TIME_TRUNCATE_FRACTIONAL":
 				s.modeFlags.TimeTruncateFractional = true
-			case "STRICT_TRANS_TABLES", "STRICT_ALL_TABLES", "TRADITIONAL":
+			case "ERROR_FOR_DIVISION_BY_ZERO":
+				s.modeFlags.NoDivisionByZeroCheck = false
+			case "STRICT_TRANS_TABLES", "STRICT_ALL_TABLES":
 				strict = true
+			case "TRADITIONAL":
+				strict, s.modeFlags.NoDivisionByZeroCheck = true, false
 			}
 		}
 		s.nonStrict = !strict

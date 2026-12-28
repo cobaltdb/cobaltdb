@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // parseOrderByList parses ORDER BY expressions
@@ -1392,13 +1391,14 @@ func (p *Parser) parseConvert() (Expression, error) {
 		lit, isLit := expr.(*StringLiteral)
 		switch {
 		case isLit && lit.Hex:
-			if text, ok := introducedHexText(cs, lit.Value); ok {
-				result = &StringLiteral{Value: text}
-				if utf8Charset(cs) && !utf8.ValidString(text) {
-					// CONVERT(0xFF USING utf8mb4) is NULL in strict mode,
-					// with warning 1300, as CAST(0xFF AS CHAR) is.
-					result = &CastExpr{Expr: expr, DataType: TokenText, TypeName: "CHAR", Length: -1, Scale: -1, Charset: strings.ToLower(cs), Using: true}
-				}
+			if _, ok := introducedHexText(cs, lit.Value); ok {
+				// The cast reads the bytes in cs (CONVERT(0xFF USING
+				// utf8mb4) is NULL in strict mode, with warning 1300, as
+				// CAST(0xFF AS CHAR) is) and keeps cs's default collation
+				// (implicit derivation): CONVERT(X'E282' USING latin1)
+				// beats a literal in comparisons and COLLATION() reports
+				// it, whatever the connection's collation.
+				result = &CastExpr{Expr: expr, DataType: TokenText, TypeName: "CHAR", Length: -1, Scale: -1, Charset: strings.ToLower(cs), Using: true}
 			}
 		case !strings.EqualFold(cs, "binary"):
 			// CONVERT(x USING cs) is text of cs's default collation, a

@@ -1818,7 +1818,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     INSERT IGNORE and LOAD DATA IGNORE/LOCAL, which store NULL. The engine
     binds the mode per statement (`strictDivisionStatement` in
     `DB.execute`/`DB.query`, `catalog.BindStrictDivision`; lent to
-    parallel workers with the clock); evaluation outside a bound statement
+    parallel workers with the clock; a session whose sql_mode lacks
+    ERROR_FOR_DIVISION_BY_ZERO gets NULL with no warning or error,
+    `SQLModeFlags.NoDivisionByZeroCheck`); evaluation outside a bound statement
     (catalog-level calls) is strict, so catalog tests may still use `1/0`
     as an error guard for lazy COALESCE/CASE/IF. Engine-level tests that
     need an erroring expression in a query use `CAST(CONCAT('x', e) AS
@@ -2387,7 +2389,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the stack overflowed.
 - **Recursive CTE members** — `recursiveCTEMembers` flattens the UNION;
   members reading the CTE are recursive (`selectReadsTable`), run per
-  iteration after the anchors; LIMIT/OFFSET over the UNION cap the rows,
+  iteration after the anchors (naming the CTE once, in their FROM
+  clause: 3577, `recursiveTableReadOnce`); LIMIT/OFFSET over the UNION cap the rows,
   ORDER BY over it is 1235 and an aggregating recursive member 3575
   (`selectAggregatesOrWindows`). A recursive member's values are not
   fitted to the anchor's column widths (MySQL's 1406).
@@ -4570,7 +4573,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`pkg/protocol/mysql_charset.go`). Storage is always UTF-8. An
   introduced hex literal (`_utf8mb4 0xC3A7`, `_latin1 x'E7'`) and
   `CONVERT(0x.. USING cs)` of a constant are text decoded from that set
-  (`introducedHexText`, lexer), not binary strings; `_binary` and the
+  (`introducedHexText`, lexer; the CONVERT a charset cast of the literal,
+  `parseConvert`, so it keeps cs's collation), not binary strings; `_binary` and the
   wide sets stay binary.
 - Text result columns are utf8mb4 (charset 45); declared VARCHAR/CHAR/
   TEXT/ENUM/SET columns get typed hints (`declaredHint`: VARCHAR(n),
@@ -4654,7 +4658,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   it to the statement's next row, and the statement uses up one value per
   row, `ignoredAutoIncrements`, which also follows InnoDB's reservations:
   a failed multi-row VALUES uses up one value per row, INSERT/REPLACE ...
-  SELECT batches of 1, 2, 4, ..., `newAutoIncrementReservation`); 1054, 1061, 1136,
+  SELECT batches of 1, 2, 4, ..., `newAutoIncrementReservation`, covering
+  the values used, `maxGen`: a skipped row's value goes to the next row;
+  the engine's INSERT ... SELECT ... ON DUPLICATE KEY UPDATE does the
+  same, `upsertAutoIncReservation`); 1054, 1061, 1136,
   1146, 1264, 1265, 1406 and 3730 (DROP TABLE of a referenced table) get
   MySQL 8's wording from `mysqlStandardMessage` (schema changes repeated
   by upgrade scripts: 1060, 1054, 1072, 1091, 1826, 3822, which they

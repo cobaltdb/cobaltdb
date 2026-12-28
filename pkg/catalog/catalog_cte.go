@@ -661,6 +661,9 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 			if selectAggregatesOrWindows(m) {
 				return errCTERecursiveAggregation(name)
 			}
+			if !recursiveTableReadOnce(m, nameLower) {
+				return fmt.Errorf("In recursive query block of Recursive Common Table Expression '%s', the recursive table must be referenced only once, and not in any subquery", name) //nolint:staticcheck // MySQL's message (3577)
+			}
 			recursives = append(recursives, m)
 		} else {
 			if len(recursives) > 0 {
@@ -1014,6 +1017,47 @@ func selectReadsTable(sel *query.SelectStmt, nameLower string) bool {
 		}
 	}
 	return false
+}
+
+// recursiveTableReadOnce reports a recursive member that names the CTE
+// once in its FROM clause and nowhere else (MySQL's 3577 otherwise: a
+// second reference, a derived table or another subquery reading it).
+func recursiveTableReadOnce(sel *query.SelectStmt, nameLower string) bool {
+	direct := 0
+	refs := []*query.TableRef{sel.From}
+	for _, j := range sel.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	for _, r := range refs {
+		if r == nil {
+			continue
+		}
+		switch {
+		case r.Subquery != nil:
+			if selectReadsTable(r.Subquery, nameLower) {
+				return false
+			}
+		case r.SubqueryStmt != nil:
+			for _, t := range query.TablesReadBy(r.SubqueryStmt) {
+				if strings.EqualFold(t, nameLower) {
+					return false
+				}
+			}
+		case r.JoinGroup != nil:
+			if selectReadsTable(r.JoinGroup, nameLower) {
+				return false
+			}
+		case strings.EqualFold(r.Name, nameLower):
+			direct++
+		}
+	}
+	// Expressions: the statement without its FROM clause reads the CTE
+	// only through subqueries.
+	rest := *sel
+	rest.From, rest.Joins = nil, nil
+	return direct == 1 && !selectReadsTable(&rest, nameLower)
 }
 
 // selectAggregatesOrWindows reports a SELECT that aggregates or has a

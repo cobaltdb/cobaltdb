@@ -392,6 +392,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1140 // ER_MIX_OF_GROUP_FUNC_AND_FIELDS
 	case strings.Contains(msg, "can contain neither aggregation nor window functions in recursive query block"):
 		return 3575 // ER_CTE_RECURSIVE_FORBIDS_AGGREGATION
+	case strings.Contains(msg, "the recursive table must be referenced only once, and not in any subquery"):
+		return 3577 // ER_CTE_RECURSIVE_REQUIRES_SINGLE_REFERENCE
 	case strings.HasSuffix(msg, "too many columns"):
 		return 1117 // ER_TOO_MANY_FIELDS
 	case strings.Contains(msg, "too many keys specified; max 64 keys allowed"):
@@ -1466,7 +1468,12 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1051:
 		if m := unknownTableBare.FindStringSubmatch(msg); m != nil {
-			return "Unknown table '" + db + "." + m[1] + "'"
+			// DROP TABLE a, b names every missing table: 'db.a,db.b'.
+			names := strings.Split(m[1], ",")
+			for i, n := range names {
+				names[i] = db + "." + n
+			}
+			return "Unknown table '" + strings.Join(names, ",") + "'"
 		}
 	case 1292:
 		if m := incorrectTemporalValue.FindStringSubmatch(msg); m != nil {

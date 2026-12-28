@@ -884,8 +884,22 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 			}
 		}
 		if len(s.More) > 0 {
-			// DROP TABLE a, b: one table at a time, stopping at the first
-			// failure as MySQL does.
+			// DROP TABLE a, b without IF EXISTS drops nothing when tables
+			// are missing, and names them all (MySQL 8's atomic DDL:
+			// Unknown table 'db.x,db.y').
+			if !s.IfExists {
+				var missing []string
+				for _, name := range append([]string{s.Table}, s.More...) {
+					if _, err := db.catalog.GetTable(name); err != nil {
+						missing = append(missing, name)
+					}
+				}
+				if len(missing) > 1 {
+					return Result{}, fmt.Errorf("Unknown table '%s': %w", strings.Join(missing, ","), catalog.ErrTableNotFound) //nolint:staticcheck // MySQL's message (1051)
+				}
+			}
+			// Otherwise one table at a time, stopping at the first
+			// failure.
 			var total Result
 			for _, name := range append([]string{s.Table}, s.More...) {
 				r, err := db.execute(ctx, "", &query.DropTableStmt{IfExists: s.IfExists, Table: name, Temporary: s.Temporary}, args)

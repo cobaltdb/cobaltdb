@@ -238,6 +238,9 @@ func BindStrictDivision(strict bool) func() {
 // divisionByZero is the result of a division by zero: NULL, or MySQL's
 // 1365 where the statement is strict.
 func divisionByZero() (interface{}, error) {
+	if boundSQLModeFlags().NoDivisionByZeroCheck {
+		return nil, nil
+	}
 	if v, ok := strictDivisions.Load(goroutineID()); ok && !v.(*strictStatement).strict {
 		noteWarning(errDivisionByZero)
 		return nil, nil
@@ -378,6 +381,10 @@ type SQLModeFlags struct {
 	// CHAR) of bytes that are no UTF-8 is the text before them, not NULL
 	// (StrictCharsetCast).
 	NotStrict bool
+	// NoDivisionByZeroCheck: the session's sql_mode has no
+	// ERROR_FOR_DIVISION_BY_ZERO, so a division by zero is NULL with no
+	// warning or error, in data changes too.
+	NoDivisionByZeroCheck bool
 }
 
 var sqlModeFlagSet sync.Map // goroutine id -> SQLModeFlags
