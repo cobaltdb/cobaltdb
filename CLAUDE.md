@@ -1037,7 +1037,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   ROW and value distance for `n PRECEDING/FOLLOWING` (one numeric ORDER BY
   item; a fractional n is `WindowFrameBound.Fraction`, refused for ROWS
   with 3586) and for `INTERVAL n unit PRECEDING/FOLLOWING` (`WindowFrameBound.Unit`;
-  the key is a time, kept as Unix seconds, shifted by `shiftUnixSeconds`). Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w frame)`)
+  the key is a time, kept as Unix seconds, shifted by `shiftUnixSeconds`;
+  compound units become MONTH or MICROSECOND offsets when parsed, a
+  fraction rounds except SECOND's, kept as microseconds). Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w frame)`)
   Frame bounds are checked when parsed (`frameBoundsError`: 3584, 3585,
   3586 for an end before the start's side).
   are expanded on the token stream before parsing (`expandNamedWindows`,
@@ -3785,7 +3787,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `callStoredFunction`). OUT/INOUT parameters write
   to the `@var` given in CALL (`CallArg.Var`; a DECIMAL keeps its scale,
   `Session.SetUserVariableScaled`, read back through `query.ScaledNumber`
-  by `Session.parseVariable`, the parser's substitution only, as `SET @v = 7.50` is; a DOUBLE assigned by SET is
+  by `Session.parseVariable`, the parser's substitution only, as `SET @v = 7.50` is; a SET
+  value keeps a quotient's digits past its scale, `setAssignmentValue`,
+  and as an operand such a literal has scale 30, `query.UserDecimalOperand`; a DOUBLE assigned by SET is
   substituted in exponent form, `Session.userVarDoubles`); a session's CALL returns no
   OUT row. Every SELECT a procedure runs is a result set of the CALL, in
   order (`Rows.NextResultSet`, `Rows.FromCall`); the MySQL protocol sends

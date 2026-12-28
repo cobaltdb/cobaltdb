@@ -29,6 +29,24 @@ func DecimalScale(e Expression, ev Evaluator) (int, bool) { return decimalScaleO
 // contexts (DecimalText), while arithmetic keeps the wider value.
 const maxDecimalScale = 30
 
+// UserDecimalOperand reports a DECIMAL user variable's value (a literal
+// the parser substituted for @v): as an operand its scale is MySQL's
+// DECIMAL_MAX_SCALE, since Item_func_get_user_var types a DECIMAL
+// variable with 30 decimals (SET @p = 1.50; @p + 1 is
+// 2.500000000000000000000000000000), while @p alone keeps its digits.
+func UserDecimalOperand(e Expression) bool {
+	x, ok := e.(*NumberLiteral)
+	return ok && x.UserVar != "" && strings.IndexByte(x.Raw, '.') >= 0 && !strings.ContainsAny(x.Raw, "eE")
+}
+
+// operandDecimalScale is decimalScaleOf of an operator's operand.
+func operandDecimalScale(e Expression, ev Evaluator) (int, bool) {
+	if UserDecimalOperand(e) {
+		return maxDecimalScale, true
+	}
+	return decimalScaleOf(e, ev)
+}
+
 func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 	switch x := e.(type) {
 	case *NumberLiteral:
@@ -48,8 +66,8 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 		// MySQL's result scale: the larger for + and -, the sum for *, the
 		// dividend's plus 4 for /. An
 		// integer literal has scale 0; at least one side must be DECIMAL.
-		ls, lok := decimalScaleOf(x.Left, ev)
-		rs, rok := decimalScaleOf(x.Right, ev)
+		ls, lok := operandDecimalScale(x.Left, ev)
+		rs, rok := operandDecimalScale(x.Right, ev)
 		// A DATE/DATETIME/TIME column is a DECIMAL of its fractional
 		// digits next to a DECIMAL, in a division or with digits of its
 		// own: d % b is 1.00 and d / 1 20240131000000.0000 (d + 1 stays
@@ -87,7 +105,7 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 		return 0, false
 	case *UnaryExpr:
 		if x.Operator == TokenMinus {
-			return decimalScaleOf(x.Expr, ev)
+			return operandDecimalScale(x.Expr, ev)
 		}
 	case *CastExpr:
 		switch strings.ToUpper(x.TypeName) {
@@ -104,7 +122,7 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 		switch strings.ToUpper(x.Name) {
 		case "MIN", "MAX", "SUM", "ABS", "ANY_VALUE":
 			if len(x.Args) == 1 {
-				return decimalScaleOf(x.Args[0], ev)
+				return operandDecimalScale(x.Args[0], ev)
 			}
 		case "AVG":
 			if len(x.Args) == 1 {

@@ -1269,6 +1269,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		return declaredScale(lookup(e.Table, e.Column))
 	case *query.UnaryExpr:
 		if e.Operator == query.TokenMinus || e.Operator == query.TokenPlus {
+			if query.UserDecimalOperand(e.Expr) {
+				return maxDecimalScale, scaleDecimal
+			}
 			return scaleOf(e.Expr, lookup, depth+1)
 		}
 		if e.Operator == query.TokenNot || e.Operator == query.TokenBitNot {
@@ -1296,6 +1299,14 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		// price's scale (21.00, 0.00), not each row's branch.
 		ls, lk := aggregateArgScale(e.Left, lookup, depth+1)
 		rs, rk := aggregateArgScale(e.Right, lookup, depth+1)
+		// A DECIMAL user variable has 30 decimals as an operand
+		// (query.UserDecimalOperand).
+		if query.UserDecimalOperand(e.Left) {
+			ls, lk = maxDecimalScale, scaleDecimal
+		}
+		if query.UserDecimalOperand(e.Right) {
+			rs, rk = maxDecimalScale, scaleDecimal
+		}
 		if lk == scaleUnknown || rk == scaleUnknown {
 			return 0, scaleUnknown
 		}
@@ -1359,6 +1370,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 					return s, k
 				}
 				break
+			}
+			if len(e.Args) == 1 && name == "ABS" && query.UserDecimalOperand(e.Args[0]) {
+				return maxDecimalScale, scaleDecimal
 			}
 			if len(e.Args) == 1 {
 				if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k == scaleDecimal {

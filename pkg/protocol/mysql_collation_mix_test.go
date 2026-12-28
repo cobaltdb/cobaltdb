@@ -294,3 +294,45 @@ func TestMySQLPredicateInDecimalColumn(t *testing.T) {
 		t.Errorf("columns: got %q", got)
 	}
 }
+
+// A DECIMAL user variable keeps a quotient's internal digits and has 30
+// decimals as an operand. Results are MySQL 8.4's.
+func TestMySQLDecimalUserVariables(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("SET @q = 1/7, @p = 1.50")
+	if got := rowsOf("SELECT @q, @p, ROUND(@q, 3), CONCAT(@p)"); got != "0.142857142|1.50|0.143|1.50" {
+		t.Errorf("values: got %q", got)
+	}
+	if got := rowsOf("SELECT @p + 1, -@p, ABS(@p), @p / 3, CONCAT(@p * 2)"); got != "2.500000000000000000000000000000|-1.500000000000000000000000000000|1.500000000000000000000000000000|0.500000000000000000000000000000|3.000000000000000000000000000000" {
+		t.Errorf("operands: got %q", got)
+	}
+	exec("CREATE TABLE uv (i INT)")
+	exec("INSERT INTO uv VALUES (1), (2), (4)")
+	exec("SET @avg = (SELECT AVG(i) FROM uv)")
+	if got := rowsOf("SELECT @avg"); got != "2.333333333" {
+		t.Errorf("avg: got %q", got)
+	}
+}
+
+// RANGE INTERVAL frames take compound units, fractional amounts (rounded,
+// SECOND kept) and string amounts (their leading integer); a negative
+// amount is 3586. Results are MySQL 8.4's.
+func TestMySQLWindowFrameIntervalAmounts(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE TABLE wf2 (id INT PRIMARY KEY, t DATETIME(3))")
+	exec("INSERT INTO wf2 VALUES (1,'2024-01-01 00:00:00'),(2,'2024-01-01 01:00:00'),(3,'2024-01-01 02:00:00'),(4,'2024-01-02 12:00:00'),(5,'2024-01-03 00:00:00.5')")
+	for q, want := range map[string]string{
+		"INTERVAL 1.4 HOUR":             "1;2;2;1;1",
+		"INTERVAL 1.5 HOUR":             "1;2;3;1;1",
+		"INTERVAL 0.5 DAY":              "1;2;3;1;2",
+		"INTERVAL '1.5' HOUR":           "1;2;2;1;1",
+		"INTERVAL '1 1' DAY_HOUR":       "1;2;3;1;2",
+		"INTERVAL '0-1' YEAR_MONTH":     "1;2;3;4;5",
+		"INTERVAL '36:0:1' HOUR_SECOND": "1;2;3;4;2",
+	} {
+		if got := rowsOf("SELECT COUNT(*) OVER (ORDER BY t RANGE BETWEEN " + q + " PRECEDING AND CURRENT ROW) FROM wf2 ORDER BY id"); got != want {
+			t.Errorf("%s: got %q, want %q", q, got, want)
+		}
+	}
+	fails("SELECT COUNT(*) OVER (ORDER BY t RANGE BETWEEN INTERVAL -1 HOUR PRECEDING AND CURRENT ROW) FROM wf2", 3586)
+}

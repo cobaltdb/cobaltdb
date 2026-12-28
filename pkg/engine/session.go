@@ -715,6 +715,17 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, ar
 	if len(rows.declTypes) > 0 {
 		if s, ok := decimalTypeScale(rows.declTypes[0]); ok {
 			scale = s
+			if f, isFloat := v.(float64); isFloat && isUserVariable(a.Name) {
+				// The variable keeps the decimal value whole: a quotient's
+				// nine-digit words past its shown scale (SET @q = 1/7 is
+				// 0.142857142, AVG of an INT 2.333333333, as in MySQL).
+				text := strconv.FormatFloat(f, 'f', -1, 64)
+				if dot := strings.IndexByte(text, '.'); dot >= 0 {
+					if digits := len(text) - dot - 1; digits > s && digits <= s+9 && digits <= 30 {
+						scale = digits
+					}
+				}
+			}
 		}
 	}
 	if _, isFloat := v.(float64); isFloat && scale < 0 && isUserVariable(a.Name) {

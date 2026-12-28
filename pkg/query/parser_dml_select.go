@@ -1510,20 +1510,65 @@ func (p *Parser) parseWindowFrameBound() (*WindowFrameBound, error) {
 	case strings.EqualFold(p.current().Literal, "INTERVAL") && p.current().Type != TokenString:
 		// RANGE BETWEEN INTERVAL n unit PRECEDING ... over a temporal key.
 		p.advance()
+		if p.current().Type == TokenMinus && p.peek().Type == TokenNumber {
+			return nil, fmt.Errorf("Window '<unnamed window>': frame start or end is negative, NULL or of non-integral type") //nolint:staticcheck // MySQL's message (3586)
+		}
 		lit := p.current()
 		if lit.Type != TokenNumber && lit.Type != TokenString {
 			return nil, fmt.Errorf("expected a number after INTERVAL in a window frame")
 		}
-		offset, err := strconv.Atoi(strings.TrimSpace(lit.Literal))
-		if err != nil || offset < 0 {
-			return nil, fmt.Errorf("invalid frame interval: %s", lit.Literal)
-		}
 		p.advance()
 		unit := strings.ToUpper(p.current().Literal)
-		switch unit {
-		case "MICROSECOND", "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR":
-		default:
-			return nil, fmt.Errorf("unsupported window frame interval unit %s", p.current().Literal)
+		var offset int
+		if IsCompoundIntervalUnit(unit) {
+			// INTERVAL '1 1' DAY_HOUR: a compound amount is a number of
+			// months (YEAR_MONTH) or of microseconds.
+			months, micros, ok := compoundInterval(lit.Literal, unit)
+			if !ok || months < 0 || micros < 0 {
+				return nil, fmt.Errorf("invalid frame interval: %s", lit.Literal)
+			}
+			if unit == "YEAR_MONTH" {
+				offset, unit = int(months), "MONTH"
+			} else {
+				offset, unit = int(micros), "MICROSECOND"
+			}
+		} else {
+			switch unit {
+			case "MICROSECOND", "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR":
+			default:
+				return nil, fmt.Errorf("unsupported window frame interval unit %s", p.current().Literal)
+			}
+			text := strings.TrimSpace(lit.Literal)
+			if lit.Type == TokenString {
+				// A string amount is its leading integer: '1.5' HOUR is
+				// one hour, as INTERVAL reads it.
+				end := 0
+				for end < len(text) && text[end] >= '0' && text[end] <= '9' {
+					end++
+				}
+				text = text[:end]
+			}
+			n, err := strconv.Atoi(text)
+			if err != nil {
+				f, ferr := strconv.ParseFloat(text, 64)
+				if ferr != nil || f < 0 || math.IsInf(f, 0) || f > 1<<53 {
+					return nil, fmt.Errorf("invalid frame interval: %s", lit.Literal)
+				}
+				switch {
+				case unit == "SECOND" && !strings.ContainsAny(text, "eE"):
+					// A fractional SECOND keeps its fraction (1.5
+					// SECOND is 1,500,000 microseconds).
+					n, unit = int(math.Round(f*1e6)), "MICROSECOND"
+				case strings.ContainsAny(text, "eE"):
+					n = int(math.RoundToEven(f)) // a DOUBLE amount
+				default:
+					n = int(math.Round(f)) // 1.5 HOUR is two hours
+				}
+			}
+			if n < 0 {
+				return nil, fmt.Errorf("invalid frame interval: %s", lit.Literal)
+			}
+			offset = n
 		}
 		p.advance()
 		if p.match(TokenPreceding) {
