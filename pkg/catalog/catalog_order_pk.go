@@ -23,7 +23,7 @@ func (c *Catalog) orderedPKCandidates(table *TableDef, stmt *query.SelectStmt, a
 	if !ok || len(table.PrimaryKey) != 1 || col.Type != "INTEGER" || !strings.EqualFold(col.Name, table.PrimaryKey[0]) {
 		return nil, false
 	}
-	tree, ok := c.tableTreeForRead(table.Name, c.tableTrees[table.Name]).(keyPager)
+	tree, ok := c.tableKeyPager(table)
 	if !ok {
 		return nil, false
 	}
@@ -113,7 +113,7 @@ func (c *Catalog) walkTableKeys(table *TableDef, stmt *query.SelectStmt, args []
 func (c *Catalog) orderedLimitShape(table *TableDef, stmt *query.SelectStmt, args []interface{}, hasWindowFuncs bool) (col *ColumnDef, desc bool, want int, ok bool) {
 	if stmt.From == nil || stmt.From.Subquery != nil || stmt.From.SubqueryStmt != nil || len(stmt.Joins) > 0 ||
 		stmt.AsOf != nil || len(stmt.GroupBy) > 0 || stmt.Having != nil || stmt.Distinct || hasWindowFuncs ||
-		len(stmt.OrderBy) != 1 || stmt.Limit == nil || table.Partition != nil ||
+		len(stmt.OrderBy) != 1 || stmt.Limit == nil || table.Type == "foreign" ||
 		c.enableRLS { // callers hold c.mu
 
 		return nil, false, 0, false
@@ -159,7 +159,7 @@ func (c *Catalog) orderedLimitShape(table *TableDef, stmt *query.SelectStmt, arg
 		return nil, false, 0, false
 	}
 	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
-		if _, has := ts.getPendingWriteMap()[table.Name]; has {
+		if len(ts.pendingWriteMapsFor(table)) > 0 {
 			return nil, false, 0, false // its rows are not in the trees yet
 		}
 	}
@@ -179,11 +179,7 @@ func (c *Catalog) preferOrderedWalk(table *TableDef, stmt *query.SelectStmt, arg
 	if !ok {
 		return false
 	}
-	tree, ok := c.tableTrees[table.Name]
-	if !ok {
-		return false
-	}
-	return int64(candidates)*int64(candidates) > int64(want)*int64(tree.Size())*4
+	return int64(candidates)*int64(candidates) > int64(want)*int64(c.tableRowCount(table))*4
 }
 
 // orderedWalkBeforeLookup serves `WHERE col = v ORDER BY o LIMIT n` by an
@@ -199,10 +195,6 @@ func (c *Catalog) orderedWalkBeforeLookup(table *TableDef, stmt *query.SelectStm
 	if !ok {
 		return nil, false
 	}
-	tree, ok := c.tableTrees[table.Name]
-	if !ok {
-		return nil, false
-	}
 	where := unqualifyIndexExpr(stmt.Where, table.Name, []string{stmt.From.Alias})
 	idxName, colName, val := c.findUsableIndexWithArgs(table.Name, where, args)
 	if idxName == "" || idxName == "__PK__" || val == nil {
@@ -212,7 +204,7 @@ func (c *Catalog) orderedWalkBeforeLookup(table *TableDef, stmt *query.SelectStm
 	if !ok {
 		return nil, false
 	}
-	need := int(math.Sqrt(float64(want)*float64(tree.Size())*4)) + 1
+	need := int(math.Sqrt(float64(want)*float64(c.tableRowCount(table))*4)) + 1
 	if need < 1024 {
 		need = 1024
 	}
@@ -273,7 +265,9 @@ func (c *Catalog) unorderedLimitCandidates(table *TableDef, stmt *query.SelectSt
 	probe := *stmt
 	probe.OrderBy = []*query.OrderByExpr{{Expr: &query.Identifier{Name: table.Columns[0].Name}}}
 	_, _, want, ok := c.orderedLimitShape(table, &probe, args, hasWindowFuncs)
-	if !ok || stmt.CalcFoundRows {
+	if !ok || stmt.CalcFoundRows || table.Partition != nil {
+		// A partitioned table's rows come partition by partition, not in
+		// key order (the scan stops at the LIMIT there).
 		return nil, false
 	}
 	if bt, isBT := c.tableTrees[table.Name].(*btree.BTree); isBT && bt.IsPaged() && (stmt.Where != nil || want > maxPagedLimitWalk) {

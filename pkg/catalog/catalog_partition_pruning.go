@@ -116,6 +116,9 @@ func (c *Catalog) prunePartitionTreeNames(table *TableDef, alias string, where q
 	}
 	partCol := table.Partition.Column
 	if partCol == "" && table.Partition.Type == query.PartitionTypeKey && len(table.PrimaryKey) > 0 {
+		if len(table.PrimaryKey) > 1 && table.Partition.KeyHash > 0 {
+			return allResult() // KEY () hashes the whole primary key
+		}
 		partCol = table.PrimaryKey[0]
 	}
 	if partCol == "" {
@@ -395,8 +398,20 @@ func prunePartitionsForNull(table *TableDef) ([]bool, bool) {
 	mask := make([]bool, len(parts))
 	switch table.Partition.Type {
 	case query.PartitionTypeRange, query.PartitionTypeHash, query.PartitionTypeKey:
-		mask[0] = true
-		return mask, true
+		// Where a NULL goes: the first RANGE partition, HASH's
+		// |LLONG_MIN % n|, KEY's hash of NULL (p0 was pruned to while
+		// the row was in another partition).
+		target, err := table.routePartitionValue(nil)
+		if err != nil {
+			return nil, false
+		}
+		for i, p := range parts {
+			if table.Name+":"+p.Name == target {
+				mask[i] = true
+				return mask, true
+			}
+		}
+		return nil, false
 	case query.PartitionTypeList:
 		listed := false
 		for i := range parts {
@@ -447,6 +462,9 @@ func prunePartitionsForComparison(table *TableDef, partCol string, op query.Toke
 			if _, ok := toFloat64(val); !ok {
 				return nil, false
 			}
+		}
+		if table.Partition.Type == query.PartitionTypeKey && table.Partition.KeyHash > 0 && !keyHashPrunable(table, partCol, val) {
+			return nil, false
 		}
 		target, err := table.routePartitionValue(val)
 		mask := make([]bool, n)

@@ -100,7 +100,9 @@ func (c *Catalog) TableAccessInfo(tableName, alias string, where query.Expressio
 				prunedRows += int64(tr.Size())
 			}
 		}
-		info.Rows = prunedRows
+		if !indexed {
+			info.Rows = prunedRows
+		}
 	}
 	return info
 }
@@ -110,10 +112,8 @@ func (c *Catalog) tableAccessLocked(tableName, alias string, where query.Express
 	if !ok {
 		return "", false, false, 0
 	}
-	if tree, ok := c.tableTrees[table.Name]; ok {
-		rows = int64(tree.Size())
-	}
-	if where == nil || table.Partition != nil {
+	rows = int64(c.tableRowCount(table))
+	if where == nil || table.Type == "foreign" {
 		return "", false, false, rows
 	}
 	unqualified := unqualifyIndexExpr(where, table.Name, []string{alias})
@@ -135,6 +135,15 @@ func (c *Catalog) tableAccessLocked(tableName, alias string, where query.Express
 		}
 	} else if pIdx := c.findPrefixKeyedIndexName(table.Name, unqualified, nil); pIdx != "" {
 		index = pIdx
+	} else if col, _ := c.whereLookupRanges(table, unqualified, nil); col >= 0 {
+		// A range or IN list of one column (the primary key's or an
+		// index's) read through its keys: EXPLAIN showed index_merge.
+		name := table.Columns[col].Name
+		if len(table.PrimaryKey) == 1 && strings.EqualFold(table.PrimaryKey[0], name) {
+			index = "__PK__"
+		} else {
+			index = c.lookupIndexFor(table.Name, name)
+		}
 	}
 	if index == "__PK__" {
 		index = PrimaryKeyAccess
@@ -181,7 +190,9 @@ func (c *Catalog) SelectAccess(stmt *query.SelectStmt) SelectAccessInfo {
 				prunedRows += int64(tr.Size())
 			}
 		}
-		info.Rows = prunedRows
+		if !indexed {
+			info.Rows = prunedRows
+		}
 		return info
 	}
 	if table.Type == "foreign" || stmt.AsOf != nil {

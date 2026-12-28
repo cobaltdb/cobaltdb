@@ -917,14 +917,16 @@ func (c *Catalog) pkLowerBoundKeys(tableName string, expr *query.BinaryExpr, arg
 // colName lies in [from, to], read from the table tree's sorted key set.
 // Integer keys are zero-padded to 20 characters, so they sort numerically
 // only when not negative: from must be >= 0. ok is false when the range
-// holds more than a quarter of the table (a scan is cheaper), for a
-// partitioned table, or when the tree keeps no sorted keys.
+// holds more than a quarter of the table (a scan is cheaper) or when the
+// tree keeps no sorted keys.
 // pkKeysNonNegative reports whether the table tree's smallest key is a
 // non-negative integer key (a negative one sorts before every other).
 func (c *Catalog) pkKeysNonNegative(tableName string) bool {
-	tree, ok := c.tableTreeForRead(tableName, c.tableTrees[tableName]).(interface {
-		KeysPage(from string, n int, desc bool) ([]string, error)
-	})
+	table := c.tables[tableName]
+	if table == nil {
+		return false
+	}
+	tree, ok := c.tableKeyPager(table)
 	if !ok {
 		return false
 	}
@@ -934,25 +936,58 @@ func (c *Catalog) pkKeysNonNegative(tableName string) bool {
 
 func (c *Catalog) pkRangeKeys(tableName, colName string, from, to int64) ([]string, bool, error) {
 	table := c.tables[tableName]
-	if table == nil || table.Partition != nil || from < 0 || len(table.PrimaryKey) != 1 || table.PrimaryKey[0] != colName {
+	if table == nil || table.Type == "foreign" || from < 0 || len(table.PrimaryKey) != 1 || table.PrimaryKey[0] != colName {
 		return nil, false, nil
 	}
 	if col := columnByName(table, colName); col == nil || col.Type != "INTEGER" {
 		return nil, false, nil
 	}
-	tree, ok := c.tableTreeForRead(tableName, c.tableTrees[tableName]).(interface {
+	// A partitioned table's keys are in its partition trees, each read
+	// alike (the range read every partition's rows: id > 199000 took 170
+	// ms of 200,000 rows).
+	treeNames := []string{tableName}
+	if table.Partition != nil {
+		treeNames = table.getPartitionTreeNames()
+	}
+	type rangedTree interface {
 		KeysInRange(start, end []byte, limit int) ([]string, bool, error)
 		Size() int
-	})
-	if !ok {
+	}
+	trees := make([]rangedTree, 0, len(treeNames))
+	size := 0
+	for _, name := range treeNames {
+		stored, exists := c.tableTrees[name]
+		if !exists {
+			continue
+		}
+		tree, ok := c.tableTreeForRead(name, stored).(rangedTree)
+		if !ok {
+			return nil, false, nil
+		}
+		trees = append(trees, tree)
+		size += tree.Size()
+	}
+	if len(trees) == 0 {
 		return nil, false, nil
 	}
 	if to < from {
 		return []string{}, true, nil
 	}
-	keys, ok, err := tree.KeysInRange([]byte(formatKey(from)), []byte(formatKey(to)), tree.Size()/4)
-	if !ok || err != nil {
-		return keys, ok, err
+	var keys []string
+	for _, tree := range trees {
+		limit := size/4 - len(keys)
+		if limit < 0 {
+			limit = 0 // a negative limit is none
+		}
+		part, ok, err := tree.KeysInRange([]byte(formatKey(from)), []byte(formatKey(to)), limit)
+		if !ok || err != nil {
+			return part, ok, err
+		}
+		if len(trees) == 1 {
+			keys = part
+		} else {
+			keys = append(keys, part...)
+		}
 	}
 	// The transaction's own rows in the range: the table tree learns them
 	// at COMMIT. Negative keys sort before formatKey(0) ("000...-5"), so a
@@ -963,9 +998,14 @@ func (c *Catalog) pkRangeKeys(tableName, colName string, from, to int64) ([]stri
 		if from > 0 {
 			start = []byte(formatKey(from))
 		}
-		if own := ts.pendingTreeRangeKeys(tableName, start, []byte(formatKey(to))); len(own) > 0 {
-			keys = append(append([]string(nil), keys...), own...)
+		for _, name := range treeNames {
+			if own := ts.pendingTreeRangeKeys(name, start, []byte(formatKey(to))); len(own) > 0 {
+				keys = append(append([]string(nil), keys...), own...)
+			}
 		}
+	}
+	if len(trees) > 1 {
+		keys = sortedUniqueKeys(keys) // a moved row's key in two partitions
 	}
 	return keys, true, nil
 }

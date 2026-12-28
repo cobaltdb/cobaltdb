@@ -74,6 +74,10 @@ type PartitionInfo struct {
 	// Algorithm: KEY ALGORITHM = 1 (2 is the default, kept as 0).
 	Linear    bool `json:"linear,omitempty"`
 	Algorithm int  `json:"algorithm,omitempty"`
+	// KeyHash: KEY partitions route rows by MySQL's hash of the key
+	// columns (mysqlKeyHash, keyHashVersion); 0 keeps the CRC-32
+	// placement of KEY tables partitioned before it.
+	KeyHash int `json:"key_hash,omitempty"`
 }
 
 // partitionExprs caches parsed partitioning expressions by their text
@@ -2565,6 +2569,9 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			}
 		}
 	} else if useIndex {
+		if table.Partition != nil && len(stmt.OrderBy) == 0 {
+			indexMatches = cat.orderPartitionCandidates(table, stmt, args, append([]string(nil), indexMatches...))
+		}
 		// A single tree reads the candidates a chunk at a time (GetMany: a
 		// paged tree reads neighbors in one leaf without a descent each).
 		var many multiGetter
@@ -4548,6 +4555,11 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 			}
 		case query.PartitionTypeKey:
 			h := int64(crc32.ChecksumIEEE([]byte(partitionTupleKey(tuple))))
+			if t.Partition.KeyHash > 0 {
+				if mh, ok := t.mysqlKeyHash(tuple); ok {
+					h = int64(mh)
+				}
+			}
 			if t.Partition.Linear {
 				return name(linearHashIndex(h, len(parts))), nil
 			}
@@ -4621,6 +4633,14 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 		}
 		return name(int(idx)), nil
 	case query.PartitionTypeKey:
+		if t.Partition.KeyHash > 0 {
+			if mh, ok := t.mysqlKeyHash([]interface{}{v}); ok {
+				if t.Partition.Linear {
+					return name(linearHashIndex(int64(mh), len(parts))), nil
+				}
+				return name(int(mh % uint32(len(parts)))), nil
+			}
+		}
 		if v == nil {
 			return name(0), nil
 		}
@@ -4649,9 +4669,9 @@ func (c *Catalog) partitionValue(t *TableDef, row []interface{}) (interface{}, e
 		}
 		return evaluateExpression(c, row, t.Columns, cached.(query.Expression), nil)
 	}
-	if len(info.Columns) > 1 {
-		tuple := make([]interface{}, len(info.Columns))
-		for i, name := range info.Columns {
+	if cols := t.partitionTupleColumns(); cols != nil {
+		tuple := make([]interface{}, len(cols))
+		for i, name := range cols {
 			idx := t.GetColumnIndex(name)
 			if idx < 0 || idx >= len(row) {
 				return nil, fmt.Errorf("partition column '%s' not found in table '%s'", name, t.Name)

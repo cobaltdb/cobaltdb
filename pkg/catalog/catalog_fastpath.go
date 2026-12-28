@@ -49,9 +49,37 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 	if err != nil {
 		return nil, nil, false, nil
 	}
-	// Skip fast path for partitioned tables (data spread across partition trees)
 	if table.Partition != nil {
-		return nil, nil, false, nil
+		// COUNT(*) of a whole partitioned table counts each partition
+		// tree in place (it scanned and decoded every row: 180 ms of
+		// 200,000). A moved row's tombstone is not live, so a key in two
+		// trees counts once. Other shapes take the scan.
+		if stmt.Where != nil || stmt.AsOf != nil || table.Type == "foreign" {
+			return nil, nil, false, nil
+		}
+		if ts := cat.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 && len(ts.pendingWriteMapsFor(table)) > 0 {
+			return nil, nil, false, nil
+		}
+		if ae, ok := stmt.Columns[0].(*query.AliasExpr); ok {
+			colName = ae.Alias
+		}
+		total := int64(0)
+		for _, name := range table.getPartitionTreeNames() {
+			tree, exists := cat.tableTrees[name]
+			if !exists {
+				continue
+			}
+			count, ok, err := countLiveRowsLocked(cat.tableTreeForRead(name, tree))
+			if err != nil {
+				return nil, nil, true, fmt.Errorf("count fast path: failed to scan table %s: %w", table.Name, err)
+			}
+			if !ok {
+				return nil, nil, false, nil
+			}
+			total += count
+		}
+		cat.selectScans.Add(1)
+		return []string{colName}, [][]interface{}{{total}}, true, nil
 	}
 	tree, exists := cat.tableTrees[stmt.From.Name]
 	if !exists {

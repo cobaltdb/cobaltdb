@@ -39,8 +39,8 @@ func (c *Catalog) PartitionSelection(table, qualifier string, names []string) (q
 		return nil, err
 	}
 	var values []query.Expression
-	if len(def.Partition.Columns) > 1 {
-		for _, col := range def.Partition.Columns {
+	if cols := def.partitionTupleColumns(); cols != nil {
+		for _, col := range cols {
 			values = append(values, &query.Identifier{Name: col}) // routed by the tuple
 		}
 	} else {
@@ -105,8 +105,9 @@ func selectedPartitions(def *TableDef, names []string) (map[string]bool, error) 
 }
 
 // partitionValueExpr is the expression a row's partitioning value is
-// computed by (partitionValue): the partitioning expression, the
-// partitioning column, or for KEY () the first primary key column.
+// computed by (partitionValue) when it is no tuple: the partitioning
+// expression, the partitioning column, or for KEY () the primary key
+// column (the first one of tables partitioned before keyHashVersion).
 func partitionValueExpr(def *TableDef) (query.Expression, error) {
 	if def.Partition.Expr != "" {
 		e, err := query.ParseExpression(def.Partition.Expr)

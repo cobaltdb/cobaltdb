@@ -75,11 +75,10 @@ func (c *Catalog) compositeOrderedCandidates(table *TableDef, stmt *query.Select
 	if !ok {
 		return nil, false
 	}
-	tableTree, ok := c.tableTrees[table.Name]
+	tableTree, ok := c.tableKeyPager(table)
 	if !ok {
 		return nil, false
 	}
-	tableTree = c.tableTreeForRead(table.Name, tableTree)
 	parts := make([]string, bestK)
 	for i := 0; i < bestK; i++ {
 		ic := idx.Columns[i]

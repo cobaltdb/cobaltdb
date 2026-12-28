@@ -448,6 +448,9 @@ func TestMySQLPartitionMovedKeylessRows(t *testing.T) {
 	if got := rowsOf("SELECT a, s FROM mv"); got != "3|x;8|z;20|y" {
 		t.Errorf("after commit: %q", got)
 	}
+	if got := rowsOf("SELECT COUNT(*) FROM mv"); got != "3" {
+		t.Errorf("COUNT(*) after commit: %q", got)
+	}
 	// Grouped reads through the index (each partition's rows by the
 	// WHERE's index), committed and with the transaction's writes.
 	exec("INSERT INTO mv VALUES (40, 'x'), (2, 'z')")
@@ -463,4 +466,46 @@ func TestMySQLPartitionMovedKeylessRows(t *testing.T) {
 	if got := rowsOf("CHECK TABLE mv"); !strings.HasSuffix(got, "|OK") {
 		t.Errorf("CHECK TABLE = %q", got)
 	}
+}
+
+// Lookups through a partitioned table's keys and indexes: ordered walks,
+// primary key ranges and joins read only the rows they need (they read
+// every partition), and rows come in the order MySQL's lookups through
+// its partitions give them: range by range, each partition by partition
+// (MySQL 8.4's answers).
+func TestMySQLPartitionedLookups(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE po (id INT PRIMARY KEY, a INT, s VARCHAR(10), KEY ka (a), KEY ks (s)) PARTITION BY HASH (id) PARTITIONS 4")
+	exec("INSERT INTO po WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 300) SELECT n, n % 7, CONCAT('s', LPAD(n % 50, 3, '0')) FROM r")
+	for _, c := range []struct{ q, want string }{
+		{"SELECT id FROM po ORDER BY id DESC LIMIT 5", "300;299;298;297;296"},
+		{"SELECT id FROM po WHERE a = 3 ORDER BY id DESC LIMIT 4", "297;290;283;276"},
+		{"SELECT id, s FROM po ORDER BY s DESC LIMIT 7", "299|s049;249|s049;199|s049;149|s049;99|s049;49|s049;298|s048"},
+		{"SELECT id FROM po WHERE id BETWEEN 10 AND 30", "12;16;20;24;28;13;17;21;25;29;10;14;18;22;26;30;11;15;19;23;27"},
+		{"SELECT id FROM po WHERE a IN (3, 4) AND id < 60", "24;52;17;45;10;38;3;31;59;4;32;25;53;18;46;11;39"},
+		{"SELECT id FROM po WHERE id IN (13, 14, 15, 16) OR id > 296", "13;14;15;16;300;297;298;299"},
+		{"SELECT id FROM po WHERE s = 's010'", "60;160;260;10;110;210"},
+		{"SELECT id FROM po WHERE id IN (50, 10, 3, 7)", "3;7;10;50"},
+		{"SELECT COUNT(*), SUM(a) FROM po WHERE id > 250", "50|153"},
+		{"SELECT x.id, y.s FROM po x JOIN po y ON y.id = x.a WHERE x.id IN (8, 9, 10)", "8|s001;9|s002;10|s003"},
+	} {
+		if got := rowsOf(c.q); got != c.want {
+			t.Errorf("%s = %q, want %q", c.q, got, c.want)
+		}
+	}
+	// With the transaction's writes (read through the partitions too).
+	exec("BEGIN")
+	exec("DELETE FROM po WHERE id = 300")
+	exec("UPDATE po SET a = 99 WHERE id = 2")
+	exec("INSERT INTO po VALUES (301, 99, 'x')")
+	for _, c := range []struct{ q, want string }{
+		{"SELECT id FROM po WHERE id > 296", "297;301;298;299"},
+		{"SELECT x.id, y.a FROM po x JOIN po y ON y.id = x.a WHERE x.id = 9", "9|99"},
+		{"SELECT COUNT(*) FROM po WHERE a = 99", "2"},
+	} {
+		if got := rowsOf(c.q); got != c.want {
+			t.Errorf("in transaction: %s = %q, want %q", c.q, got, c.want)
+		}
+	}
+	exec("ROLLBACK")
 }

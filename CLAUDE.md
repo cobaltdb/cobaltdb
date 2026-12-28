@@ -553,13 +553,24 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   evaluated over the row, the column's, or the first primary key
   column's for KEY (); `partitionForValue` routes it as MySQL does (definitions checked first, `partitionLayoutError` and `partitionColumnsError`, `catalog_partition_check.go`), NULL
   to the first RANGE partition, LIST by `ListKeys`, RANGE COLUMNS by
-  `Bound`, 1526 when no partition takes it; SELECT reads every
+  `Bound`, 1526 when no partition takes it; KEY tables with
+  `PartitionInfo.KeyHash` (every KEY partitioning since, older tables
+  keep CRC-32 until repartitioned) hash as MySQL's
+  calculate_key_hash_value, `mysqlKeyHash`,
+  `catalog_partition_key_hash.go`: integers, DATE, DATETIME, YEAR and
+  binary strings; KEY () over a composite key routes by the tuple,
+  `partitionTupleColumns`; SELECT reads every
   partition; an UPDATE whose new values route elsewhere moves the row: a
   rekey into the target tree on the buffered path, `updateEntry.targetTree`
   and `undoEntry.newKeyTree` on the direct one (on both, a keyless row takes a
   new row id, `movedRowKey`, as InnoDB; a key may still sit in two
   partition trees, live and tombstone: read the transaction's writes of a
-  partitioned table through `pendingRowWrites`, where the live one wins); `t PARTITION (p, ...)`
+  partitioned table through `pendingRowWrites`, where the live one wins;
+  ordered walks and primary key ranges read every partition's keys
+  merged, `tableKeyPager`/`partitionPager`, `catalog_partition_pager.go`,
+  joins look partitioned tables up through `joinLookupTable`, and
+  lookup candidates are put in MySQL's order, range by range and then
+  partition by partition, `orderPartitionCandidates`); `t PARTITION (p, ...)`
   becomes a condition routing each row's value,
   `Catalog.PartitionSelection`, added by the engine to WHERE, a LEFT
   JOIN's ON or a derived table, `pkg/engine/partition_selection.go`, and

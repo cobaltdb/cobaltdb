@@ -187,7 +187,7 @@ func (db *DB) explainAccessRowWithInfo(id int64, selectType, table, alias string
 		extras = append(extras, "Using filesort")
 	}
 	keyLen := db.explainKeyLen(table, col)
-	return []interface{}{id, selectType, alias, nil, typ, index, index, keyLen, ref, rows, explainFiltered(100), explainExtra(extras)}
+	return []interface{}{id, selectType, alias, partitionsVal, typ, index, index, keyLen, ref, rows, explainFiltered(100), explainExtra(extras)}
 }
 
 func explainExtra(extras []string) interface{} {

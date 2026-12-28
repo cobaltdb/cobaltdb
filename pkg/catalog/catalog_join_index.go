@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -61,6 +62,48 @@ func (c *Catalog) joinBaseTable(ref *query.TableRef) *TableDef {
 	return t
 }
 
+// joinLookupTable is joinBaseTable for the reads that look rows up by
+// key (liveRowsByKeys), which also serve partitioned tables: a join on a
+// partitioned table's primary key read every partition (400 ms for one
+// row of 200,000).
+func (c *Catalog) joinLookupTable(ref *query.TableRef) *TableDef {
+	if t := c.joinBaseTable(ref); t != nil {
+		return t
+	}
+	if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil {
+		return nil
+	}
+	if _, ok := c.lookupCTEResult(ref.Name); ok {
+		return nil
+	}
+	if _, err := c.getViewLocked(ref.Name); err == nil {
+		return nil
+	}
+	if _, err := c.getMaterializedViewLocked(ref.Name); err == nil {
+		return nil
+	}
+	t, err := c.getTableLocked(ref.Name)
+	if err != nil || t.Partition == nil || t.Type == "foreign" {
+		return nil
+	}
+	return t
+}
+
+// pendingKeysOf lists the keys of the transaction's writes to table.
+func (c *Catalog) pendingKeysOf(table *TableDef) []string {
+	ts := c.getCurrentTxn()
+	if ts == nil || ts.pendingLen() == 0 {
+		return nil
+	}
+	var keys []string
+	for _, m := range ts.pendingWriteMapsFor(table) {
+		for k := range m.keys() {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
 // joinMainRowsByIndex returns the main table's live rows that its indexes
 // give for stmt's WHERE (RLS applied); ok is false when the WHERE has no
 // usable shape for it.
@@ -71,11 +114,11 @@ func (c *Catalog) joinMainRowsByIndex(stmt *query.SelectStmt, args []interface{}
 	// LIMIT 0 (a COM_STMT_PREPARE probe) needs the columns only; with no
 	// main rows, INNER and LEFT joins read nothing either.
 	if c.limitIsZero(stmt, args) {
-		if table := c.joinBaseTable(stmt.From); table != nil {
+		if table := c.joinLookupTable(stmt.From); table != nil {
 			return table.Columns, nil, true, nil
 		}
 	}
-	table := c.joinBaseTable(stmt.From)
+	table := c.joinLookupTable(stmt.From)
 	if table == nil {
 		return nil, nil, false, nil
 	}
@@ -87,18 +130,28 @@ func (c *Catalog) joinMainRowsByIndex(stmt *query.SelectStmt, args []interface{}
 			return nil, nil, false, err
 		}
 	}
-	if !ok || len(keys) >= 1024 {
+	if (!ok || len(keys) >= 1024) && table.Partition == nil {
 		// A page of a LEFT-joined list ordered by the main table's key.
 		if walked, walkOK := c.joinMainKeysOrderedWalk(stmt, table, args); walkOK {
 			keys, ok = walked, true
 		}
 	}
-	if !ok {
+	if !ok && table.Partition == nil {
 		if keys, _, ok, err = c.joinMainKeysThroughJoined(stmt, table, args); err != nil || !ok {
 			return nil, nil, false, err
 		}
 	}
-	rows, err := c.liveRowsByKeys(table, keys)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	var rows [][]interface{}
+	if table.Partition != nil {
+		// The main table's rows in the order its lookup reads them.
+		keys = c.orderPartitionCandidates(table, stmt, args, sortedUniqueKeys(append([]string(nil), keys...)))
+		rows, err = c.livePartitionRowsByKeys(table, keys, true)
+	} else {
+		rows, err = c.liveRowsByKeys(table, keys)
+	}
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -333,7 +386,7 @@ func (c *Catalog) joinRowsByIndex(join *query.JoinClause, left [][]interface{}, 
 		join.Type == query.TokenRight || join.Type == query.TokenFull || join.Type == query.TokenCross {
 		return nil, nil, false, nil
 	}
-	table := c.joinBaseTable(join.Table)
+	table := c.joinLookupTable(join.Table)
 	if table == nil {
 		return nil, nil, false, nil
 	}
@@ -375,11 +428,7 @@ func (c *Catalog) joinRowsByIndex(join *query.JoinClause, left [][]interface{}, 
 			continue
 		}
 		// The index trees learn a transaction's writes at COMMIT.
-		if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
-			for k := range ts.getPendingWriteMap()[table.Name].keys() {
-				keys = append(keys, k)
-			}
-		}
+		keys = append(keys, c.pendingKeysOf(table)...)
 		rows, err := c.liveRowsByKeys(table, sortedUniqueKeys(keys))
 		if err != nil {
 			return nil, nil, false, err
@@ -457,11 +506,7 @@ func (c *Catalog) joinRowsByCompositeIndex(join *query.JoinClause, table *TableD
 		keys = append(keys, found...)
 	}
 	// The index trees learn a transaction's writes at COMMIT.
-	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
-		for k := range ts.getPendingWriteMap()[table.Name].keys() {
-			keys = append(keys, k)
-		}
-	}
+	keys = append(keys, c.pendingKeysOf(table)...)
 	rows, err := c.liveRowsByKeys(table, sortedUniqueKeys(keys))
 	if err != nil {
 		return nil, nil, false, err
@@ -472,6 +517,9 @@ func (c *Catalog) joinRowsByCompositeIndex(join *query.JoinClause, table *TableD
 // liveRowsByKeys reads the live rows of keys (in key order) through the
 // transaction's pending writes and applies RLS.
 func (c *Catalog) liveRowsByKeys(table *TableDef, keys []string) ([][]interface{}, error) {
+	if table.Partition != nil {
+		return c.livePartitionRowsByKeys(table, keys, false)
+	}
 	tree := c.tableTrees[table.Name]
 	var pending *pendingTreeWrites
 	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
@@ -906,4 +954,70 @@ func andExpr(a, b query.Expression) query.Expression {
 		return a
 	}
 	return &query.BinaryExpr{Left: a, Operator: query.TokenAnd, Right: b}
+}
+
+// livePartitionRowsByKeys is liveRowsByKeys for a partitioned table: each
+// key's live row in any partition tree (the transaction's write first),
+// returned partition by partition, each in key order, as a scan of the
+// partitions meets them (and MySQL's lookups through its partitions), or
+// in the keys' order (inOrder).
+func (c *Catalog) livePartitionRowsByKeys(table *TableDef, keys []string, inOrder bool) ([][]interface{}, error) {
+	names := table.getPartitionTreeNames()
+	trees := make([]btree.TreeStore, len(names))
+	for i, name := range names {
+		if tree, ok := c.tableTrees[name]; ok {
+			trees[i] = c.tableTreeForRead(name, tree)
+		}
+	}
+	var pending []*pendingTreeWrites
+	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
+		m := ts.getPendingWriteMap()
+		pending = make([]*pendingTreeWrites, len(names))
+		for i, name := range names {
+			pending[i] = m[name]
+		}
+	}
+	if !inOrder && !sort.StringsAreSorted(keys) {
+		keys = sortedUniqueKeys(append([]string(nil), keys...))
+	}
+	byPart := make([][][]interface{}, len(names))
+	var ordered [][]interface{}
+	for i, k := range keys {
+		if i > 0 && k == keys[i-1] {
+			continue
+		}
+		for p := range names {
+			var value []byte
+			var err error
+			own := false
+			if pending != nil {
+				if pw, ok := pending[p].get(k); ok {
+					value, own = pw.Value, true
+				}
+			}
+			if !own && trees[p] != nil {
+				value, err = trees[p].Get([]byte(k))
+			}
+			if err != nil || value == nil {
+				continue
+			}
+			row, live, err := decodeLiveRow(value, len(table.Columns))
+			if err != nil {
+				return nil, fmt.Errorf("select: failed to decode row in table %s: %w", table.Name, err)
+			}
+			if live {
+				if inOrder {
+					ordered = append(ordered, row)
+				} else {
+					byPart[p] = append(byPart[p], row)
+				}
+				break
+			}
+		}
+	}
+	rows := ordered
+	for _, part := range byPart {
+		rows = append(rows, part...)
+	}
+	return c.filterRowsForSelectRLSLocked(c.currentRLSCtx(), table.Name, table.Columns, rows)
 }

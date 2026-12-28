@@ -561,7 +561,7 @@ func (c *Catalog) ReorganizePartitions(tableName string, names []string, def *qu
 	// anything.
 	probe := &TableDef{Name: table.Name, Columns: table.Columns, PrimaryKey: table.PrimaryKey,
 		Partition: &PartitionInfo{Type: info.Type, Column: info.Column, Expr: info.Expr, ColumnsForm: info.ColumnsForm,
-			Columns: info.Columns, Linear: info.Linear, Algorithm: info.Algorithm, Partitions: newParts}}
+			Columns: info.Columns, Linear: info.Linear, Algorithm: info.Algorithm, KeyHash: info.KeyHash, Partitions: newParts}}
 	moved := map[string][][2][]byte{}
 	movedAt := map[string]map[string]int{} // the live row wins over a tombstone (repartitionLocked)
 	for _, n := range names {
@@ -656,6 +656,9 @@ func indexOfName(names []string, n string) int {
 func (c *Catalog) partitionInfoFor(def *query.PartitionDef) (*PartitionInfo, error) {
 	info := &PartitionInfo{Type: def.Type, Column: def.Column, ColumnsForm: def.Columns,
 		Columns: def.ColumnList, Linear: def.Linear}
+	if def.Type == query.PartitionTypeKey {
+		info.KeyHash = keyHashVersion
+	}
 	if def.Algorithm == 1 {
 		info.Algorithm = 1
 	}
@@ -738,6 +741,9 @@ func (c *Catalog) RepartitionTable(tableName string, def *query.PartitionDef) er
 // repartitionLocked moves every row of table into the partitions of info
 // (the table's own tree when info is nil), in new trees.
 func (c *Catalog) repartitionLocked(table *TableDef, info *PartitionInfo) error {
+	if info != nil && info.Type == query.PartitionTypeKey {
+		info.KeyHash = keyHashVersion // every row moves: MySQL's placement
+	}
 	// The current trees and their rows.
 	var oldTrees []string
 	if table.Partition != nil {
