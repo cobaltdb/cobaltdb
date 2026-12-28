@@ -320,12 +320,12 @@ func TestCreateComparisonEvaluatorContextExpr(t *testing.T) {
 		t.Error("expected false for nil = 'val'")
 	}
 
-	// NULL != comparison
+	// NULL != comparison (SQL UNKNOWN -> false, fail-closed)
 	expr = mgr.createComparisonEvaluator("col", "!=", "'val'")
 	row = map[string]interface{}{"col": nil}
 	result, err = expr(ctx, row)
-	if err != nil || !result {
-		t.Error("expected true for nil != 'val'")
+	if err != nil || result {
+		t.Error("expected false for nil != 'val' (SQL NULL semantics)")
 	}
 
 	// NULL < comparison (should return false)

@@ -766,6 +766,8 @@ func compilePolicyInto(policy *Policy, compiledExprs, compiledCheckExprs map[str
 	return nil
 }
 
+const maxRLSExprDepth = 64
+
 // parseExpression parses a SQL expression and returns an evaluator
 // Supports: =, !=, <>, <, >, <=, >=, AND, OR, NOT, IN, NOT IN,
 // LIKE, NOT LIKE, BETWEEN, NOT BETWEEN, IS NULL, IS NOT NULL
@@ -778,6 +780,29 @@ func (m *Manager) parseExpression(expr string) (PolicyExpr, error) {
 		return func(ctx context.Context, row map[string]interface{}) (bool, error) {
 			return true, nil
 		}, nil
+	}
+	return m.parseExpressionDepth(expr, 0)
+}
+
+func (m *Manager) parseExpressionDepth(expr string, depth int) (PolicyExpr, error) {
+	if depth > maxRLSExprDepth {
+		return nil, fmt.Errorf("%w: expression nesting exceeds limit %d", ErrInvalidExpression, maxRLSExprDepth)
+	}
+	expr = strings.TrimSpace(expr)
+	if expr == "" {
+		return nil, fmt.Errorf("%w: empty expression", ErrInvalidExpression)
+	}
+
+	// Strip matching outer parentheses (quote-aware) before checking operators.
+	for strings.HasPrefix(expr, "(") && matchingOuterParen(expr) == len(expr)-1 {
+		expr = strings.TrimSpace(expr[1 : len(expr)-1])
+		if expr == "" {
+			return nil, fmt.Errorf("%w: empty parenthesized expression", ErrInvalidExpression)
+		}
+		depth++
+		if depth > maxRLSExprDepth {
+			return nil, fmt.Errorf("%w: expression nesting exceeds limit %d", ErrInvalidExpression, maxRLSExprDepth)
+		}
 	}
 
 	upperExpr := toUpperFast(expr)
@@ -794,45 +819,64 @@ func (m *Manager) parseExpression(expr string) (PolicyExpr, error) {
 		}, nil
 	}
 
-	// Handle NOT operator - must check for "NOT " followed by something
-	if strings.HasPrefix(upperExpr, "NOT ") {
-		innerExpr, err := m.parseExpression(expr[4:])
+	// Parse binary boolean operators (OR < AND < NOT) before unary NOT so
+	// `NOT a = 1 AND b = 2` binds as `(NOT (a = 1)) AND (b = 2)`.
+	if parsedExpr, ok, err := m.parseComplexExpressionDepth(expr, depth); ok {
+		return parsedExpr, err
+	}
+
+	// Handle unary NOT operator after binary OR/AND.
+	if strings.HasPrefix(upperExpr, "NOT ") || strings.HasPrefix(upperExpr, "NOT(") {
+		rest := strings.TrimSpace(expr[3:])
+		innerExpr, err := m.parseExpressionDepth(rest, depth+1)
 		if err != nil {
 			return nil, err
 		}
 		return notPolicyExpr(innerExpr), nil
 	}
 
-	// Handle parentheses - find matching pair and strip them
-	if strings.HasPrefix(expr, "(") {
-		// Find the matching closing parenthesis
-		depth := 1
-		endIdx := -1
-		for i := 1; i < len(expr); i++ {
-			if expr[i] == '(' {
-				depth++
-			} else if expr[i] == ')' {
-				depth--
-				if depth == 0 {
-					endIdx = i
-					break
-				}
-			}
-		}
-		// If the entire expression is wrapped in parentheses
-		if endIdx == len(expr)-1 {
-			return m.parseExpression(expr[1 : len(expr)-1])
-		}
-	}
-
-	// Try to parse complex expressions (AND/OR with proper precedence)
-	parsedExpr, err := m.parseComplexExpression(expr)
-	if err == nil {
-		return parsedExpr, nil
-	}
-
 	// Fall back to simple expression parsing
 	return m.parseSimpleExpression(expr)
+}
+
+// matchingOuterParen returns the index of the ')' matching expr[0] == '(',
+// skipping quoted string literals, or -1 if unmatched.
+func matchingOuterParen(expr string) int {
+	if len(expr) == 0 || expr[0] != '(' {
+		return -1
+	}
+	depth := 0
+	var quote byte
+	for i := 0; i < len(expr); i++ {
+		ch := expr[i]
+		if quote != 0 {
+			if ch == '\\' && i+1 < len(expr) {
+				i++
+				continue
+			}
+			if ch == quote {
+				if i+1 < len(expr) && expr[i+1] == quote {
+					i++
+					continue
+				}
+				quote = 0
+			}
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			continue
+		}
+		if ch == '(' {
+			depth++
+		} else if ch == ')' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // parseComplexExpression handles AND/OR combinations with proper precedence and parentheses
@@ -873,36 +917,45 @@ func orPolicyExpr(leftExpr, rightExpr PolicyExpr) PolicyExpr {
 }
 
 func (m *Manager) parseComplexExpression(expr string) (PolicyExpr, error) {
+	parsed, ok, err := m.parseComplexExpressionDepth(expr, 0)
+	if !ok {
+		return nil, fmt.Errorf("could not parse complex expression")
+	}
+	return parsed, err
+}
+
+func (m *Manager) parseComplexExpressionDepth(expr string, depth int) (PolicyExpr, bool, error) {
 	expr = strings.TrimSpace(expr)
 
-	// Find top-level AND/OR (not inside parentheses)
-	andIdx := findTopLevelOperator(expr, " AND ")
-	if andIdx >= 0 {
-		leftExpr, err := m.parseExpression(expr[:andIdx])
-		if err != nil {
-			return nil, err
-		}
-		rightExpr, err := m.parseExpression(expr[andIdx+5:])
-		if err != nil {
-			return nil, err
-		}
-		return andPolicyExpr(leftExpr, rightExpr), nil
-	}
-
+	// SQL operator precedence: OR has LOWER precedence than AND, so split on
+	// top-level OR first, then AND.
 	orIdx := findTopLevelOperator(expr, " OR ")
 	if orIdx >= 0 {
-		leftExpr, err := m.parseExpression(expr[:orIdx])
+		leftExpr, err := m.parseExpressionDepth(expr[:orIdx], depth+1)
 		if err != nil {
-			return nil, err
+			return nil, true, err
 		}
-		rightExpr, err := m.parseExpression(expr[orIdx+4:])
+		rightExpr, err := m.parseExpressionDepth(expr[orIdx+4:], depth+1)
 		if err != nil {
-			return nil, err
+			return nil, true, err
 		}
-		return orPolicyExpr(leftExpr, rightExpr), nil
+		return orPolicyExpr(leftExpr, rightExpr), true, nil
 	}
 
-	return nil, fmt.Errorf("could not parse complex expression")
+	andIdx := findTopLevelOperator(expr, " AND ")
+	if andIdx >= 0 {
+		leftExpr, err := m.parseExpressionDepth(expr[:andIdx], depth+1)
+		if err != nil {
+			return nil, true, err
+		}
+		rightExpr, err := m.parseExpressionDepth(expr[andIdx+5:], depth+1)
+		if err != nil {
+			return nil, true, err
+		}
+		return andPolicyExpr(leftExpr, rightExpr), true, nil
+	}
+
+	return nil, false, nil
 }
 
 // findTopLevelOperator finds an operator at the top level (not inside
@@ -917,10 +970,20 @@ func (m *Manager) parseComplexExpression(expr string) (PolicyExpr, error) {
 func findTopLevelOperator(expr, op string) int {
 	depth := 0
 	inQuote := byte(0)
+	inBetween := false
+	isAnd := op == " AND "
 	for i := 0; i < len(expr); i++ {
 		c := expr[i]
 		if inQuote != 0 {
+			if c == '\\' && i+1 < len(expr) {
+				i++
+				continue
+			}
 			if c == inQuote {
+				if i+1 < len(expr) && expr[i+1] == inQuote {
+					i++
+					continue
+				}
 				inQuote = 0
 			}
 			continue
@@ -933,8 +996,18 @@ func findTopLevelOperator(expr, op string) int {
 			depth++
 		} else if c == ')' {
 			depth--
-		} else if depth == 0 && hasPrefixFoldASCII(expr[i:], op) {
-			return i
+		} else if depth == 0 {
+			if isAnd && hasPrefixFoldASCII(expr[i:], " BETWEEN ") {
+				inBetween = true
+				continue
+			}
+			if hasPrefixFoldASCII(expr[i:], op) {
+				if inBetween {
+					inBetween = false
+					continue
+				}
+				return i
+			}
 		}
 	}
 	return -1
@@ -1090,16 +1163,11 @@ func (m *Manager) createComparisonEvaluator(left, op, right string) PolicyExpr {
 			rightVal = m.getValue(right, ctx, row)
 		}
 
-		// Handle NULL comparisons
+		// SQL NULL comparison semantics: any comparison (=, !=, <>, <, >, <=, >=)
+		// against NULL evaluates to UNKNOWN (false in RLS predicates; fail closed).
+		// Use IS NULL / IS NOT NULL to match NULL values explicitly.
 		if leftVal == nil || rightVal == nil {
-			switch op {
-			case "=":
-				return leftVal == rightVal, nil
-			case "!=", "<>":
-				return leftVal != rightVal, nil
-			default:
-				return false, nil
-			}
+			return false, nil
 		}
 
 		// Try numeric comparison first
@@ -1332,6 +1400,10 @@ func parseInOperator(expr string) (PolicyExpr, error) {
 		if !ok {
 			rowValue = row[lowerCol]
 		}
+		if rowValue == nil {
+			// SQL UNKNOWN: NULL IN (...) and NULL NOT IN (...) both evaluate falsy.
+			return false, nil
+		}
 
 		rowStr := valueToString(rowValue)
 		found := false
@@ -1378,6 +1450,10 @@ func parseLikeOperator(expr string) (PolicyExpr, error) {
 		if !ok {
 			rowValue = row[lowerCol]
 		}
+		if rowValue == nil {
+			// SQL UNKNOWN: NULL LIKE ... and NULL NOT LIKE ... both evaluate falsy.
+			return false, nil
+		}
 
 		matched := re.MatchString(valueToString(rowValue))
 		if not {
@@ -1414,13 +1490,40 @@ func ToFloat64(v interface{}) (float64, bool) {
 }
 
 func parseValueList(valuesStr string) []string {
-	values := []string{}
-	parts := strings.Split(valuesStr, ",")
+	var values []string
+	var parts []string
+	start := 0
+	var quote byte
+	for i := 0; i < len(valuesStr); i++ {
+		ch := valuesStr[i]
+		if quote != 0 {
+			if ch == '\\' && i+1 < len(valuesStr) {
+				i++
+				continue
+			}
+			if ch == quote {
+				if i+1 < len(valuesStr) && valuesStr[i+1] == quote {
+					i++
+					continue
+				}
+				quote = 0
+			}
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			continue
+		}
+		if ch == ',' {
+			parts = append(parts, valuesStr[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, valuesStr[start:])
+
 	for _, p := range parts {
 		p = strings.TrimSpace(p)
-		// Remove quotes
-		if (strings.HasPrefix(p, "'") && strings.HasSuffix(p, "'")) ||
-			(strings.HasPrefix(p, "\"") && strings.HasSuffix(p, "\"")) {
+		if len(p) >= 2 && ((p[0] == '\'' && p[len(p)-1] == '\'') || (p[0] == '"' && p[len(p)-1] == '"')) {
 			p = p[1 : len(p)-1]
 		}
 		values = append(values, p)
