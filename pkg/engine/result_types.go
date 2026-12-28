@@ -76,6 +76,9 @@ type declaredResult struct {
 	// lengths is the display length MySQL sends for an integer
 	// expression item at its result column (v + 1 of an INT is 12), or 0.
 	lengths []int
+	// holders are the types MySQL's prepare response gives a result
+	// column where they differ from the executed result's, or "".
+	holders []string
 }
 
 // outerResultScope holds one enclosing query's sources so correlated scalar
@@ -638,12 +641,21 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 		nulls[i] = true
 	}
 	var lengths []int
+	var holders []string
 	for j, expr := range stmt.Columns {
 		if a, ok := expr.(*query.AliasExpr); ok {
 			expr = a.Expr
 		}
 		if _, star := expr.(*query.StarExpr); star || j >= len(slots) || slots[j] >= len(out) {
 			continue
+		}
+		if w, ok := expr.(*query.WindowExpr); ok {
+			if h := windowValueHolderType(w, lookup); h != "" {
+				if holders == nil {
+					holders = make([]string, len(out))
+				}
+				holders[slots[j]] = h
+			}
 		}
 		n, ok := integerDisplayLength(expr, lookup)
 		if !ok {
@@ -656,7 +668,61 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			lengths[slots[j]] = n
 		}
 	}
-	return declaredResult{types: out, nulls: nulls, slots: slots, lengths: lengths}
+	return declaredResult{types: out, nulls: nulls, slots: slots, lengths: lengths, holders: holders}
+}
+
+// windowValueHolderType is the type MySQL's prepare response gives a
+// window function returning a value of its integer or YEAR column
+// argument: the column's own type (FIRST_VALUE(tinyint_col) is a TINY,
+// LAG(int_col) a LONG), where the executed result reads the window's
+// temporary table field, an INT or BIGINT (windowValueColumnType); ""
+// for other items.
+func windowValueHolderType(e *query.WindowExpr, lookup func(qualifier, column string) string) string {
+	switch strings.ToUpper(e.Function) {
+	case "MIN", "MAX", "FIRST_VALUE", "LAST_VALUE":
+		if len(e.Args) != 1 {
+			return ""
+		}
+	case "NTH_VALUE", "LAG", "LEAD":
+		if len(e.Args) < 1 || len(e.Args) > 3 {
+			return ""
+		}
+		if len(e.Args) == 3 {
+			if _, null := e.Args[2].(*query.NullLiteral); !null {
+				return ""
+			}
+		}
+	default:
+		return ""
+	}
+	var typ string
+	switch a := e.Args[0].(type) {
+	case *query.Identifier:
+		typ = lookup("", a.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(a.Table, a.Column)
+	}
+	upper := strings.ToUpper(strings.TrimSpace(typ))
+	if upper == "" || strings.HasPrefix(upper, "\x00") || strings.Contains(upper, "ZEROFILL") {
+		return ""
+	}
+	unsigned := ""
+	if strings.Contains(upper, "UNSIGNED") {
+		unsigned = " UNSIGNED"
+	}
+	switch hintBase(upper) {
+	case "TINYINT", "BOOLEAN", "BOOL":
+		return "TINYINT" + unsigned
+	case "SMALLINT":
+		return "SMALLINT" + unsigned
+	case "MEDIUMINT":
+		return "MEDIUMINT" + unsigned
+	case "INT", "INTEGER":
+		return "INT" + unsigned
+	case "YEAR":
+		return "YEAR"
+	}
+	return ""
 }
 
 // branchColumnType is the type of IF/IFNULL/COALESCE/NULLIF/CASE whose

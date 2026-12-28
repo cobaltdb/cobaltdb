@@ -225,6 +225,30 @@ func ConstantIntegerArgument(e Expression) (int64, bool) {
 			return n, ok // TRUNCATE(1.555, 0x01) has one decimal
 		}
 		v = x.Value
+	case *FunctionCall:
+		// IF over a literal condition is the branch it chooses, as MySQL
+		// folds the constant: ROUND(1.23456, IF(0, 'x', 2.5)) has three
+		// decimals.
+		if !strings.EqualFold(x.Name, "IF") || len(x.Args) != 3 || neg {
+			return 0, false
+		}
+		var truth bool
+		switch c := x.Args[0].(type) {
+		case *NumberLiteral:
+			if strings.ContainsAny(c.Raw, "xX") {
+				return 0, false
+			}
+			truth = c.Value != 0
+		case *BooleanLiteral:
+			truth = c.Value
+		case *NullLiteral:
+		default:
+			return 0, false
+		}
+		if truth {
+			return ConstantIntegerArgument(x.Args[1])
+		}
+		return ConstantIntegerArgument(x.Args[2])
 	default:
 		return 0, false
 	}

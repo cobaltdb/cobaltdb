@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A window function returning its integer or YEAR column argument's value
+  (MIN/MAX, FIRST_VALUE, LAST_VALUE, NTH_VALUE, LAG/LEAD) is prepared
+  with the column's own type (TINY, SHORT, INT24, LONG, YEAR), as MySQL's
+  prepare response describes it, and of a YEAR or BOOL column executes
+  with MySQL's display length 4.
+- STRCMP of a DATE/DATETIME expression and a string constant that names
+  no date fails with 1525 as = does, and so does a constant string
+  function of deterministic number functions of literals
+  (QUOTE(DAYOFWEEK(-1)) is 'NULL'); ADDTIME/SUBTIME of a number or
+  string literal report the connection's collation and of a temporal
+  value binary, so 0x41 REGEXP ADDTIME(1, 0) is 3995 as in MySQL.
+- An integer parameter given an IF/CASE with a string branch reads its
+  chosen number branch as a number, as MySQL's val_int does:
+  CHAR(IF(NULL, '', 2.5)) is CHAR(3) and LEFT(s, IF(0, 'x', 2.5)) takes 3
+  characters (the text '2.5' gave 2); ROUND/TRUNCATE whose digits are an
+  IF over a literal condition take the chosen branch's digits as their
+  scale (ROUND(1.23456, IF(0, 'x', 2.5)) is 1.235).
 - String functions aggregate their arguments' collations as MySQL does
   for their result: CONCAT, CONCAT_WS, EXPORT_SET, ELT, MAKE_SET, IF,
   IFNULL, COALESCE, NULLIF, CASE and GREATEST/LEAST of strings fail with

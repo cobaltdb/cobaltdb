@@ -1211,15 +1211,19 @@ func integerDisplayLength(e query.Expression, lookup func(qualifier, column stri
 			}
 			switch a := x.Args[0].(type) {
 			case *query.Identifier, *query.QualifiedIdentifier:
-				if n, ok := unsignedColumnLength(a, lookup); ok {
-					return n, true
-				}
 				var typ string
 				if id, ok := a.(*query.Identifier); ok {
 					typ = lookup("", id.Name)
 				} else {
 					q := a.(*query.QualifiedIdentifier)
 					typ = lookup(q.Table, q.Column)
+				}
+				switch hintBase(strings.ToUpper(strings.TrimSpace(typ))) {
+				case "YEAR", "BOOL", "BOOLEAN":
+					return 4, true // MAX(y) OVER () of a YEAR or BOOL is 4 long
+				}
+				if n, ok := unsignedColumnLength(a, lookup); ok {
+					return n, true
 				}
 				if n, ok := signedIntegerLength(typ); ok && n > 1 && typ != intDecl {
 					return n, true

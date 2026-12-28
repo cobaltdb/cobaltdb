@@ -89,6 +89,9 @@ type Rows struct {
 	affected  int64
 	columns   []string
 	declTypes []string // declared types of the result columns, when known
+	// holderTypes are the column types of a prepare response where they
+	// differ from declTypes (windowValueHolderType), or "".
+	holderTypes []string
 	// setOpLeaves are a set operation result's branches' column types in
 	// statement order (setOpDeclTypes folds them as MySQL does).
 	setOpLeaves [][]string
@@ -287,8 +290,15 @@ func (r *Rows) ColumnWireTypeHints() []string {
 			}
 		}
 	}
+	if r != nil && r.prepareProbe {
+		for i, h := range r.holderTypes {
+			if h != "" && i < len(hints) {
+				hints[i] = h
+			}
+		}
+	}
 	for i, n := range r.displayLengths {
-		if n <= 0 || i >= len(hints) {
+		if n <= 0 || i >= len(hints) || r.prepareProbe && i < len(r.holderTypes) && r.holderTypes[i] != "" {
 			continue
 		}
 		base, rest, _ := strings.Cut(hints[i], " ")

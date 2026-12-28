@@ -217,9 +217,9 @@ func (c *Catalog) temporalConstantCheck(refs []*query.TableRef, exprs []query.Ex
 				return walk(x.Expr)
 			}
 		case *query.FunctionCall:
-			if mode == temporalCheckQuery && strings.EqualFold(x.Name, "NULLIF") && len(x.Args) == 2 {
+			if mode == temporalCheckQuery && (strings.EqualFold(x.Name, "NULLIF") || strings.EqualFold(x.Name, "STRCMP")) && len(x.Args) == 2 {
 				// NULLIF(a, b) compares a = b: NULLIF('abc', LAST_DAY(d))
-				// is 1525 too.
+				// is 1525 too, and so is STRCMP(CURDATE(), 'abc').
 				if stringConstantSyntax(x.Args[1]) {
 					if err := check(column(x.Args[0]), x.Args[1]); err != nil {
 						return err
@@ -409,7 +409,7 @@ func (c *Catalog) constantStringCall(e query.Expression) *query.StringLiteral {
 		case *query.NumberLiteral:
 		case *query.StringLiteral:
 		case *query.FunctionCall:
-			if c.constantStringCall(x) == nil {
+			if c.constantStringCall(x) == nil && !constantNumberCall(x, 0) {
 				return nil // RIGHT(RIGHT('10:30:00', 0), -1) folds too
 			}
 		default:
@@ -551,4 +551,38 @@ func (ctx *EvalContext) subqueryTemporalType(q *query.SelectStmt) string {
 		return "DATETIME"
 	}
 	return ""
+}
+
+// constantNumberFunctions are deterministic number functions MySQL folds
+// over constants inside a constant string function
+// (QUOTE(DAYOFWEEK(...)) is 'NULL').
+var constantNumberFunctions = map[string]bool{
+	"DAYOFWEEK": true, "DAYOFMONTH": true, "DAY": true, "MONTH": true, "YEAR": true,
+	"WEEKDAY": true, "DAYOFYEAR": true, "QUARTER": true, "LENGTH": true, "CHAR_LENGTH": true,
+	"ABS": true, "ROUND": true, "FLOOR": true, "CEIL": true, "CEILING": true, "TRUNCATE": true,
+	"MOD": true, "ASCII": true, "ORD": true, "CRC32": true, "SIGN": true,
+}
+
+// constantNumberCall reports a constantNumberFunctions call of literals
+// (nested ones included).
+func constantNumberCall(fc *query.FunctionCall, depth int) bool {
+	if depth > 8 || !constantNumberFunctions[strings.ToUpper(fc.Name)] {
+		return false
+	}
+	for _, a := range fc.Args {
+		switch x := a.(type) {
+		case *query.NumberLiteral, *query.StringLiteral, *query.NullLiteral:
+		case *query.UnaryExpr:
+			if _, ok := x.Expr.(*query.NumberLiteral); !ok || x.Operator != query.TokenMinus {
+				return false
+			}
+		case *query.FunctionCall:
+			if !constantNumberCall(x, depth+1) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

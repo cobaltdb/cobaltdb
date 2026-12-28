@@ -59,6 +59,20 @@ func (e *FunctionCall) withChosenBranches(ev Evaluator) (*FunctionCall, bool, er
 			if err != nil {
 				return nil, false, err
 			}
+			if !changed && (slices.Contains(ints, i) || up == "CHAR") && isChoice(a) && hasStringBranch(a) {
+				// (Only integer parameters: CEIL(IF(1, -0.75, 'x')) reads
+				// the string's double, -0.)
+				// An IF/CASE typed a string reads its chosen number
+				// branch as a number (Item_func_if::val_int):
+				// CHAR(IF(NULL, '', 2.5)) is CHAR(3), not of '2.5'.
+				b, err := chosenBranch(ev, a, 0)
+				if err != nil {
+					return nil, false, err
+				}
+				if n, ok := b.(*NumberLiteral); ok {
+					x, changed = n, true
+				}
+			}
 			if changed {
 				if args == nil {
 					args = append([]Expression(nil), e.Args...)
@@ -679,4 +693,29 @@ func isChoice(x Expression) bool {
 // one: numeric aggregates read its number (SUM(0x41) adds 65).
 func HexValued(x Expression) bool {
 	return isHexBranch(x, 0)
+}
+
+// hasStringBranch reports an IF or CASE with a string literal among its
+// results, which makes its value a string.
+func hasStringBranch(x Expression) bool {
+	var results []Expression
+	switch c := x.(type) {
+	case *FunctionCall:
+		if len(c.Args) == 3 {
+			results = c.Args[1:]
+		}
+	case *CaseExpr:
+		for _, w := range c.Whens {
+			if w != nil {
+				results = append(results, w.Result)
+			}
+		}
+		results = append(results, c.Else)
+	}
+	for _, r := range results {
+		if sl, ok := r.(*StringLiteral); ok && !sl.Hex {
+			return true
+		}
+	}
+	return false
 }

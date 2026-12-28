@@ -1901,6 +1901,7 @@ func (db *DB) selectResult(stmt *query.SelectStmt, columns []string, rows [][]in
 		nullItems:      decl.nulls,
 		lengths:        predicateLengths(stmt, len(columns)),
 		displayLengths: decl.lengths,
+		holderTypes:    decl.holders,
 		rows:           rows,
 		pos:            0,
 	}

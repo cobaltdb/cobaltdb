@@ -86,3 +86,41 @@ func TestMySQLSetOpTextLengths(t *testing.T) {
 		}
 	}
 }
+
+// TestMySQLWindowValuePrepareTypes: a window function returning its
+// integer or YEAR column argument's value is prepared with the column's
+// own type (FIRST_VALUE(tinyint) a TINY, LAG(int) a LONG), as MySQL's
+// prepare response describes it, while the executed result reads the
+// window's INT/BIGINT temporary field.
+func TestMySQLWindowValuePrepareTypes(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(t.Context(), "CREATE TABLE wi (id INT PRIMARY KEY, ti TINYINT, si SMALLINT, mi MEDIUMINT, y YEAR)"); err != nil {
+		t.Fatal(err)
+	}
+	client, conn := newTestClient(db)
+	if err := client.handleStmtPrepare("SELECT FIRST_VALUE(ti) OVER w, MAX(si) OVER w, LAG(mi) OVER w, LAST_VALUE(id) OVER w, FIRST_VALUE(y) OVER w FROM wi WINDOW w AS (ORDER BY id)"); err != nil {
+		t.Fatal(err)
+	}
+	var defs []parsedColumnDefinition
+	for _, p := range readWrittenPacketsForTest(t, conn.writeBuf.Bytes())[1:] {
+		if len(p) > 0 && p[0] == 0x03 {
+			defs = append(defs, parseColumnDefinitionForTest(t, p))
+		}
+	}
+	want := []struct {
+		typ    byte
+		length uint32
+	}{{MySQLTypeTiny, 4}, {MySQLTypeShort, 6}, {MySQLTypeInt24, 9}, {MySQLTypeLong, 11}, {MySQLTypeYear, 4}}
+	if len(defs) != len(want) {
+		t.Fatalf("%d column definitions, want %d", len(defs), len(want))
+	}
+	for i, w := range want {
+		if d := defs[i]; d.typ != w.typ || d.length != w.length {
+			t.Errorf("%s: type %d length %d, want %d %d", d.name, d.typ, d.length, w.typ, w.length)
+		}
+	}
+}

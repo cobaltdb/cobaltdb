@@ -46,19 +46,23 @@ func TestTemporalExpressionComparedWithBadString(t *testing.T) {
 		"SELECT id FROM t WHERE DATE(d) = 'abc'":           "Incorrect DATE value: 'abc'",
 		"SELECT id FROM t WHERE d + INTERVAL 1 DAY = 'ab'": "Incorrect DATE value: 'ab'",
 		// Constant string functions are folded first (OCT('12x') is '14').
+		"SELECT CURDATE() >= QUOTE(DAYOFWEEK(-1))": "Incorrect DATE value: 'NULL'",
+		"SELECT STRCMP(CURDATE(), 'abc')":          "Incorrect DATE value: 'abc'",
+		"SELECT 0x41 REGEXP ADDTIME(FALSE, 0)":     "Character set 'binary' cannot be used in conjunction with",
 		"SELECT LAST_DAY(1) <> OCT('12x')":         "Incorrect DATE value: '14'",
 		"SELECT CURDATE() = MD5('a')":              "Incorrect DATE value: '0cc175b9c0f1b6a831c399e269772661'",
 		"SELECT CURDATE() = DAYNAME('2024-01-01')": "Incorrect DATE value: 'Monday'",
 	})
 	for q, want := range map[string]string{
-		"SELECT DATE_ADD('2024-01-01', INTERVAL 1 DAY) = 'zz'":            "false",
-		"SELECT DATE_FORMAT(NOW(), '%Y') = 'x'":                           "false",
-		"SELECT TIME('10:00:00') = 'zz'":                                  "false",
-		"SELECT CURDATE() IN ('zz', '2024-01-01')":                        "false",
-		"SELECT CAST('2024-01-01' AS DATE) BETWEEN 'zz' AND '2025-01-01'": "true",
-		"SELECT NOW() BETWEEN 'zz' AND '2999-01-01'":                      "true",
-		"SELECT CAST('2024-01-01' AS DATE) BETWEEN '2023-01-01' AND 'zz'": "false",
-		"SELECT CAST('10:00' AS TIME) BETWEEN 'zz' AND '11:00'":           "false",
+		"SELECT DATE_ADD('2024-01-01', INTERVAL 1 DAY) = 'zz'":              "false",
+		"SELECT DATE_FORMAT(NOW(), '%Y') = 'x'":                             "false",
+		"SELECT COLLATION(ADDTIME(1, 0)), COLLATION(ADDTIME(CURTIME(), 1))": "utf8mb4_0900_ai_ci,binary",
+		"SELECT TIME('10:00:00') = 'zz'":                                    "false",
+		"SELECT CURDATE() IN ('zz', '2024-01-01')":                          "false",
+		"SELECT CAST('2024-01-01' AS DATE) BETWEEN 'zz' AND '2025-01-01'":   "true",
+		"SELECT NOW() BETWEEN 'zz' AND '2999-01-01'":                        "true",
+		"SELECT CAST('2024-01-01' AS DATE) BETWEEN '2023-01-01' AND 'zz'":   "false",
+		"SELECT CAST('10:00' AS TIME) BETWEEN 'zz' AND '11:00'":             "false",
 	} {
 		if got := queryRowsText(t, db, ctx, q); got != want {
 			t.Errorf("%s: got %q, want %q", q, got, want)

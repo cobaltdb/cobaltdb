@@ -1263,6 +1263,30 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 		if name, ok := fixedResultCollations[strings.ToUpper(x.Name)]; ok {
 			return name, true
 		}
+		if n := strings.ToUpper(x.Name); (n == "ADDTIME" || n == "SUBTIME") && len(x.Args) == 2 {
+			// A temporal first argument makes a TIME/DATETIME (binary);
+			// a string or number one MySQL's string result, in the
+			// connection's collation: 0x41 REGEXP ADDTIME(1, 0) is 3995.
+			a := unaliased(x.Args[0])
+			if ctx.StaticTemporalType(a) != "" {
+				return "binary", true
+			}
+			switch y := a.(type) {
+			case *query.CastExpr:
+				if t := strings.ToUpper(y.TypeName); t == "TIME" || t == "DATE" || t == "DATETIME" || t == "TIMESTAMP" {
+					return "binary", true
+				}
+			case *query.FunctionCall:
+				if fixedResultCollations[strings.ToUpper(y.Name)] == "binary" {
+					return "binary", true // ADDTIME(CURTIME(), 1)
+				}
+			case *query.BooleanLiteral:
+				return ctx.Catalog.literalCollation(), true
+			}
+			if query.UntypedAddTime(x) {
+				return ctx.Catalog.literalCollation(), true
+			}
+		}
 		if literalStringFunctions[strings.ToUpper(x.Name)] && ctx.isLiteralOperand(x) {
 			// MAKE_SET(3, 'a', 'b'), ELT(1, 2.5): the connection's
 			// collation, as MySQL reports it (it read utf8mb4_bin).

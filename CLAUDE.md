@@ -4635,6 +4635,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   and a SELECT's truth-valued items with MySQL's display length 1
   (`predicateDisplayLength`, `Rows.lengths`, set by `selectResult` only,
   so set operations and CTAS still read `intDecl`).
+- Prepare-only types: `declaredResult.holders` (`Rows.holderTypes`,
+  read by `ColumnWireTypeHints` for a prepare probe) give a window value
+  function of an integer/YEAR column its column's type
+  (`windowValueHolderType`), as MySQL's prepare response does.
 - Integer display lengths: `declaredResult.lengths`
   (`integerDisplayLength`, `integerPrecision`, `functionDisplayLengths`,
   `integer_result_type.go`) gives integer expression items MySQL's
