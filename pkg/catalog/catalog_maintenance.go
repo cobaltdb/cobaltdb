@@ -577,7 +577,7 @@ func (c *Catalog) Load() error {
 				return fmt.Errorf("load catalog: failed to create index %s: %w", indexDef.Name, err)
 			}
 			indexDef.RootPageID = indexTree.RootPageID()
-			if tableTree := c.tableTrees[indexDef.TableName]; tableTree != nil {
+			for _, tableTree := range c.tableDataTreesLocked(table) {
 				if err := c.populateIndexLocked(indexTree, &indexDef, table, tableTree); err != nil {
 					return fmt.Errorf("load catalog: failed to populate index %s: %w", indexDef.Name, err)
 				}

@@ -38,6 +38,9 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			return Result{}, err
 		}
 	}
+	if stmt.Temporary && stmt.Partition != nil {
+		return Result{}, errTemporaryPartitions
+	}
 	if err := createTableAutoKeyError(stmt); err != nil {
 		return Result{}, err
 	}
@@ -185,6 +188,14 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 		return Result{}, err
 	}
 	body := schema[strings.IndexByte(schema, '('):]
+	// MySQL copies the partitioning too; the engine schema text has none.
+	if src, err := db.catalog.GetTable(stmt.LikeTable); err == nil && src.Partition != nil {
+		if text, err := db.catalog.MySQLCreateTable(stmt.LikeTable); err == nil {
+			if loc := partitionClauseStart.FindStringIndex(text); loc != nil {
+				body = strings.TrimSuffix(strings.TrimSpace(body), ";") + " " + query.StripExecutableComments(text[loc[0]+1:])
+			}
+		}
+	}
 	parsed, err := query.Parse("CREATE TABLE " + schemaIdentifier(stmt.Table, true) + " " + body)
 	if err != nil {
 		return Result{}, fmt.Errorf("CREATE TABLE LIKE %s: %w", stmt.LikeTable, err)
@@ -192,6 +203,9 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 	create := parsed.(*query.CreateTableStmt)
 	create.Temporary = stmt.Temporary
 	renumberCopiedChecks(create, stmt.LikeTable)
+	if createTableAutoKeyError(create) != nil {
+		db.carryAutoIncrementKey(create, stmt.LikeTable)
+	}
 	// The schema text names every text column's collation; a column that
 	// only inherited the table's keeps inheriting it, or SHOW CREATE TABLE
 	// of the copy printed CHARACTER SET/COLLATE MySQL leaves out.
@@ -263,6 +277,48 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 		}
 	}
 	return Result{}, nil
+}
+
+// errTemporaryPartitions is MySQL's 1562: a temporary table cannot be
+// partitioned.
+var errTemporaryPartitions = errors.New("Cannot create temporary table with partitions") //nolint:staticcheck // MySQL's message (1562)
+
+// partitionClauseStart finds SHOW CREATE TABLE's partition clause
+// (/*!50100 PARTITION BY ..., /*!50500 for COLUMNS).
+var partitionClauseStart = regexp.MustCompile(`\n/\*!5\d{4} PARTITION BY`)
+
+// carryAutoIncrementKey adds to a CREATE TABLE LIKE's statement the
+// source's secondary key that leads with its AUTO_INCREMENT column. The
+// schema text holds no secondary keys (they are copied after the table
+// is created), so a copy of `c INT AUTO_INCREMENT, PRIMARY KEY (id),
+// KEY (c)` failed the AUTO_INCREMENT key check (1075).
+func (db *DB) carryAutoIncrementKey(create *query.CreateTableStmt, source string) {
+	var auto string
+	for _, col := range create.Columns {
+		if col != nil && col.AutoIncrement {
+			auto = col.Name
+		}
+	}
+	if auto == "" {
+		return
+	}
+	for _, idx := range db.catalog.GetTableIndexes(source) {
+		if len(idx.Columns) == 0 || !strings.EqualFold(idx.Columns[0], auto) || query.IsFunctionalKeyPart(idx.Columns[0]) {
+			continue
+		}
+		cols := append([]string(nil), idx.Columns...)
+		opts := append([]string(nil), idx.ColumnOptions...)
+		if idx.Unique {
+			create.NamedUniqueConstraints = append(create.NamedUniqueConstraints, query.UniqueConstraintDef{
+				Name: idx.DisplayName(), Columns: cols, ColumnOptions: opts, Comment: idx.Comment, Invisible: idx.Invisible})
+			create.KeyOrder = append(create.KeyOrder, "n:"+strconv.Itoa(len(create.NamedUniqueConstraints)-1))
+		} else {
+			create.Indexes = append(create.Indexes, query.TableIndexDef{
+				Name: idx.DisplayName(), Columns: cols, ColumnOptions: opts, Comment: idx.Comment, Invisible: idx.Invisible, Spatial: idx.Spatial})
+			create.KeyOrder = append(create.KeyOrder, "k:"+strconv.Itoa(len(create.Indexes)-1))
+		}
+		return
+	}
 }
 
 func (db *DB) executeCreateCollection(ctx context.Context, stmt *query.CreateCollectionStmt) (Result, error) {
@@ -2323,6 +2379,9 @@ func (db *DB) dropPrimaryKeyColumn(stmt *query.AlterTableStmt) error {
 	table, err := db.catalog.GetTable(stmt.Table)
 	if err != nil || name == "" {
 		return nil
+	}
+	if err := catalog.PartitionColumnInUse(table, name); err != nil {
+		return err // 3855 before the key change (MySQL's order)
 	}
 	var remaining []string
 	inKey := false

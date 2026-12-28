@@ -2801,6 +2801,13 @@ func commonSetOpType(a, b string) string {
 		// counting as BIGINT (MySQL: SMALLINT with INT is int, INT with
 		// 2 bigint); the column was untyped, so AVG over it was a double.
 		if a == intDecl || a == intUnsignedDecl || b == intDecl || b == intUnsignedDecl {
+			// A BIGINT UNSIGNED beside a signed integer literal is
+			// DECIMAL(20,0): no BIGINT holds both.
+			for _, pair := range [2][2]string{{a, b}, {b, a}} {
+				if l, u := integerTypeLevel(pair[0]); l == len(integerLevelNames) && u && pair[1] == intDecl {
+					return "DECIMAL(20,0)"
+				}
+			}
 			return "BIGINT"
 		}
 		la, ua := integerTypeLevel(a)

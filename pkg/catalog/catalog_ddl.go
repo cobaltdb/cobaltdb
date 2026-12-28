@@ -226,6 +226,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 
 	// Handle partitioning if specified
 	if stmt.Partition != nil {
+		if updateSetSequential() && len(stmt.ForeignKeys) > 0 {
+			return errForeignKeyPartitioned
+		}
 		if err := partitionColumnsError(stmt.Partition, createTablePartitionTarget(stmt)); err != nil {
 			return err
 		}
@@ -601,6 +604,9 @@ func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.Foreign
 			return ForeignKeyDef{}, fmt.Errorf("Failed to open the referenced table '%s'", fk.ReferencedTable) //nolint:staticcheck // MySQL's message (1824)
 		}
 	}
+	if updateSetSequential() && (table.Partition != nil || refTable.Partition != nil) {
+		return ForeignKeyDef{}, errForeignKeyPartitioned // before the column checks, as MySQL
+	}
 	refColumns := append([]string(nil), fk.ReferencedColumns...)
 	if len(refColumns) == 0 {
 		refColumns = append([]string(nil), refTable.PrimaryKey...)
@@ -848,8 +854,10 @@ func (c *Catalog) validateCheckConstraintsLocked(table *TableDef, copies bool) e
 		copies = false // kept with warnings: the copy is not made here
 	}
 	rowNum := 0
-	tree := c.tableTrees[table.Name]
-	if tree != nil {
+	// Every partition tree of a partitioned table (its own tree holds no
+	// rows: ADD CHECK accepted rows violating it).
+	tree, ok := c.rowStoreLocked(table)
+	if ok && tree != nil {
 		iter, err := tree.Scan(nil, nil)
 		if err != nil {
 			return err
@@ -886,7 +894,11 @@ func (c *Catalog) validateCheckConstraintsLocked(table *TableDef, copies bool) e
 		}
 	}
 	if ts := c.getCurrentTxn(); ts != nil {
-		if pending := ts.getPendingWriteMap()[table.Name]; pending.size() > 0 {
+		for _, treeName := range table.getPartitionTreeNames() {
+			pending := ts.getPendingWriteMap()[treeName]
+			if pending.size() == 0 {
+				continue
+			}
 			for _, pw := range pending.all() {
 				pendingRow, live, err := decodeLiveRow(pw.Value, len(table.Columns))
 				if err != nil {
@@ -1816,7 +1828,7 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 	c.noteCollation([]ColumnDef{newCol})
 
 	// Backfill existing rows with the default value for the new column
-	tree, treeExists := c.tableTrees[stmt.Table]
+	tree, treeExists := c.rowStoreLocked(table)
 	// Rewritten rows, written addColumnChunk at a time while the scan goes
 	// on (catalog_alter_add_rows.go). The backfill writes directly to the
 	// tree, so undoing only table.Columns would leave the stale trailing
@@ -2051,6 +2063,9 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := partitionColumnInUseError(table, colName); err != nil {
+		return err
+	}
 	if err := ensureColumnNotUsedByGenerated(table, colName); err != nil {
 		return err
 	}
@@ -2075,7 +2090,7 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	// on (catalog_alter_drop_rows.go), keeping each row's dropped value
 	// for the undo entry. Until the table definition changes, a failure
 	// puts the values back.
-	tree, exists := c.tableTrees[stmt.Table]
+	tree, exists := c.rowStoreLocked(table)
 	dropped := &droppedColumnValues{col: colIdx, n: originalColCount}
 	rowsHandedOff := false
 	defer func() {
@@ -2457,6 +2472,9 @@ func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) (err error)
 		}
 	}
 	if !strings.EqualFold(stmt.OldName, stmt.NewName) {
+		if err := partitionColumnInUseError(table, stmt.OldName); err != nil {
+			return err
+		}
 		if err := ensureColumnNotUsedByGenerated(table, stmt.OldName); err != nil {
 			return err
 		}

@@ -568,8 +568,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   route by the tuple of the row's values (`PartitionInfo.Columns`,
   `PartitionDef.Bounds` with `maxValueBound`, tuple ListKeys by
   `partitionTupleKey`; `partitionSpecFor` converts definitions; no
-  pruning), LINEAR HASH/KEY by `linearHashIndex`; subpartitioning is
-  parsed and dropped; EXCHANGE PARTITION swaps the partition's tree
+  pruning), LINEAR HASH/KEY by `linearHashIndex`; COLUMNS text compares
+  under the columns' collations (`partitionFolds`); subpartitioning is
+  parsed and dropped; code rewriting or reading every row of a table
+  goes through its partition trees (`tableDataTreesLocked`, or for
+  column DDL and its undo `rowStoreLocked`, one store whose keys carry
+  the partition's position, `catalog_partition_rows.go`): the table's
+  own tree holds no rows; what a partitioning may read is
+  `partitionColumnsError` with `partitionExpressionError`
+  (`catalog_partition_expr_check.go`, MySQL sessions); EXCHANGE PARTITION swaps the partition's tree
   with the table's and rebuilds both tables' indexes,
   `ExchangePartition`, while `t PARTITION (p)` selection still routes
   by value, so a row exchanged WITHOUT VALIDATION into the wrong

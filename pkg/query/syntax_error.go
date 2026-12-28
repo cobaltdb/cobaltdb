@@ -15,6 +15,9 @@ type SyntaxError struct {
 	Err  error
 	Near string
 	Line int
+	// Message replaces MySQL's "You have an error in your SQL syntax..."
+	// for the few errors its grammar words itself (partition functions).
+	Message string
 }
 
 func (e *SyntaxError) Error() string { return e.Err.Error() }
@@ -23,6 +26,9 @@ func (e *SyntaxError) Unwrap() error { return e.Err }
 
 // MySQLMessage is the error as MySQL 8.4 words a syntax error.
 func (e *SyntaxError) MySQLMessage() string {
+	if e.Message != "" {
+		return fmt.Sprintf("%s near '%s' at line %d", e.Message, e.Near, e.Line)
+	}
 	return fmt.Sprintf("You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '%s' at line %d", e.Near, e.Line)
 }
 

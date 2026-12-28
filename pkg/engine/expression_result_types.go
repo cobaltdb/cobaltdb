@@ -90,6 +90,9 @@ func integerFunctionLength(e query.Expression, lookup func(qualifier, column str
 		switch name := strings.ToUpper(x.Name); name {
 		case "ABS":
 			if len(x.Args) == 1 {
+				if n, ok := unsignedColumnLength(x.Args[0], lookup); ok {
+					return n, true // ABS(u) of an INT UNSIGNED is int unsigned
+				}
 				return integerOperandLength(x.Args[0], lookup, depth+1)
 			}
 		case "ROUND", "TRUNCATE", "CEIL", "CEILING", "FLOOR":
@@ -98,6 +101,9 @@ func integerFunctionLength(e query.Expression, lookup func(qualifier, column str
 			}
 			if _, ok := integerOperandLength(x.Args[0], lookup, depth+1); ok {
 				return 21, true
+			}
+			if _, ok := unsignedColumnLength(x.Args[0], lookup); ok {
+				return 21, true // bigint unsigned
 			}
 			if name == "CEIL" || name == "CEILING" || name == "FLOOR" {
 				if n, ok := floorCeilDigits(x.Args[0], lookup, depth+1); ok && n <= 18 {

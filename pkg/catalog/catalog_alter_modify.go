@@ -67,6 +67,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	if stmt.Action == "CHANGE" && !strings.EqualFold(stmt.Column.Name, old.Name) {
 		// SET/DROP DEFAULT leave stmt.Column.Name empty: they keep the
 		// name, and MySQL allows them on a column a generated one reads.
+		if err := partitionColumnInUseError(table, old.Name); err != nil {
+			return err // 3855: the partitioning would read a missing column
+		}
 		if err := ensureColumnNotUsedByGenerated(table, old.Name); err != nil {
 			return err
 		}
@@ -228,7 +231,8 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	rowsHandedOff := false
 	defer func() {
 		if err != nil && !rowsHandedOff && len(saved.buf) > 0 {
-			if rerr := saved.restore(c.tableTrees[stmt.Table]); rerr != nil {
+			tree, _ := c.rowStoreLocked(table)
+			if rerr := saved.restore(tree); rerr != nil {
 				err = fmt.Errorf("%w; restoring rows failed: %v", err, rerr)
 			}
 		}
@@ -247,7 +251,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	if copies {
 		saved.positions = append(saved.positions, temporalColumnPositions(table, idx)...)
 	}
-	if tree, ok := c.tableTrees[stmt.Table]; ok && stmt.Action == "MODIFY" {
+	if tree, ok := c.rowStoreLocked(table); ok && stmt.Action == "MODIFY" {
 		newlyUnique := newCol.Unique && !old.Unique
 		seen := map[string]bool{}
 		iter, err := tree.Scan(nil, nil)
@@ -688,7 +692,7 @@ func (c *Catalog) MoveColumn(tableName, name string, first bool, after string) (
 	}
 	// Every row is rewritten, a chunk at a time while the scan goes on
 	// (catalog_alter_row_undo.go); the undo moves the values back.
-	if tree, ok := c.tableTrees[tableName]; ok {
+	if tree, ok := c.rowStoreLocked(table); ok {
 		written, err := permuteRowColumns(tree, order, len(table.Columns), -1)
 		if err != nil {
 			if written > 0 {

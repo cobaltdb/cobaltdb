@@ -557,6 +557,12 @@ type SinglePartition struct {
 	Name   string
 	Values []Expression // For RANGE/LIST (e.g., LESS THAN (100), IN (1,2,3))
 	In     bool         // VALUES IN (...): a LIST partition's values
+	// Comment, MaxRows and MinRows are the partition's COMMENT, MAX_ROWS
+	// and MIN_ROWS options (MaxRows/MinRows as written, "" when absent),
+	// kept for SHOW CREATE TABLE and information_schema.PARTITIONS.
+	Comment string
+	MaxRows string
+	MinRows string
 }
 
 // CreateTableStmt represents a CREATE TABLE statement

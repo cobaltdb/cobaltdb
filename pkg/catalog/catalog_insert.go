@@ -616,6 +616,23 @@ func ignoresViolations(stmt *query.InsertStmt) bool {
 	return stmt.ConflictAction == query.ConflictIgnore
 }
 
+// ignoredPartitionMiss reports whether INSERT IGNORE skips a row that no
+// partition takes (1526) or that leaves the PARTITION (...) set it names
+// (1748), noting the error as a warning, as MySQL does.
+func ignoredPartitionMiss(stmt *query.InsertStmt, err error) bool {
+	if !ignoresViolations(stmt) || !IsPartitionMiss(err) {
+		return false
+	}
+	noteWarning(err)
+	return true
+}
+
+// IsPartitionMiss reports whether err is 1526 (no partition takes a row)
+// or 1748 (a row outside the statement's PARTITION (...) set).
+func IsPartitionMiss(err error) bool {
+	return err != nil && (strings.HasPrefix(err.Error(), "Table has no partition for value") || errors.Is(err, errRowNotInPartitionSet))
+}
+
 // ignorableViolation is err, or nil under INSERT IGNORE.
 func ignorableViolation(stmt *query.InsertStmt, err error) error {
 	if ignoresViolations(stmt) {
@@ -901,11 +918,15 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			rowTree, rowTreeName := tree, snap.treeName
 			if table.Partition != nil {
 				var routeErr error
-				if rowTree, rowTreeName, routeErr = c.partitionTreeForRow(table, rowValues); routeErr != nil {
-					insertErr = routeErr
-					break
+				if rowTree, rowTreeName, routeErr = c.partitionTreeForRow(table, rowValues); routeErr == nil {
+					routeErr = checkInsertPartitions(table, stmt, rowTreeName)
 				}
-				if routeErr = checkInsertPartitions(table, stmt, rowTreeName); routeErr != nil {
+				if routeErr != nil {
+					if ignoredPartitionMiss(stmt, routeErr) {
+						ignored.skip(c, autoIncValue)
+						raise.undo()
+						continue
+					}
 					insertErr = routeErr
 					break
 				}
@@ -1824,6 +1845,11 @@ func (g *ignoredAutoIncrements) skip(c *Catalog, v int64) {
 // finish uses up the values given back and not taken again, and the
 // values a failed statement reserved (err is the statement's error).
 func (g *ignoredAutoIncrements) finish(err error) {
+	if g.table.Partition != nil {
+		// A partitioned table gives unused values back at the statement's
+		// end (ha_partition::release_auto_increment).
+		return
+	}
 	if g.released > 0 {
 		atomic.AddInt64(&g.table.AutoIncSeq, g.released)
 	}
@@ -2345,6 +2371,8 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 		// Each row goes to its own partition (see the buffered path).
 		rowTree, rowTreeName := tree, treeName
 		if table.Partition != nil {
+			// prepareInsertRow routed the row already (skipping it under
+			// IGNORE when no partition takes it).
 			if rowTree, rowTreeName, rowErr = c.partitionTreeForRow(table, rowValues); rowErr != nil {
 				insertErr = rowErr
 				break
@@ -2639,10 +2667,13 @@ func (c *Catalog) prepareInsertRow(
 	// Validate row constraints and resolve key (in the row's own partition)
 	if table.Partition != nil {
 		var rowTreeName string
-		if tree, rowTreeName, err = c.partitionTreeForRow(table, rowValues); err != nil {
-			return nil, "", 0, false, err
+		if tree, rowTreeName, err = c.partitionTreeForRow(table, rowValues); err == nil {
+			err = checkInsertPartitions(table, stmt, rowTreeName)
 		}
-		if err = checkInsertPartitions(table, stmt, rowTreeName); err != nil {
+		if err != nil {
+			if ignoredPartitionMiss(stmt, err) {
+				return rowValues, key, autoIncValue, true, nil
+			}
 			return nil, "", 0, false, err
 		}
 	}

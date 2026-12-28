@@ -145,6 +145,13 @@ var errColumnListInconsistent = fmt.Errorf("Inconsistency in usage of column lis
 // partitionDefFor, after MySQL's checks of the values' count (1064's
 // column list inconsistencies, 1657 for RANGE).
 func (c *Catalog) partitionSpecFor(info *PartitionInfo, sp *query.SinglePartition, prevMax *int64) (PartitionDef, error) {
+	pd, err := c.partitionBoundsFor(info, sp, prevMax)
+	pd.Comment, pd.MaxRows, pd.MinRows = sp.Comment, sp.MaxRows, sp.MinRows
+	return pd, err
+}
+
+// partitionBoundsFor is partitionSpecFor's bounds and LIST values.
+func (c *Catalog) partitionBoundsFor(info *PartitionInfo, sp *query.SinglePartition, prevMax *int64) (PartitionDef, error) {
 	width := len(info.Columns)
 	if sp.In {
 		pd := PartitionDef{Name: sp.Name}
@@ -527,6 +534,13 @@ func (c *Catalog) ReorganizePartitions(tableName string, names []string, def *qu
 		// partition below or at its predecessor's bound was accepted.
 		prev, havePrev := int64(0), false
 		for i, p := range newParts {
+			if len(p.Bounds) > 0 {
+				// Column list bounds: each above the one before.
+				if i > 0 && len(newParts[i-1].Bounds) > 0 && compareBoundTuples(newParts[i-1].Bounds, p.Bounds) >= 0 {
+					return fmt.Errorf("VALUES LESS THAN value must be strictly increasing for each partition") //nolint:staticcheck // MySQL's message (1493)
+				}
+				continue
+			}
 			if p.IsMax {
 				if i != len(newParts)-1 {
 					return fmt.Errorf("MAXVALUE can only be used in last partition definition") //nolint:staticcheck // MySQL's message (1481)
@@ -546,8 +560,10 @@ func (c *Catalog) ReorganizePartitions(tableName string, names []string, def *qu
 	// Route the old partitions' rows into the new ones before changing
 	// anything.
 	probe := &TableDef{Name: table.Name, Columns: table.Columns, PrimaryKey: table.PrimaryKey,
-		Partition: &PartitionInfo{Type: info.Type, Column: info.Column, Expr: info.Expr, ColumnsForm: info.ColumnsForm, Partitions: newParts}}
+		Partition: &PartitionInfo{Type: info.Type, Column: info.Column, Expr: info.Expr, ColumnsForm: info.ColumnsForm,
+			Columns: info.Columns, Linear: info.Linear, Algorithm: info.Algorithm, Partitions: newParts}}
 	moved := map[string][][2][]byte{}
+	movedAt := map[string]map[string]int{} // the live row wins over a tombstone (repartitionLocked)
 	for _, n := range names {
 		tree := c.tableTrees[table.Name+":"+info.Partitions[first+indexOfName(names, n)].Name]
 		if tree == nil {
@@ -578,7 +594,20 @@ func (c *Catalog) ReorganizePartitions(tableName string, names []string, def *qu
 				iter.Close()
 				return err
 			}
-			moved[target] = append(moved[target], [2][]byte{append([]byte(nil), k...), append([]byte(nil), v...)})
+			at := movedAt[target]
+			if at == nil {
+				at = map[string]int{}
+				movedAt[target] = at
+			}
+			entry := [2][]byte{append([]byte(nil), k...), append([]byte(nil), v...)}
+			if i, seen := at[string(k)]; seen {
+				if !storedRowLive(moved[target][i][1], len(table.Columns)) {
+					moved[target][i] = entry
+				}
+				continue
+			}
+			at[string(k)] = len(moved[target])
+			moved[target] = append(moved[target], entry)
 		}
 		iter.Close()
 	}
@@ -690,6 +719,9 @@ func (c *Catalog) RepartitionTable(tableName string, def *query.PartitionDef) er
 	}
 	var info *PartitionInfo
 	if def != nil {
+		if updateSetSequential() && (len(table.ForeignKeys) > 0 || c.tableIsReferencedLocked(table.Name)) {
+			return errForeignKeyPartitioned
+		}
 		if err := partitionColumnsError(def, c.tablePartitionTarget(table)); err != nil {
 			return err
 		}
@@ -717,6 +749,10 @@ func (c *Catalog) repartitionLocked(table *TableDef, info *PartitionInfo) error 
 	}
 	probe := &TableDef{Name: table.Name, Columns: table.Columns, PrimaryKey: table.PrimaryKey, Partition: info}
 	moved := map[string][][2][]byte{}
+	// A row moved between partitions by an UPDATE leaves a tombstone
+	// under its key in the old tree: the live row wins, whichever tree is
+	// read first (the tombstone written over it lost the row).
+	movedAt := map[string]map[string]int{}
 	for _, name := range oldTrees {
 		tree := c.tableTrees[name]
 		if tree == nil {
@@ -749,7 +785,20 @@ func (c *Catalog) repartitionLocked(table *TableDef, info *PartitionInfo) error 
 					return err
 				}
 			}
-			moved[target] = append(moved[target], [2][]byte{append([]byte(nil), k...), append([]byte(nil), v...)})
+			at := movedAt[target]
+			if at == nil {
+				at = map[string]int{}
+				movedAt[target] = at
+			}
+			entry := [2][]byte{append([]byte(nil), k...), append([]byte(nil), v...)}
+			if i, seen := at[string(k)]; seen {
+				if !storedRowLive(moved[target][i][1], len(table.Columns)) {
+					moved[target][i] = entry
+				}
+				continue
+			}
+			at[string(k)] = len(moved[target])
+			moved[target] = append(moved[target], entry)
 		}
 		iter.Close()
 	}

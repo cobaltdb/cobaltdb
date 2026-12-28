@@ -222,3 +222,151 @@ func TestMySQLMultiColumnAndLinearPartitioning(t *testing.T) {
 		t.Errorf("hn partitions = %q", got)
 	}
 }
+
+// A NULL HASH value is LLONG_MIN, as MySQL's part_val_int gives it (p2 of
+// three partitions, not p0), and INSERT/UPDATE IGNORE skip a row no
+// partition takes with warning 1526 (1748 outside PARTITION (...)), a
+// partitioned table giving the unused AUTO_INCREMENT values back.
+func TestMySQLPartitionNullHashAndIgnore(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE hn (a INT, b INT, c VARCHAR(5)) PARTITION BY HASH (a + b) PARTITIONS 3")
+	exec("INSERT INTO hn VALUES (26, 25, 'x0'), (8, -4, 'x1'), (NULL, 39, 'x2')")
+	if got := rowsOf("SELECT c FROM hn PARTITION (p2)"); got != "x2" {
+		t.Errorf("hn p2 = %q, want x2", got)
+	}
+	exec("CREATE TABLE ig (a INT AUTO_INCREMENT, b INT, PRIMARY KEY (a, b)) PARTITION BY LIST (b) (PARTITION p0 VALUES IN (1), PARTITION p1 VALUES IN (2))")
+	exec("INSERT IGNORE INTO ig (b) VALUES (1), (5), (2)")
+	if got := rowsOf("SHOW WARNINGS"); got != "Warning|1526|Table has no partition for value 5" {
+		t.Errorf("warnings = %q", got)
+	}
+	exec("INSERT IGNORE INTO ig PARTITION (p0) (b) VALUES (1), (2)")
+	if got := rowsOf("SHOW WARNINGS"); got != "Warning|1748|Found a row not matching the given partition set" {
+		t.Errorf("warnings = %q", got)
+	}
+	exec("INSERT IGNORE INTO ig (b) SELECT 7")
+	exec("UPDATE IGNORE ig SET b = 9 WHERE b = 1")
+	if got := rowsOf("SHOW WARNINGS"); got != "Warning|1526|Table has no partition for value 9;Warning|1526|Table has no partition for value 9" {
+		t.Errorf("update warnings = %q", got)
+	}
+	exec("INSERT INTO ig (b) VALUES (2)")
+	if got := rowsOf("SELECT a, b FROM ig ORDER BY a"); got != "1|1;2|2;3|1;4|2" {
+		t.Errorf("ig = %q", got)
+	}
+}
+
+// A keyless row an UPDATE moved to another partition leaves a tombstone
+// under its key in the old tree; REMOVE PARTITIONING and REORGANIZE
+// PARTITION read the trees in order and wrote the tombstone over the live
+// row, losing it.
+func TestMySQLPartitionMergeKeepsMovedRows(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE mv (a INT, b INT, c VARCHAR(5)) PARTITION BY RANGE COLUMNS (a, b) (PARTITION p0 VALUES LESS THAN (4, 15), PARTITION p1 VALUES LESS THAN (5, 16), PARTITION pm VALUES LESS THAN (MAXVALUE, MAXVALUE))")
+	exec("INSERT INTO mv VALUES (7, 3, 'x1'), (0, 2, 'x7'), (4, 20, 'x8')")
+	exec("UPDATE mv SET a = NULL WHERE c = 'x1'") // pm -> p0
+	exec("ALTER TABLE mv REORGANIZE PARTITION p0, p1 INTO (PARTITION q0 VALUES LESS THAN (4, 0), PARTITION q1 VALUES LESS THAN (5, 16))")
+	if got := rowsOf("SELECT GROUP_CONCAT(c ORDER BY c) FROM mv PARTITION (q0)"); got != "x1,x7" {
+		t.Errorf("q0 = %q", got)
+	}
+	exec("UPDATE mv SET a = 9 WHERE c = 'x7'") // q0 -> pm
+	exec("ALTER TABLE mv REMOVE PARTITIONING")
+	if got := rowsOf("SELECT GROUP_CONCAT(c ORDER BY c) FROM mv"); got != "x1,x7,x8" {
+		t.Errorf("after REMOVE PARTITIONING = %q", got)
+	}
+}
+
+// Column DDL rewrote the table's own tree, which a partitioned table's
+// rows are not in: ADD COLUMN ... DEFAULT left them NULL and DROP/MODIFY/
+// FIRST read them back shifted. CREATE INDEX and ADD CHECK read the same
+// empty tree: the index stayed empty and the check accepted violations.
+func TestMySQLPartitionedColumnDDL(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE TABLE pq (id INT NOT NULL, a INT, b VARCHAR(5), c INT, PRIMARY KEY (id)) PARTITION BY HASH(id) PARTITIONS 3")
+	exec("INSERT INTO pq VALUES (1, 1, 'x', 10), (2, 2, 'y', 20), (3, 3, 'z', 30)")
+	exec("ALTER TABLE pq ADD COLUMN d INT DEFAULT 7")
+	exec("ALTER TABLE pq DROP COLUMN b")
+	exec("ALTER TABLE pq MODIFY a VARCHAR(10)")
+	exec("ALTER TABLE pq MODIFY c INT FIRST")
+	exec("ALTER TABLE pq ADD COLUMN e INT AS (a + 1) STORED")
+	if got := rowsOf("SELECT * FROM pq ORDER BY id"); got != "10|1|1|7|2;20|2|2|7|3;30|3|3|7|4" {
+		t.Errorf("rows = %q", got)
+	}
+	exec("CREATE INDEX ia ON pq (a)")
+	if got := rowsOf("SELECT id FROM pq WHERE a = '2'"); got != "2" {
+		t.Errorf("indexed lookup = %q", got)
+	}
+	if got := rowsOf("CHECK TABLE pq"); !strings.HasSuffix(got, "|OK") {
+		t.Errorf("CHECK TABLE = %q", got)
+	}
+	fails("ALTER TABLE pq ADD CONSTRAINT ck CHECK (c < 25)", 3819)
+	fails("ALTER TABLE pq DROP COLUMN id", 3855)
+	fails("ALTER TABLE pq RENAME COLUMN id TO id2", 3855)
+	fails("ALTER TABLE pq CHANGE id id2 INT NOT NULL", 3855)
+}
+
+// CREATE TABLE LIKE copies the partitioning and an AUTO_INCREMENT column
+// keyed by a secondary index (1075 before); temporary tables take no
+// partitioning (1562); partition COMMENT/MAX_ROWS are kept.
+func TestMySQLPartitionedCreateLike(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE TABLE s1 (a INT, b VARCHAR(5)) PARTITION BY RANGE COLUMNS(a, b) (PARTITION p0 VALUES LESS THAN (5, 'm') COMMENT 'low' MAX_ROWS = 10, PARTITION p1 VALUES LESS THAN (MAXVALUE, MAXVALUE))")
+	exec("CREATE TABLE t1 LIKE s1")
+	if got := rowsOf("SELECT PARTITION_NAME, PARTITION_COMMENT FROM information_schema.PARTITIONS WHERE TABLE_NAME = 't1' ORDER BY 1"); got != "p0|low;p1|" {
+		t.Errorf("t1 partitions = %q", got)
+	}
+	if got := rowsOf("SHOW CREATE TABLE t1"); !strings.Contains(got, "(PARTITION p0 VALUES LESS THAN (5,'m') MAX_ROWS = 10 COMMENT = 'low' ENGINE = InnoDB,") {
+		t.Errorf("SHOW CREATE TABLE t1 = %q", got)
+	}
+	exec("CREATE TABLE lk1 (id INT NOT NULL, c INT NOT NULL AUTO_INCREMENT, PRIMARY KEY (id), KEY (c))")
+	exec("CREATE TABLE lk2 LIKE lk1")
+	if got := rowsOf("SHOW CREATE TABLE lk2"); !strings.Contains(got, "KEY `c` (`c`)") {
+		t.Errorf("SHOW CREATE TABLE lk2 = %q", got)
+	}
+	fails("CREATE TEMPORARY TABLE tt LIKE s1", 1562)
+	fails("CREATE TEMPORARY TABLE tt (a INT) PARTITION BY HASH(a) PARTITIONS 2", 1562)
+}
+
+// A partitioning reads no BLOB/JSON column (1502) and its expression only
+// MySQL's operators and functions (1564), no constant, random or
+// timezone-dependent value (1486, or 1064 from the grammar) and no
+// fraction (1491); partitioned tables take no foreign keys (1506).
+func TestMySQLPartitionFunctionRules(t *testing.T) {
+	exec, _, fails := partitionTestConn(t)
+	cols := "(id INT, d DATE, ts TIMESTAMP NULL, s VARCHAR(5), j JSON)"
+	for expr, code := range map[string]int{
+		"j": 1502, "LENGTH(s)": 1564, "id / 2": 1564, "id & 3": 1564, "IF(id > 0, 1, 0)": 1564,
+		"5": 1486, "UNIX_TIMESTAMP(d)": 1486, "YEAR(ts)": 1486, "DATEDIFF(d, '2000-01-01')": 1486,
+		"id * 1.5": 1491, "id + RAND()": 1064, "NOW()": 1064,
+	} {
+		fails("CREATE TABLE pe "+cols+" PARTITION BY HASH("+expr+") PARTITIONS 2", code)
+	}
+	for _, expr := range []string{"UNIX_TIMESTAMP(ts)", "ABS(id)", "id DIV 2", "MOD(id, 3)", "YEAR(d)", "TO_DAYS(d)", "-id", "id + 1"} {
+		exec("CREATE TABLE pe " + cols + " PARTITION BY HASH(" + expr + ") PARTITIONS 2")
+		exec("DROP TABLE pe")
+	}
+	exec("CREATE TABLE par (id INT PRIMARY KEY)")
+	fails("CREATE TABLE ch (id INT PRIMARY KEY, pid INT, FOREIGN KEY (pid) REFERENCES par (id)) PARTITION BY HASH(id) PARTITIONS 2", 1506)
+	exec("CREATE TABLE ch (id INT PRIMARY KEY, pid INT, FOREIGN KEY (pid) REFERENCES par (id))")
+	fails("ALTER TABLE ch PARTITION BY HASH(id) PARTITIONS 2", 1506)
+	fails("ALTER TABLE par PARTITION BY HASH(id) PARTITIONS 2", 1506)
+	exec("CREATE TABLE pp (id INT PRIMARY KEY) PARTITION BY HASH(id) PARTITIONS 2")
+	fails("CREATE TABLE ch2 (id INT PRIMARY KEY, pid INT, FOREIGN KEY (pid) REFERENCES pp (nope))", 1506)
+}
+
+// COLUMNS partitioning compares text under the columns' collations.
+func TestMySQLPartitionColumnsCollation(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE TABLE rc1 (id INT, s VARCHAR(5) COLLATE utf8mb4_0900_ai_ci) PARTITION BY RANGE COLUMNS(s) (PARTITION p0 VALUES LESS THAN ('m'), PARTITION p1 VALUES LESS THAN (MAXVALUE))")
+	exec("INSERT INTO rc1 VALUES (1, 'a'), (2, 'z'), (3, 'M'), (4, NULL), (5, 'L')")
+	if got := rowsOf("SELECT id FROM rc1 PARTITION (p0) ORDER BY id"); got != "1;4;5" {
+		t.Errorf("rc1 p0 = %q", got)
+	}
+	if got := rowsOf("SELECT id FROM rc1 WHERE s = 'm'"); got != "3" {
+		t.Errorf("rc1 s = 'm' = %q", got)
+	}
+	exec("CREATE TABLE rc2 (id INT, s VARCHAR(5) COLLATE utf8mb4_0900_ai_ci) PARTITION BY LIST COLUMNS(s) (PARTITION p0 VALUES IN ('a', 'b'), PARTITION p1 VALUES IN ('c', NULL))")
+	exec("INSERT INTO rc2 VALUES (1, 'A'), (2, 'C'), (3, 'b')")
+	fails("INSERT INTO rc2 VALUES (4, 'D')", 1526)
+	if got := rowsOf("SELECT id FROM rc2 PARTITION (p1)"); got != "2" {
+		t.Errorf("rc2 p1 = %q", got)
+	}
+}

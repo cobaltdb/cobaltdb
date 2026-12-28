@@ -65,6 +65,31 @@ func runCrashScenarios(t *testing.T, opts func() *engine.Options) {
 			after:  []string{"INSERT INTO a (v) VALUES ('y'), ('z')", "DELETE FROM a WHERE v = 'z'"},
 			checks: []string{"SELECT id, v FROM a ORDER BY id", "INSERT INTO a (v) VALUES ('w')", "SELECT id, v FROM a ORDER BY id"},
 		},
+		"partition-exchange": {
+			// EXCHANGE PARTITION swaps a partition's tree with a table's,
+			// COALESCE and ADD PARTITION PARTITIONS move every row of a
+			// LINEAR HASH table, and RANGE/LIST COLUMNS route by tuples.
+			setup: []string{"CREATE TABLE xa (a INT, b INT, PRIMARY KEY (a, b), KEY kb (b)) PARTITION BY RANGE COLUMNS (a, b) (PARTITION p0 VALUES LESS THAN (10, 10), PARTITION p1 VALUES LESS THAN (MAXVALUE, MAXVALUE))",
+				"CREATE TABLE xb (a INT, b INT, PRIMARY KEY (a, b), KEY kb (b))",
+				"CREATE TABLE xh (a INT) PARTITION BY LINEAR HASH(a) PARTITIONS 3",
+				"CREATE TABLE xl (a INT, b CHAR(1)) PARTITION BY LIST COLUMNS (a, b) (PARTITION p0 VALUES IN ((1, 'x')), PARTITION p1 VALUES IN ((1, 'y')))",
+				"INSERT INTO xa VALUES (1, 1), (20, 20)", "INSERT INTO xb VALUES (2, 2), (3, 30)", "INSERT INTO xh VALUES (1), (2), (3), (4), (5)"},
+			after: []string{"ALTER TABLE xa EXCHANGE PARTITION p0 WITH TABLE xb", "INSERT INTO xb VALUES (4, 4)",
+				"ALTER TABLE xh COALESCE PARTITION 1", "ALTER TABLE xh ADD PARTITION PARTITIONS 2", "INSERT INTO xh VALUES (6)",
+				"INSERT INTO xl VALUES (1, 'x'), (1, 'y')"},
+			checks: []string{"SELECT a, b FROM xa ORDER BY a", "SELECT a FROM xa WHERE b = 30", "SELECT a, b FROM xb ORDER BY a", "SELECT a FROM xb WHERE b = 1",
+				"SELECT a FROM xh PARTITION (p3) ORDER BY a", "SELECT COUNT(*) FROM xh", "SHOW CREATE TABLE xh",
+				"SELECT b FROM xl PARTITION (p1)", "SHOW CREATE TABLE xl"},
+		},
+		"partition-column-ddl": {
+			// Column DDL and CREATE INDEX on a partitioned table rewrite
+			// and read its partition trees (they used the table's own).
+			setup: []string{"CREATE TABLE pc (id INT NOT NULL, a INT, b VARCHAR(5), PRIMARY KEY (id)) PARTITION BY HASH(id) PARTITIONS 3",
+				"INSERT INTO pc VALUES (1, 1, 'x'), (2, 2, 'y'), (3, 3, 'z')"},
+			after: []string{"ALTER TABLE pc ADD COLUMN d INT DEFAULT 7", "ALTER TABLE pc DROP COLUMN b", "ALTER TABLE pc MODIFY a VARCHAR(10)",
+				"CREATE INDEX ia ON pc (a)", "INSERT INTO pc VALUES (4, '4', 8)"},
+			checks: []string{"SELECT * FROM pc ORDER BY id", "SELECT id FROM pc WHERE a = '2'", "CHECK TABLE pc"},
+		},
 		"partition-move": {
 			// An UPDATE moving rows between partitions writes two trees (a
 			// tombstone in the old one, the row in the new one); ADD and

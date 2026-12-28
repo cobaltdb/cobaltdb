@@ -142,9 +142,15 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 	// base table (silent wrong results). Building under the exclusive lock keeps
 	// DDL and DML mutually exclusive, matching the documented "DDL blocks all
 	// DML" model, at the cost of blocking DML for the build duration.
-	tree := c.tableTrees[stmt.Table]
-	pendingWrites := c.pendingWritesForTable(stmt.Table)
-	if tree != nil {
+	// A partitioned table's rows are in its partition trees (it read the
+	// table's own tree, which holds none: the index stayed empty, and
+	// lookups through it missed every row written before it).
+	for _, treeName := range table.getPartitionTreeNames() {
+		tree := c.tableTrees[treeName]
+		if tree == nil {
+			continue
+		}
+		pendingWrites := c.pendingWritesForTable(treeName)
 		if err := c.populateIndexVisibleRowsLocked(indexTree, indexDef, table, tree, pendingWrites); err != nil {
 			delete(c.indexes, stmt.Index)
 			delete(c.indexTrees, stmt.Index)

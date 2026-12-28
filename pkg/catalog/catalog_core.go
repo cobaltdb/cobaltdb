@@ -97,6 +97,11 @@ type PartitionDef struct {
 	// Bounds is a multi-column RANGE COLUMNS partition's upper bound, one
 	// value per column (maxValueBound for MAXVALUE).
 	Bounds []interface{} `json:"bounds,omitempty"`
+	// Comment, MaxRows and MinRows are the partition's display options
+	// (query.SinglePartition).
+	Comment string `json:"comment,omitempty"`
+	MaxRows string `json:"max_rows,omitempty"`
+	MinRows string `json:"min_rows,omitempty"`
 }
 
 // TableDef holds the schema definition for a table or collection.
@@ -4362,12 +4367,16 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 		return "", errNoPartition(v)
 	}
 	name := func(i int) string { return t.Name + ":" + parts[i].Name }
+	// COLUMNS partitioning compares text under the columns' collations, as
+	// MySQL does ('M' is not below 'm' under a _ci collation).
+	folds := t.partitionFolds()
 	if tuple, ok := v.([]interface{}); ok {
 		// Several COLUMNS / KEY columns: the tuple of their values.
 		switch t.Partition.Type {
 		case query.PartitionTypeRange:
+			tuple = foldPartitionTuple(folds, tuple)
 			for i := range parts {
-				if parts[i].IsMax || tupleBelowBound(tuple, parts[i].Bounds) {
+				if parts[i].IsMax || tupleBelowBound(tuple, foldPartitionTuple(folds, parts[i].Bounds)) {
 					return name(i), nil
 				}
 			}
@@ -4375,7 +4384,7 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 			key := partitionTupleKey(tuple)
 			for i := range parts {
 				for _, k := range parts[i].ListKeys {
-					if k == key {
+					if k == key || (folds != nil && foldedTupleKeysEqual(folds, k, key)) {
 						return name(i), nil
 					}
 				}
@@ -4401,7 +4410,11 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 			case p.IsMax:
 				return name(i), nil
 			case p.Bound != "":
-				if compareValues(v, p.Bound) < 0 {
+				if folds != nil {
+					if compareValues(foldPartitionText(folds[0], v), foldPartitionText(folds[0], p.Bound)) < 0 {
+						return name(i), nil
+					}
+				} else if compareValues(v, p.Bound) < 0 {
 					return name(i), nil
 				}
 			case numeric:
@@ -4419,7 +4432,7 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 				listed = true
 			}
 			for _, k := range parts[i].ListKeys {
-				if k == key {
+				if k == key || (folds != nil && foldedListKeyEqual(folds[0], k, key)) {
 					return name(i), nil
 				}
 			}
@@ -4430,8 +4443,12 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 		// A LIST table created before its values were kept: by number.
 		fallthrough
 	case query.PartitionTypeHash:
-		var n int64
-		if v != nil {
+		// NULL is LLONG_MIN, as MySQL's part_val_int gives it: p0 for a
+		// power-of-two count, else |LLONG_MIN % n|.
+		n := int64(math.MinInt64)
+		if i, ok := v.(int64); ok {
+			n = i
+		} else if v != nil {
 			f, ok := toFloat64(v)
 			if !ok {
 				f, _ = toFloat64(quietArithmeticOperand(v))
@@ -6072,4 +6089,81 @@ func joinTables(q *query.SelectStmt) []*query.TableRef {
 		}
 	}
 	return out
+}
+
+// partitionFolds are the folds of a COLUMNS partitioning's columns, nil
+// when none folds.
+func (t *TableDef) partitionFolds() []foldKind {
+	info := t.Partition
+	if info == nil || !info.ColumnsForm {
+		return nil
+	}
+	cols := info.Columns
+	if len(cols) == 0 && info.Column != "" {
+		cols = []string{info.Column}
+	}
+	var folds []foldKind
+	any := false
+	for _, name := range cols {
+		k := foldNone
+		if idx := t.GetColumnIndex(name); idx >= 0 {
+			k = columnFoldKind(&t.Columns[idx])
+		}
+		any = any || k != foldNone
+		folds = append(folds, k)
+	}
+	if !any {
+		return nil
+	}
+	return folds
+}
+
+// foldPartitionText folds a text value; other values are kept.
+func foldPartitionText(k foldKind, v interface{}) interface{} {
+	switch v.(type) {
+	case string, StringBox, []byte:
+		if s, ok := v.(string); ok && s == maxValueBound {
+			return v
+		}
+		return k.fold(v)
+	}
+	return v
+}
+
+func foldPartitionTuple(folds []foldKind, vals []interface{}) []interface{} {
+	if folds == nil {
+		return vals
+	}
+	out := make([]interface{}, len(vals))
+	for i, v := range vals {
+		out[i] = v
+		if i < len(folds) {
+			out[i] = foldPartitionText(folds[i], v)
+		}
+	}
+	return out
+}
+
+// foldedListKeyEqual compares two text partitionValueKeys folded.
+func foldedListKeyEqual(k foldKind, a, b string) bool {
+	if k == foldNone || !strings.HasPrefix(a, "S:") || !strings.HasPrefix(b, "S:") {
+		return false
+	}
+	return k.foldString(a[2:]) == k.foldString(b[2:])
+}
+
+func foldedTupleKeysEqual(folds []foldKind, a, b string) bool {
+	as, bs := strings.Split(a, "\x1f"), strings.Split(b, "\x1f")
+	if len(as) != len(bs) {
+		return false
+	}
+	for i := range as {
+		if as[i] == bs[i] {
+			continue
+		}
+		if i >= len(folds) || !foldedListKeyEqual(folds[i], as[i], bs[i]) {
+			return false
+		}
+	}
+	return true
 }

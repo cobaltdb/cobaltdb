@@ -114,12 +114,20 @@ func partitionColumnsError(def *query.PartitionDef, target partitionTarget) erro
 			}
 			return fmt.Errorf("Unknown column '%s' in 'partition function'", name) //nolint:staticcheck // MySQL's message (1054)
 		}
+		if updateSetSequential() && blobPartitionType(col) {
+			return errPartitionBlob
+		}
 		if updateSetSequential() && !listed && def.Expression == nil && !integerPartitionType(col) {
 			return fmt.Errorf("Field '%s' is of a not allowed type for this type of partitioning", col.Name) //nolint:staticcheck // MySQL's message (1659)
 		}
 	}
 	if !updateSetSequential() {
 		return nil
+	}
+	if def.Expression != nil {
+		if err := partitionExpressionError(def.Expression, target.columns); err != nil {
+			return err
+		}
 	}
 	if len(names) == 0 && def.Type == query.PartitionTypeKey {
 		names = target.primary // KEY () partitions by the primary key

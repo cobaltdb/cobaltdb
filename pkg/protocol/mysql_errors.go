@@ -69,6 +69,7 @@ var mysqlSQLStates = map[uint16]string{
 	1481: "HY000", // ER_PARTITION_MAXVALUE_ERROR
 	1493: "HY000", // ER_RANGE_NOT_INCREASING_ERROR
 	1517: "HY000", // ER_SAME_NAME_PARTITION
+	1562: "HY000", // ER_PARTITION_NO_TEMPORARY
 	1507: "HY000", // ER_DROP_PARTITION_NON_EXISTENT
 	1508: "HY000", // ER_DROP_LAST_PARTITION
 	1505: "HY000", // ER_PARTITION_MGMT_ON_NONPARTITIONED
@@ -230,6 +231,12 @@ var mysqlSQLStates = map[uint16]string{
 	3159: "HY000", // ER_SECURE_TRANSPORT_REQUIRED
 	3107: "HY000", // ER_GENERATED_COLUMN_NON_PRIOR
 	3108: "HY000", // ER_DEPENDENT_BY_GENERATED_COLUMN
+	3855: "HY000", // ER_DEPENDENT_BY_PARTITION_FUNC
+	1502: "HY000", // ER_BLOB_FIELD_IN_PART_FUNC_ERROR
+	1564: "HY000", // ER_PARTITION_FUNCTION_IS_NOT_ALLOWED
+	1486: "HY000", // ER_CONST_EXPR_IN_PARTITION_FUNC_ERROR
+	1491: "HY000", // ER_PARTITION_FUNC_NOT_ALLOWED_ERROR
+	1506: "HY000", // ER_FOREIGN_KEY_ON_PARTITIONED
 	3959: "HY000", // ER_DEPENDENT_BY_CHECK_CONSTRAINT
 	1305: "42000", // ER_SP_DOES_NOT_EXIST
 	1318: "42000", // ER_SP_WRONG_NO_OF_ARGS
@@ -463,6 +470,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1493 // ER_RANGE_NOT_INCREASING_ERROR
 	case has("duplicate partition name"):
 		return 1517 // ER_SAME_NAME_PARTITION
+	case has("cannot create temporary table with partitions"):
+		return 1562 // ER_PARTITION_NO_TEMPORARY
 	case has("too many partitions (including subpartitions) were defined"):
 		return 1499 // ER_TOO_MANY_PARTITIONS_ERROR
 	case has("partitioning can use values in in partition definition", "partitioning can use values less than in partition definition"):
@@ -946,6 +955,18 @@ func mysqlErrorCode(err error) uint16 {
 		return 3153
 	case has("has a generated column dependency"):
 		return 3108
+	case has("has a partitioning function dependency"):
+		return 3855 // ER_DEPENDENT_BY_PARTITION_FUNC
+	case has("a blob field is not allowed in partition function"):
+		return 1502 // ER_BLOB_FIELD_IN_PART_FUNC_ERROR
+	case has("this partition function is not allowed"):
+		return 1564 // ER_PARTITION_FUNCTION_IS_NOT_ALLOWED
+	case has("constant, random or timezone-dependent expressions in (sub)partitioning function are not allowed"):
+		return 1486 // ER_CONST_EXPR_IN_PARTITION_FUNC_ERROR
+	case has("the partition function returns the wrong type"):
+		return 1491 // ER_PARTITION_FUNC_NOT_ALLOWED_ERROR
+	case has("foreign keys are not yet supported in conjunction with partitioning"):
+		return 1506 // ER_FOREIGN_KEY_ON_PARTITIONED
 	case strings.HasPrefix(msg, "generated column can refer only to generated columns defined prior to it"):
 		return 3107 // ER_GENERATED_COLUMN_NON_PRIOR
 	case has("hence column cannot be dropped or renamed"):

@@ -418,6 +418,16 @@ func mysqlPartitionClause(t *TableDef) string {
 		case info.Type == query.PartitionTypeList:
 			def += " VALUES IN (" + partitionListText(p.ListKeys, len(info.Columns) > 1) + ")"
 		}
+		// MySQL's option order (sql_partition.cc add_partition_options).
+		if p.MaxRows != "" {
+			def += " MAX_ROWS = " + p.MaxRows
+		}
+		if p.MinRows != "" {
+			def += " MIN_ROWS = " + p.MinRows
+		}
+		if p.Comment != "" {
+			def += " COMMENT = " + mysqlCommentLiteral(p.Comment)
+		}
 		parts[i] = def + " ENGINE = InnoDB"
 	}
 	return out + "\n(" + strings.Join(parts, ",\n ") + ") */"

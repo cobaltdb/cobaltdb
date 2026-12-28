@@ -9,7 +9,8 @@ import (
 )
 
 // UPDATE IGNORE and DELETE IGNORE (MySQL): a row whose change fails a
-// duplicate key, a foreign key or a CHECK constraint is left as it is and the statement goes
+// duplicate key, a foreign key, a CHECK constraint or the table's
+// partitions (1526/1748) is left as it is and the statement goes
 // on with the other rows, instead of failing as a whole; the error becomes
 // a warning. A single-table
 // statement of a table with a primary key runs row by row: the keys of
@@ -23,7 +24,8 @@ func ignorableRowError(err error) bool {
 	var fk *catalog.ForeignKeyError
 	var check *catalog.CheckError
 	return errors.As(err, &dup) || errors.As(err, &fk) || errors.As(err, &check) ||
-		errors.Is(err, catalog.ErrForeignKeyViolation) || errors.Is(err, catalog.ErrReferencedRowExists)
+		errors.Is(err, catalog.ErrForeignKeyViolation) || errors.Is(err, catalog.ErrReferencedRowExists) ||
+		catalog.IsPartitionMiss(err)
 }
 
 // ignoreRowKeys returns the primary key columns of table and the key

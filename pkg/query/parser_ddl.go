@@ -724,8 +724,18 @@ func (p *Parser) parsePartitionBy() (*PartitionDef, error) {
 		return nil, err
 	}
 	if p.current().Type != TokenRParen { // KEY () partitions by the primary key
+		exprStart := p.current()
 		expr, err := p.parseExpression()
 		if err != nil {
+			return nil, err
+		}
+		if partitionReadsRandom(expr) {
+			// MySQL's grammar refuses them while parsing (1064 with its
+			// own message, near the expression).
+			err := syntaxErrorAt(errRandomPartitionExpr, p.input, exprStart)
+			if se, ok := err.(*SyntaxError); ok {
+				se.Message = errRandomPartitionExpr.Error()
+			}
 			return nil, err
 		}
 		if id, ok := expr.(*Identifier); ok {
@@ -776,11 +786,34 @@ func (p *Parser) skipParenthesized() error {
 	return nil
 }
 
-// skipPartitionOptions skips a partition's options (ENGINE = InnoDB,
-// COMMENT 'x', DATA DIRECTORY '...', MAX_ROWS n, a subpartition list) up
-// to the ',' or ')' ending its definition.
-func (p *Parser) skipPartitionOptions() error {
+// skipPartitionOptions reads a partition's options up to the ',' or ')'
+// ending its definition: COMMENT, MAX_ROWS and MIN_ROWS are kept on part,
+// the rest (ENGINE = InnoDB, DATA DIRECTORY '...', a subpartition list)
+// skipped.
+func (p *Parser) skipPartitionOptions(part *SinglePartition) error {
 	for {
+		if p.current().Type == TokenIdentifier {
+			name := strings.ToUpper(p.current().Literal)
+			if name == "COMMENT" || name == "MAX_ROWS" || name == "MIN_ROWS" {
+				p.advance()
+				p.match(TokenEq)
+				tok := p.current()
+				switch {
+				case name == "COMMENT" && tok.Type == TokenString:
+					part.Comment = tok.Literal
+				case name != "COMMENT" && tok.Type == TokenNumber:
+					if name == "MAX_ROWS" {
+						part.MaxRows = tok.Literal
+					} else {
+						part.MinRows = tok.Literal
+					}
+				default:
+					return fmt.Errorf("unexpected %q after %s", tok.Literal, name)
+				}
+				p.advance()
+				continue
+			}
+		}
 		switch p.current().Type {
 		case TokenComma, TokenRParen, TokenEOF, TokenSemicolon:
 			return nil
@@ -907,7 +940,7 @@ func (p *Parser) parsePartitionDefs(def *PartitionDef) error {
 				}
 			}
 		}
-		if err := p.skipPartitionOptions(); err != nil {
+		if err := p.skipPartitionOptions(part); err != nil {
 			return err
 		}
 
@@ -4128,4 +4161,45 @@ func columnCheckActions(table string, col *ColumnDef) []*AlterTableStmt {
 		add(c)
 	}
 	return actions
+}
+
+// errRandomPartitionExpr is the 1064 MySQL's grammar gives a partitioning
+// expression calling a random or time function.
+var errRandomPartitionExpr = errors.New("Constant, random or timezone-dependent expressions in (sub)partitioning function are not allowed") //nolint:staticcheck // MySQL's message (1064)
+
+// randomPartitionFunctions are the functions MySQL's grammar refuses in a
+// partitioning expression.
+var randomPartitionFunctions = map[string]bool{
+	"RAND": true, "UUID": true, "UUID_SHORT": true, "NOW": true, "CURRENT_TIMESTAMP": true,
+	"LOCALTIME": true, "LOCALTIMESTAMP": true, "SYSDATE": true, "CURDATE": true, "CURRENT_DATE": true,
+	"CURTIME": true, "CURRENT_TIME": true, "UTC_DATE": true, "UTC_TIME": true, "UTC_TIMESTAMP": true,
+	"CONNECTION_ID": true, "LAST_INSERT_ID": true, "FOUND_ROWS": true, "ROW_COUNT": true,
+	"SLEEP": true, "BENCHMARK": true, "GET_LOCK": true, "RELEASE_LOCK": true, "USER": true,
+	"CURRENT_USER": true, "SESSION_USER": true, "SYSTEM_USER": true, "DATABASE": true, "SCHEMA": true,
+}
+
+// partitionReadsRandom reports a call of randomPartitionFunctions (or
+// UNIX_TIMESTAMP without arguments) in a partitioning expression.
+func partitionReadsRandom(e Expression) bool {
+	switch x := e.(type) {
+	case *FunctionCall:
+		name := strings.ToUpper(x.Name)
+		if randomPartitionFunctions[name] || (name == "UNIX_TIMESTAMP" && len(x.Args) == 0) {
+			return true
+		}
+		for _, a := range x.Args {
+			if partitionReadsRandom(a) {
+				return true
+			}
+		}
+	case *BinaryExpr:
+		return partitionReadsRandom(x.Left) || partitionReadsRandom(x.Right)
+	case *UnaryExpr:
+		return partitionReadsRandom(x.Expr)
+	case *StringLiteral:
+		return x.Session != ""
+	case *NumberLiteral:
+		return x.Session != ""
+	}
+	return false
 }

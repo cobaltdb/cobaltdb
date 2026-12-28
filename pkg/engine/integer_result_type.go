@@ -124,6 +124,14 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 			all = all && integerValuedOperand(a, lookup, 0)
 		}
 		if all {
+			// MOD(u, 7) and u DIV 2 keep int unsigned when their operands
+			// fit an INT (MOD) or the dividend does (DIV), as MySQL types
+			// them.
+			switch {
+			case strings.EqualFold(fc.Name, "INTDIV") && intSizedOperand(fc.Args[0], lookup),
+				strings.EqualFold(fc.Name, "MOD") && intSizedOperand(fc.Args[0], lookup) && intSizedOperand(fc.Args[1], lookup):
+				return intUnsignedDecl, true
+			}
 			return "BIGINT UNSIGNED", true
 		}
 	}
@@ -421,6 +429,16 @@ func minMaxColumnOperand(e query.Expression) query.Expression {
 
 // signedIntegerLength is the display length of a declared signed integer
 // column type, or false.
+// intSizedOperand reports an integer operand of at most INT's length,
+// signed or UNSIGNED.
+func intSizedOperand(e query.Expression, lookup func(qualifier, column string) string) bool {
+	if n, ok := unsignedColumnLength(e, lookup); ok {
+		return n <= 10
+	}
+	n, ok := integerOperandLength(e, lookup, 0)
+	return ok && n <= 11
+}
+
 func signedIntegerLength(sqlType string) (int, bool) {
 	if sqlType == intDecl {
 		return 11, true
@@ -480,6 +498,10 @@ func integerArithmeticType(e query.Expression, lookup func(qualifier, column str
 		// Integer arithmetic over an UNSIGNED column has no signed
 		// display length; it is BIGINT UNSIGNED (u + 1).
 		if _, literal := e.(*query.StringLiteral); !literal && integerValuedOperand(e, lookup, 0) && unsignedIntegerExpr(e, lookup, 0) {
+			if b, isBin := e.(*query.BinaryExpr); isBin && b.Operator == query.TokenPercent &&
+				intSizedOperand(b.Left, lookup) && intSizedOperand(b.Right, lookup) {
+				return intUnsignedDecl, true // u % 3 is int unsigned, as MOD(u, 3)
+			}
 			return "BIGINT UNSIGNED", true
 		}
 		return "", false
@@ -595,6 +617,12 @@ func unsignedIntegerExpr(e query.Expression, lookup func(qualifier, column strin
 			return len(x.Args) == 1 && yearCall(x.Args[0]) // MAX(YEAR(d)) + 0 is int unsigned
 		case "CRC32":
 			return len(x.Args) == 1 // CRC32(s) + 1 is int unsigned
+		case "ABS", "ROUND", "TRUNCATE", "CEIL", "CEILING", "FLOOR":
+			// ABS(u), ROUND(u, 1) of an UNSIGNED integer stay unsigned.
+			if len(x.Args) >= 1 {
+				_, ok := unsignedColumnLength(x.Args[0], lookup)
+				return ok
+			}
 		}
 	}
 	return false

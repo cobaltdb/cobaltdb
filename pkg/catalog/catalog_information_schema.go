@@ -1070,7 +1070,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				}
 				rs.rows = append(rs.rows, []interface{}{informationSchemaCatalog, schema, t.Name, p.Name, nil, int64(i + 1), nil,
 					method, nil, expr, nil, desc, partRows, int64(0), int64(16384), int64(0), int64(0),
-					int64(0), created, nil, nil, nil, "", "default", nil})
+					int64(0), created, nil, nil, nil, p.Comment, "default", nil})
 			}
 		}
 	default:

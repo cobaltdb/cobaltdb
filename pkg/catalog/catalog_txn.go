@@ -1573,7 +1573,7 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 			// would leave stale trailing values that corrupt a later re-add of the
 			// column (the re-add's "len(values) <= oldColCount" guard would treat
 			// the row as already populated and surface the rolled-back default).
-			if t, e := c.tableTrees[entry.tableName]; e {
+			if t, e := c.rowStoreByNameLocked(entry.tableName); e {
 				for _, rd := range entry.oldRowData {
 					if err := t.Put(rd.key, rd.val); err != nil {
 						return fmt.Errorf("%s restoring row data for %s after add column undo: %w", errorPrefix, entry.tableName, err)
@@ -1593,7 +1593,7 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 		if tbl, exists := c.tables[entry.tableName]; exists {
 			tbl.Columns = entry.oldColumns
 			tbl.buildColumnIndexCache()
-			if t, e := c.tableTrees[entry.tableName]; e {
+			if t, e := c.rowStoreByNameLocked(entry.tableName); e {
 				for _, rd := range entry.oldRowData {
 					if err := t.Put(rd.key, rd.val); err != nil {
 						return fmt.Errorf("%s restoring row data for %s after modify column undo: %w", errorPrefix, entry.tableName, err)
@@ -1828,7 +1828,7 @@ func (c *Catalog) undoAlterDropColumnEntry(entry undoEntry, errorPrefix string) 
 	}
 	tbl.Columns = entry.oldColumns
 	tbl.buildColumnIndexCache()
-	if t, e := c.tableTrees[entry.tableName]; e && entry.droppedValues != nil {
+	if t, e := c.rowStoreByNameLocked(entry.tableName); e && entry.droppedValues != nil {
 		if err := entry.droppedValues.restore(t); err != nil {
 			return fmt.Errorf("%s restoring row data for %s: %w", errorPrefix, entry.tableName, err)
 		}

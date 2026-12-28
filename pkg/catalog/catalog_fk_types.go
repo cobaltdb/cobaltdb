@@ -105,6 +105,9 @@ func fkCollation(t *TableDef, col *ColumnDef) string {
 // (declared on child, referencing parent) has types InnoDB cannot compare;
 // nil when parent is unknown or a type is not declared.
 func foreignKeyTypesError(child *TableDef, fk ForeignKeyDef, name string, parent *TableDef) error {
+	if updateSetSequential() && (child.Partition != nil || (parent != nil && parent.Partition != nil)) {
+		return errForeignKeyPartitioned // InnoDB's partitioned tables take no foreign keys
+	}
 	if parent == nil || len(fk.Columns) != len(fk.ReferencedColumns) {
 		return nil
 	}
