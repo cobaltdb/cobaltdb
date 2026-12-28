@@ -189,6 +189,15 @@ func formatDecimals(row []interface{}, scales []int) {
 			continue
 		}
 		var f float64
+		if b, isBool := row[i].(bool); isBool {
+			// A predicate's truth value in a DECIMAL column (IFNULL(a > 0,
+			// 2.5)) is its number: 1.0 / 0.0.
+			if b {
+				row[i] = int64(1)
+			} else {
+				row[i] = int64(0)
+			}
+		}
 		switch v := row[i].(type) {
 		case int64:
 			if scale == 0 {

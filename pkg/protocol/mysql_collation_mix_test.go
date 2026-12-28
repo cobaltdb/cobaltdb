@@ -270,3 +270,27 @@ func TestMySQLJSONValidOfJSONValues(t *testing.T) {
 		t.Errorf("column: got %q", got)
 	}
 }
+
+// A comparison of a DATE expression with a string literal of no date is
+// 1525 also as an operand of another comparison or IS NULL. Results are
+// MySQL 8.4's.
+func TestMySQLNestedTemporalConstantComparison(t *testing.T) {
+	_, _, fails := partitionTestConn(t)
+	fails("SELECT 1 < (DATE('2024-01-01') > '12x')", 1525)
+	fails("SELECT ('2024-02-29' < (DATE('10:30:00') > '12x')) AS v", 1525)
+	fails("SELECT (DATE('2024-01-01') > '12x') IS NULL", 1525)
+}
+
+// A predicate's truth value in a DECIMAL result column (IFNULL(a > 0,
+// 2.5)) is written with the column's scale. Results are MySQL 8.4's.
+func TestMySQLPredicateInDecimalColumn(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	if got := rowsOf("SELECT IFNULL(1 > 0, 2.5), COALESCE(1 IS NULL, 2.5), IFNULL('a' LIKE 'b', 2.5)"); got != "1.0|0.0|0.0" {
+		t.Errorf("got %q", got)
+	}
+	exec("CREATE TABLE pq (i INT, d DECIMAL(5,2))")
+	exec("INSERT INTO pq VALUES (1, 2.5)")
+	if got := rowsOf("SELECT IFNULL(i > 0, d), COALESCE(i = 1, d) FROM pq"); got != "1.00|1.00" {
+		t.Errorf("columns: got %q", got)
+	}
+}

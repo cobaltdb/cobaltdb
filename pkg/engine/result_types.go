@@ -1029,7 +1029,7 @@ func valueFitsHint(v interface{}, hint string) bool {
 	}
 	if hint == "DECIMAL" {
 		switch x := v.(type) {
-		case int64, float64, query.Decimal, uint64:
+		case int64, float64, query.Decimal, uint64, bool: // a predicate's 1/0: IFNULL(a > 0, 2.5)
 			return true
 		case string:
 			_, err := strconv.ParseFloat(x, 64)

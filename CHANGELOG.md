@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- IFNULL/COALESCE of a predicate and a DECIMAL (IFNULL(a > 0, 2.5)) are a DECIMAL column whose truth values are written with its scale (1.0, 0.0), as in MySQL; the column was typed BIGINT and sent 1/0.
+- A DATE/DATETIME expression compared with a string literal of no date is 1525 also as an operand of another comparison or IS NULL (1 < (DATE(x) > '12x')), as MySQL resolves it.
 - JSON_VALID of a JSON-typed value is 1, as in MySQL: an extracted number (JSON_EXTRACT('[1,2]', '$[0]'), j->'$' of a number) and CAST(1 AS JSON) were 0.
 - A multi-table UPDATE's SET value naming a column two joined tables have is 1052 ("in field list is ambiguous"), and a SET target qualified by a table that lacks it is 1054 naming 'tbl.col', as in MySQL; the update used to take one of the tables' columns. A join's unknown bare column in ON, WHERE or the select list is 1054 naming its clause (it was 'field list'), also under a multi-table UPDATE/DELETE, whose 1054s were sent as 1105.
 - A VARCHAR or VARBINARY column copied into a shorter column of its kind and character set (UPDATE t SET short = long_col, a multi-table SET, INSERT ... SELECT long_col) fails with 1265 "Data truncated", as MySQL's field-to-field copy does, instead of 1406.

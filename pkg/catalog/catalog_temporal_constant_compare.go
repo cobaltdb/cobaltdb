@@ -212,6 +212,10 @@ func (c *Catalog) temporalConstantCheck(refs []*query.TableRef, exprs []query.Ex
 			return walk(x.Expr)
 		case *query.UnaryExpr:
 			return walk(x.Expr)
+		case *query.IsNullExpr:
+			if mode == temporalCheckQuery {
+				return walk(x.Expr)
+			}
 		case *query.FunctionCall:
 			if mode == temporalCheckQuery && strings.EqualFold(x.Name, "NULLIF") && len(x.Args) == 2 {
 				// NULLIF(a, b) compares a = b: NULLIF('abc', LAST_DAY(d))
@@ -285,9 +289,19 @@ func (c *Catalog) temporalConstantCheck(refs []*query.TableRef, exprs []query.Ex
 					}
 				}
 				if stringConstantSyntax(x.Left) {
-					return check(column(x.Right), x.Left)
+					if err := check(column(x.Right), x.Left); err != nil {
+						return err
+					}
 				}
-				return nil
+				if mode != temporalCheckQuery {
+					return nil
+				}
+				// An operand that is itself a comparison is resolved too:
+				// 1 < (DATE(x) > '12x') is 1525.
+				if err := walk(x.Left); err != nil {
+					return err
+				}
+				return walk(x.Right)
 			}
 			if err := walk(x.Left); err != nil {
 				return err
