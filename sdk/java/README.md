@@ -7,15 +7,15 @@ Connect to CobaltDB server using the standard MySQL JDBC driver.
 ### Maven
 ```xml
 <dependency>
-    <groupId>mysql</groupId>
-    <artifactId>mysql-connector-java</artifactId>
-    <version>8.0.33</version>
+    <groupId>com.mysql</groupId>
+    <artifactId>mysql-connector-j</artifactId>
+    <version>8.4.0</version>
 </dependency>
 ```
 
 ### Gradle
 ```groovy
-implementation 'mysql:mysql-connector-java:8.0.33'
+implementation 'com.mysql:mysql-connector-j:8.4.0'
 ```
 
 ## Usage

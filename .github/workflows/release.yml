@@ -36,6 +36,9 @@ jobs:
       - name: check formatting and vet
         run: make fmt-check && go vet ./...
 
+      - name: run core tests
+        run: go test -p 2 -parallel 4 ./cmd/... ./pkg/protocol/... ./pkg/storage/... ./pkg/auth/... ./pkg/security/... ./pkg/audit/... ./pkg/binlog/...
+
       - name: build cross-compiled binaries and checksums
         run: make release
 
