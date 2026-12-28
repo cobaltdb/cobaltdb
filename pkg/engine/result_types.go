@@ -1526,7 +1526,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 					// strings: 1 / LEAST(0.3, 0x41) is a DOUBLE.
 					return 0, scaleUnknown
 				}
-				s, k := scaleOf(a, lookup, depth+1)
+				// An IF/CASE argument has its widest branch's scale:
+				// GREATEST(IF(c, 100, 1.0000), -1) is 100.0000.
+				s, k := aggregateArgScale(a, lookup, depth+1)
 				switch k {
 				case scaleDecimal:
 					anyDecimal = true

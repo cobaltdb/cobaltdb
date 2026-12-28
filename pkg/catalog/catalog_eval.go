@@ -337,11 +337,28 @@ const (
 var intervalOverflow = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // addIntervalDays adds n days to t, out of range past maxIntervalDays.
+// It counts MySQL's day numbers (calc_daynr), whose year 0 has 365 days,
+// not Go's calendar, whose year 0 is a leap year: '0000-01-01' + INTERVAL
+// 365 DAY is '0001-01-01'. A day number of year 0 (up to 365) is a date
+// in year 0, which yearZeroDayResult writes as 0000-00-00, and day 0 is
+// one too ('0000-01-01' - INTERVAL 1 DAY is '0000-00-00'); below it the
+// result is out of range.
 func addIntervalDays(t time.Time, n int64) time.Time {
 	if n > maxIntervalDays || n < -maxIntervalDays || dateOutOfRange(t) {
 		return intervalOverflow
 	}
-	return t.AddDate(0, 0, int(n))
+	if t.Year() > 0 && t.Year()+int(n/366) > 1 && t.Year()+int(n/365) > 1 {
+		return t.AddDate(0, 0, int(n)) // the calendars agree from year 1
+	}
+	dn := int64(mysqlDayNumber(t.Year(), int(t.Month()), t.Day())) + n
+	h, m, sec := t.Clock()
+	switch {
+	case dn < 0:
+		return intervalOverflow
+	case dn <= 365:
+		return time.Date(0, 1, 1, h, m, sec, t.Nanosecond(), t.Location())
+	}
+	return time.Date(1, 1, 1, h, m, sec, t.Nanosecond(), t.Location()).AddDate(0, 0, int(dn-366))
 }
 
 // addIntervalMonths adds n months to t, out of range past
@@ -356,11 +373,26 @@ func addIntervalMonths(t time.Time, n int64) time.Time {
 // addTimeUnits adds n units of length unit (perDay of them in a day) as
 // whole days plus the rest, so no time.Duration overflows.
 func addTimeUnits(t time.Time, n, perDay int64, unit time.Duration) time.Time {
-	t = addIntervalDays(t, n/perDay)
-	if dateOutOfRange(t) {
-		return t
+	// The rest of a day moves the time of day, carrying into the days, so
+	// the day arithmetic stays on MySQL's day numbers: '0000-01-01
+	// 10:00:00' - INTERVAL 11 HOUR is '0000-00-00 23:00:00'.
+	days := n / perDay
+	h, m, sec := t.Clock()
+	tod := time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(sec)*time.Second + time.Duration(t.Nanosecond())
+	tod += time.Duration(n%perDay) * unit
+	for tod < 0 {
+		tod += 24 * time.Hour
+		days--
 	}
-	return t.Add(time.Duration(n%perDay) * unit)
+	for tod >= 24*time.Hour {
+		tod -= 24 * time.Hour
+		days++
+	}
+	base := addIntervalDays(time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location()), days)
+	if dateOutOfRange(base) {
+		return base
+	}
+	return base.Add(tod)
 }
 
 // dateOutOfRange reports a result MySQL cannot hold (year past 9999 or

@@ -478,3 +478,32 @@ func TestMySQLRefusedSelectRowAutoIncrement(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// GREATEST/LEAST of an IF/CASE takes its widest DECIMAL branch's scale,
+// and GREATEST/LEAST of a TIME and other values is a string branch of
+// COALESCE/IFNULL/IF. Results are MySQL 8.4's.
+func TestMySQLExtremeBranchScales(t *testing.T) {
+	_, rowsOf, _ := partitionTestConn(t)
+	if got := rowsOf("SELECT GREATEST(IF(1, 100, 1.0000), -1), CONCAT(GREATEST(IF(1, 100, 1.0000), -1)), LEAST(IF(0, 1.25, 3), 9)"); got != "100.0000|100.0000|3.00" {
+		t.Errorf("extremes: got %q", got)
+	}
+	if got := rowsOf("SELECT COALESCE(1.50, LEAST(0.1, CAST('01:00:00' AS TIME))), COALESCE(100.0000, LEAST(0.1, TIMEDIFF('01:00:00', '00:00:00')))"); got != "1.50|100.0000" {
+		t.Errorf("text branches: got %q", got)
+	}
+}
+
+// Day and time-unit interval arithmetic counts MySQL's day numbers: year
+// 0 has 365 days, its day numbers (and day 0) are 0000-00-00 with the
+// time kept. Results are MySQL 8.4's.
+func TestMySQLIntervalYearZeroDays(t *testing.T) {
+	_, rowsOf, _ := partitionTestConn(t)
+	if got := rowsOf("SELECT DATE_ADD('0000-01-01', INTERVAL 365 DAY), DATE_ADD('0000-01-01', INTERVAL 366 DAY), DATE_SUB('0000-01-01', INTERVAL 1 DAY)"); got != "0001-01-01|0001-01-02|0000-00-00" {
+		t.Errorf("days: got %q", got)
+	}
+	if got := rowsOf("SELECT DATE_ADD('0000-01-01 10:00:00', INTERVAL -11 HOUR), '0000-01-01' - INTERVAL 1 SECOND"); got != "0000-00-00 23:00:00|0000-00-00 23:59:59" {
+		t.Errorf("times: got %q", got)
+	}
+	if got := rowsOf("SELECT TIMESTAMPDIFF(DAY, '0000-01-01', '0001-01-01')"); got != "365" {
+		t.Errorf("TIMESTAMPDIFF: got %q", got)
+	}
+}

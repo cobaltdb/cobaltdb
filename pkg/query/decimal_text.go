@@ -174,6 +174,12 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 				if sc, ok := decimalScaleOf(a, ev); ok {
 					any = true
 					best = max(best, sc)
+				} else if sc := widestBranchScale(a, ev); sc > 0 {
+					// An IF/CASE of integers and DECIMALs has its widest
+					// branch's scale: GREATEST(IF(c, 100, 1.0000), -1) is
+					// 100.0000.
+					any = true
+					best = max(best, sc)
 				} else if !integerOperand(a, ev) {
 					return 0, false
 				}
@@ -744,11 +750,55 @@ func stringTypedBranch(b Expression, ev Evaluator) bool {
 	if b == nil {
 		return false
 	}
-	if textTypedBranch(b, 0) {
+	if textTypedBranch(b, 0) || mixedTimeExtremeBranch(b, ev) {
 		return true
 	}
 	tc, ok := ev.(TextColumnEvaluator)
 	return ok && tc.IsTextColumn(b)
+}
+
+// timeResultFunctions return a TIME.
+var timeResultFunctions = map[string]bool{
+	"TIMEDIFF": true, "SEC_TO_TIME": true, "MAKETIME": true, "TIME": true,
+	"CURTIME": true, "CURRENT_TIME": true, "UTC_TIME": true,
+}
+
+// mixedTimeExtremeBranch reports GREATEST/LEAST of a TIME and other
+// values, no DATE/DATETIME/TIMESTAMP among them: MySQL compares them as
+// strings and returns a VARCHAR, so COALESCE(1.50, LEAST(0.1, t)) is the
+// string '1.50'.
+func mixedTimeExtremeBranch(b Expression, ev Evaluator) bool {
+	fc, ok := b.(*FunctionCall)
+	if !ok || !strings.EqualFold(fc.Name, "GREATEST") && !strings.EqualFold(fc.Name, "LEAST") {
+		return false
+	}
+	st, ok := ev.(StaticTemporalEvaluator)
+	if !ok {
+		return false
+	}
+	timeArg, other := false, false
+	for _, a := range fc.Args {
+		if _, null := a.(*NullLiteral); null {
+			continue
+		}
+		typ := ""
+		if kind, _, isCast := temporalCastKind(a); isCast {
+			typ = kind
+		} else if f, isCall := a.(*FunctionCall); isCall && timeResultFunctions[strings.ToUpper(f.Name)] {
+			typ = "TIME"
+		} else {
+			typ = st.StaticTemporalType(a)
+		}
+		switch typ {
+		case "TIME":
+			timeArg = true
+		case "DATE", "DATETIME", "TIMESTAMP", "YEAR":
+			return false
+		default:
+			other = true
+		}
+	}
+	return timeArg && other
 }
 
 // TextTypedExpression reports an expression MySQL types as a string by

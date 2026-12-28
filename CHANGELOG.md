@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Day and time-unit interval arithmetic near year 0 follows MySQL's day numbers, whose year 0 has 365 days: '0000-01-01' + INTERVAL 365 DAY is '0001-01-01' (it was '0000-00-00'), and a result on day 0 keeps its time ('0000-01-01' - INTERVAL 1 SECOND is '0000-00-00 23:59:59'; it was NULL); TIMESTAMPDIFF counts the same days (TIMESTAMPDIFF(DAY, '0000-01-01', '0001-01-01') is 365, not 366).
+- GREATEST/LEAST of an IF/CASE of integers and DECIMALs has the widest branch's scale (GREATEST(IF(c, 100, 1.0000), -1) is 100.0000), and a GREATEST/LEAST of a TIME and other values makes COALESCE/IFNULL/IF a string, so a DECIMAL branch keeps its scale there (COALESCE(1.50, LEAST(0.1, t)) is '1.50').
 - CONVERT(X'..' USING cs) of a hex constant keeps cs's default collation, as MySQL's: COLLATION() reports it (latin1_swedish_ci, utf8mb4_0900_ai_ci under any connection collation), it wins a comparison with a literal, and a regular expression function's 3995 names it.
 - A recursive CTE member that names the CTE twice, in a derived table or in another subquery is 3577, as in MySQL; it ran (a self-join of the CTE failed with 1052 instead).
 - INSERT IGNORE ... SELECT and REPLACE ... SELECT reserve InnoDB's AUTO_INCREMENT batches for the values their rows use (a skipped row's value goes to the next row), not one per row read, and a statement of duplicates only still uses one value.

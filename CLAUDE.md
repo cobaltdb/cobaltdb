@@ -2804,7 +2804,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column or a scalar subquery is BIGINT's least value, as MySQL's
   unchecked conversion gives on x86. Interval arithmetic adds whole days
   plus the rest (`applyInterval`, `addTimeUnits`): a time.Duration
-  overflows past 292 years; out of range is NULL with 1441.
+  overflows past 292 years; out of range is NULL with 1441. Days count
+  MySQL's day numbers near year 0 (`addIntervalDays`: year 0 has 365
+  days, day numbers up to 365 are 0000-00-00 with the time kept).
   1690 messages name the expression (`errorExprText`,
   `mysql_error_expr_text.go`; + - * / errors are rewritten from the
   values by `namedRangeError`); columns are qualified `db`.`t`.`c` by
