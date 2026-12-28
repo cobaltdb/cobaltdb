@@ -945,7 +945,23 @@ func (m *Manager) sendSnapshotLocked(slave *SlaveConnection) error {
 	if _, err := writeReplicationFull(slave.Writer, []byte(fmt.Sprintf("SNAPSHOT %d %d\n", snapshotLSN, len(data)))); err != nil {
 		return err
 	}
-	if _, err := writeReplicationFull(slave.Writer, data); err != nil {
+	// Stream snapshot in 1 MiB chunks, refreshing the write deadline per chunk
+	// so large snapshots over slower links do not hit the 5s single-write cap
+	// while genuinely stalled peers still time out promptly.
+	const snapshotChunkSize = 1 << 20
+	for off := 0; off < len(data); off += snapshotChunkSize {
+		end := off + snapshotChunkSize
+		if end > len(data) {
+			end = len(data)
+		}
+		if _, err := setReplicationWriteDeadline(slave.Conn); err != nil {
+			return err
+		}
+		if _, err := writeReplicationFull(slave.Writer, data[off:end]); err != nil {
+			return err
+		}
+	}
+	if _, err := setReplicationWriteDeadline(slave.Conn); err != nil {
 		return err
 	}
 	if err := slave.Writer.Flush(); err != nil {

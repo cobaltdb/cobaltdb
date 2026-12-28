@@ -172,3 +172,59 @@ func TestLocalInfileServerDisableAndSizeLimit(t *testing.T) {
 		t.Fatalf("expected max_local_infile_bytes error packet, got %q", resp)
 	}
 }
+
+func TestChangeReplicationSourceRejectsSilentSSLDowngrade(t *testing.T) {
+	db, err := engine.Open(":memory:", &engine.Options{InMemory: true})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	srv := NewMySQLServer(db, "8.4.0")
+
+	runSQL := func(sql string) []byte {
+		serverConn, peerConn := net.Pipe()
+		defer serverConn.Close()
+		defer peerConn.Close()
+
+		respCh := make(chan []byte, 1)
+		go func() {
+			hdr := make([]byte, 4)
+			if _, err := io.ReadFull(peerConn, hdr); err != nil {
+				respCh <- nil
+				return
+			}
+			n := int(hdr[0]) | int(hdr[1])<<8 | int(hdr[2])<<16
+			body := make([]byte, n)
+			if _, err := io.ReadFull(peerConn, body); err != nil {
+				respCh <- nil
+				return
+			}
+			respCh <- body
+		}()
+
+		client := &MySQLClient{
+			server: srv,
+			conn:   serverConn,
+			reader: bufio.NewReader(serverConn),
+			ctx:    context.Background(),
+		}
+		handled, err := client.handleReplicaSQL(sql)
+		if !handled || err != nil {
+			t.Fatalf("handleReplicaSQL(%q): handled=%v err=%v", sql, handled, err)
+		}
+		return <-respCh
+	}
+
+	// SOURCE_SSL = 1 must be refused explicitly (no silent cleartext downgrade).
+	pkt := runSQL("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=3306, SOURCE_SSL=1")
+	if !strings.Contains(string(pkt), "SOURCE_SSL=1 is not yet supported") {
+		t.Fatalf("expected explicit refusal for SOURCE_SSL=1, got %q", pkt)
+	}
+
+	// SOURCE_SSL = 0 remains accepted.
+	pkt = runSQL("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=3306, SOURCE_SSL=0")
+	if len(pkt) == 0 || pkt[0] != 0x00 {
+		t.Fatalf("expected OK packet for SOURCE_SSL=0, got %q", pkt)
+	}
+}

@@ -396,8 +396,16 @@ func (c *MySQLClient) handleChangeReplicationSource(sql string) error {
 				return c.sendErrorPacket(1210, fmt.Sprintf("Invalid SOURCE_CONNECT_RETRY: %q", v))
 			}
 			r.connectRetry = sec
+		case "SOURCE_SSL", "MASTER_SSL":
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "0", "false", "off":
+				// Cleartext explicitly requested; allowed.
+			case "1", "true", "on":
+				return c.sendErrorPacket(1210, "SOURCE_SSL=1 is not yet supported by CobaltDB inbound replication; refusing to downgrade to cleartext")
+			default:
+				return c.sendErrorPacket(1210, fmt.Sprintf("Invalid %s value: %q", k, v))
+			}
 		case "GET_SOURCE_PUBLIC_KEY", "GET_MASTER_PUBLIC_KEY",
-			"SOURCE_SSL", "MASTER_SSL",
 			"SOURCE_RETRY_COUNT", "MASTER_RETRY_COUNT":
 			// Accepted for compatibility with MySQL 8.4 tooling.
 		default:
