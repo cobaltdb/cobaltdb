@@ -493,6 +493,9 @@ func (p *Parser) selectItemText(expr Expression, from, to int) string {
 		if to == from+1 && !e.Hex && !p.introducedHex(from) { // X'41' and _binary X'41' are named as written
 			return e.Value
 		}
+		if !e.Hex && to > from+1 && to <= len(p.tokens) && p.adjacentStrings(from, to) {
+			return p.tokens[from].Literal // 'a' 'b' is named a, as MySQL names it
+		}
 	}
 	if p.input == "" || to <= from || to > len(p.tokens) {
 		return ""
@@ -4233,4 +4236,15 @@ func nameCastItems(columns []Expression, texts []string) {
 			}
 		}
 	}
+}
+
+// adjacentStrings reports tokens [from, to) that are all string tokens:
+// adjacent literals MySQL concatenates.
+func (p *Parser) adjacentStrings(from, to int) bool {
+	for i := from; i < to; i++ {
+		if p.tokens[i].Type != TokenString {
+			return false
+		}
+	}
+	return true
 }

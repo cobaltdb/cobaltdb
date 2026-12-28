@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A set operation's TEXT column goes out with its branches' longest
+  length in characters (TEXT UNION VARCHAR is 1,048,560 bytes in utf8mb4
+  results, TINYTEXT 4,080), not a MEDIUMTEXT's; a prepared one holding a
+  string function's result past 65,535 bytes is a MEDIUM_BLOB, and an
+  ENUM/SET column beside NULLs is prepared as MySQL's ENUM/SET type
+  (247/248), as MySQL 8.4 sends them.
+- SELECT '' names its column '' (with or without FROM, in set
+  operations, derived tables and CTEs; it was column_0 or expr), and
+  adjacent string literals are named by the first ('a' 'b' is a), as in
+  MySQL.
 - Result metadata of TEXT values follows MySQL 8.4: MIN/MAX/ANY_VALUE
   and scalar subqueries of a TEXT column keep the column's BLOB type (four
   times its length ungrouped, MAX(text_col) is 1048560; they were MEDIUM

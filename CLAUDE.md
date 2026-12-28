@@ -4572,7 +4572,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   numbers beside them too (`numberAsCharacter`), YEAR a four-digit
   integer (`yearBesideInteger`),
   integers of different signedness the smallest signed type holding
-  both, `integerTypeLevel`; top-level ones read untyped
+  both, `integerTypeLevel`; a TEXT column's wire length is its leaves'
+  longest length in characters, `setOpTextChars` in
+  `ColumnWireTypeHints`, a MEDIUM_BLOB in a prepare beside a string
+  function's LONGTEXT(n), `setOpLongTextLeaf`; top-level ones read untyped
   integer values the same way, `integerValues`); BIT(n) columns are sent as
   MYSQL_TYPE_BIT with big-endian bytes (`bitWidthScale` in the protocol's
   scales); `Rows.ColumnTypeHints`

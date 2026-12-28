@@ -1318,6 +1318,8 @@ func (cat *Catalog) resolveExpressionColumn(
 	exprName := "expr"
 	if aliasName != "" {
 		exprName = aliasName
+	} else if emptyStringItem(actualCol) {
+		exprName = "" // SELECT '' FROM t names its column '', as MySQL does
 	}
 	return append(selectCols, selectColInfo{
 		name:            exprName,

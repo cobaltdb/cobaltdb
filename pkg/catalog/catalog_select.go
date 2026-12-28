@@ -210,6 +210,8 @@ func (c *Catalog) executeScalarSelect(stmt *query.SelectStmt, args []interface{}
 					colName = ident.Name
 				} else if fc, ok := col.(*query.FunctionCall); ok {
 					colName = fc.Name
+				} else if emptyStringItem(col) {
+					colName = "" // SELECT '' names its column '', as MySQL does
 				}
 				returnColumns = append(returnColumns, colName)
 			}
@@ -233,6 +235,8 @@ func (c *Catalog) executeScalarSelect(stmt *query.SelectStmt, args []interface{}
 			colName = ident.Name
 		} else if fc, ok := col.(*query.FunctionCall); ok {
 			colName = fc.Name
+		} else if emptyStringItem(col) {
+			colName = "" // SELECT '' names its column '', as MySQL does
 		}
 		returnColumns = append(returnColumns, colName)
 		row[i] = val
@@ -3984,4 +3988,11 @@ func numberAgainstText(a, b interface{}) bool {
 		return false
 	}
 	return (text(a) && number(b)) || (number(a) && text(b))
+}
+
+// emptyStringItem reports a select item that is the empty string literal,
+// which MySQL names '' (no hex or introduced literal).
+func emptyStringItem(col query.Expression) bool {
+	sl, ok := col.(*query.StringLiteral)
+	return ok && sl.Value == "" && !sl.Hex && sl.Introducer == ""
 }

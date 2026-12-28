@@ -259,6 +259,34 @@ func (r *Rows) ColumnTypeHints() []string {
 // column definitions; the type's own length is left unmarked.
 func (r *Rows) ColumnWireTypeHints() []string {
 	hints := r.ColumnTypeHints()
+	if r != nil && r.setOpLeaves != nil {
+		for i, h := range hints {
+			if n, ok := setOpTextChars(h, r.setOpLeaves, i); ok {
+				// A set operation's TEXT column goes out with its
+				// branches' longest length in characters, as MySQL's
+				// temporary table field has it: TEXT UNION TEXT is
+				// 65,535 characters (1,048,560 bytes in utf8mb4 results),
+				// not a MEDIUMTEXT's 16,777,215.
+				hints[i] = "LONGTEXT(" + strconv.Itoa(n) + ")"
+				if r.prepareProbe && setOpLongTextLeaf(r.setOpLeaves, i) {
+					// A string function's result past a TEXT's 65,535
+					// bytes is a MEDIUM_BLOB, which MySQL's type holder
+					// keeps in a prepare (TEXT UNION UPPER(t) is 250).
+					hints[i] = "MEDIUMTEXTHOLDER(" + strconv.Itoa(n) + ")"
+				}
+			}
+		}
+	}
+	if r != nil && r.prepareProbe && r.setOpLeaves != nil {
+		for i, h := range hints {
+			// A set operation's ENUM/SET column (beside NULLs) is MySQL's
+			// type holder of that type in a prepare (247/248).
+			if strings.HasPrefix(h, "ENUM(") || strings.HasPrefix(h, "SET(") {
+				base, rest, _ := strings.Cut(h, "(")
+				hints[i] = base + "HOLDER(" + rest
+			}
+		}
+	}
 	for i, n := range r.displayLengths {
 		if n <= 0 || i >= len(hints) {
 			continue
@@ -1138,6 +1166,47 @@ func (r *Rows) AffectedRows() int64 {
 func columnHasValue(rows [][]interface{}, i int) bool {
 	for _, row := range rows {
 		if i < len(row) && row[i] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// setOpTextChars is the length in characters of a set operation column
+// hinted h, a TEXT type, from its leaves' declared types: the longest of
+// their character and text types (TINYTEXT 255, TEXT 65,535, a string
+// function's LONGTEXT(n) n). ok is false for other columns, for a leaf of
+// another kind, and past what a LONGTEXT(n) hint can carry.
+func setOpTextChars(h string, leaves [][]string, i int) (int, bool) {
+	switch strings.ToUpper(h) {
+	case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT", "DECLTEXT":
+	default:
+		return 0, false
+	}
+	chars := int64(0)
+	for _, leaf := range leaves {
+		if i >= len(leaf) || leaf[i] == "" || leaf[i] == setOpNullLeaf {
+			continue
+		}
+		k, n, _ := setOpTypeParts(leaf[i])
+		switch k {
+		case "TEXT", "CHAR", "VARCHAR", "ENUM":
+		default:
+			return 0, false
+		}
+		chars = max(chars, int64(n))
+	}
+	if chars <= 0 || chars >= 1<<30 {
+		return 0, false
+	}
+	return int(chars), true
+}
+
+// setOpLongTextLeaf reports a leaf whose column i is a string function's
+// LONGTEXT(n) result (longTextDecl).
+func setOpLongTextLeaf(leaves [][]string, i int) bool {
+	for _, leaf := range leaves {
+		if i < len(leaf) && plainLongText(leaf[i]) != leaf[i] && strings.HasPrefix(strings.ToUpper(leaf[i]), "LONGTEXT(") {
 			return true
 		}
 	}

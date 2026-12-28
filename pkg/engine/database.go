@@ -1946,6 +1946,15 @@ func resultColumnNames(stmt *query.SelectStmt, columns []string, slots []int) []
 	}
 	var out []string
 	for i, text := range stmt.ColumnText {
+		if text == "" && columns[i] != "" && emptyStringLiteral(stmt.Columns[i]) {
+			// SELECT '' names its column '' (MySQL), not the catalog's
+			// placeholder.
+			if out == nil {
+				out = append([]string(nil), columns...)
+			}
+			out[i] = ""
+			continue
+		}
 		if text == "" || text == columns[i] {
 			continue
 		}
@@ -3484,4 +3493,11 @@ func inlinedSetOpBranch(s *query.SelectStmt) *query.UnionStmt {
 		return nil
 	}
 	return inner
+}
+
+// emptyStringLiteral reports a select item that is the empty string
+// literal, which MySQL names '' (no hex or introduced literal).
+func emptyStringLiteral(col query.Expression) bool {
+	sl, ok := col.(*query.StringLiteral)
+	return ok && sl.Value == "" && !sl.Hex && sl.Introducer == ""
 }

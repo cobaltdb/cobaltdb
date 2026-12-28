@@ -2253,7 +2253,7 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 		case mysqlNumericType(def.typ) && o.Computed && def.flags&mysqlColumnFlagZerofill == 0, mysqlTemporalType(def.typ) && !o.Hybrid:
 			def.flags |= mysqlColumnFlagBinary // as MySQL flags binary-collated results
 		}
-		if o.ExprItem && (def.typ == MySQLTypeVarString || def.typ == MySQLTypeString || def.typ == MySQLTypeJSON || def.typ == MySQLTypeBlob) {
+		if o.ExprItem && (def.typ == MySQLTypeVarString || def.typ == MySQLTypeString || def.typ == MySQLTypeJSON || def.typ == MySQLTypeBlob || def.typ == MySQLTypeMediumBlob || def.typ == MySQLTypeEnum || def.typ == MySQLTypeSet) {
 			def.decimals = 31 // a computed string's NOT_FIXED_DEC, as MySQL sends it (GROUP_CONCAT too)
 			if o.HexLiteral != 0 {
 				def.decimals = 0 // 0x41, b'1': MySQL's hex/bit literal items
@@ -2532,6 +2532,11 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 			chars = n
 		}
 		return typ, mysqlCharsetUTF8GeneralCI, chars * 4, 0, 0
+	case "MEDIUMTEXTHOLDER":
+		// MEDIUMTEXTHOLDER(n): a prepared set operation's text column of
+		// n characters holding a string function's MEDIUM_BLOB result.
+		n, _ := typeLengthArg(sqlType)
+		return MySQLTypeMediumBlob, mysqlCharsetUTF8GeneralCI, blobResultLength(uint64(n)*4, 4), 0, mysqlColumnFlagBlob
 	case "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "DECLTEXT":
 		// Declared TEXT columns go out as MySQL's BLOB type with a text
 		// character set and their limit in bytes ("DECLTEXT" is a declared
@@ -2548,18 +2553,26 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 			bytes = uint64(n) * 4
 		}
 		return MySQLTypeBlob, mysqlCharsetUTF8GeneralCI, blobResultLength(bytes, 4), 0, mysqlColumnFlagBlob
-	case "ENUM", "SET":
+	case "ENUM", "SET", "ENUMHOLDER", "SETHOLDER":
 		// ENUM(n)/SET(n), n the longest member: MySQL's STRING type with
-		// the ENUM or SET flag.
+		// the ENUM or SET flag. ENUMHOLDER/SETHOLDER are a set operation
+		// column of an ENUM/SET beside NULLs in a prepare: MySQL's type
+		// holder reports the ENUM/SET type itself.
 		flag := mysqlColumnFlagEnum
-		if normalized == "SET" {
+		typ := MySQLTypeString
+		switch normalized {
+		case "SET":
 			flag = mysqlColumnFlagSet
+		case "ENUMHOLDER":
+			typ = MySQLTypeEnum
+		case "SETHOLDER":
+			flag, typ = mysqlColumnFlagSet, MySQLTypeSet
 		}
 		chars := uint32(1)
 		if n, ok := typeLengthArg(sqlType); ok {
 			chars = n
 		}
-		return MySQLTypeString, mysqlCharsetUTF8GeneralCI, chars * 4, 0, flag
+		return typ, mysqlCharsetUTF8GeneralCI, chars * 4, 0, flag
 	case "BIT":
 		// Length is the number of bits; values go out as big-endian bytes
 		// (formatDecimals, bitWidthScale).
