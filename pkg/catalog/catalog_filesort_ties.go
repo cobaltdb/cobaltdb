@@ -222,7 +222,7 @@ func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, 
 			}
 			if pkRangeRead {
 				readCols = joinReadColumns(stmt, alias, table.Columns)
-				pkRangeRead = readCols != nil
+				pkRangeRead = readCols != nil && pkRangeConjunct(stmt.Where, table.PrimaryKey[0])
 			}
 		}
 	}
@@ -1350,6 +1350,43 @@ func notEqualRead(where query.Expression) bool {
 			}
 		case *query.InExpr:
 			if x.Not && x.Subquery == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pkRangeConjunct reports a top-level conjunct of where that bounds the
+// primary key column pk by constants (a comparison, BETWEEN or IN list):
+// MySQL reads its range. id IS NOT NULL of a key, always true, is
+// removed instead, leaving the table or an index to read.
+func pkRangeConjunct(where query.Expression, pk string) bool {
+	isPK := func(e query.Expression) bool {
+		return strings.EqualFold(filesortColumnName(e), pk)
+	}
+	constant := func(e query.Expression) bool {
+		switch e.(type) {
+		case *query.NumberLiteral, *query.StringLiteral, *query.PlaceholderExpr:
+			return true
+		}
+		return false
+	}
+	for _, c := range andConjuncts(where) {
+		switch x := c.(type) {
+		case *query.BinaryExpr:
+			switch x.Operator {
+			case query.TokenEq, query.TokenNeq, query.TokenLt, query.TokenGt, query.TokenLte, query.TokenGte:
+				if isPK(x.Left) && constant(x.Right) || isPK(x.Right) && constant(x.Left) {
+					return true
+				}
+			}
+		case *query.BetweenExpr:
+			if !x.Not && isPK(x.Expr) && constant(x.Lower) && constant(x.Upper) {
+				return true
+			}
+		case *query.InExpr:
+			if x.Subquery == nil && x.Compare == 0 && isPK(x.Expr) {
 				return true
 			}
 		}

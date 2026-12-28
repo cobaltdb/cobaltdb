@@ -24,6 +24,11 @@ func DecimalScale(e Expression, ev Evaluator) (int, bool) { return decimalScaleO
 
 // decimalScaleOf returns the DECIMAL scale of e, when e is a DECIMAL column
 // or a decimal literal.
+// maxDecimalScale is MySQL's DECIMAL_MAX_SCALE: a result scale past it
+// (d / 1.5 of a DECIMAL(65,30) d) is shown at 30 digits in string
+// contexts (DecimalText), while arithmetic keeps the wider value.
+const maxDecimalScale = 30
+
 func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 	switch x := e.(type) {
 	case *NumberLiteral:
@@ -205,9 +210,10 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 		// An integer is exact at any scale: CONCAT(IFNULL(123456789012345678,
 		// 2.5)) is '123456789012345678.0' (through a float64, ...680.0).
 		scale, ok := decimalScaleOf(e, ev)
-		if !ok || scale > 30 {
+		if !ok {
 			return v
 		}
+		scale = min(scale, maxDecimalScale)
 		var text string
 		switch n := x.(type) {
 		case int64:
@@ -229,9 +235,10 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 		}
 	case Decimal:
 		scale, ok := decimalScaleOf(e, ev)
-		if !ok || scale > 30 {
+		if !ok {
 			return string(x)
 		}
+		scale = min(scale, maxDecimalScale)
 		if text, ok := FormatDecimalText(string(x), scale); ok {
 			return text
 		}
@@ -240,9 +247,10 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 		return v
 	}
 	scale, ok := decimalScaleOf(e, ev)
-	if !ok || scale > 30 {
+	if !ok {
 		return v
 	}
+	scale = min(scale, maxDecimalScale)
 	if text, ok := DecimalFloatText(f, scale); ok {
 		return text
 	}

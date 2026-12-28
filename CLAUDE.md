@@ -828,7 +828,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   index covers (primary key columns included) gets that index's key
   order (columns, then the primary key) as an implicit ORDER BY, the
   index chosen as find_shortest_key does (`coveringScanOrder`,
-  `catalog_covering_order.go`, `mysqlKeyPartLength`; a WHERE naming a
+  `catalog_covering_order.go`, `mysqlKeyPartLength`; a SELECT DISTINCT
+  of plain columns without LIMIT reads the covering index they lead,
+  in their order first, `distinctOrderIndex`; a WHERE naming a
   column that leads another key leaves it; a merged view's statement
   counts as whole, `markWholeStatement`, as do query blocks run on
   their own, `selectBlock` (derived tables, CTEs and a WITH's main
@@ -1883,7 +1885,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     functions MySQL ends at a NULL argument skip the rest
     (`nullStopFunctions`, `pkg/query/null_argument_stop.go`, MySQL 8.4's
     list function by function: ROUND, REPEAT, IN lists and DIV read
-    every argument); ELT and MAKE_SET evaluate only the strings chosen
+    every argument; JSON functions by argument position, `jsonNullStops`:
+    a NULL document or path stops, a NULL value to set does not); ELT and MAKE_SET evaluate only the strings chosen
     (`choiceArgumentSkipped`). The query package reports its conversions through
     `query.ConversionNoter` (the catalog's EvalContext): integer
     parameters read from text (`noteIntegerTruncation`). MySQL reads
@@ -2050,7 +2053,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     result is neither, matched against both); the same test,
     `IsBinaryString`, makes LIKE match bytes and CHARSET()/COLLATION()
     'binary'). MySQL refuses it when
-    the statement is resolved; here only a call that runs fails. ORDER BY
+    the statement is resolved; here a SELECT without FROM is checked
+    whole before it runs (`checkConstantRegexpCharsets`,
+    `catalog_regexp_resolve_check.go`: calls a CASE, MAKE_SET or NULL
+    argument skips, subqueries without FROM), otherwise only a call that
+    runs fails. ORDER BY
     of joins, grouped queries (`markGroupOrderByFolds`, through the grouped
     resolver, so ORDER BY 1 counts; grouped joins call it from
     `executeSelectWithJoinAndGroupBy`) and derived results
@@ -2811,7 +2818,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `query.BitColumnEvaluator`) and write DECIMAL operands
   with their scale (`query.DecimalText`; the scale comes from the expression:
   DECIMAL columns via `query.DecimalColumnEvaluator`, decimal literals,
-  and MySQL's + - * / scale rules). Columns with
+  and MySQL's + - * / scale rules; the text is cut at 30 digits, `maxDecimalScale`, while arithmetic keeps the wider value). Columns with
   a recorded declared type also get its size (`declaredLimits`):
   CHAR/VARCHAR(n) characters (CHAR values lose their trailing spaces on
   write, `declaredLimits.isChar`: MySQL strips them when reading CHAR),
@@ -4334,7 +4341,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   JSON-returning functions give MySQL's layout too (`query.MySQLJSONLayout`
   over `jsonLayoutFunctions` in `FunctionCall.Evaluate`, and the JSON
   aggregates): separators and key order only, numbers as written.
-  JSON_VALUE's RETURNING/ON EMPTY/ON ERROR clauses parse into a
+  JSON_VALUE's path is a string literal (1064 otherwise, as MySQL's
+  grammar has it); its RETURNING/ON EMPTY/ON ERROR clauses parse into a
   seven-argument call (`pkg/query/json_value_clauses.go`, evaluated by
   `evalJSONValueClauses`; typed through `query.JSONValueReturning`), so
   walkers and stored text treat it as an ordinary call. JSON functions

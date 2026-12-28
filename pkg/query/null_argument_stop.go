@@ -46,6 +46,36 @@ func nullStopCount(fn string, n int) int {
 	return k
 }
 
+// jsonNullStops reports whether a NULL at argument i of the JSON
+// function fn ends its evaluation, as MySQL's val_json returns at it:
+// JSON_SET('[1]', NULL, x) never evaluates x, while a NULL value to set
+// (JSON_SET(d, '$', NULL, ...)) or JSON_SEARCH's NULL search string or
+// escape is read on. handled is false for other functions.
+func jsonNullStops(fn string, i int) (stops, handled bool) {
+	switch fn {
+	case "JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_ARRAY_APPEND", "JSON_ARRAY_INSERT":
+		return i == 0 || i%2 == 1, true // the document and the paths
+	case "JSON_REMOVE", "JSON_EXTRACT", "JSON_KEYS", "JSON_LENGTH", "JSON_CONTAINS",
+		"JSON_CONTAINS_PATH", "JSON_OVERLAPS", "JSON_MERGE_PRESERVE", "JSON_MERGE":
+		return true, true
+	case "JSON_SEARCH":
+		return i < 2 || i >= 4, true // not the search string or escape
+	case "JSON_SCHEMA_VALID", "JSON_SCHEMA_VALIDATION_REPORT", "MEMBER_OF":
+		return i == 0, true
+	}
+	return false, false
+}
+
+// nullArgumentStops reports whether a NULL at argument i of fn (called
+// with n arguments) ends its evaluation.
+func nullArgumentStops(fn string, i, n int) bool {
+	name := strings.ToUpper(fn)
+	if stops, ok := jsonNullStops(name, i); ok {
+		return stops
+	}
+	return i < nullStopCount(name, n)
+}
+
 // nullStopResult is fn's result when an argument stopped its evaluation:
 // NULL, except FIELD's 0.
 func nullStopResult(fn string) interface{} {

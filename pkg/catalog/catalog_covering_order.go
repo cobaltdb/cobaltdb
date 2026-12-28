@@ -342,14 +342,20 @@ func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, has
 	if best == nil {
 		return nil
 	}
-	if stmt.Where != nil {
+	// whereReads reports whether MySQL reads idx for the statement's
+	// WHERE: its conditions name idx's first column only, or columns no
+	// key leads.
+	whereReads := func(idx *IndexDef) bool {
+		if stmt.Where == nil {
+			return true
+		}
 		where := joinReadColumns(&query.SelectStmt{From: stmt.From, Where: stmt.Where}, alias, table.Columns)
 		if where == nil {
-			return nil
+			return false
 		}
-		lead := strings.ToLower(best.Columns[0])
+		lead := strings.ToLower(idx.Columns[0])
 		if isNullTestOf(stmt.Where, lead) {
-			return nil // ref_or_null reads the value's entries before the NULLs
+			return false // ref_or_null reads the value's entries before the NULLs
 		}
 		for i, need := range where {
 			if !need {
@@ -363,9 +369,15 @@ func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, has
 				continue
 			}
 			if n := leaders[name]; n > 1 || (n == 1 && name != lead) {
-				return nil
+				return false
 			}
 		}
+		return true
+	}
+	if d := c.distinctOrderIndex(table, stmt, read); d != nil && whereReads(d) {
+		best = d
+	} else if !whereReads(best) {
+		return nil
 	}
 	order := make([]*query.OrderByExpr, 0, len(best.Columns)+len(table.PrimaryKey))
 	seen := map[string]bool{}
@@ -394,6 +406,110 @@ func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, has
 		add(name, false)
 	}
 	return order
+}
+
+// distinctOrderIndex is the covering index a SELECT DISTINCT of plain
+// columns reads in MySQL when the columns lead it: DISTINCT becomes a
+// grouping, which MySQL takes from an index giving its order rather than
+// the shortest covering key (SELECT DISTINCT c0 over KEY (c1, c0) and
+// KEY (c0, c2) reads the second, in c0 order). The shortest of such
+// indexes, the first in key order of equal ones; nil when none.
+func (c *Catalog) distinctOrderIndex(table *TableDef, stmt *query.SelectStmt, read []bool) *IndexDef {
+	if !stmt.Distinct || len(stmt.GroupBy) > 0 || len(stmt.OrderBy) > 0 || len(stmt.Columns) == 0 || stmt.Limit != nil {
+		return nil // (with a LIMIT, MySQL reads the shortest key)
+	}
+	want := map[string]bool{}
+	var wantOrder []string
+	for _, item := range stmt.Columns {
+		if a, ok := item.(*query.AliasExpr); ok {
+			item = a.Expr
+		}
+		var name string
+		switch x := item.(type) {
+		case *query.Identifier:
+			name = x.Name
+		case *query.QualifiedIdentifier:
+			name = x.Column
+		default:
+			return nil
+		}
+		if table.GetColumnIndex(name) < 0 {
+			return nil
+		}
+		want[strings.ToLower(name)] = true
+		wantOrder = append(wantOrder, strings.ToLower(name))
+	}
+	inPK := func(name string) bool {
+		for _, k := range table.PrimaryKey {
+			if strings.EqualFold(k, name) {
+				return true
+			}
+		}
+		return false
+	}
+	var indexes []*IndexDef
+	for _, idx := range c.indexes {
+		if idx != nil && strings.EqualFold(idx.TableName, table.Name) && !idx.Hidden {
+			indexes = append(indexes, idx)
+		}
+	}
+	sortTableIndexes(table, indexes)
+	var best *IndexDef
+	bestLen, bestInOrder := -1, false
+	for _, idx := range indexes {
+		if len(idx.Columns) < len(want) || idx.Invisible || idx.Spatial || idx.prefixKeyed() {
+			continue
+		}
+		leads, inOrder := true, true
+		for i, name := range idx.Columns[:len(want)] {
+			if !want[strings.ToLower(name)] {
+				leads = false
+				break
+			}
+			if i >= len(wantOrder) || wantOrder[i] != strings.ToLower(name) {
+				inOrder = false
+			}
+		}
+		if !leads {
+			continue
+		}
+		in := map[string]bool{}
+		n := 0
+		usable := true
+		for _, name := range idx.Columns {
+			in[strings.ToLower(name)] = true
+			j := table.GetColumnIndex(name)
+			if j < 0 {
+				usable = false
+				break
+			}
+			b, ok := mysqlKeyPartLength(&table.Columns[j], table, inPK(name))
+			if !ok {
+				usable = false
+				break
+			}
+			n += b
+		}
+		if !usable {
+			continue
+		}
+		for _, name := range table.PrimaryKey {
+			in[strings.ToLower(name)] = true
+		}
+		covered := true
+		for i, need := range read {
+			if need && !in[strings.ToLower(table.Columns[i].Name)] {
+				covered = false
+				break
+			}
+		}
+		// A key in the select list's order wins (SELECT DISTINCT a, b
+		// reads KEY (a, b, c), not the shorter KEY (b, a)).
+		if covered && (best == nil || inOrder && !bestInOrder || inOrder == bestInOrder && n < bestLen) {
+			best, bestLen, bestInOrder = idx, n, inOrder
+		}
+	}
+	return best
 }
 
 // mysqlKeyPartLength is the bytes a whole column takes in a MySQL key

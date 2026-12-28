@@ -1727,6 +1727,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		if err := cat.checkCollationMix(stmt); err != nil {
 			return nil, nil, err
 		}
+		// A regular expression call MySQL resolves but never runs is
+		// still 3995 (catalog_regexp_resolve_check.go).
+		if err := cat.checkConstantRegexpCharsets(stmt); err != nil {
+			return nil, nil, err
+		}
 	}
 	// GROUP BY 1.0 / ORDER BY 1e0 are constants, not positions
 	// (catalog_number_constants.go). WITH ROLLUP gets the items as written:

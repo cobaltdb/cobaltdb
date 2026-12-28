@@ -2952,7 +2952,6 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		return nil, err
 	}
 	args := make([]interface{}, len(e.Args))
-	stop := nullStopCount(e.Name, len(e.Args))
 	for i, arg := range e.Args {
 		if i > 0 && choiceArgumentSkipped(e.Name, e.Args, args[0], i, ev) {
 			continue // ELT/MAKE_SET read only the strings chosen
@@ -2962,7 +2961,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			return nil, err
 		}
 		args[i] = v
-		if v == nil && i < stop && i+1 < len(e.Args) {
+		if v == nil && i+1 < len(e.Args) && nullArgumentStops(e.Name, i, len(e.Args)) {
 			// MySQL reads no argument after this NULL (null_argument_stop.go).
 			return nullStopResult(e.Name), nil
 		}

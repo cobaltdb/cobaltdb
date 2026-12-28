@@ -1782,6 +1782,12 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 			if err := p.windowIntegerArgument(upperName, len(args), argPos); err != nil {
 				return nil, err
 			}
+			if upperName == "JSON_VALUE" && len(args) == 1 {
+				// MySQL's grammar takes a text literal as the path.
+				if sl, ok := arg.(*StringLiteral); !ok || sl.Hex {
+					return nil, syntaxErrorAt(fmt.Errorf("syntax error: json_value takes a string literal path"), p.input, p.tokens[argPos])
+				}
+			}
 			args = append(args, arg)
 			if len(args) > maxParserListItems {
 				return nil, fmt.Errorf("function argument count exceeds maximum (%d)", maxParserListItems)

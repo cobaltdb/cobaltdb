@@ -94,3 +94,98 @@ func TestMySQLPrimaryKeyRangeFilesort(t *testing.T) {
 		}
 	}
 }
+
+// A regular expression call of a binary and a character string is 3995
+// when a statement without FROM is resolved, also where it never runs.
+// Results are MySQL 8.4's.
+func TestMySQLRegexpCharsetResolvedCalls(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("SET NAMES utf8mb4 COLLATE utf8mb4_0900_ai_ci")
+	for _, q := range []string{
+		"SELECT MAKE_SET(5, 1, REGEXP_INSTR(_binary 'Ab', 'a'))",
+		"SELECT FIND_IN_SET(RPAD('6', -1, 'x'), GREATEST(REGEXP_REPLACE('Ab c', 'b', 0x616263), 3))",
+		"SELECT CASE WHEN 0 THEN 0x61 REGEXP 'a' ELSE 1 END",
+		"SELECT 1 FROM DUAL WHERE 0 AND REGEXP_LIKE('a', 0x61)",
+		"SELECT (SELECT REGEXP_LIKE(0x61, 'a') FROM DUAL WHERE 0)",
+	} {
+		fails(q, 3995)
+	}
+	if got, want := rowsOf("SELECT REGEXP_LIKE(REGEXP_REPLACE('a', 'a', 'b'), 0x62), REGEXP_INSTR(RPAD(0x61, -1, 'x'), 'a'), REGEXP_LIKE(1, 0x31)"), "1||1"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A DECIMAL result scale past 30 is shown at 30 digits in string
+// contexts too (CONCAT, CAST AS CHAR, LENGTH), as MySQL caps it at
+// DECIMAL_MAX_SCALE. Results are MySQL 8.4's.
+func TestMySQLDecimalScaleCapInStrings(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE dq2 (id INT PRIMARY KEY, d DECIMAL(40,30), e DECIMAL(10,2))")
+	exec("INSERT INTO dq2 VALUES (1, 8.860279158510308626542862414741, 1.25)")
+	for _, c := range []struct{ q, want string }{
+		{"SELECT CONCAT(d / 1.5), CAST(d / 1.5 AS CHAR), LENGTH(d / 1.5) FROM dq2", "5.906852772340205751028574943161|5.906852772340205751028574943161|32"},
+		{"SELECT CONCAT(d / 3), CONCAT(d / e), CONCAT(1.000000000000000000000000000001 / 3) FROM dq2",
+			"2.953426386170102875514287471580|7.088223326808246901234289931793|0.333333333333333333333333333334"},
+	} {
+		if got := rowsOf(c.q); got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.q, got, c.want)
+		}
+	}
+}
+
+// SELECT DISTINCT of columns leading a covering index reads that index
+// (the select list's order first) rather than the shortest covering key,
+// so its rows come in that index's order; with a LIMIT MySQL reads the
+// shortest key. Results are MySQL 8.4's.
+func TestMySQLDistinctReadsOrderingIndex(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE dx (id INT PRIMARY KEY, c0 DATE, c1 TINYINT NOT NULL, c2 CHAR(3), KEY k0 (c1, c0), KEY k1 (c0, c2))")
+	exec("INSERT INTO dx VALUES (1, '2025-12-31', 3, 'a'), (2, NULL, 1, 'b'), (3, '2023-05-05', 2, 'c'), (4, '2025-12-31', 1, 'a'), (5, '2024-01-01', 3, 'b'), (6, '2023-05-05', 0, NULL), (7, NULL, 2, 'z')")
+	exec("CREATE TABLE dx2 (id INT PRIMARY KEY, a VARCHAR(5), b INT, c INT, KEY kb (b, a), KEY ka (a, b, c), KEY kc (c))")
+	exec("INSERT INTO dx2 VALUES (1, 'z', 3, 1), (2, 'a', 1, 2), (3, 'm', 2, 3), (4, 'a', 3, 4), (5, NULL, 2, 5), (6, 'z', 1, 6)")
+	for _, c := range []struct{ q, want string }{
+		{"SELECT DISTINCT c0 FROM dx", ";2023-05-05;2024-01-01;2025-12-31"},
+		{"SELECT DISTINCT c0 FROM dx LIMIT 2", "2023-05-05;"},
+		{"SELECT DISTINCT a, b FROM dx2", "|2;a|1;a|3;m|2;z|1;z|3"},
+		{"SELECT DISTINCT a FROM dx2 WHERE a > 'b'", "m;z"},
+		{"SELECT DISTINCT a FROM dx2 WHERE b > 1", ";m;a;z"},
+	} {
+		if got := rowsOf(c.q); got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.q, got, c.want)
+		}
+	}
+}
+
+// JSON functions stop at a NULL document or path without evaluating the
+// arguments after it (a NULL value to set or search string is read on),
+// and JSON_VALUE's path must be a string literal. Results are MySQL
+// 8.4's.
+func TestMySQLJSONNullArgumentStops(t *testing.T) {
+	_, rowsOf, fails := partitionTestConn(t)
+	bad := `JSON_REPLACE(CAST('"s"' AS JSON), '$[*].x', 's')`
+	for _, q := range []string{
+		"JSON_SET('[1]', NULL, " + bad + ")",
+		"JSON_ARRAY_APPEND(NULL, '$', " + bad + ")",
+		"JSON_EXTRACT(NULL, JSON_UNQUOTE(" + bad + "))",
+		"JSON_CONTAINS('[1]', NULL, JSON_UNQUOTE(" + bad + "))",
+		"JSON_MERGE_PRESERVE('[1]', NULL, " + bad + ")",
+		"JSON_SEARCH('[1]', NULL, " + bad + ")",
+		"JSON_OVERLAPS(NULL, " + bad + ")",
+		"NULL MEMBER OF (" + bad + ")",
+	} {
+		if got := rowsOf("SELECT " + q); got != "" {
+			t.Errorf("SELECT %s: got %q, want NULL", q, got)
+		}
+	}
+	for _, q := range []string{
+		"SELECT JSON_SET('[1]', '$', NULL, JSON_UNQUOTE(" + bad + "), 1)",
+		"SELECT JSON_SEARCH('[1]', 'one', NULL, " + bad + ")",
+		"SELECT JSON_MERGE_PATCH(NULL, " + bad + ")",
+	} {
+		fails(q, 3149)
+	}
+	fails("SELECT JSON_VALUE('{\"a\":1}', CONCAT('$', '.a'))", 1064)
+	if got := rowsOf("SELECT JSON_VALUE('{\"a\":1}', _utf8mb4'$.a'), JSON_VALUE('{\"a\":1}', '$' '.a')"); got != "1|1" {
+		t.Errorf("got %q, want 1|1", got)
+	}
+}
