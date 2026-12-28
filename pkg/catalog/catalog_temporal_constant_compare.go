@@ -390,7 +390,10 @@ var constantStringFunctions = map[string]bool{
 	"TRIM": true, "LTRIM": true, "RTRIM": true, "SUBSTRING": true, "SUBSTR": true, "LEFT": true,
 	"RIGHT": true, "REPLACE": true, "LPAD": true, "RPAD": true, "REPEAT": true, "REVERSE": true,
 	"QUOTE": true, "MID": true, "INSERT": true, "SUBSTRING_INDEX": true, "SPACE": true, "ELT": true,
-	"HEX": true,
+	"HEX": true, "OCT": true, "BIN": true, "CONV": true, "MD5": true, "SHA1": true, "SHA": true,
+	"SHA2": true, "FORMAT": true, "SOUNDEX": true, "TO_BASE64": true, "FROM_BASE64": true,
+	"EXPORT_SET": true, "MAKE_SET": true, "CHAR": true, "UNHEX": true, "INET_NTOA": true,
+	"INET6_NTOA": true, "DAYNAME": true, "MONTHNAME": true, "DATE_FORMAT": true, "TIME_FORMAT": true,
 }
 
 // constantStringCall is the value of e, a constantStringFunctions call

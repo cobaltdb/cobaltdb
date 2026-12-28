@@ -22,7 +22,8 @@ var chosenBranchDateArgs = map[string][]int{
 	"WEEKOFYEAR": {0}, "YEARWEEK": {0}, "QUARTER": {0}, "MONTHNAME": {0},
 	"DAYNAME": {0}, "LAST_DAY": {0}, "TO_DAYS": {0}, "TO_SECONDS": {0},
 	"DATE_FORMAT": {0}, "DATEDIFF": {0, 1}, "HOUR": {0}, "MINUTE": {0},
-	"SECOND": {0}, "MICROSECOND": {0},
+	"SECOND": {0}, "MICROSECOND": {0}, "DATE_ADD": {0}, "DATE_SUB": {0}, "ADDDATE": {0},
+	"SUBDATE": {0},
 }
 
 // hexConditionFunctions read their arguments as conditions, where a hex

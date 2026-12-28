@@ -1629,6 +1629,17 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		return be.Evaluate(ev)
 	}
+	if (e.Operator == TokenPlus || e.Operator == TokenMinus) && isIntervalExpr(e.Right) {
+		// A NULLIF date operand is read as its integer, as DATE_ADD reads
+		// it: NULLIF('2024-02-29', 'x') + INTERVAL 1 DAY is NULL (2024).
+		if n, ok, err := nullifIntegerBranch(ev, e.Left); err != nil {
+			return nil, err
+		} else if ok {
+			cp := *e
+			cp.Left = n
+			return cp.Evaluate(ev)
+		}
+	}
 	left, err := e.Left.Evaluate(ev)
 	if err != nil {
 		return nil, err
@@ -2952,7 +2963,30 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		return nil, err
 	}
 	args := make([]interface{}, len(e.Args))
+	var early []bool // arguments read before the loop below
+	if regexpFunctions[strings.ToUpper(e.Name)] && len(e.Args) > 1 {
+		// MySQL reads a regexp function's constant pattern, replacement
+		// and match type when it resolves the call, before the subject:
+		// REGEXP_LIKE(LPAD('a', 9, 0xE282), NULL) is NULL, not 3854.
+		early = make([]bool, len(e.Args))
+		for i := 1; i < len(e.Args); i++ {
+			if !constantOperand(e.Args[i]) {
+				continue
+			}
+			v, err := e.Args[i].Evaluate(ev)
+			if err != nil {
+				return nil, err
+			}
+			if v == nil {
+				return nil, nil
+			}
+			args[i], early[i] = v, true
+		}
+	}
 	for i, arg := range e.Args {
+		if early != nil && early[i] {
+			continue
+		}
 		if i > 0 && choiceArgumentSkipped(e.Name, e.Args, args[0], i, ev) {
 			continue // ELT/MAKE_SET read only the strings chosen
 		}
@@ -3801,9 +3835,18 @@ func foldCollatedArguments(name string, exprs []Expression, args []interface{}, 
 	if len(exprs) < 2 || len(exprs) != len(args) {
 		return
 	}
+	if strings.EqualFold(name, "FIELD") && fieldBinaryFirst(ev, exprs[0]) {
+		return // FIELD(0x616263, s) compares bytes, whatever s's collation
+	}
 	var f Folder
 	for i := 1; i < len(exprs) && f == nil; i++ {
 		f = comparisonFold(ev, exprs[0], exprs[i])
+	}
+	if f == nil && strings.EqualFold(name, "FIELD") && fieldBinaryLiteralsOnly(ev, exprs) {
+		// FIELD('ABC', 0x616263) is 1: the binary strings are converted
+		// to the first argument's character set and compared under its
+		// collation (FIELD(0x616263, 'ABC') stays binary, 0).
+		f = comparisonFold(ev, exprs[0], exprs[0])
 	}
 	if f == nil {
 		return
@@ -6679,3 +6722,36 @@ func allStringLiterals(list []Expression) bool {
 	}
 	return n > 0
 }
+
+// fieldBinaryLiteralsOnly reports FIELD arguments whose first is a
+// character string and whose others are binary strings (hex or _binary
+// literals, binary columns: FIELD(s, b) compares under s's collation) or
+// NULL.
+func fieldBinaryLiteralsOnly(ev Evaluator, exprs []Expression) bool {
+	if len(exprs) < 2 || fieldBinaryFirst(ev, exprs[0]) {
+		return false
+	}
+	for _, e := range exprs[1:] {
+		if _, null := e.(*NullLiteral); null {
+			continue
+		}
+		if !binaryLiteralShape(e) && !fieldBinaryFirst(ev, e) {
+			return false
+		}
+	}
+	return true
+}
+
+// fieldBinaryFirst reports a binary string first argument of FIELD,
+// whose comparisons are then binary.
+func fieldBinaryFirst(ev Evaluator, e Expression) bool {
+	if coercibleBinary(ev, e) {
+		return true
+	}
+	be, ok := ev.(BinaryStringEvaluator)
+	return ok && be.IsBinaryString(e)
+}
+
+// regexpFunctions are the regular expression functions (REGEXP and RLIKE
+// parse to REGEXP_LIKE).
+var regexpFunctions = map[string]bool{"REGEXP_LIKE": true, "REGEXP_INSTR": true, "REGEXP_SUBSTR": true, "REGEXP_REPLACE": true}

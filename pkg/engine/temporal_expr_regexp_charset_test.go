@@ -45,6 +45,10 @@ func TestTemporalExpressionComparedWithBadString(t *testing.T) {
 		"SELECT CURDATE() = '0000-00-00'":                  "Incorrect DATE value: '0000-00-00'",
 		"SELECT id FROM t WHERE DATE(d) = 'abc'":           "Incorrect DATE value: 'abc'",
 		"SELECT id FROM t WHERE d + INTERVAL 1 DAY = 'ab'": "Incorrect DATE value: 'ab'",
+		// Constant string functions are folded first (OCT('12x') is '14').
+		"SELECT LAST_DAY(1) <> OCT('12x')":         "Incorrect DATE value: '14'",
+		"SELECT CURDATE() = MD5('a')":              "Incorrect DATE value: '0cc175b9c0f1b6a831c399e269772661'",
+		"SELECT CURDATE() = DAYNAME('2024-01-01')": "Incorrect DATE value: 'Monday'",
 	})
 	for q, want := range map[string]string{
 		"SELECT DATE_ADD('2024-01-01', INTERVAL 1 DAY) = 'zz'":            "false",

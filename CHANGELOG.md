@@ -20,6 +20,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scalar subquery of a TEXT column the type of four times its length
   (TEXT is mediumtext, TINYTEXT varchar(255)) and GROUP_CONCAT in a
   scalar subquery text.
+- DATE_ADD, DATE_SUB, ADDDATE, SUBDATE and d + INTERVAL read a NULLIF
+  argument as its integer and an IF/CASE through its chosen branch, as
+  MySQL's other date functions already did here: SUBDATE(NULLIF(
+  '2024-02-29', 0x41), 0) is NULL, as in MySQL (it was 2024-02-29).
+- A DATE/DATETIME expression compared with a constant string function
+  that names no date fails with 1525 as with a string literal, for OCT,
+  BIN, CONV, MD5, SHA1/SHA2, FORMAT, SOUNDEX, TO_BASE64, EXPORT_SET,
+  MAKE_SET, CHAR, UNHEX, INET_NTOA, DAYNAME, MONTHNAME and DATE_FORMAT
+  of literals (LAST_DAY(1) <> OCT('12x') is "Incorrect DATE value: '14'",
+  as in MySQL; it was NULL).
+- Regular expression functions read their constant pattern, replacement
+  and match type before the subject, as MySQL does when it resolves the
+  call: REGEXP_LIKE(LPAD('naïve', 9, X'E282'), NULL) is NULL, not the
+  subject's conversion error 3854.
+- FIELD compares binary arguments under its character string first
+  argument's collation (FIELD('ABC', 0x616263) is 1, as in MySQL; it was
+  0), and a binary first argument compares bytes (FIELD(0x616263, s) of a
+  case-insensitive s is 0; it was 1).
 - A set operation's column types join its branches' types left to right
   whatever the parentheses, as MySQL does (DATE UNION (TIME(2) UNION 'ab')
   is varchar(22), it was varchar(13)); a parenthesized set operation
