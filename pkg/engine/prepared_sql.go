@@ -373,6 +373,14 @@ func (db *DB) preparedExecution(ctx context.Context, s *query.ExecutePreparedStm
 	args := make([]interface{}, len(s.Using))
 	for i, name := range s.Using {
 		args[i], _ = sess.variable(name)
+		if sv, ok := sess.parseVariable(name); ok {
+			if n, isScaled := sv.(query.ScaledNumber); isScaled && strings.IndexByte(n.Text, '.') >= 0 && !strings.ContainsAny(n.Text, "eE") {
+				// A DECIMAL variable is a DECIMAL argument: ? + 1 of
+				// @x = 1.5 is 2.500000000000000000000000000000, as MySQL
+				// types the parameter.
+				args[i] = query.Decimal(n.Text)
+			}
+		}
 	}
 	stmt, err := db.parseForSession(ctx, text, args)
 	if err != nil {

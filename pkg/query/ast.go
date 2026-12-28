@@ -5253,6 +5253,12 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 						}
 					}
 				}
+			} else if up == "TIME" && val != nil {
+				// A DATE value is midnight: CAST(d AS TIME) is 00:00:00
+				// (it was read as the number 20240131, 00:20:24).
+				if tt, ok := ev.(TemporalTypeEvaluator); ok && tt.TemporalType(e.Expr, val) == "DATE" {
+					val = "00:00:00"
+				}
 			}
 			operand := e.Operand(val)
 			out, err := te.EvalTemporalCast(operand, strings.ToUpper(e.TypeName), e.Length)

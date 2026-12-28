@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CAST/CONVERT of a DATE value (column, DATE literal, CURDATE(), LAST_DAY(), ...) AS TIME is 00:00:00, as in MySQL; the date was read as its number (2024-01-31 gave 00:20:24).
 - RANGE INTERVAL window frames take compound units (INTERVAL '1 1' DAY_HOUR, '0-1' YEAR_MONTH, '1:30' MINUTE_SECOND), fractional amounts (rounded half away from zero; a SECOND keeps its fraction) and string amounts (their leading integer), as MySQL does; they were syntax errors. A negative amount is 3586.
-- A DECIMAL user variable keeps the whole decimal value MySQL stores (SET @q = 1/7 reads back 0.142857142, an AVG of an INT 2.333333333, not the shown scale's 0.1429), and as an operand it has 30 decimals, as MySQL types it (@p + 1 of 1.50 is 2.500000000000000000000000000000).
+- A DECIMAL user variable keeps the whole decimal value MySQL stores (SET @q = 1/7 reads back 0.142857142, an AVG of an INT 2.333333333, not the shown scale's 0.1429), and as an operand it has 30 decimals, as MySQL types it (@p + 1 of 1.50 is 2.500000000000000000000000000000), also as an EXECUTE ... USING argument (a bare ? keeps the value's digits).
 - IFNULL/COALESCE of a predicate and a DECIMAL (IFNULL(a > 0, 2.5)) are a DECIMAL column whose truth values are written with its scale (1.0, 0.0), as in MySQL; the column was typed BIGINT and sent 1/0.
 - A DATE/DATETIME expression compared with a string literal of no date is 1525 also as an operand of another comparison or IS NULL (1 < (DATE(x) > '12x')), as MySQL resolves it.
 - JSON_VALID of a JSON-typed value is 1, as in MySQL: an extracted number (JSON_EXTRACT('[1,2]', '$[0]'), j->'$' of a number) and CAST(1 AS JSON) were 0.

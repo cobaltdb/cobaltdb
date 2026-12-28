@@ -336,3 +336,25 @@ func TestMySQLWindowFrameIntervalAmounts(t *testing.T) {
 	}
 	fails("SELECT COUNT(*) OVER (ORDER BY t RANGE BETWEEN INTERVAL -1 HOUR PRECEDING AND CURRENT ROW) FROM wf2", 3586)
 }
+
+// CAST of a DATE value AS TIME is midnight. Results are MySQL 8.4's.
+func TestMySQLDateCastAsTime(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE ct (d DATE, y YEAR)")
+	exec("INSERT INTO ct VALUES ('2024-01-31', 2024)")
+	if got := rowsOf("SELECT CAST(d AS TIME), CAST(DATE'2024-01-01' AS TIME(2)), CAST(CURDATE() AS TIME), CAST(LAST_DAY(d) AS TIME), CAST(y AS TIME) FROM ct"); got != "00:00:00|00:00:00.00|00:00:00|00:00:00|00:20:24" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// EXECUTE ... USING a DECIMAL user variable binds a DECIMAL argument: an
+// operand with 30 decimals, a bare ? with its own digits. Results are
+// MySQL 8.4's.
+func TestMySQLExecuteDecimalVariable(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("SET @x = 1.50")
+	exec("PREPARE q FROM 'SELECT ?, ? + 1, -?, CONCAT(?)'")
+	if got := rowsOf("EXECUTE q USING @x, @x, @x, @x"); got != "1.50|2.500000000000000000000000000000|-1.500000000000000000000000000000|1.50" {
+		t.Errorf("got %q", got)
+	}
+}

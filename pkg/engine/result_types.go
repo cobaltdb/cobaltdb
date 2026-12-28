@@ -3330,7 +3330,35 @@ func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []strin
 			ctes[paramTypesKey].types[i] = "DECIMAL(65,30)" // a decimal string in arithmetic
 		}
 	}
-	return db.declaredResultInfo(stmt, columns, ctes)
+	res := db.declaredResultInfo(stmt, columns, ctes)
+	// A bare placeholder bound to a DECIMAL is the value with its own
+	// digits (SELECT ? of a DECIMAL user variable 1.50 is 1.50), the
+	// DECIMAL(65,30) type being an operand's.
+	for j, item := range stmt.Columns {
+		if a, ok := item.(*query.AliasExpr); ok {
+			item = a.Expr
+		}
+		ph, ok := item.(*query.PlaceholderExpr)
+		if !ok || ph.Index < 0 || ph.Index >= len(args) {
+			continue
+		}
+		d, ok := args[ph.Index].(query.Decimal)
+		if !ok {
+			continue
+		}
+		slot := j
+		if j < len(res.slots) {
+			slot = res.slots[j]
+		}
+		if slot < len(res.types) && res.types[slot] == "DECIMAL(65,30)" {
+			frac := 0
+			if dot := strings.IndexByte(string(d), '.'); dot >= 0 {
+				frac = len(d) - dot - 1
+			}
+			res.types[slot] = fmt.Sprintf("DECIMAL(65,%d)", frac)
+		}
+	}
+	return res
 }
 
 // temporalFSP is the fractional-second precision of a DATETIME(n),
