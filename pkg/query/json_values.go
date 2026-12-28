@@ -285,6 +285,11 @@ func jsonExtractionsAsDocuments(name string, exprs []Expression, args []interfac
 			args[i] = s
 		}
 	}
+	if strings.EqualFold(name, "JSON_VALID") && len(args) > 0 && len(exprs) > 0 && args[0] != nil && (jsonTypedExpr(exprs[0], nil) || jsonOperandKind(exprs[0]) == 2) {
+		// A JSON-typed value is valid JSON whatever its Go form (an
+		// extracted number, CAST(1 AS JSON)): MySQL's JSON_VALID is 1.
+		args[0] = "true"
+	}
 	if (strings.EqualFold(name, "JSON_PRETTY") || strings.EqualFold(name, "JSON_VALUE") && len(args) == 2) && len(args) > 0 && len(exprs) > 0 && jsonTypedExpr(exprs[0], nil) {
 		// A JSON function's document keeps its numbers' types (a DECIMAL's
 		// scale); a string argument is parsed, so its numbers are read as

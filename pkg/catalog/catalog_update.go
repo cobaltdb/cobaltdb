@@ -752,6 +752,7 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 	indexedRows := snap.indexedRows
 	useIndex := snap.useIndex
 	useBuffer := c.isBufferedMode()
+	defer bindFieldCopies(table.Name, updateFieldCopies(table, stmt))() // catalog_field_copy.go
 
 	// Pre-calculate column indices for SET clauses
 	setColumnIndices := make([]int, len(stmt.Set))
@@ -988,6 +989,7 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 	if stmt.Alias != "" || stmt.From != nil || len(stmt.Joins) > 0 {
 		return c.updateWithJoinLocked(ctx, stmt, args)
 	}
+	defer bindFieldCopies(table.Name, updateFieldCopies(table, stmt))()
 	stmt = c.updateInReadOrder(table, stmt)
 
 	// PK-changing SET clauses — single- or composite-column primary keys —
@@ -1509,16 +1511,67 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 			q = owner
 		}
 		if q == "" || strings.EqualFold(set.Table, targetAlias) || strings.EqualFold(set.Table, stmt.Table) {
+			if set.Table != "" && targetTable.GetColumnIndex(set.Column) < 0 {
+				return 0, 0, fmt.Errorf("Unknown column '%s.%s' in 'field list'", set.Table, set.Column) //nolint:staticcheck // MySQL's message (1054)
+			}
 			targetSets = append(targetSets, set)
 			continue
 		}
-		if _, ok := joinedTables[q]; !ok {
+		jt, ok := joinedTables[q]
+		if !ok {
 			return 0, 0, fmt.Errorf("unknown table '%s' in UPDATE SET", set.Table)
+		}
+		if jt.def != nil && jt.def.GetColumnIndex(set.Column) < 0 {
+			return 0, 0, fmt.Errorf("Unknown column '%s.%s' in 'field list'", set.Table, set.Column) //nolint:staticcheck // MySQL's message (1054)
 		}
 		if _, seen := otherSets[q]; !seen {
 			otherOrder = append(otherOrder, q)
 		}
 		otherSets[q] = append(otherSets[q], set)
+	}
+	// An unqualified name in a SET value that two joined tables have is
+	// 1052 'in field list', as MySQL resolves the values after the ON
+	// and WHERE conditions and the SET targets (SET a.x = v with v in
+	// both tables).
+	if err := c.checkAmbiguousSetValues(stmt, selectStmt); err != nil {
+		return 0, 0, err
+	}
+	// SET a.x = b.y of a VARCHAR into a VARCHAR is a field copy
+	// (catalog_field_copy.go).
+	for _, set := range stmt.Set {
+		dstTable, dstName := targetTable, stmt.Table
+		if q := strings.ToLower(set.Table); q != "" && !strings.EqualFold(set.Table, targetAlias) && !strings.EqualFold(set.Table, stmt.Table) {
+			jt, ok := joinedTables[q]
+			if !ok || jt.def == nil {
+				continue
+			}
+			dstTable, dstName = jt.def, jt.name
+		}
+		i := dstTable.GetColumnIndex(set.Column)
+		if i < 0 {
+			continue
+		}
+		var src *ColumnDef
+		switch v := set.Value.(type) {
+		case *query.QualifiedIdentifier:
+			if strings.EqualFold(v.Table, targetAlias) || strings.EqualFold(v.Table, stmt.Table) {
+				src = columnRefIn(v, targetTable, v.Table)
+			} else if jt, ok := joinedTables[strings.ToLower(v.Table)]; ok && jt.def != nil {
+				src = columnRefIn(v, jt.def, v.Table)
+			}
+		case *query.Identifier:
+			src = columnRefIn(v, targetTable)
+			for _, jt := range joinedTables {
+				if jt.def != nil && jt.def != targetTable {
+					if s := columnRefIn(v, jt.def); s != nil {
+						src = s
+					}
+				}
+			}
+		}
+		if fieldCopyTypes(src, &dstTable.Columns[i]) {
+			defer bindFieldCopies(dstName, []string{set.Column})()
+		}
 	}
 	var total int64
 	if len(targetSets) > 0 {
@@ -3257,4 +3310,32 @@ func movedRowKey(table *TableDef) (string, bool) {
 		return "", false
 	}
 	return formatKey(next), true
+}
+
+// checkAmbiguousSetValues reports MySQL's 1052 for an unqualified name
+// in a multi-table UPDATE's SET values that more than one joined table
+// has: they are checked as the select list of the join (sel).
+func (c *Catalog) checkAmbiguousSetValues(stmt *query.UpdateStmt, sel *query.SelectStmt) error {
+	if sel.From == nil {
+		return nil
+	}
+	values := make([]query.Expression, 0, len(stmt.Set))
+	for _, set := range stmt.Set {
+		if set.Value != nil {
+			values = append(values, set.Value)
+		}
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	var from *TableDef
+	if t, err := c.getTableLocked(sel.From.Name); err == nil {
+		from = t
+	} else if t, ok := c.resolveJoinTableDef(sel.From); ok {
+		from = t
+	}
+	chk := *sel
+	chk.Columns = values
+	chk.OrderBy, chk.GroupBy, chk.Having = nil, nil, nil
+	return c.checkAmbiguousColumns(&chk, from)
 }

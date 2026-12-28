@@ -223,3 +223,50 @@ func TestMySQLTimeExtremeIsText(t *testing.T) {
 		t.Errorf("rows: got %q", got)
 	}
 }
+
+// A multi-table UPDATE's SET value naming a column two tables have is
+// 1052, a join's unknown bare name in WHERE is 1054 'where clause', and a
+// VARCHAR or VARBINARY column copied into a shorter one of its kind
+// (MySQL's field-to-field copy) is 1265, where other values are 1406.
+// Results are MySQL 8.4's.
+func TestMySQLJoinNamesAndFieldCopies(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE TABLE fa (id INT PRIMARY KEY, v INT, x INT)")
+	exec("CREATE TABLE fb (id INT PRIMARY KEY, v INT, y INT)")
+	exec("INSERT INTO fa VALUES (1, 1, 1)")
+	exec("INSERT INTO fb VALUES (1, 2, 2)")
+	fails("UPDATE fa JOIN fb ON fa.id = fb.id SET fa.x = v", 1052)
+	fails("UPDATE fa, fb SET fa.x = y + v WHERE fa.id = fb.id", 1052)
+	fails("UPDATE fa JOIN fb ON fa.id = fb.id SET fa.zz = y", 1054)
+	fails("SELECT fa.id FROM fa JOIN fb ON fa.id = fb.id WHERE zz = 1", 1054)
+	fails("UPDATE fa JOIN fb ON fa.id = fb.id SET fa.x = 1 WHERE fa.zz = 1", 1054)
+	if got := rowsOf("SELECT x FROM fa"); got != "1" {
+		t.Errorf("x: got %q", got)
+	}
+
+	exec("CREATE TABLE ws (id INT PRIMARY KEY, s VARCHAR(12), c CHAR(12), b VARBINARY(12))")
+	exec("INSERT INTO ws VALUES (1, 'abcdefghij', 'abcdefghij', 'abcdefghij')")
+	exec("CREATE TABLE wt (id INT PRIMARY KEY, v VARCHAR(8), b VARBINARY(8), w VARCHAR(12))")
+	exec("INSERT INTO wt VALUES (1, NULL, NULL, 'abcdefghij')")
+	fails("UPDATE wt JOIN ws ON ws.id = wt.id SET wt.v = s", 1265)
+	fails("UPDATE wt SET v = w", 1265)
+	fails("INSERT INTO wt (id, v) SELECT 2, s FROM ws", 1265)
+	fails("INSERT INTO wt (id, b) SELECT 2, b FROM ws", 1265)
+	fails("INSERT INTO wt (id, v) SELECT 2, c FROM ws", 1406)
+	fails("UPDATE wt JOIN ws ON ws.id = wt.id SET wt.v = CONCAT(s)", 1406)
+	fails("UPDATE wt SET v = 'abcdefghij'", 1406)
+}
+
+// JSON_VALID of a JSON-typed value is 1 whatever the value (an extracted
+// number, CAST(1 AS JSON)). Results are MySQL 8.4's.
+func TestMySQLJSONValidOfJSONValues(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	if got := rowsOf(`SELECT JSON_VALID(JSON_EXTRACT('[1,2]', '$[0]')), JSON_VALID(CAST(1 AS JSON)), JSON_VALID(CAST('2.5' AS JSON)), JSON_VALID(1), JSON_VALID('x')`); got != "1|1|1|0|0" {
+		t.Errorf("got %q", got)
+	}
+	exec("CREATE TABLE jv (j JSON)")
+	exec("INSERT INTO jv VALUES ('3')")
+	if got := rowsOf("SELECT JSON_VALID(j), JSON_VALID(j->'$') FROM jv"); got != "1|1" {
+		t.Errorf("column: got %q", got)
+	}
+}

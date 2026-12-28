@@ -1673,7 +1673,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   single-table SELECT over a base table or a registered result set before
   reading, with MySQL's 1054 text naming the clause; joins check
   their qualified names against base and derived tables and views with
-  named columns (`checkJoinColumnRefs`), and ORDER BY/GROUP BY positions past a
+  named columns (`checkJoinColumnRefs`; bare names in ON, WHERE and the
+  select list too when every source's columns are known), and ORDER BY/GROUP BY positions past a
   star-free select list are 1054 (`checkOrdinalRefs`, before
   `resolvePositionalRefs`; over a view or derived result,
   `applyOuterQuery` checks names and positions against its columns,
@@ -3871,7 +3872,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `ExtraTargets` are deleted from. Every target needs the DELETE privilege
   (`query.RequiredTableAccess`).
   Never write rows from a join path directly: the single-table paths own
-  buffering, undo, constraints, triggers and RLS.
+  buffering, undo, constraints, triggers and RLS. After the join, a SET
+  target qualified by a table lacking it is 1054 'tbl.col' and a SET
+  value's bare name two tables have 1052 'field list'
+  (`checkAmbiguousSetValues`). A SET value or INSERT ... SELECT item
+  that is a plain VARCHAR (or VARBINARY) column of the target's kind and
+  character set is MySQL's field-to-field copy: too long, it is 1265
+  "Data truncated" rather than 1406 (`catalog_field_copy.go`,
+  `bindFieldCopies` from `updateLocked`, `scanUpdateEntries`,
+  `updateWithJoinLocked` and both INSERT paths, read in
+  `enforceColumnTypes`).
 - **UPDATE SET order and DEFAULT** — in a session with
   `SetSequentialUpdateSet` (the MySQL protocol's; bound per statement by
   `catalog.BindSequentialUpdateSet`) a single-table UPDATE evaluates its

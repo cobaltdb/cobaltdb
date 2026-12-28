@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- JSON_VALID of a JSON-typed value is 1, as in MySQL: an extracted number (JSON_EXTRACT('[1,2]', '$[0]'), j->'$' of a number) and CAST(1 AS JSON) were 0.
+- A multi-table UPDATE's SET value naming a column two joined tables have is 1052 ("in field list is ambiguous"), and a SET target qualified by a table that lacks it is 1054 naming 'tbl.col', as in MySQL; the update used to take one of the tables' columns. A join's unknown bare column in ON, WHERE or the select list is 1054 naming its clause (it was 'field list'), also under a multi-table UPDATE/DELETE, whose 1054s were sent as 1105.
+- A VARCHAR or VARBINARY column copied into a shorter column of its kind and character set (UPDATE t SET short = long_col, a multi-table SET, INSERT ... SELECT long_col) fails with 1265 "Data truncated", as MySQL's field-to-field copy does, instead of 1406.
 - GREATEST/LEAST of a TIME and other values are a VARCHAR of the chosen argument's text, as in MySQL: LEAST(TIME'00:00:00.0000', 0) is '0' (it was the DECIMAL 0.0000), and CREATE TABLE ... AS SELECT makes a varchar column, where a TIME value failed the DECIMAL column with 1366.
 - A top-level set operation's ORDER BY leaves tied rows as MySQL's filesort of its temporary table does (std::sort past 16 rows, the bounded queue with a LIMIT) in MySQL sessions; ties used to keep the branches' row order.
 - JSON functions return NULL at a NULL document or path without evaluating the arguments after it, as MySQL does (JSON_SET('[1]', NULL, x), JSON_EXTRACT(NULL, p), JSON_MERGE_PRESERVE, JSON_CONTAINS, JSON_SEARCH, JSON_OVERLAPS, MEMBER OF): an error in a later argument used to fail the statement. JSON_VALUE's path must be a string literal (1064), as in MySQL's grammar.

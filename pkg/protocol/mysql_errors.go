@@ -1022,7 +1022,9 @@ func mysqlErrorCode(err error) uint16 {
 		return 1074
 	case has("ambiguous column name: "), has("in field list is ambiguous"), has("in from clause is ambiguous"):
 		return 1052
-	case strings.HasPrefix(msg, "unknown column '"), strings.HasPrefix(msg, "error in derived table '") && has("': unknown column '"):
+	case strings.HasPrefix(msg, "unknown column '"), strings.HasPrefix(msg, "error in derived table '") && has("': unknown column '"),
+		// a multi-table UPDATE/DELETE's join, under "failed to execute UPDATE join: "
+		strings.HasPrefix(msg, "failed to execute ") && has(": unknown column '"):
 		return 1054
 	case has("columns but", "column count doesn't match", "insert...select column count mismatch"):
 		return 1136

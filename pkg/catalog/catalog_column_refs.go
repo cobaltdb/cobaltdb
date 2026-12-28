@@ -177,9 +177,37 @@ func (c *Catalog) checkJoinColumnRefs(stmt *query.SelectStmt) error {
 	if len(tables) == 0 {
 		return nil
 	}
+	// all: every source's columns, when each is known; a bare name none
+	// has is 1054 in the ON, WHERE and select list (MySQL's 'where
+	// clause', not the 'field list' the row evaluation reported).
+	var all map[string]bool
+	for _, cols := range ordered {
+		if cols == nil {
+			all = nil
+			break
+		}
+		if all == nil {
+			all = map[string]bool{}
+		}
+		for name := range cols {
+			all[name] = true
+		}
+	}
 	check := func(e query.Expression, where string) error {
 		if e == nil || hasSubqueriesInExpr(e) {
 			return nil
+		}
+		if all != nil && (where == "on clause" || where == "where clause" || where == "field list") {
+			for _, name := range unqualifiedColumnNames(e) {
+				if !strings.HasPrefix(name, "@") && !all[strings.ToLower(name)] {
+					if where == "field list" {
+						if clause := windowClauseNaming(e, name); clause != "" {
+							return fmt.Errorf("Unknown column '%s' in '%s'", name, clause) //nolint:staticcheck // MySQL's message (1054)
+						}
+					}
+					return fmt.Errorf("Unknown column '%s' in '%s'", name, where) //nolint:staticcheck // MySQL's message (1054)
+				}
+			}
 		}
 		for _, q := range qualifiedColumnRefs(e) {
 			if q.Table == "" || q.Column == "*" {

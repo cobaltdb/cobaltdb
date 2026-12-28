@@ -704,6 +704,12 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	// such as GORM and Sequelize number the rows from it).
 	firstAutoInc := int64(0)
 	valueRows := insertValueSource{values: stmt.Values}
+	if stmt.Select != nil {
+		c.mu.RLock()
+		copies := c.insertSelectFieldCopies(stmt)
+		c.mu.RUnlock()
+		defer bindFieldCopies(table.Name, copies)()
+	}
 	streamed := stmt.Select != nil && c.insertSelectStreams(stmt, table, snap)
 	if stmt.Select != nil && !streamed {
 		// This path runs without c.mu; the query reads the catalog's maps
@@ -2267,6 +2273,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	// Handle INSERT...SELECT: execute SELECT and convert to value rows
 	valueRows := insertValueSource{values: stmt.Values}
 	if stmt.Select != nil {
+		defer bindFieldCopies(table.Name, c.insertSelectFieldCopies(stmt))()
 		var err error
 		valueRows.sel, err = c.selectInsertRows(stmt, numInsertCols, args)
 		if err != nil {

@@ -262,6 +262,11 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 					return msg
 				}
 			}
+			if strings.Contains(err.Error(), "too long") && table.Name != "" && isFieldCopy(table.Name, col.Name) {
+				// A column copied field to field: MySQL's 1265
+				// (catalog_field_copy.go).
+				return fmt.Errorf("Data truncated for column '%s'%s", col.Name, rowSuffix()) //nolint:staticcheck // MySQL's message
+			}
 			if truncated := strictConversionError(&col, row[i], err); truncated != nil {
 				// MySQL's 1265 for a number followed by other text in an
 				// integer column and any text a DOUBLE column cannot read
