@@ -91,7 +91,7 @@ func TestDeclaredCharacterColumnTypes(t *testing.T) {
 	for _, d := range (&MySQLClient{}).buildColumnDefinitionsForRows(rows.Columns(), rows) {
 		got = append(got, fmt.Sprintf("%s:%#x/%d/%d/%#x", d.name, d.typ, d.charset, d.length, d.flags&(mysqlColumnFlagBlob|mysqlColumnFlagEnum|mysqlColumnFlagSet)))
 	}
-	want := "v:0xfd/45/320/0x0 c:0xfe/45/32/0x0 t:0xfc/45/65535/0x10 tt:0xfc/45/255/0x10 lt:0xfc/45/4294967295/0x10 e:0xfe/45/16/0x100 st:0xfe/45/16/0x800 UPPER(v):0xfd/45/320/0x0"
+	want := "v:0xfd/45/320/0x0 c:0xfe/45/32/0x0 t:0xfc/45/262140/0x10 tt:0xfc/45/1020/0x10 lt:0xfc/45/4294967295/0x10 e:0xfe/45/16/0x100 st:0xfe/45/16/0x800 UPPER(v):0xfd/45/320/0x0"
 	if g := strings.Join(got, " "); g != want {
 		t.Errorf("got  %s\nwant %s", g, want)
 	}

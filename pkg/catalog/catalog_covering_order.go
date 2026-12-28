@@ -156,11 +156,26 @@ var rowPicks sync.Map
 // coveringScanOrder (DELETE FROM t LIMIT 2 deletes the first two rows in
 // key order, not the first two of a covering index).
 func BindRowPick() func() {
+	return bindRowPick(false)
+}
+
+// BindDeleteRowPick is BindRowPick for a DELETE ... ORDER BY ... LIMIT:
+// MySQL reads the rows its WHERE's index range gives and sorts them
+// whole (no bounded queue), so a range lookup's candidates keep their
+// index order into the sort (mysqlIndexFilesortPlan), even when another
+// index gives the ORDER BY's order.
+func BindDeleteRowPick() func() {
+	return bindRowPick(true)
+}
+
+func bindRowPick(del bool) func() {
 	gid := goroutineID()
-	_, had := rowPicks.Load(gid)
-	rowPicks.Store(gid, true)
+	prev, had := rowPicks.Load(gid)
+	rowPicks.Store(gid, del)
 	return func() {
-		if !had {
+		if had {
+			rowPicks.Store(gid, prev)
+		} else {
 			rowPicks.Delete(gid)
 		}
 	}
@@ -169,6 +184,12 @@ func BindRowPick() func() {
 func rowPickBound() bool {
 	_, ok := rowPicks.Load(goroutineID())
 	return ok
+}
+
+// deleteRowPickBound reports a BindDeleteRowPick binding.
+func deleteRowPickBound() bool {
+	v, ok := rowPicks.Load(goroutineID())
+	return ok && v.(bool)
 }
 
 // coveringScanOrder returns the ORDER BY standing for the order in which

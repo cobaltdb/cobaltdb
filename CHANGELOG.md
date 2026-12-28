@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- DELETE ... ORDER BY ... LIMIT deletes the rows MySQL 8.4 does when
+  ORDER BY values tie: the rows of its WHERE's index range (BETWEEN, IN,
+  ORs of one column) reach the sort in the index's order, even when
+  another index gives the ORDER BY's order, and the sort takes no
+  bounded queue (MySQL's DELETE filesort gets no limit). It deleted them
+  in primary key order.
+- A string function's result past VARCHAR's keeps its length: UPPER of
+  a TEXT column is sent as MySQL's MEDIUM_BLOB of 262,140 bytes (it was
+  a LONG_BLOB), and beside a CHAR in a set operation its CREATE TABLE
+  ... AS SELECT column is mediumtext, not longtext. Text BLOB result
+  lengths are their byte limits times the result character set's
+  longest character, as MySQL sends them (a TEXT column in utf8mb4
+  results is 262,140, a TINYTEXT 1,020).
+- CAST AS CHAR and string functions of a DECIMAL value past 45 integer digits keep MySQL's nine words of digits too (a product with 70 integer digits has 9 decimals), as the protocol's results already did.
 - max_sp_recursion_depth is honored: a procedure may call itself that many times (up to 255), and 1456 names the session's limit; every recursive CALL was refused.
 - show_create_table_verbosity = 1 makes SHOW CREATE TABLE show ROW_FORMAT=DYNAMIC for a table created without a row format, as MySQL does.
 - sql_auto_is_null = 1 makes a WHERE that is exactly `auto_col IS NULL` find the row of LAST_INSERT_ID(), in SELECTs, joins, UPDATEs and DELETEs, as MySQL does for ODBC clients; it found nothing.

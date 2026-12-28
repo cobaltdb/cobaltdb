@@ -1105,7 +1105,7 @@ func withinDataChange(ctx context.Context) context.Context {
 // ... LIMIT n: it selects the primary keys of the rows the statement picks
 // and returns where narrowed to them. The original condition is kept, so a
 // row changed in between no longer matches.
-func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where query.Expression, orderBy []*query.OrderByExpr, limit query.Expression, args []interface{}) (query.Expression, error) {
+func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where query.Expression, orderBy []*query.OrderByExpr, limit query.Expression, args []interface{}, del bool) (query.Expression, error) {
 	tdef, err := db.catalog.GetTable(table)
 	if err != nil {
 		return nil, err
@@ -1126,6 +1126,9 @@ func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where qu
 		cols[i] = &query.Identifier{Name: c}
 	}
 	unbind := catalog.BindRowPick()
+	if del {
+		unbind = catalog.BindDeleteRowPick()
+	}
 	rows, err := db.query(withinDataChange(ctx), "", &query.SelectStmt{
 		Columns: cols,
 		From:    &query.TableRef{Name: table, Alias: alias},
@@ -1257,7 +1260,7 @@ func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, ar
 			}
 			return stmt, nil
 		}
-		where, err := db.limitedDMLWhere(ctx, s.Table, s.Alias, s.Where, s.OrderBy, s.Limit, args)
+		where, err := db.limitedDMLWhere(ctx, s.Table, s.Alias, s.Where, s.OrderBy, s.Limit, args, false)
 		if err != nil {
 			return nil, err
 		}
@@ -1281,7 +1284,7 @@ func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, ar
 			}
 			return stmt, nil
 		}
-		where, err := db.limitedDMLWhere(ctx, s.Table, s.Alias, s.Where, s.OrderBy, s.Limit, args)
+		where, err := db.limitedDMLWhere(ctx, s.Table, s.Alias, s.Where, s.OrderBy, s.Limit, args, true)
 		if err != nil {
 			return nil, err
 		}

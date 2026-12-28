@@ -856,6 +856,9 @@ func declaredHint(sqlType string) string {
 		}
 		return fmt.Sprintf("CHAR(%d)", n)
 	case "TINYTEXT", "MEDIUMTEXT", "LONGTEXT":
+		if plainLongText(upper) != upper {
+			return upper // LONGTEXT(n), longTextDecl: sent with its length
+		}
 		return hintBase(upper)
 	case "TEXT":
 		return "DECLTEXT" // a declared TEXT column (protocol: BLOB type, text charset)
@@ -3076,6 +3079,11 @@ func setOpTypeParts(t string) (kind string, precision, scale int) {
 		// Only the plain types, by their length in characters (a
 		// character set or collation of its own leaves the column to its
 		// values). LONGTEXT's length passes an int on 32 bits: capped.
+		if base == "LONGTEXT" && plainLongText(u) != u {
+			if n, ok := typeLength(u); ok {
+				return "TEXT", n, 0 // a string function's longTextDecl
+			}
+		}
 		if u != base {
 			return "", 0, 0
 		}

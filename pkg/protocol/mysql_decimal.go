@@ -308,33 +308,7 @@ func formatZerofill(row []interface{}, widths []int) {
 	}
 }
 
-// wordLimitedDecimal applies MySQL's decimal size, nine words of nine
-// digits: a value whose integer part takes w words keeps at most
-// (9 - w) * 9 fractional digits, cut off (decimal_mul's truncation), so a
-// product with 46 integer digits shows 27 decimals of a scale of 30.
+// wordLimitedDecimal is query.WordLimitedDecimal.
 func wordLimitedDecimal(text string, scale int) (string, int) {
-	digits := strings.TrimPrefix(text, "-")
-	intPart, frac, _ := strings.Cut(digits, ".")
-	intPart = strings.TrimLeft(intPart, "0")
-	if len(intPart) <= 45 || strings.ContainsAny(digits, "eE") {
-		return text, scale
-	}
-	maxFrac := (9 - (len(intPart)+8)/9) * 9
-	if maxFrac < 0 {
-		maxFrac = 0
-	}
-	if scale <= maxFrac {
-		return text, scale
-	}
-	if len(frac) > maxFrac {
-		frac = frac[:maxFrac]
-	}
-	out := intPart
-	if frac != "" {
-		out += "." + frac
-	}
-	if strings.HasPrefix(text, "-") {
-		out = "-" + out
-	}
-	return out, maxFrac
+	return query.WordLimitedDecimal(text, scale)
 }

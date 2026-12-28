@@ -2314,7 +2314,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   BIGINT 20, DATETIME(3) 23, DECIMAL(p,s) p+2), which also sets their
   wire metadata and view column types; TEXT columns count their byte
   limit as characters (TEXT 65535) and results past 16383 characters are
-  LONGTEXT, while CTAS makes an expression's VARCHAR/VARBINARY over 512
+  LONGTEXT (hinted `LONGTEXT(n)`, `longTextDecl`, so the wire length and
+  set operation merges keep n; stored types drop it, `plainLongText`;
+  text BLOB wire lengths are byte limits times the result set's longest
+  character, `blobResultLength`), while CTAS makes an expression's VARCHAR/VARBINARY over 512
   characters TEXT/BLOB (`ctasWideStringType`), as MySQL does. Predicates and integer functions
   are declared by `integerResultType` (`integer_result_type.go`): BIGINT
   on the wire, int (`intDecl`) or bigint in CTAS by MySQL's widths;
@@ -3531,7 +3534,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   values, DESC key parts descending, then row key; with ORDER BY only
   for MySQL's filesort of them, `mysqlIndexFilesortPlan`: the sort's
   ties and bounded queue follow that order, the range's rows its
-  estimate, so UPDATE/DELETE ... ORDER BY ... LIMIT pick MySQL's rows;
+  estimate, so UPDATE/DELETE ... ORDER BY ... LIMIT pick MySQL's rows; a DELETE's
+  pick, `BindDeleteRowPick`, plans the sort of the range even when
+  another index serves the ORDER BY, with no bounded queue,
+  `mysqlFilesortPlanRead`'s rangeRead; integer ranges a secondary index
+  is scanned for still reach it in key order;
   past `maxOrderedCandidates`,
   for ENUM/SET key parts, when MySQL's hints keep the read off the
   index, `TableRef.IndexHints`, or when a primary key range reads no

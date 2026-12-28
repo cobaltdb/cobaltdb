@@ -20,7 +20,7 @@ func columnDeclType(t string) string {
 	if t == temporalStringDecl {
 		return "VARCHAR(29)"
 	}
-	return t
+	return plainLongText(t)
 }
 
 // dateArithmeticOperand is the date operand of a date arithmetic

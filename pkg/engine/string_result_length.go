@@ -53,9 +53,31 @@ func stringFunctionType(fc *query.FunctionCall, lookup func(qualifier, column st
 		// Past 65,535 bytes MySQL's result is a LONGTEXT (CREATE TABLE
 		// ... AS SELECT CONCAT(text_col, 'x') makes a longtext column; a
 		// text column cut such values at 64 KiB).
-		return "LONGTEXT", true
+		return longTextDecl(n), true
 	}
 	return "VARCHAR(" + strconv.Itoa(n) + ")", true
+}
+
+// longTextDecl is the type of a string result of n characters past
+// VARCHAR's: LONGTEXT, written LONGTEXT(n) below jsonTextChars (a
+// length not known, as of JSON text), since MySQL sends such a result
+// with its length (UPPER(text_col) is a MEDIUM_BLOB of 262,140 bytes)
+// and a set operation merges it by that length (UPPER(t) UNION 'x' is
+// mediumtext). Stored column types never keep the length
+// (plainLongText).
+func longTextDecl(n int) string {
+	if n >= jsonTextChars {
+		return "LONGTEXT"
+	}
+	return "LONGTEXT(" + strconv.Itoa(n) + ")"
+}
+
+// plainLongText is t without longTextDecl's length.
+func plainLongText(t string) string {
+	if len(t) > 9 && strings.EqualFold(t[:9], "LONGTEXT(") {
+		return "LONGTEXT"
+	}
+	return t
 }
 
 // groupConcatType is GROUP_CONCAT's result type, as MySQL 8.4 sizes it

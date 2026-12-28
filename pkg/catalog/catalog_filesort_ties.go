@@ -77,6 +77,14 @@ const filesortMaxSortLength = 1024
 // key, or none) and fit the sort buffer. A range of the primary key is
 // read in its order too. Called under c.mu.
 func (c *Catalog) mysqlFilesortPlan(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs, useCovering, isMV bool) *filesortPlan {
+	return c.mysqlFilesortPlanRead(table, stmt, args, selectCols, hasWindowFuncs, useCovering, isMV, false)
+}
+
+// mysqlFilesortPlanRead is mysqlFilesortPlan; rangeRead plans the sort of
+// rows read through a secondary index's range that MySQL keeps whatever
+// index gives the order (a DELETE/UPDATE row pick): no index stands for
+// the sort and no covering index is scanned.
+func (c *Catalog) mysqlFilesortPlanRead(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs, useCovering, isMV, rangeRead bool) *filesortPlan {
 	if filesortTiesOff || table == nil || stmt == nil || stmt.From == nil || len(stmt.OrderBy) == 0 ||
 		len(stmt.Joins) > 0 || len(stmt.GroupBy) > 0 || stmt.Distinct || stmt.Having != nil ||
 		(hasWindowFuncs && !windowsLeaveOrderBySort(stmt, selectCols)) || useCovering || isMV || (table.Partition != nil && (table.Type == "foreign" || stmt.Where != nil)) ||
@@ -101,7 +109,7 @@ func (c *Catalog) mysqlFilesortPlan(table *TableDef, stmt *query.SelectStmt, arg
 			keyCols[i] = expressionSortColumn(ob.Expr, table)
 		}
 	}
-	plan, pkWhere := c.filesortTablePlan(table, stmt, keyCols)
+	plan, pkWhere := c.filesortTablePlanFor(table, stmt, keyCols, false, rangeRead)
 	if plan == nil || plan.inputCols != nil {
 		return nil // a covering index scan: rows reach the sort in its order
 	}
@@ -143,9 +151,21 @@ func (c *Catalog) mysqlIndexFilesortPlan(table *TableDef, stmt *query.SelectStmt
 	}
 	cp := *stmt
 	cp.Where = nil
-	plan := c.mysqlFilesortPlan(table, &cp, args, selectCols, hasWindowFuncs, false, false)
+	// A DELETE ... ORDER BY ... LIMIT reads the range and sorts it whole
+	// even when another index gives the order (MySQL's
+	// get_index_for_order keeps the range access; its filesort gets no
+	// limit), and reads whole rows. (An UPDATE's filesort gets the
+	// LIMIT, and its bounded queue breaks ties by row id: key order.)
+	pick := deleteRowPickBound()
+	if pick {
+		cp.Columns = []query.Expression{&query.StarExpr{}}
+	}
+	plan := c.mysqlFilesortPlanRead(table, &cp, args, selectCols, hasWindowFuncs, false, false, pick)
 	if plan == nil {
 		return nil
+	}
+	if pick {
+		plan.maxRows = -1
 	}
 	plan.estRows = int64(n)
 	if plan.estRows == 0 {
@@ -159,13 +179,15 @@ func (c *Catalog) mysqlIndexFilesortPlan(table *TableDef, stmt *query.SelectStmt
 // groupFilesortPlan that reads the table: the sort keys are keyCols (nil
 // for an expression). pkWhere reports a WHERE bounding the primary key.
 func (c *Catalog) filesortTablePlan(table *TableDef, stmt *query.SelectStmt, keyCols []*ColumnDef) (plan *filesortPlan, pkWhere bool) {
-	return c.filesortTablePlanFor(table, stmt, keyCols, false)
+	return c.filesortTablePlanFor(table, stmt, keyCols, false, false)
 }
 
 // filesortTablePlanFor is filesortTablePlan; with forced (a grouping MySQL
 // sorts whatever index could give the order: JSON_ARRAYAGG/JSON_OBJECTAGG)
-// a key leading with the sort keys does not stand for the sort.
-func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, keyCols []*ColumnDef, forced bool) (plan *filesortPlan, pkWhere bool) {
+// a key leading with the sort keys does not stand for the sort; with
+// rangeRead (mysqlFilesortPlanRead) the rows come from an index range,
+// so no key stands for the sort and no covering index is scanned.
+func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, keyCols []*ColumnDef, forced, rangeRead bool) (plan *filesortPlan, pkWhere bool) {
 	if len(table.PrimaryKey) > 1 {
 		return nil, false
 	}
@@ -254,7 +276,7 @@ func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, 
 				break
 			}
 		}
-		if served && !forced && !(pkRangeRead && ki > 0 && !(covers(k) && notEqualRead(stmt.Where))) {
+		if served && !forced && !rangeRead && !(pkRangeRead && ki > 0 && !(covers(k) && notEqualRead(stmt.Where))) {
 			return nil, false
 		}
 	}
@@ -313,6 +335,9 @@ func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, 
 	// reads it in its order, known when it leads with the sort keys.
 	keyInput := false
 	for ki, k := range keys {
+		if rangeRead {
+			break // the rows come from the range, not a scan of a key
+		}
 		in := map[string]bool{}
 		for _, name := range k {
 			in[strings.ToLower(name)] = true
@@ -1035,7 +1060,7 @@ func (c *Catalog) groupFilesortPlan(table *TableDef, stmt *query.SelectStmt, spe
 			sortStmt.Columns = append(sortStmt.Columns, spec.expr)
 		}
 	}
-	plan, _ := c.filesortTablePlanFor(table, sortStmt, keyCols, rollup || jsonAggregates(stmt))
+	plan, _ := c.filesortTablePlanFor(table, sortStmt, keyCols, rollup || jsonAggregates(stmt), false)
 	return plan
 }
 

@@ -731,6 +731,10 @@ func ctasDefaultColumnsSelected(e query.Expression, selected map[string]bool) bo
 // otherwise with a type inferred from the values (VARCHAR columns became
 // TEXT and DECIMAL ones REAL).
 func ctasColumnDef(name string, declTypes []string, data [][]interface{}, i int) *query.ColumnDef {
+	if i < len(declTypes) && plainLongText(declTypes[i]) != declTypes[i] {
+		declTypes = append([]string(nil), declTypes...)
+		declTypes[i] = "LONGTEXT" // UPPER(text_col): a longtext column, as MySQL makes it
+	}
 	if i < len(declTypes) && declTypes[i] == jsonExtractDecl {
 		declTypes = append([]string(nil), declTypes...)
 		declTypes[i] = "JSON"

@@ -558,6 +558,11 @@ func TestMySQLDecimalWordLimit(t *testing.T) {
 	if want := "9999999999912345678899999999999999900000000000.876543211000000000000000000"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
+	// CAST AS CHAR writes the same digits.
+	got = rowsOf("SELECT CAST(CAST(34999999999999999999999999999999999.5 AS DECIMAL(65,30)) * CAST(34999999999999999999999999999999999.5 AS DECIMAL(65,30)) AS CHAR)")
+	if want := "1224999999999999999999999999999999947500000000000000000000000000000000.500000000"; got != want {
+		t.Errorf("CAST AS CHAR: got %q, want %q", got, want)
+	}
 }
 
 // ENUM and flag-set system variables check their values, and
@@ -799,4 +804,52 @@ func TestMySQLMaxSPRecursionDepth(t *testing.T) {
 	}
 	exec("SET max_sp_recursion_depth = 2")
 	fails("CALL fact(5, @r)", 1456)
+}
+
+// TestMySQLTextResultLengths: a string function's result past VARCHAR's
+// keeps its length (UPPER of a TEXT column is MySQL's 262,140-byte
+// result, a MEDIUM_BLOB, and beside a CHAR in a set operation a
+// mediumtext column), and text BLOB lengths are their byte limits times
+// the result character set's longest character, as MySQL sends them.
+func TestMySQLTextResultLengths(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE tl (t TEXT, tt TINYTEXT, mt MEDIUMTEXT, c CHAR(2))")
+	exec("CREATE TABLE tl1 AS SELECT UPPER(t) a FROM tl UNION SELECT c FROM tl")
+	exec("CREATE TABLE tl2 AS SELECT CONCAT(t, 'x') a, UPPER(mt) b FROM tl")
+	if got, want := rowsOf("SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME IN ('tl1', 'tl2') ORDER BY TABLE_NAME, ORDINAL_POSITION"), "a|mediumtext;a|longtext;b|longtext"; got != want {
+		t.Errorf("CTAS types = %q, want %q", got, want)
+	}
+	cases := map[string]uint32{"TINYTEXT": 1020, "DECLTEXT": 262140, "MEDIUMTEXT": 67108860, "LONGTEXT": 4294967295, "LONGTEXT(65535)": 1048560, "LONGTEXT(16777215)": 67108860 * 4}
+	for hint, want := range cases {
+		if _, _, length, _, _ := mysqlColumnTypeForSQL(hint); length != want {
+			t.Errorf("%s: length %d, want %d", hint, length, want)
+		}
+	}
+	if got := blobResultLength(65535, 1); got != 65535 {
+		t.Errorf("latin1 TEXT length %d, want 65535", got)
+	}
+}
+
+// TestMySQLDeleteOrderLimitReadsRange: DELETE ... ORDER BY ... LIMIT
+// reads the rows its WHERE's index range gives and sorts them whole, ties
+// in the range's order, even when another index gives the ORDER BY's
+// order, as MySQL 8.4 deletes them; UPDATE's sort breaks ties by key.
+func TestMySQLDeleteOrderLimitReadsRange(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	setup := func() {
+		exec("DROP TABLE IF EXISTS dr")
+		exec("CREATE TABLE dr (id INT PRIMARY KEY, a INT, b INT, c VARCHAR(5), UNIQUE KEY ua (a), KEY kb (b))")
+		exec("INSERT INTO dr VALUES (1, NULL, 1, 'x'), (2, NULL, 3, 'x'), (3, NULL, 1, 'y'), (4, 3, NULL, 'y'), (5, 14, 4, 'x'), (6, 15, 3, 'y'), (7, NULL, 1, 'y'), (8, 17, 3, 'x'), (9, 1, 1, NULL), (12, 30, 2, NULL)")
+	}
+	for _, c := range []struct{ stmt, want string }{
+		{"DELETE FROM dr WHERE b BETWEEN 1 AND 4 ORDER BY a LIMIT 2", "2,4,5,6,7,8,9,12"},
+		{"DELETE FROM dr WHERE b IN (1, 2, 3, 4) ORDER BY a LIMIT 3", "2,4,5,6,8,9,12"},
+		{"UPDATE dr SET c = 'Z' WHERE b BETWEEN 1 AND 4 ORDER BY a LIMIT 2", "3,4,5,6,7,8,9,12"},
+	} {
+		setup()
+		exec(c.stmt)
+		if got := rowsOf("SELECT GROUP_CONCAT(id ORDER BY id) FROM dr WHERE c IS NULL OR c <> 'Z'"); got != c.want {
+			t.Errorf("%s: left %s, want %s", c.stmt, got, c.want)
+		}
+	}
 }

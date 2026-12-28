@@ -95,6 +95,14 @@ func (c *MySQLClient) resultConversionFor(defs []mysqlColumnDefinition) *resultC
 		if defs[i].charset == mysqlCharsetUTF8GeneralCI {
 			conv.cols[i] = true
 			defs[i].charset = rc.CollationID()
+			if defs[i].typ == MySQLTypeBlob {
+				// A text BLOB's length is its byte limit times the longest
+				// character (mysqlColumnTypeForSQL); a capped one stays capped.
+				if defs[i].length != 4294967295 {
+					defs[i].length = blobResultLength(uint64(defs[i].length/4), rc.MaxLen())
+				}
+				continue
+			}
 			defs[i].length = defs[i].length / 4 * uint32(rc.MaxLen()) // utf8mb4 lengths count 4 bytes a character
 		}
 	}
@@ -138,4 +146,15 @@ func (c *MySQLClient) clientParams(args []interface{}, types []byte) {
 			args[i] = cc.Decode(str)
 		}
 	}
+}
+
+// blobResultLength is a text BLOB result's column length: its byte
+// limit times the result character set's longest character, capped at
+// 2^32-1, as MySQL sends it (TEXT in latin1 results 65,535, in utf8mb4
+// 262,140).
+func blobResultLength(bytes uint64, maxLen int) uint32 {
+	if n := bytes * uint64(maxLen); n < 4294967295 {
+		return uint32(n)
+	}
+	return 4294967295
 }

@@ -2473,8 +2473,18 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		// Declared TEXT columns go out as MySQL's BLOB type with a text
 		// character set and their limit in bytes ("DECLTEXT" is a declared
 		// TEXT: a plain "TEXT" hint is any string value).
-		limits := map[string]uint32{"TINYTEXT": 255, "DECLTEXT": 65535, "MEDIUMTEXT": 16777215, "LONGTEXT": 4294967295}
-		return MySQLTypeBlob, mysqlCharsetUTF8GeneralCI, limits[normalized], 0, mysqlColumnFlagBlob
+		// MySQL sends a text BLOB's byte limit times the result character
+		// set's longest character, past 2^32-1 capped (utf8mb4: TEXT
+		// 262,140, LONGTEXT 4,294,967,295; resultConversionFor rescales).
+		limits := map[string]uint64{"TINYTEXT": 255, "DECLTEXT": 65535, "MEDIUMTEXT": 16777215, "LONGTEXT": 4294967295}
+		bytes := limits[normalized]
+		if n, ok := typeLengthArg(sqlType); ok && normalized == "LONGTEXT" {
+			// LONGTEXT(n): a string function's result of n characters,
+			// n * 4 bytes (UPPER(text_col) is 262,140 bytes: 1,048,560
+			// in utf8mb4 results, as MySQL sends it).
+			bytes = uint64(n) * 4
+		}
+		return MySQLTypeBlob, mysqlCharsetUTF8GeneralCI, blobResultLength(bytes, 4), 0, mysqlColumnFlagBlob
 	case "ENUM", "SET":
 		// ENUM(n)/SET(n), n the longest member: MySQL's STRING type with
 		// the ENUM or SET flag.
