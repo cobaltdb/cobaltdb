@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,14 +47,14 @@ func (l Level) String() string {
 	}
 }
 
-// ParseLevel parses a level string into a Level
+// ParseLevel parses a level string into a Level (case-insensitive).
 func ParseLevel(s string) Level {
-	switch s {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
 	case "DEBUG":
 		return DebugLevel
 	case "INFO":
 		return InfoLevel
-	case "WARN":
+	case "WARN", "WARNING":
 		return WarnLevel
 	case "ERROR":
 		return ErrorLevel
@@ -332,8 +333,16 @@ func (l *Logger) log(level Level, msg string, err error) {
 	_, _ = output.Write(line)
 }
 
+func sanitizeLogText(s string) string {
+	if !strings.ContainsAny(s, "\r\n") {
+		return s
+	}
+	r := strings.NewReplacer("\r", `\r`, "\n", `\n`)
+	return r.Replace(s)
+}
+
 func renderText(timestamp string, level Level, msg, component string, err error, fields map[string]interface{}) []byte {
-	// Keep the legacy text layout byte-for-byte compatible.
+	// Keep the legacy text layout while escaping CR/LF to prevent log injection.
 	var sb strings.Builder
 	sb.Grow(128)
 
@@ -344,23 +353,30 @@ func renderText(timestamp string, level Level, msg, component string, err error,
 
 	if component != "" {
 		sb.WriteString(" [")
-		sb.WriteString(component)
+		sb.WriteString(sanitizeLogText(component))
 		sb.WriteByte(']')
 	}
 
 	sb.WriteByte(' ')
-	sb.WriteString(msg)
+	sb.WriteString(sanitizeLogText(msg))
 
 	if err != nil {
 		sb.WriteString(" | error=")
-		sb.WriteString(err.Error())
+		sb.WriteString(sanitizeLogText(err.Error()))
 	}
 
-	for k, v := range fields {
-		sb.WriteString(" | ")
-		sb.WriteString(k)
-		sb.WriteByte('=')
-		fmt.Fprintf(&sb, "%v", v)
+	if len(fields) > 0 {
+		keys := make([]string, 0, len(fields))
+		for k := range fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			sb.WriteString(" | ")
+			sb.WriteString(sanitizeLogText(k))
+			sb.WriteByte('=')
+			sb.WriteString(sanitizeLogText(fmt.Sprintf("%v", fields[k])))
+		}
 	}
 
 	sb.WriteByte('\n')
