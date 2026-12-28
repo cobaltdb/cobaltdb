@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An ALTER TABLE adding a key named like one whose columns it drops (ADD UNIQUE a (c), DROP COLUMN a) is accepted, as MySQL drops that key with its columns; it failed with 1061
+- A multi-action ALTER TABLE reports generated column errors where MySQL does: 1221 first, then 3821, then 3108 for a dropped or renamed column a kept generated column reads and 3106 for a changed STORED status, in column order and before the other name checks; dropping a column together with the generated columns that read it succeeds
+
 ## [0.19.0] - 2026-12-28
 
 ### Added

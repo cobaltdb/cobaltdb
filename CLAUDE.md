@@ -1482,6 +1482,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`TestReplaceTreeContentsMerges`).
   DROP COLUMN of a column the statement also adds keeps its indexes
   whole over the new column (`readdedColumns`, `IndexesOverColumn`).
+  A multi-action ALTER's generated column errors come first: 1221
+  (`catalog.AlterGeneratedDefaultError`), then after 3821 the 3108/3106
+  column walk (`Catalog.AlterGeneratedColumnError`); drops of generated
+  columns run before other drops (`dropGeneratedFirst`), and a key whose
+  columns are all dropped frees its name for an added key
+  (`checkAlterAddedNames`).
   DROP COLUMN keeps a multi-column index over the other columns
   (`Catalog.IndexesNarrowedByDrop`, recreated by the engine after
   `AlterTableDropColumn` with the index's name, options and `Seq`,

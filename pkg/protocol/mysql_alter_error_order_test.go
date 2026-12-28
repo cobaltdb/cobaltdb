@@ -113,4 +113,56 @@ func TestMySQLAlterReaddedColumnKeepsIndexes(t *testing.T) {
 	if got, want := rowsOf("SELECT COUNT(*) FROM ad1 WHERE a IS NULL AND d = 1"), "1"; got != want {
 		t.Errorf("index read %q, want %q", got, want)
 	}
+	// A key whose columns the statement drops goes with them, so an
+	// added key may take its name.
+	exec("CREATE TABLE al9 (id INT PRIMARY KEY, a INT, b INT, c VARCHAR(10), d INT, UNIQUE KEY a (a), UNIQUE KEY c (c, b), KEY b (b), KEY b_2 (d, b), KEY ad (a, d))")
+	exec("ALTER TABLE al9 ADD UNIQUE a (c), RENAME INDEX c TO d, DROP COLUMN a")
+	exec("ALTER TABLE al9 ADD KEY b (c), DROP COLUMN b")
+	want = "al9|CREATE TABLE `al9` (\n  `id` int NOT NULL,\n  `c` varchar(10) DEFAULT NULL,\n  `d` int DEFAULT NULL,\n" +
+		"  PRIMARY KEY (`id`),\n  UNIQUE KEY `d` (`c`),\n  UNIQUE KEY `a` (`c`),\n  KEY `b_2` (`d`),\n  KEY `ad` (`d`),\n  KEY `b` (`c`)\n" +
+		") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+	if got := rowsOf("SHOW CREATE TABLE al9"); got != want {
+		t.Errorf("SHOW CREATE TABLE:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Generated column errors of a multi-action ALTER TABLE come where MySQL
+// raises them: 1221 first, then 3821, then 3108/3106 as the columns are
+// walked, before 1054, 1091, 1072, 1553 and 1828. Results are MySQL 8.4's.
+func TestMySQLAlterGeneratedColumnErrorOrder(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	check := func(q string, code int, msg string) {
+		t.Helper()
+		fails(q, code)
+		if got, want := rowsOf("SHOW WARNINGS"), fmt.Sprintf("Error|%d|%s", code, msg); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", q, got, want)
+		}
+	}
+	exec("CREATE TABLE gpar (id INT PRIMARY KEY)")
+	exec("CREATE TABLE gk (id INT PRIMARY KEY, f INT, a INT, b INT, g INT AS (a + 1), s INT AS (b * 2) STORED, c INT, CONSTRAINT ck CHECK (c > 0), KEY kf (f), CONSTRAINT ff FOREIGN KEY (f) REFERENCES gpar (id))")
+	dep := func(c string) string { return "Column '" + c + "' has a generated column dependency." }
+	const stored = "'Changing the STORED status' is not supported for generated columns."
+	check("ALTER TABLE gk DROP COLUMN f, DROP COLUMN a", 3108, dep("a"))
+	check("ALTER TABLE gk DROP COLUMN b, DROP COLUMN a", 3108, dep("a"))
+	check("ALTER TABLE gk DROP COLUMN a, ADD KEY (zz)", 3108, dep("a"))
+	check("ALTER TABLE gk RENAME COLUMN a TO a2, DROP INDEX qq", 3108, dep("a"))
+	check("ALTER TABLE gk DROP COLUMN b, ALTER COLUMN zz SET DEFAULT 1", 3108, dep("b"))
+	check("ALTER TABLE gk MODIFY g INT AS (a + 2) STORED, DROP INDEX kf", 3106, stored)
+	check("ALTER TABLE gk MODIFY g INT AS (a + 2) STORED, MODIFY zz INT", 3106, stored)
+	check("ALTER TABLE gk DROP COLUMN f, ALTER COLUMN zz SET DEFAULT 1", 1054, "Unknown column 'zz' in 'gk'")
+	check("ALTER TABLE gk DROP CHECK nock, DROP COLUMN a", 3821, "Check constraint 'nock' is not found in the table.")
+	check("ALTER TABLE gk ALTER CHECK nock ENFORCED, MODIFY g INT AS (a + 2) STORED", 3821, "Check constraint 'nock' is not found in the table.")
+	check("ALTER TABLE gk ADD COLUMN h INT AS (a + 1) DEFAULT 3, DROP CHECK nock", 1221, "Incorrect usage of DEFAULT and generated column")
+	// A functional index's dependency comes after the generated columns'
+	// (3837 after 3108), and a column goes with the functional index the
+	// statement drops.
+	exec("CREATE TABLE fx (id INT PRIMARY KEY, a INT, b INT, g INT AS (b + 1), KEY fi ((a * 2)))")
+	check("ALTER TABLE fx RENAME COLUMN a TO a2, DROP COLUMN b", 3108, dep("b"))
+	check("ALTER TABLE fx RENAME COLUMN a TO a2, DROP INDEX qq", 3837, "Column 'a' has a functional index dependency and cannot be dropped or renamed.")
+	exec("ALTER TABLE fx DROP COLUMN a, DROP INDEX fi")
+	// A column dropped with the generated columns that read it goes.
+	exec("ALTER TABLE gk DROP COLUMN a, DROP COLUMN g")
+	if got, want := rowsOf("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_NAME = 'gk' AND COLUMN_NAME IN ('a', 'g')"), "0"; got != want {
+		t.Errorf("columns left %s, want %s", got, want)
+	}
 }

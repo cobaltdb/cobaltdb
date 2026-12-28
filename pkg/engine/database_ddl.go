@@ -852,6 +852,9 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		head.More = nil
 		actions := append([]*query.AlterTableStmt{&head}, stmt.More...)
 		actions = db.dropRepeatedCheckDrops(stmt.Table, actions)
+		if err := catalog.AlterGeneratedDefaultError(actions); err != nil {
+			return Result{}, err
+		}
 		if err := db.checkAlterColumnActions(stmt.Table, actions); err != nil {
 			if strings.HasPrefix(err.Error(), "Can't DROP") {
 				// MySQL refuses a dropped column a foreign key needs
@@ -932,7 +935,7 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		if deferredErr == nil {
 			deferredErr = checkErr
 		}
-		actions = dropPrimaryKeyFirst(orderAlterActions(actions))
+		actions = db.dropGeneratedFirst(stmt.Table, dropPrimaryKeyFirst(orderAlterActions(actions)))
 		fkCheck := db.newAlterForeignKeyCheck(stmt.Table)
 		for _, a := range actions {
 			fkCheck.mayServe = fkCheck.mayServe || alterMayServeForeignKey(a)

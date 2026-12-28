@@ -182,6 +182,9 @@ func renameThroughTemporaryNames(changes []*query.AlterTableStmt) []*query.Alter
 // before anything runs:
 //   - a DROP CHECK or ALTER CHECK of a check the table lacks or the
 //     statement drops: 3821;
+//   - a dropped or renamed column a kept generated column reads, a
+//     changed STORED status (`Catalog.AlterGeneratedColumnError`): 3108,
+//     3106;
 //   - in statement order, a MODIFY/CHANGE of a column the table lacks
 //     (dropped, or changed already) and an AFTER naming no column of the
 //     new list built so far (renamed or dropped columns leave it, added
@@ -213,6 +216,9 @@ func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableS
 				return fmt.Errorf("Check constraint '%s' is not found in the table.", a.ConstraintName) //nolint:staticcheck // MySQL's message (3821)
 			}
 		}
+	}
+	if err := db.catalog.AlterGeneratedColumnError(table, actions); err != nil {
+		return err // 3108/3106, as MySQL walks the columns
 	}
 	exists := map[string]bool{}
 	for _, col := range def.Columns {
@@ -332,14 +338,6 @@ func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableS
 	return nil
 }
 
-// checkAddedCheckColumns gives MySQL's 1054 for an ALTER TABLE's ADD
-// CHECK naming a column the table lacks once the statement's column
-// actions are applied (dropped, or renamed by CHANGE/RENAME COLUMN;
-// added columns count). MySQL refuses it when it prepares the statement,
-// after the other name checks and before any row is converted, so a
-// MODIFY whose conversion would fail does not report first. Unnamed
-// checks are named as MySQL names them: past the highest <t>_chk_N the
-// statement keeps, in statement order.
 // alterCopyPhaseError reports whether an ALTER TABLE action's error is
 // one MySQL meets only while copying the rows (a value the new
 // definition refuses, a duplicate key, a NULL for a NOT NULL column, a
@@ -422,6 +420,42 @@ func readdedColumns(actions []*query.AlterTableStmt) map[string][]*query.CreateI
 	return out
 }
 
+// dropGeneratedFirst runs an ALTER TABLE's drops of generated columns
+// before its other drops, so `DROP COLUMN a, DROP COLUMN g` drops g (which
+// reads a) first: MySQL drops them together.
+func (db *DB) dropGeneratedFirst(table string, actions []*query.AlterTableStmt) []*query.AlterTableStmt {
+	first := -1
+	var gen, other []*query.AlterTableStmt
+	for i, a := range actions {
+		if a.Action != "DROP" {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		if db.generatedKind(table, droppedColumnName(a)) != "" {
+			gen = append(gen, a)
+		} else {
+			other = append(other, a)
+		}
+	}
+	if len(gen) == 0 || len(other) == 0 {
+		return actions
+	}
+	drops := append(gen, other...)
+	out := make([]*query.AlterTableStmt, 0, len(actions))
+	k := 0
+	for _, a := range actions {
+		if a.Action == "DROP" {
+			out = append(out, drops[k])
+			k++
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 // droppedIndexUnserved returns MySQL's 1553 for a DROP INDEX of an index
 // a foreign key needs when no other action of the statement can give the
 // key an index (adding one its columns lead, or dropping the key): MySQL
@@ -485,6 +519,14 @@ func (db *DB) droppedIndexUnserved(table string, actions []*query.AlterTableStmt
 	return nil
 }
 
+// checkAddedCheckColumns gives MySQL's 1054 for an ALTER TABLE's ADD
+// CHECK naming a column the table lacks once the statement's column
+// actions are applied (dropped, or renamed by CHANGE/RENAME COLUMN;
+// added columns count). MySQL refuses it when it prepares the statement,
+// after the other name checks and before any row is converted, so a
+// MODIFY whose conversion would fail does not report first. Unnamed
+// checks are named as MySQL names them: past the highest <t>_chk_N the
+// statement keeps, in statement order.
 func (db *DB) checkAddedCheckColumns(table string, actions []*query.AlterTableStmt) error {
 	def, err := db.catalog.GetTable(table)
 	if err != nil {
@@ -625,6 +667,23 @@ func (db *DB) checkAlterAddedNames(table string, actions []*query.AlterTableStmt
 		cols[strings.ToLower(name)] = true
 	}
 	gone, taken := map[string]bool{}, map[string]bool{}
+	// A key whose columns the statement all drops goes with them, and its
+	// name is free for an added key.
+	for _, idx := range db.catalog.GetTableIndexes(table) {
+		if idx.Hidden || len(idx.Columns) == 0 {
+			continue
+		}
+		all := true
+		for _, col := range idx.Columns {
+			if !dropped[strings.ToLower(col)] {
+				all = false
+				break
+			}
+		}
+		if all {
+			gone[strings.ToLower(idx.DisplayName())] = true
+		}
+	}
 	for _, a := range actions {
 		switch a.Action {
 		case "DROP_INDEX":
