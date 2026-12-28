@@ -71,3 +71,21 @@ func TestSetPasswordReplaceVerifiesCurrentPassword(t *testing.T) {
 		t.Fatalf("new password should work after REPLACE: %v", err)
 	}
 }
+
+func TestValidateCredentialsEnforcesLockout(t *testing.T) {
+	a := NewAuthenticator()
+	a.Enable()
+	if err := a.CreateUser("dave", "DavePass123!", false); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	for i := 0; i < 5; i++ {
+		if err := a.ValidateCredentials("dave", "WrongPass!"); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("attempt %d: expected ErrInvalidCredentials, got %v", i+1, err)
+		}
+	}
+	// 6th attempt must be rejected with lockout even with the right password.
+	err := a.ValidateCredentials("dave", "DavePass123!")
+	if err == nil || errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected lockout error after 5 failed ValidateCredentials, got %v", err)
+	}
+}

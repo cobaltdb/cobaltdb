@@ -374,15 +374,27 @@ func (a *Authenticator) CreateUser(username, password string, isAdmin bool) erro
 
 // ValidateCredentials checks if the username and password are valid without
 // creating a session. Returns nil on success or ErrInvalidCredentials.
+// Enforces account lockout and constant-cost decoy hashing on unknown users
+// to prevent brute-force attacks and username timing enumeration.
 func (a *Authenticator) ValidateCredentials(username, password string) error {
 	if err := validateCredentialInput(username, password); err != nil {
 		return err
 	}
 
+	key := failedAttemptKey(username, "")
+	a.failedMu.RLock()
+	if attempt, exists := a.failedAttempts[key]; exists && time.Now().Before(attempt.lockUntil) {
+		a.failedMu.RUnlock()
+		return fmt.Errorf("account temporarily locked due to too many failed attempts")
+	}
+	a.failedMu.RUnlock()
+
 	a.mu.RLock()
 	user, exists := a.users[username]
 	if !exists {
 		a.mu.RUnlock()
+		_ = passwordHasher(password, authDecoySalt)
+		a.recordFailedAttempt(key)
 		return ErrInvalidCredentials
 	}
 	salt := user.Salt
@@ -391,8 +403,13 @@ func (a *Authenticator) ValidateCredentials(username, password string) error {
 
 	passwordHash := passwordHasher(password, salt)
 	if subtle.ConstantTimeCompare([]byte(passwordHash), []byte(passwordHashStored)) != 1 {
+		a.recordFailedAttempt(key)
 		return ErrInvalidCredentials
 	}
+
+	a.failedMu.Lock()
+	delete(a.failedAttempts, key)
+	a.failedMu.Unlock()
 
 	return nil
 }

@@ -13,16 +13,23 @@ import (
 // for diagnosing memory growth or stalls in a running server. Profiles
 // expose internals, so only a loopback address is accepted.
 func startPprofServer(addr string) error {
+	_, err := startManagedPprofServer(addr)
+	return err
+}
+
+// startManagedPprofServer starts the loopback-only pprof HTTP server and
+// returns the *http.Server so callers can shut it down cleanly on exit.
+func startManagedPprofServer(addr string) (*http.Server, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		return fmt.Errorf("invalid -pprof-addr %q: %w", addr, err)
+		return nil, fmt.Errorf("invalid -pprof-addr %q: %w", addr, err)
 	}
 	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return fmt.Errorf("-pprof-addr %q must be a loopback address", addr)
+		return nil, fmt.Errorf("-pprof-addr %q must be a loopback address", addr)
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/debug/pprof/", pprof.Index)
@@ -37,5 +44,5 @@ func startPprofServer(addr string) error {
 		}
 	}()
 	log.Printf("pprof listening on: %s", ln.Addr())
-	return nil
+	return srv, nil
 }

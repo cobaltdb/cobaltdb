@@ -60,6 +60,22 @@ func resolveBinlogDir(flagVal, envVal string) string {
 	return strings.TrimSpace(envVal)
 }
 
+func resolveServerID(flagVal uint, envVal string) uint32 {
+	const maxServerID = uint(0xFFFFFFFF)
+	if flagVal > 1 && flagVal <= maxServerID {
+		return uint32(flagVal) // #nosec G115 -- range checked above.
+	}
+	if s := strings.TrimSpace(envVal); s != "" {
+		if parsed, err := strconv.ParseUint(s, 10, 32); err == nil && parsed >= 1 {
+			return uint32(parsed)
+		}
+	}
+	if flagVal >= 1 && flagVal <= maxServerID {
+		return uint32(flagVal) // #nosec G115 -- range checked above.
+	}
+	return 1
+}
+
 func main() {
 	// Install the environment-selected logger before parsing optional config so
 	// even early startup and configuration failures follow the requested format.
@@ -114,6 +130,7 @@ func main() {
 		fdwAllowedDirs       stringListFlag
 	)
 	checkpointInterval := flag.Duration("checkpoint-interval", 5*time.Minute, "time between checkpoints, which write committed changes to the data file and shorten the WAL (a checkpoint also runs whenever the WAL passes 256 MiB)")
+	serverID := flag.Uint("server-id", 1, "MySQL replication server ID (>= 1; overridden by COBALTDB_SERVER_ID when unset)")
 	pprofAddr := flag.String("pprof-addr", "", "loopback address serving Go runtime profiles at /debug/pprof/ (default: off)")
 	memoryReturn := flag.Bool("memory-return", true, "return the memory a large statement left in the heap to the operating system once the server is idle (checked every 10 s)")
 	memoryLimit := flag.String("memory-limit", "", "soft limit of the server's memory, e.g. 2G or 512M: the garbage collector runs more often as memory use nears it, trading CPU for memory; 0 for none (default: 90% of the cgroup's memory limit when it has one, else the GOMEMLIMIT environment variable or none)")
@@ -417,9 +434,10 @@ func main() {
 		// -max-connections applied only to the wire protocol before.
 		mysqlSrv.SetMaxConnections(*maxConnections)
 		if dir := resolveBinlogDir(*binlogDir, os.Getenv("COBALTDB_BINLOG_DIR")); dir != "" {
+			sid := resolveServerID(*serverID, os.Getenv("COBALTDB_SERVER_ID"))
 			bw, err := binlog.OpenWriter(binlog.Config{
 				Dir:           dir,
-				ServerID:      1,
+				ServerID:      sid,
 				ServerUUID:    db.ServerUUID(),
 				ServerVersion: catalog.MySQLServerVersion,
 			})
@@ -483,9 +501,15 @@ func main() {
 	}
 
 	if *pprofAddr != "" {
-		if err := startPprofServer(*pprofAddr); err != nil {
+		pprofSrv, err := startManagedPprofServer(*pprofAddr)
+		if err != nil {
 			log.Fatalf("Failed to start pprof server: %v", err)
 		}
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = pprofSrv.Shutdown(ctx)
+		}()
 	}
 
 	// Start production server
