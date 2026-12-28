@@ -318,32 +318,32 @@ func (c *MySQLClient) handleReplicaSQL(sql string) (bool, error) {
 	switch {
 	case strings.HasPrefix(norm, "CHANGE REPLICATION SOURCE TO "),
 		strings.HasPrefix(norm, "CHANGE MASTER TO "):
-		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN"); !ok {
+		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN", "CHANGE REPLICATION SOURCE TO"); !ok {
 			return true, err
 		}
 		return true, c.handleChangeReplicationSource(trimmed)
 	case norm == "START REPLICA" || norm == "START SLAVE":
-		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN"); !ok {
+		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN", "START REPLICA"); !ok {
 			return true, err
 		}
 		return true, c.handleStartReplica()
 	case norm == "STOP REPLICA" || norm == "STOP SLAVE":
-		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN"); !ok {
+		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN", "STOP REPLICA"); !ok {
 			return true, err
 		}
 		return true, c.handleStopReplica()
 	case norm == "RESET REPLICA" || norm == "RESET SLAVE":
-		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN"); !ok {
+		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN", "RESET REPLICA"); !ok {
 			return true, err
 		}
 		return true, c.handleResetReplica(false)
 	case norm == "RESET REPLICA ALL" || norm == "RESET SLAVE ALL":
-		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN"); !ok {
+		if ok, err := c.requireReplicationAdmin("REPLICATION_SLAVE_ADMIN", "RESET REPLICA ALL"); !ok {
 			return true, err
 		}
 		return true, c.handleResetReplica(true)
 	case norm == "SHOW REPLICA STATUS" || norm == "SHOW SLAVE STATUS":
-		if ok, err := c.requireReplicationAdmin("REPLICATION CLIENT"); !ok {
+		if ok, err := c.requireReplicationAdmin("REPLICATION CLIENT", "SHOW REPLICA STATUS"); !ok {
 			return true, err
 		}
 		return c.handleShowReplicaStatus()
@@ -406,8 +406,10 @@ func (c *MySQLClient) handleChangeReplicationSource(sql string) error {
 	}
 	r.lastError = ""
 	if err := r.saveLocked(); err != nil {
+		c.logReplicaAudit(redactReplicationPassword(sql), err)
 		return c.sendErrorPacket(1236, fmt.Sprintf("persist replica state: %v", err))
 	}
+	c.logReplicaAudit(redactReplicationPassword(sql), nil)
 	return c.sendOKPacket(0, 0)
 }
 
@@ -451,12 +453,14 @@ func (c *MySQLClient) handleStartReplica() error {
 	r.mu.Unlock()
 
 	r.startBackgroundLoop(db)
+	c.logReplicaAudit("START REPLICA", nil)
 	return c.sendOKPacket(0, 0)
 }
 
 func (c *MySQLClient) handleStopReplica() error {
 	r := c.server.getReplicaState()
 	r.stop(true)
+	c.logReplicaAudit("STOP REPLICA", nil)
 	return c.sendOKPacket(0, 0)
 }
 
@@ -481,6 +485,11 @@ func (c *MySQLClient) handleResetReplica(all bool) error {
 		_ = r.saveLocked()
 	}
 	r.mu.Unlock()
+	if all {
+		c.logReplicaAudit("RESET REPLICA ALL", nil)
+	} else {
+		c.logReplicaAudit("RESET REPLICA", nil)
+	}
 	return c.sendOKPacket(0, 0)
 }
 
@@ -542,7 +551,8 @@ func parseReplicationOptions(body string) (map[string]string, error) {
 		key := strings.ToUpper(strings.TrimSpace(k))
 		val := strings.TrimSpace(v)
 		if len(val) >= 2 && ((val[0] == '\'' && val[len(val)-1] == '\'') || (val[0] == '"' && val[len(val)-1] == '"')) {
-			val = val[1 : len(val)-1]
+			quote := val[0]
+			val = unescapeSQLQuoted(val[1:len(val)-1], quote)
 		}
 		out[key] = val
 	}
@@ -550,6 +560,49 @@ func parseReplicationOptions(body string) (map[string]string, error) {
 		return nil, fmt.Errorf("CHANGE REPLICATION SOURCE TO requires at least one option")
 	}
 	return out, nil
+}
+
+func unescapeSQLQuoted(s string, quote byte) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			b.WriteByte(s[i])
+			continue
+		}
+		if s[i] == quote && i+1 < len(s) && s[i+1] == quote {
+			b.WriteByte(quote)
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// redactReplicationPassword masks SOURCE_PASSWORD / MASTER_PASSWORD values
+// before writing CHANGE REPLICATION SOURCE statements to the audit log.
+func redactReplicationPassword(sql string) string {
+	upper := strings.ToUpper(sql)
+	idx := strings.Index(upper, " TO ")
+	if idx < 0 {
+		return "CHANGE REPLICATION SOURCE TO <redacted>"
+	}
+	parts := splitOutsideQuotes(sql[idx+4:], ',')
+	redacted := make([]string, 0, len(parts))
+	for _, p := range parts {
+		k, _, ok := strings.Cut(strings.TrimSpace(p), "=")
+		if ok {
+			ku := strings.ToUpper(strings.TrimSpace(k))
+			if ku == "SOURCE_PASSWORD" || ku == "MASTER_PASSWORD" {
+				redacted = append(redacted, strings.TrimSpace(k)+"='***'")
+				continue
+			}
+		}
+		redacted = append(redacted, strings.TrimSpace(p))
+	}
+	return sql[:idx+4] + strings.Join(redacted, ", ")
 }
 
 func splitOutsideQuotes(s string, sep byte) []string {
@@ -564,6 +617,10 @@ func splitOutsideQuotes(s string, sep byte) []string {
 				continue
 			}
 			if ch == quote {
+				if i+1 < len(s) && s[i+1] == quote {
+					i++ // SQL doubled quote escape ('' or "")
+					continue
+				}
 				quote = 0
 			}
 			continue

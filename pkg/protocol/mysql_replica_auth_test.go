@@ -111,3 +111,28 @@ func TestBinlogAndReplicaRequireAdminPrivilege(t *testing.T) {
 		}
 	}
 }
+
+func TestParseReplicationOptionsEscapesAndRedaction(t *testing.T) {
+	opts, err := parseReplicationOptions("SOURCE_HOST='127.0.0.1', SOURCE_PASSWORD='a''b,c\\'d', SOURCE_PORT=3307")
+	if err != nil {
+		t.Fatalf("parseReplicationOptions: %v", err)
+	}
+	if opts["SOURCE_HOST"] != "127.0.0.1" {
+		t.Errorf("SOURCE_HOST = %q", opts["SOURCE_HOST"])
+	}
+	if opts["SOURCE_PASSWORD"] != "a'b,c'd" {
+		t.Errorf("SOURCE_PASSWORD = %q, want %q", opts["SOURCE_PASSWORD"], "a'b,c'd")
+	}
+	if opts["SOURCE_PORT"] != "3307" {
+		t.Errorf("SOURCE_PORT = %q", opts["SOURCE_PORT"])
+	}
+
+	raw := "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PASSWORD='SuperSecret,Password''1', SOURCE_USER='repl'"
+	redacted := redactReplicationPassword(raw)
+	if strings.Contains(redacted, "SuperSecret") {
+		t.Fatalf("password leaked in redacted audit string: %q", redacted)
+	}
+	if !strings.Contains(redacted, "SOURCE_PASSWORD='***'") {
+		t.Fatalf("expected masked password in %q", redacted)
+	}
+}
