@@ -472,7 +472,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					// The check an UNSIGNED or ENUM type implies: MySQL's
 					// 1264/1265 for the row in strict mode, the nearest
 					// value (0, '') otherwise.
-					if !lenientImpliedCheck(&newTable, row, newCol) {
+					if !lenientImpliedCheck(&newTable, row, newCol, false) {
 						checkErr := columnCheckError(newCol, false)
 						if strings.Contains(checkErr.Error(), " at row ") {
 							return checkErr

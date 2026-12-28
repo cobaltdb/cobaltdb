@@ -99,6 +99,25 @@ func noteWarning(err error) {
 
 // noteWarningOnce records err unless a warning of the same key was noted
 // already in the statement.
+// noteRowWarningOnce notes err once per row being written: a row whose
+// repaired value is the value written (” into an ENUM) is checked again
+// by a later pass and would warn twice.
+func noteRowWarningOnce(err error) {
+	v, ok := warningSinks.Load(goroutineID())
+	if !ok {
+		return
+	}
+	s := v.(*warningSink)
+	s.mu.Lock()
+	msg := err.Error()
+	if at := strings.LastIndex(msg, " at row "); at > 0 {
+		msg = msg[:at] // columnCheckError names the row itself
+	}
+	key := fmt.Sprintf("row %d %d:%s", s.offset, s.row, msg)
+	s.mu.Unlock()
+	noteWarningOnce(key, err)
+}
+
 func noteWarningOnce(key string, err error) {
 	v, ok := warningSinks.Load(goroutineID())
 	if !ok {

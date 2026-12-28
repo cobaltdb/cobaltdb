@@ -2514,6 +2514,13 @@ func isCollatedComparison(op TokenType) bool {
 	return false
 }
 
+// CollateChecker is implemented by evaluators that check `operand
+// COLLATE name` as MySQL does: an unknown collation is 1273, one of
+// another character set than the operand's 1253.
+type CollateChecker interface {
+	CheckCollate(operand Expression, collation string) error
+}
+
 // CollateFunction is the function name `expr COLLATE name` and `BINARY
 // expr` (collation "binary") parse to: the value of its first argument,
 // compared under the collation named by the second.
@@ -2838,6 +2845,13 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			return e.Args[0].Evaluate(ev)
 		}
 	case CollateFunction:
+		if cc, ok := ev.(CollateChecker); ok && len(e.Args) == 2 {
+			if lit, ok := e.Args[1].(*StringLiteral); ok {
+				if err := cc.CheckCollate(e.Args[0], lit.Value); err != nil {
+					return nil, err
+				}
+			}
+		}
 		// BINARY 5 is the binary string '5' (HEX(BINARY 5) is 35), as
 		// CAST(5 AS BINARY): a number's text, DECIMALs at their scale.
 		if lit, ok := e.Args[1].(*StringLiteral); ok && len(e.Args) == 2 && lit.Value == "binary" {

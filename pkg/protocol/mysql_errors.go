@@ -27,6 +27,7 @@ var mysqlSQLStates = map[uint16]string{
 	1399: "XAE07", // ER_XAER_RMFAIL
 	1400: "XAE09", // ER_XAER_OUTSIDE
 	1440: "XAE08", // ER_XAER_DUPID
+	1253: "42000", // ER_COLLATION_CHARSET_MISMATCH
 	1461: "42000", // ER_MAX_PREPARED_STMT_COUNT_REACHED
 	1055: "42000", // ER_WRONG_FIELD_WITH_GROUP
 	1056: "42000", // ER_WRONG_GROUP_FIELD
@@ -728,6 +729,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3815
 	case strings.HasPrefix(msg, "an expression of a check constraint '") && has("cannot refer to a user or system variable"):
 		return 3816
+	case strings.HasPrefix(msg, "check constraint '") && has("' cannot refer to an auto-increment column."):
+		return 3818
 	case strings.HasPrefix(msg, "expression of generated column '") && has("contains a disallowed function: "):
 		return 3763
 	case strings.HasPrefix(msg, "expression of generated column '") && has("contains a disallowed function."):
@@ -961,6 +964,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1649 // ER_UNKNOWN_LOCALE
 	case strings.HasPrefix(msg, "unknown collation: '"):
 		return 1273 // ER_UNKNOWN_COLLATION
+	case strings.HasPrefix(msg, "collation '") && has("' is not valid for character set '"):
+		return 1253 // ER_COLLATION_CHARSET_MISMATCH
 	case strings.HasPrefix(msg, "unknown character set: '"):
 		return 1115 // ER_UNKNOWN_CHARACTER_SET
 	case has("running with the --secure-file-priv option"), has("running with the --read-only option"):

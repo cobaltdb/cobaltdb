@@ -3710,7 +3710,7 @@ func (c *Catalog) checkRowConstraintsFrom(table *TableDef, rowValues, oldRow []i
 			if takeEnumZero(&rowValues[i]) && c.onlyImpliedCheckFails(table, rowValues, col, args) {
 				continue // '0' stores the error value '' (catalog_enum_zero.go)
 			}
-			if lenientImpliedCheck(table, rowValues, col) {
+			if lenientImpliedCheck(table, rowValues, col, oldRow == nil || !unchangedColumnValue(oldRow, rowValues, i)) {
 				continue
 			}
 			if unchangedColumnValue(oldRow, rowValues, i) && c.onlyImpliedCheckFails(table, rowValues, col, args) {
@@ -3765,7 +3765,7 @@ func checkConstraintName(t *TableDef, column string, i int) string {
 			if col.CheckName != "" {
 				return col.CheckName
 			}
-			return fmt.Sprintf("%s_chk_%d", t.Name, n)
+			return fmt.Sprintf("%s_chk_%d", checkTableName(t), n)
 		}
 	}
 	for j, chk := range t.Checks {
@@ -3774,7 +3774,7 @@ func checkConstraintName(t *TableDef, column string, i int) string {
 			if chk.Name != "" {
 				return chk.Name
 			}
-			return fmt.Sprintf("%s_chk_%d", t.Name, n)
+			return fmt.Sprintf("%s_chk_%d", checkTableName(t), n)
 		}
 	}
 	return ""

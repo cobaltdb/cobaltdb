@@ -1820,6 +1820,10 @@ func (c *MySQLClient) handleQuery(sql string) error {
 			}
 			return c.sendResultSetFromRows(rows)
 		}
+		var callErr *engine.CallResultsError
+		if errors.As(err, &callErr) {
+			return c.sendCallResultsThenError(callErr, c.sendResultSetFromRows)
+		}
 
 		// A read statement that failed as a query should surface its real error
 		// (e.g. "table not found") instead of falling through to the Exec path,
@@ -1996,6 +2000,28 @@ func (c *MySQLClient) sendCallResults(rows *engine.Rows, send func(*engine.Rows)
 	}
 	c.moreResults = prev
 	return c.sendOKPacket(0, 0)
+}
+
+// sendCallResultsThenError sends the result sets a CALL produced before
+// it failed, each flagged SERVER_MORE_RESULTS_EXISTS, then its error, as
+// MySQL does; a client without CLIENT_MULTI_RESULTS gets the error only.
+func (c *MySQLClient) sendCallResultsThenError(callErr *engine.CallResultsError, send func(*engine.Rows) error) error {
+	defer callErr.Rows.Close()
+	if c.capabilities&mysqlClientMultiResults != 0 {
+		prev := c.moreResults
+		c.moreResults = true
+		for r := callErr.Rows; r != nil; r = r.NextResultSet() {
+			if len(r.Columns()) == 0 {
+				continue
+			}
+			if err := send(r); err != nil {
+				c.moreResults = prev
+				return err
+			}
+		}
+		c.moreResults = prev
+	}
+	return c.sendEngineError(callErr.Err)
 }
 
 // sendResultSetFromRows sends a MySQL result set from engine.Rows
@@ -3476,6 +3502,10 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 				return c.sendCallResults(rows, c.sendBinaryResultSetFromRows)
 			}
 			return c.sendBinaryResultSetFromRows(rows)
+		}
+		var callErr *engine.CallResultsError
+		if errors.As(err, &callErr) {
+			return c.sendCallResultsThenError(callErr, c.sendBinaryResultSetFromRows)
 		}
 		// A read that failed reports its own error, as on the text path: the
 		// Exec fallback masked it with "unsupported statement type" (Atlas's

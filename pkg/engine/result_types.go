@@ -272,6 +272,14 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 		if a, ok := expr.(*query.AliasExpr); ok {
 			expr = a.Expr
 		}
+		// @x := e has e's type, as in MySQL.
+		for {
+			u, ok := expr.(*query.UserVarAssign)
+			if !ok {
+				break
+			}
+			expr = u.Value
+		}
 		if nullTyped(expr) {
 			nullAt = append(nullAt, len(out)) // NULL, IFNULL(NULL, NULL), MAX(NULL)
 		}

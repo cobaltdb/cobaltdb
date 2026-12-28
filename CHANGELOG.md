@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A CHECK constraint reading an AUTO_INCREMENT column is 3818, in MySQL sessions COLLATE of an unknown collation is 1273 and of a string literal of another character set 1253, `@x := e` has e's type and nullability, EXECUTE of LIMIT ? with 18446744073709551615 returns every row, DROP VIEW IF EXISTS naming a base table is note 1347 (the views named still dropped), and non-strict writes warn 1265 for '' into an ENUM without that member and for a number naming no date in a DATE/DATETIME/TIMESTAMP column, a LIMIT in an IN/ALL/ANY/SOME subquery is 1235, IN ((SELECT ...)) is an IN subquery, a multi-row INSERT ... ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id) that inserts rows keeps the first generated id, INSERT IGNORE ... ON DUPLICATE KEY UPDATE warns 1062 for an update it skips and counts it as a duplicate, a CALL failing after a result set sends that result set before the error, a temporary table's generated CHECK names use its given name, and CREATE TABLE ... SELECT NULL makes a VARBINARY(0) column, as in MySQL
+
 ## [0.16.0] - 2026-12-28
 
 ### Added

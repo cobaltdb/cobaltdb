@@ -114,3 +114,32 @@ func TestUserVariableColumnMetadata(t *testing.T) {
 		t.Errorf("@u: type %d length %d flags %x", defs[1].typ, defs[1].length, defs[1].flags)
 	}
 }
+
+// TestUserVariableAssignmentMetadata pins that `@x := e` has e's type and
+// nullability, as in MySQL: a literal is NOT NULL, 1.5 a DECIMAL.
+func TestUserVariableAssignmentMetadata(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	ctx := engine.WithSession(t.Context(), engine.NewSession())
+	rows, err := edb.Query(ctx, "SELECT @y := 'ab', @z := 1.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := &MySQLClient{database: "d"}
+	defs := cl.buildColumnDefinitionsForRows(rows.Columns(), rows)
+	_ = rows.Close()
+	for i, d := range defs {
+		if d.flags&mysqlColumnFlagNotNull == 0 {
+			t.Errorf("column %d: @x := literal is NOT NULL", i)
+		}
+	}
+	if defs[0].typ != MySQLTypeVarString || defs[0].length != 8 { // 2 characters of utf8mb4
+		t.Errorf("@y := 'ab': type %d length %d", defs[0].typ, defs[0].length)
+	}
+	if defs[1].typ != MySQLTypeNewDecimal || defs[1].decimals != 1 {
+		t.Errorf("@z := 1.5: type %d decimals %d", defs[1].typ, defs[1].decimals)
+	}
+}

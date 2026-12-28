@@ -212,7 +212,7 @@ func nameChecksInDefinitionOrder(t *TableDef, stmt *query.CreateTableStmt) {
 	for _, u := range unnamed {
 		for {
 			n++
-			name := fmt.Sprintf("%s_chk_%d", t.Name, n)
+			name := fmt.Sprintf("%s_chk_%d", checkTableName(t), n)
 			if !taken[strings.ToLower(name)] {
 				*u.name = name
 				taken[strings.ToLower(name)] = true
@@ -250,7 +250,7 @@ func (c *Catalog) HighestCheckNumber(tableName string, except map[string]bool) i
 	if err != nil {
 		return 0
 	}
-	prefix := strings.ToLower(table.Name) + "_chk_"
+	prefix := strings.ToLower(checkTableName(table)) + "_chk_"
 	highest := 0
 	for _, chk := range tableChecks(table) {
 		lower := strings.ToLower(chk.name)
@@ -264,4 +264,28 @@ func (c *Catalog) HighestCheckNumber(tableName string, except map[string]bool) i
 		}
 	}
 	return highest
+}
+
+// checkTableName is the table name generated CHECK names start with: a
+// temporary table's given name, not its session-prefixed catalog name
+// (__tmp<session>__t), as MySQL names them.
+func checkTableName(t *TableDef) string {
+	if t.Temporary {
+		return GivenTableName(t.Name)
+	}
+	return t.Name
+}
+
+// GivenTableName is a session's temporary table name without the
+// __tmp<session>__ prefix of its catalog name; other names unchanged.
+func GivenTableName(name string) string {
+	rest, ok := strings.CutPrefix(name, "__tmp")
+	if !ok {
+		return name
+	}
+	i := strings.Index(rest, "__")
+	if i <= 0 || strings.Trim(rest[:i], "0123456789") != "" {
+		return name
+	}
+	return rest[i+2:]
 }

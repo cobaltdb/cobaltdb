@@ -42,6 +42,18 @@ func (db *DB) queryCallProcedure(ctx context.Context, stmt *query.CallProcedureS
 	return &Rows{columns: columns, rows: [][]interface{}{values}, call: true}, nil
 }
 
+// CallResultsError is the error a CALL failed with after its body had
+// produced result sets (Rows, chained by NextResultSet), which MySQL sends
+// to the client before the error. It unwraps to the error; whoever gets
+// it owns Rows.
+type CallResultsError struct {
+	Err  error
+	Rows *Rows
+}
+
+func (e *CallResultsError) Error() string { return e.Err.Error() }
+func (e *CallResultsError) Unwrap() error { return e.Err }
+
 // procedureCallStackKey holds the names of the procedures a CALL runs in.
 type procedureCallStackKey struct{}
 
@@ -122,12 +134,18 @@ func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStm
 	exec.scopes = []*routineScope{params}
 	err = exec.runBlock(proc.Body, "")
 	if err != nil {
-		if exec.rows != nil {
-			_ = exec.rows.Close()
-		}
 		var ret *routineReturn
 		if errors.As(err, &ret) {
 			err = fmt.Errorf("RETURN is only allowed in a FUNCTION")
+		}
+		if exec.rows != nil {
+			if captureResultRows && len(callers) == 0 {
+				// The result sets sent before the error go to the client
+				// first, as MySQL sends them (CallResultsError).
+				exec.rows.call = true
+				return Result{}, nil, nil, nil, &CallResultsError{Err: err, Rows: exec.rows}
+			}
+			_ = exec.rows.Close()
 		}
 		return Result{}, nil, nil, nil, err
 	}

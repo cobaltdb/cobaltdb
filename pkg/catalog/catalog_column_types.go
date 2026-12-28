@@ -165,7 +165,7 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 					// A string that names no member but is a whole number
 					// is a position, as in MySQL: '2' stores the second
 					// value (PDO and other drivers send numbers as text).
-					if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n >= 1 && n <= len(values) {
+					if n, aerr := strconv.Atoi(strings.TrimSpace(s)); aerr == nil && n >= 1 && n <= len(values) {
 						v = values[n-1]
 					} else if enumZeroText(s) {
 						// '0' is the index of the error value '', which
@@ -246,6 +246,10 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 					if strings.Contains(err.Error(), "too long") && !declaredLimitsFor(col.SQLType).isBit {
 						// Cut in a non-strict write: MySQL's 1265.
 						noteWarning(fmt.Errorf("Data truncated for column '%s'", col.Name)) //nolint:staticcheck // MySQL's message
+					} else if enumValues(col.SQLType) != nil && fixed == "" {
+						// A number that is no position: the error value '',
+						// which the implied check sees again (once per row).
+						noteRowWarningOnce(lenientConversionWarning(&col, original, err))
 					} else if !lenientDecimalText(&col, original, fixed) { // '2.25abc' into a DECIMAL: notes
 						noteWarning(lenientConversionWarning(&col, original, err))
 					}

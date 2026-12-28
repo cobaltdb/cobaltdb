@@ -309,7 +309,7 @@ func (l *declaredLimits) lenient(v interface{}) interface{} {
 // lenientImpliedCheck repairs a value that fails only the check its type
 // implies (outside an ENUM: ”; below an UNSIGNED column's 0: 0) when
 // writes are non-strict, reporting whether it did.
-func lenientImpliedCheck(table *TableDef, row []interface{}, col ColumnDef) bool {
+func lenientImpliedCheck(table *TableDef, row []interface{}, col ColumnDef, written bool) bool {
 	if lenient, _ := lenientWrite(); !lenient || DeclaredCheck(col) != "" {
 		return false
 	}
@@ -331,6 +331,10 @@ func lenientImpliedCheck(table *TableDef, row []interface{}, col ColumnDef) bool
 		// MySQL's 1265/1264; a row already holding the error value (an
 		// UPDATE of another column) is not reported again.
 		noteWarning(columnCheckError(col, false))
+	} else if written {
+		// A written '' (no member of the ENUM) is 1265 too; a number that
+		// is no position was repaired to '' and warned already.
+		noteRowWarningOnce(columnCheckError(col, false))
 	}
 	row[i] = repaired
 	return true
@@ -434,6 +438,9 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 	if col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
 		return outOfRange // too many bits for BIT(n), as MySQL words it (1264)
 	}
+	if err.Error() == truncated.Error() {
+		return truncated // '' into an ENUM, worded already
+	}
 	if col.SQLType != "" && declaredLimitsFor(col.SQLType).isTime {
 		switch original.(type) {
 		case int64, float64, uint64, query.Decimal:
@@ -464,6 +471,9 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 				}
 				return outOfRange
 			}
+		}
+		if isNumberValue(original) {
+			return truncated // 20240230, 1: a number naming no date is 1265
 		}
 	}
 	if s, isText := original.(string); isText {

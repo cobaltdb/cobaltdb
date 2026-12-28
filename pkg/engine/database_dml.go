@@ -18,7 +18,7 @@ func (db *DB) executeInsert(ctx context.Context, stmt *query.InsertStmt, args []
 			// MySQL's duplicates of ON DUPLICATE KEY UPDATE: the updated
 			// rows, counted 2 each in the affected rows.
 			result.hasInfo = true
-			if d := result.RowsAffected - result.records; d > 0 {
+			if d := result.RowsAffected - result.records + 2*result.ignoredUpdates; d > 0 {
 				result.duplicates = d
 			}
 		}
@@ -280,7 +280,11 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			_, n, updErr := db.catalog.Update(catalog.WithChangedRowsCounter(ctx, &changed), upd, args)
 			if updErr != nil {
 				if ignore && ignorableRowError(updErr) {
-					updated = true // INSERT IGNORE: the row's update is skipped
+					// INSERT IGNORE: the row's update is skipped, warned
+					// and counted as a duplicate, as in MySQL.
+					catalog.NoteWarning(updErr)
+					result.ignoredUpdates++
+					updated = true
 					break
 				}
 				return Result{}, updErr

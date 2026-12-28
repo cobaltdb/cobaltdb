@@ -396,11 +396,50 @@ func (p *Parser) parseInExpr(left Expression, not bool) (Expression, error) {
 		if _, err := p.expect(TokenRParen); err != nil {
 			return nil, err
 		}
+		if len(list) == 1 {
+			// IN ((SELECT ...)) is an IN subquery in MySQL, not a list of
+			// one scalar subquery.
+			if sq, ok := list[0].(*SubqueryExpr); ok && sq.Query != nil {
+				subquery, list = sq.Query, nil
+			}
+		}
+	}
+	if subquery != nil && queryExprHasLimit(subquery) {
+		return nil, notSupportedYet("LIMIT & IN/ALL/ANY/SOME subquery")
 	}
 	if row, ok := left.(*RowExpr); ok {
 		return rowInList(row, list, subquery, not)
 	}
 	return &InExpr{Expr: left, List: list, Not: not, Subquery: subquery}, nil
+}
+
+// queryExprHasLimit reports whether a subquery's own query expression has
+// a LIMIT, which MySQL refuses in IN/ALL/ANY/SOME subqueries (1235): its
+// SELECT, or the branches of the set operation, WITH query or
+// parenthesized query the parser wrapped as SELECT * FROM (...) AS
+// __derived_n; not a derived table the query reads.
+func queryExprHasLimit(st Statement) bool {
+	switch s := st.(type) {
+	case *SelectStmt:
+		if s == nil {
+			return false
+		}
+		if s.Limit != nil {
+			return true
+		}
+		if s.From != nil && strings.HasPrefix(s.From.Alias, "__derived_") && len(s.Joins) == 0 &&
+			len(s.Columns) == 1 && isStar(s.Columns[0]) && s.Where == nil && len(s.GroupBy) == 0 {
+			if s.From.Subquery != nil {
+				return queryExprHasLimit(s.From.Subquery)
+			}
+			return queryExprHasLimit(s.From.SubqueryStmt)
+		}
+	case *UnionStmt:
+		return s != nil && (s.Limit != nil || queryExprHasLimit(s.Left) || queryExprHasLimit(s.Right))
+	case *SelectStmtWithCTE:
+		return s != nil && queryExprHasLimit(s.Select)
+	}
+	return false
 }
 
 // comparisonExpr builds left op right; a comparison of two rows becomes
@@ -438,6 +477,9 @@ func (p *Parser) parseQuantifiedComparison(left Expression, op TokenType) (Expre
 	}
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, err
+	}
+	if queryExprHasLimit(subquery) {
+		return nil, notSupportedYet("LIMIT & IN/ALL/ANY/SOME subquery")
 	}
 	switch {
 	case op == TokenEq && !all:

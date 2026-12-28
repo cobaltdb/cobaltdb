@@ -769,7 +769,7 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 		// names of the other checks are fixed first, so a gap a dropped
 		// check left is not reused.
 		freezeCheckNames(table)
-		prefix := strings.ToLower(table.Name) + "_chk_"
+		prefix := strings.ToLower(checkTableName(table)) + "_chk_"
 		highest := 0
 		for _, cc := range tableChecks(table) {
 			if rest, ok := strings.CutPrefix(strings.ToLower(cc.name), prefix); ok {
@@ -778,7 +778,7 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 				}
 			}
 		}
-		checkName = fmt.Sprintf("%s_chk_%d", table.Name, highest+1)
+		checkName = fmt.Sprintf("%s_chk_%d", checkTableName(table), highest+1)
 	}
 	for _, existing := range table.Checks {
 		if stmt.ConstraintName != "" && strings.EqualFold(existing.Name, stmt.ConstraintName) {
@@ -795,6 +795,9 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 	}
 	if bad := unknownColumnIn(stmt.ConstraintCheck, table.Columns); bad != "" {
 		return fmt.Errorf("Unknown column '%s' in 'check constraint %s expression'", bad, checkName) //nolint:staticcheck // MySQL's message (1054)
+	}
+	if err := checkAutoIncrementReference(checkName, stmt.ConstraintCheck, table.Columns); err != nil {
+		return err
 	}
 	if err := storableExprText(exprToSQL(stmt.ConstraintCheck), table.Columns); err != nil {
 		return err

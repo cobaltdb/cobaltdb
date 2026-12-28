@@ -206,6 +206,9 @@ func (c *Catalog) checkTableExpressionsAllowed(t *TableDef) error {
 		} else if bad := unknownColumnIn(expr, t.Columns); bad != "" {
 			return fmt.Errorf("Check constraint '%s' refers to non-existing column '%s'.", name, bad) //nolint:staticcheck // MySQL's message (3820)
 		}
+		if err := checkAutoIncrementReference(name, expr, t.Columns); err != nil {
+			return err
+		}
 		return storableExprText(text, t.Columns)
 	}
 	for _, col := range t.Columns {
@@ -221,6 +224,24 @@ func (c *Catalog) checkTableExpressionsAllowed(t *TableDef) error {
 		}
 	}
 	return nil
+}
+
+// checkAutoIncrementReference is MySQL's 3818 for a CHECK constraint
+// reading an AUTO_INCREMENT column (its value is assigned after checks).
+func checkAutoIncrementReference(name string, expr query.Expression, cols []ColumnDef) error {
+	var others []ColumnDef
+	auto := false
+	for _, col := range cols {
+		if col.AutoIncrement {
+			auto = true
+			continue
+		}
+		others = append(others, col)
+	}
+	if !auto || unknownColumnIn(expr, others) == "" || unknownColumnIn(expr, cols) != "" {
+		return nil
+	}
+	return fmt.Errorf("Check constraint '%s' cannot refer to an auto-increment column.", name) //nolint:staticcheck // MySQL's message (3818)
 }
 
 // defaultExprAllowed is MySQL's error for a DEFAULT (expr) it refuses:

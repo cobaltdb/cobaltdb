@@ -650,7 +650,11 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	if del, ok := stmt.(*query.DeleteStmt); ok && err == nil && del.Truncate && !db.catalog.IsTransactionActive() {
 		db.catalog.RestartAutoIncrement(del.Table)
 	}
-	if id, ok := explicitID(); ok && err == nil {
+	if id, ok := explicitID(); ok && err == nil && result.LastInsertID == 0 {
+		// A generated id wins over LAST_INSERT_ID(expr) in the same
+		// statement, as MySQL's THD::cleanup_after_query keeps it
+		// (INSERT ... ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)
+		// that also inserted rows).
 		result.LastInsertID = id
 	}
 	if sess != nil && err == nil {

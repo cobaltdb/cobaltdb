@@ -398,7 +398,7 @@ func (db *DB) checkAddedCheckColumns(table string, actions []*query.AlterTableSt
 		name := a.ConstraintName
 		if name == "" {
 			next++
-			name = fmt.Sprintf("%s_chk_%d", def.Name, next)
+			name = fmt.Sprintf("%s_chk_%d", catalog.GivenTableName(def.Name), next)
 		}
 		if bad := catalog.UnknownColumnIn(a.ConstraintCheck, cols); bad != "" {
 			return fmt.Errorf("Unknown column '%s' in 'check constraint %s expression'", bad, name) //nolint:staticcheck // MySQL's message (1054)

@@ -385,6 +385,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 				}
 				declTypes = ctasYearFunctionType(declTypes, stmt.AsSelect, i)
 				declTypes = ctasGroupConcatType(declTypes, stmt.AsSelect, i)
+				declTypes = ctasNullType(declTypes, stmt.AsSelect, i)
 				def := ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i)
 				db.ctasColumnDefault(def, origins, i, selected)
 				db.ctasSourceCollation(def, stmt, collations, i)
@@ -470,6 +471,25 @@ func ctasYearFunctionType(declTypes []string, sel query.Statement, i int) []stri
 	}
 	out := append([]string(nil), declTypes...)
 	out[i] = "YEAR"
+	return out
+}
+
+// ctasNullType makes a bare NULL item a VARBINARY(0) column, as MySQL's
+// CREATE TABLE ... SELECT NULL AS z does (it was TEXT).
+func ctasNullType(declTypes []string, sel query.Statement, i int) []string {
+	s, ok := sel.(*query.SelectStmt)
+	if !ok || i >= len(declTypes) || len(s.Columns) != len(declTypes) {
+		return declTypes
+	}
+	item := s.Columns[i]
+	if a, isAlias := item.(*query.AliasExpr); isAlias {
+		item = a.Expr
+	}
+	if _, isNull := item.(*query.NullLiteral); !isNull {
+		return declTypes
+	}
+	out := append([]string(nil), declTypes...)
+	out[i] = "VARBINARY(0)"
 	return out
 }
 
@@ -1574,14 +1594,21 @@ func applyCreateViewColumnList(stmt *query.CreateViewStmt) (*query.SelectStmt, e
 func (db *DB) executeDropView(ctx context.Context, stmt *query.DropViewStmt) (Result, error) {
 	names := append([]string{stmt.Name}, stmt.More...)
 	// DROP VIEW v1, v2 drops nothing when one is missing (MySQL 8's
-	// atomic DDL); a base table named is 1347 even with IF EXISTS.
-	var missing []string
+	// atomic DDL); a base table named is 1347, a note with IF EXISTS
+	// (the views named are still dropped).
+	var missing, views []string
 	for _, n := range names {
 		if _, err := db.catalog.GetView(n); err == nil {
+			views = append(views, n)
 			continue
 		}
 		if _, err := db.catalog.GetTable(n); err == nil {
-			return Result{}, fmt.Errorf("'%s' is not VIEW", n) //nolint:staticcheck // MySQL's message (1347)
+			notView := fmt.Errorf("'%s' is not VIEW", n) //nolint:staticcheck // MySQL's message (1347)
+			if !stmt.IfExists {
+				return Result{}, notView
+			}
+			catalog.NoteNote(notView)
+			continue
 		}
 		missing = append(missing, n)
 	}
@@ -1591,7 +1618,7 @@ func (db *DB) executeDropView(ctx context.Context, stmt *query.DropViewStmt) (Re
 	for _, n := range missing {
 		catalog.NoteNote(fmt.Errorf("Unknown table '%s'", n)) //nolint:staticcheck // MySQL's note 1051
 	}
-	for _, n := range names {
+	for _, n := range views {
 		if err := db.catalog.DropView(n); err != nil && !stmt.IfExists {
 			return Result{}, err
 		}
@@ -2386,6 +2413,6 @@ func renumberCopiedChecks(create *query.CreateTableStmt, _ string) {
 		return strings.ToLower(*names[i]) < strings.ToLower(*names[j])
 	})
 	for k, name := range names {
-		*name = fmt.Sprintf("%s_chk_%d", create.Table, k+1)
+		*name = fmt.Sprintf("%s_chk_%d", catalog.GivenTableName(create.Table), k+1)
 	}
 }

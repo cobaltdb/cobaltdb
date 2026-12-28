@@ -323,6 +323,10 @@ func rowCountArguments(stmt query.Statement, args []interface{}) error {
 	return err
 }
 
+// maxRowCountArgument is the largest LIMIT/OFFSET argument kept as
+// given: the parser's cap for literals (2^62).
+const maxRowCountArgument = 1 << 62
+
 func rowCountArgument(arg *interface{}) error {
 	switch v := (*arg).(type) {
 	case nil:
@@ -331,11 +335,22 @@ func rowCountArgument(arg *interface{}) error {
 		if v < 0 {
 			return fmt.Errorf("unsigned integer value is out of range in 'EXECUTE'")
 		}
+		if v > maxRowCountArgument {
+			*arg = int64(maxRowCountArgument)
+		}
 	case int:
 		if v < 0 {
 			return fmt.Errorf("unsigned integer value is out of range in 'EXECUTE'")
 		}
 	case uint64:
+		// A count past BIGINT (18446744073709551615, "all rows") is
+		// capped as the parser caps a literal one (capRowCountLiteral),
+		// so LIMIT + OFFSET stay in range.
+		if v > maxRowCountArgument {
+			*arg = int64(maxRowCountArgument)
+		} else {
+			*arg = int64(v)
+		}
 	default:
 		return errExecuteArguments
 	}

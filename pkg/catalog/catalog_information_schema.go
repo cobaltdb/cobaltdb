@@ -1499,7 +1499,7 @@ func tableChecks(t *TableDef) []checkConstraint {
 		for {
 			n++
 			// A frozen or user-given name takes its number (freezeCheckNames).
-			if generated := fmt.Sprintf("%s_chk_%d", t.Name, n); !taken[strings.ToLower(generated)] {
+			if generated := fmt.Sprintf("%s_chk_%d", checkTableName(t), n); !taken[strings.ToLower(generated)] {
 				return generated
 			}
 		}

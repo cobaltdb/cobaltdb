@@ -1222,7 +1222,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   LAST_INSERT_ID() keeps generated values only; a keyless table's hidden
   row numbers are not insert ids (`reportedInsertID`).
   `LAST_INSERT_ID(expr)` records expr as the statement's insert id
-  (`catalog.BindExplicitLastInsertID`, bound in `DB.Exec`).
+  (`catalog.BindExplicitLastInsertID`, bound in `DB.Exec`) unless the
+  statement generated one (an ODKU that also inserted rows). INSERT
+  IGNORE ... ON DUPLICATE KEY UPDATE notes the error of an update it
+  skips (1062) and counts it a duplicate (`Result.ignoredUpdates`).
   `LAST_INSERT_ID()`, `ROW_COUNT()`, `FOUND_ROWS()` and
   `DATABASE()`/`SCHEMA()` are session values substituted the same way
   (the literal keeps the function in its `Session` field, typed by
@@ -1849,7 +1852,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     for IN lists mixing them, `joinColumnsFold` for joins; a folded
     '-2' is no number); `BINARY x` and
     `COLLATE utf8mb4_bin` force byte-wise. Both parse to the function
-    `query.CollateFunction`. Folding is applied by `BinaryExpr`, `InExpr`
+    `query.CollateFunction`. In MySQL sessions an unknown collation is
+    1273 and a string literal of another character set than the
+    collation's (introducer, binary for hex, else the connection's) 1253
+    (`EvalContext.CheckCollate`, `catalog_collate_check.go`; columns are
+    not checked, as they are stored as utf8mb4). Folding is applied by `BinaryExpr`, `InExpr`
     (lists), `BetweenExpr` and `LikeExpr` through the optional
     `query.CollationEvaluator` (implemented by `EvalContext`; the column
     lookup runs only once some column folds, `Catalog.foldingCollations`),
@@ -2339,7 +2346,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `*query.SelectStmt`. `x op ANY|SOME|ALL (SELECT ...)` is an `InExpr`
   with `Compare`/`All` set (`= ANY` is IN, `<> ALL` is NOT IN), evaluated
   by `EvalContext.EvalQuantifiedSubquery`; code that copies an `InExpr`
-  must copy those fields. A scalar subquery of more than one column is
+  must copy those fields. A LIMIT in such a subquery's own query
+  expression (through the parser's `__derived_n` wrappers, not real
+  derived tables) is 1235 when parsed (`queryExprHasLimit`), and
+  `IN ((SELECT ...))` is an IN subquery. A scalar subquery of more than one column is
   1241 (`EvalSubquery`). `(a, b) IN (SELECT ...)` is an `InExpr` whose Expr is a
   `*query.RowExpr` (`EvalRowInSubquery`; a cached result of 32+ rows is
   keyed by its most distinct column, `rowInIndex`); `(a, b) op (SELECT x, y)`
@@ -3487,7 +3497,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   add new statement kinds there), CTE names shadowing. DROP TEMPORARY TABLE
   drops temporary tables only (`DropTableStmt.Temporary`);
   `ReleaseSessionLocks` drops the session's temporary tables. SHOW
-  CREATE and error messages show the given name. `query.CloneStatement`
+  CREATE and error messages show the given name, and so do generated CHECK names
+  (`catalog.GivenTableName`, `checkTableName`). `query.CloneStatement`
   keeps shared nodes shared (`astCloner`): a multi-table DELETE pairs its
   JOIN tables and USING list by pointer.
 - **Stored program definitions** are checked at CREATE PROCEDURE/
@@ -3555,7 +3566,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   OUT row. Every SELECT a procedure runs is a result set of the CALL, in
   order (`Rows.NextResultSet`, `Rows.FromCall`); the MySQL protocol sends
   them with SERVER_MORE_RESULTS_EXISTS and ends the CALL with an OK packet
-  (`sendCallResults`, for clients with CLIENT_MULTI_RESULTS). Statements a body runs record
+  (`sendCallResults`, for clients with CLIENT_MULTI_RESULTS); a CALL
+  failing after its body produced result sets returns
+  `*engine.CallResultsError`, whose result sets the protocol sends
+  before the error (`sendCallResultsThenError`). Statements a body runs record
   ROW_COUNT()/LAST_INSERT_ID() in the session, and the catalog's
   niladic session functions read it through the bound user variable
   store (`catalog.SessionValues`), since bodies are parsed at CREATE. A nested

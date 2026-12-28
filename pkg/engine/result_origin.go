@@ -522,6 +522,8 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		return !nullable // DATABASE() is NULL without a database
 	}
 	switch x := e.(type) {
+	case *query.UserVarAssign:
+		return exprNotNull(x.Value, lookup, depth+1) // @x := e is e
 	case *query.NumberLiteral:
 		return x.SysVar == "" && x.UserVar == "" // @@autocommit and @v are nullable in MySQL
 	case *query.StringLiteral:

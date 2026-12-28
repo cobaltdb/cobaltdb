@@ -36,7 +36,10 @@ type Result struct {
 	// of a multi-row INSERT/REPLACE, INSERT ... SELECT, ALTER TABLE and
 	// CREATE TABLE ... SELECT (hasInfo); see RecordsInfo.
 	records, duplicates int64
-	hasInfo             bool
+	// ignoredUpdates counts the ON DUPLICATE KEY UPDATE updates an INSERT
+	// IGNORE skipped (duplicates in MySQL's info).
+	ignoredUpdates int64
+	hasInfo        bool
 	// message is another OK packet info text ("Statement prepared" for
 	// an SQL PREPARE); see Message.
 	message string
