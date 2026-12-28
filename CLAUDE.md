@@ -2142,6 +2142,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     default NULL; ERROR ON ERROR/EMPTY gives MySQL's 3156, 3665, 3666 and
     3669, `jsonTableColumnValue`; repeated column names are 1060,
     `duplicateJSONTableColumn`). `[INNER] JOIN` without ON is a cross join.
+    A document reading an outer query's column is substituted like any
+    outer reference (`resolveOuterRefsInDerived`; bare names through
+    `outerUnqualifiedNames`, JSON_TABLE columns counted by
+    `queryScopeColumns`).
     `LATERAL (SELECT ...) alias` (`TableRef.Lateral`) is expanded by the
     same pass (`expandOneLateral`; `mergeLateral` is shared): the subquery
     runs per row of the one earlier table it references, with that row's
@@ -2225,7 +2229,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   2^depth (derived tables are memoized per select node,
   `derivedMemoKey`; COALESCE measures each argument once), and parser
   look-aheads that backtrack keep what they parsed (`keepLookahead`,
-  `takeLookahead`). `TestNestedExpressionCost` covers the known shapes.
+  `takeLookahead`). The outer-reference resolver returns a nested
+  subquery's own node when nothing in it changed (`subqueryChanged`):
+  caches keyed by the node missed every copy, and nested IN/EXISTS ran
+  2^depth times; a CTE's collations come from its materialized result
+  before its view registration (`refColumnCollations`), and a view's
+  column origins reuse its body's (`derivedColumnOriginsOf`).
+  `TestNestedExpressionCost` covers the known shapes.
 - **CTEs naming themselves** — a CTE whose body reads its own name
   without a UNION is 3573 under RECURSIVE; otherwise the name is the
   table of that name, so the body is materialized before the CTE exists

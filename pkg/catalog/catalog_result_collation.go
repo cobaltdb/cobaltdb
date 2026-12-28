@@ -196,6 +196,20 @@ func (c *Catalog) refColumnCollations(ref *query.TableRef, depth int) []namedCol
 	case ref.JoinGroup != nil:
 		return nil
 	}
+	// A materialized CTE first, as the select path resolves the name:
+	// its collations are worked out already, while its view registration
+	// was walked again per reference (a chain of CTEs each reading the
+	// one before twice cost 2^depth).
+	if rs, ok := c.lookupCTEResult(ref.Name); ok {
+		out := make([]namedCollation, len(rs.columns))
+		for i, n := range rs.columns {
+			out[i].name = n
+			if i < len(rs.collations) {
+				out[i].collation = rs.collations[i]
+			}
+		}
+		return out
+	}
 	if t, ok := c.tables[ref.Name]; ok {
 		out := make([]namedCollation, len(t.Columns))
 		for i, col := range t.Columns {
@@ -216,16 +230,6 @@ func (c *Catalog) refColumnCollations(ref *query.TableRef, depth int) []namedCol
 	}
 	if v, ok := c.views[ref.Name]; ok {
 		return c.resultColumnCollations(v, depth+1)
-	}
-	if rs, ok := c.lookupCTEResult(ref.Name); ok {
-		out := make([]namedCollation, len(rs.columns))
-		for i, n := range rs.columns {
-			out[i].name = n
-			if i < len(rs.collations) {
-				out[i].collation = rs.collations[i]
-			}
-		}
-		return out
 	}
 	return nil
 }

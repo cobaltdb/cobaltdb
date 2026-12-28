@@ -307,8 +307,14 @@ func (db *DB) derivedColumnOrigins(sub *query.SelectStmt) ([]ColumnOrigin, bool)
 	if sub == nil || len(sub.Columns) == 0 {
 		return nil, false
 	}
-	inner := db.resultColumnOrigins(sub, nil)
-	if inner == nil {
+	return db.derivedColumnOriginsOf(sub, db.resultColumnOrigins(sub, nil))
+}
+
+// derivedColumnOriginsOf is derivedColumnOrigins given sub's own result
+// origins (viewColumnOrigins has them already: worked out twice per view,
+// a chain of views each joining the one before twice cost 4^depth).
+func (db *DB) derivedColumnOriginsOf(sub *query.SelectStmt, inner []ColumnOrigin) ([]ColumnOrigin, bool) {
+	if sub == nil || len(sub.Columns) == 0 || inner == nil {
 		return nil, false
 	}
 	var names []string
@@ -455,7 +461,7 @@ func (db *DB) viewColumnOrigins(name, alias string, single bool) ([]ColumnOrigin
 	if inner == nil {
 		return nil, false
 	}
-	cols, ok := db.derivedColumnOrigins(body)
+	cols, ok := db.derivedColumnOriginsOf(body, inner)
 	if !ok || len(cols) != len(inner) {
 		return nil, false
 	}

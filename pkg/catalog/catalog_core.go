@@ -3505,6 +3505,12 @@ func (c *Catalog) queryScopeColumns(q *query.SelectStmt) (map[string]bool, bool)
 		if ref == nil {
 			return false
 		}
+		if ref.JSONTable != nil {
+			for _, n := range ref.JSONTable.Names() {
+				inner[toLowerFast(n)] = true // its COLUMNS, nested ones too
+			}
+			return true
+		}
 		if ref.Subquery == nil && ref.SubqueryStmt == nil {
 			if view, ok := c.views[ref.Name]; ok {
 				names, ok := derivedSelectColumnNames(view)
@@ -3619,6 +3625,26 @@ func (c *Catalog) outerUnqualifiedNames(subquery *query.SelectStmt, outerColumns
 					} else {
 						names[prefix+lower] = outerResolutionClauses[i]
 					}
+				}
+			}
+		}
+		// A JSON_TABLE document may read an outer column by its bare name
+		// (JSON_TABLE(doc, ...) in a subquery of the table holding doc).
+		// Names two outer columns have are left alone.
+		for _, ref := range append([]*query.TableRef{q.From}, joinTables(q)...) {
+			if ref == nil || ref.JSONTable == nil || ref.JSONTable.Expr == nil {
+				continue
+			}
+			for _, name := range unqualifiedColumnNames(ref.JSONTable.Expr) {
+				lower := toLowerFast(name)
+				if inner[lower] || blocked[lower] || outerCount[lower] != 1 {
+					continue
+				}
+				if names == nil {
+					names = map[string]string{}
+				}
+				if _, seen := names[prefix+lower]; !seen {
+					names[prefix+lower] = ""
 				}
 			}
 		}
@@ -3791,6 +3817,19 @@ func derivedQueriesOf(q *query.SelectStmt) []derivedQuery {
 func resolveOuterRefsInDerived(ref *query.TableRef, outerRow []interface{}, outerColumns []ColumnDef, innerTables map[string]bool) *query.TableRef {
 	if ref == nil {
 		return nil
+	}
+	if jt := ref.JSONTable; jt != nil && jt.Expr != nil {
+		// JSON_TABLE's document may read the outer query's row (MySQL's
+		// outer references): JSON_TABLE(o.doc, ...) in a subquery failed
+		// with "unknown column in the document argument".
+		if doc := resolveOuterRefsInExpr(jt.Expr, outerRow, outerColumns, innerTables); doc != jt.Expr {
+			copiedJT := *jt
+			copiedJT.Expr = doc
+			copied := *ref
+			copied.JSONTable = &copiedJT
+			return &copied
+		}
+		return ref
 	}
 	if ref.Subquery != nil {
 		resolved := resolveOuterRefsInNestedQuery(ref.Subquery, outerRow, outerColumns, innerTables)
@@ -4115,17 +4154,29 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 		}
 		sub := e.Subquery
 		if sub != nil {
-			sub = resolveOuterRefsInNestedQuery(sub, outerRow, outerColumns, innerTables)
-			changed = true
+			// An unchanged subquery keeps its node: a copy made per
+			// resolution missed the subquery caches keyed by it, so
+			// nested IN subqueries ran 2^depth times.
+			if resolved := resolveOuterRefsInNestedQuery(sub, outerRow, outerColumns, innerTables); subqueryChanged(sub, resolved) {
+				sub, changed = resolved, true
+			}
 		}
 		if changed {
 			return &query.InExpr{Expr: left, List: newList, Not: e.Not, Subquery: sub, Compare: e.Compare, All: e.All}
 		}
 		return e
 	case *query.SubqueryExpr:
-		return &query.SubqueryExpr{Query: resolveOuterRefsInNestedQuery(e.Query, outerRow, outerColumns, innerTables)}
+		resolved := resolveOuterRefsInNestedQuery(e.Query, outerRow, outerColumns, innerTables)
+		if e.Query != nil && !subqueryChanged(e.Query, resolved) {
+			return e
+		}
+		return &query.SubqueryExpr{Query: resolved}
 	case *query.ExistsExpr:
-		return &query.ExistsExpr{Subquery: resolveOuterRefsInNestedQuery(e.Subquery, outerRow, outerColumns, innerTables), Not: e.Not}
+		resolved := resolveOuterRefsInNestedQuery(e.Subquery, outerRow, outerColumns, innerTables)
+		if e.Subquery != nil && !subqueryChanged(e.Subquery, resolved) {
+			return e
+		}
+		return &query.ExistsExpr{Subquery: resolved, Not: e.Not}
 	case *query.BetweenExpr:
 		expr := resolveOuterRefsInExpr(e.Expr, outerRow, outerColumns, innerTables)
 		lower := resolveOuterRefsInExpr(e.Lower, outerRow, outerColumns, innerTables)
@@ -5955,4 +6006,15 @@ func (cat *Catalog) expandUsingStar(columns []query.Expression, sources []*query
 	out = append(out, columns[:starAt]...)
 	out = append(out, expanded...)
 	return append(out, columns[starAt+1:]...)
+}
+
+// joinTables is the tables q joins after its FROM.
+func joinTables(q *query.SelectStmt) []*query.TableRef {
+	out := make([]*query.TableRef, 0, len(q.Joins))
+	for _, j := range q.Joins {
+		if j != nil {
+			out = append(out, j.Table)
+		}
+	}
+	return out
 }
