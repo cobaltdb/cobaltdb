@@ -16,6 +16,9 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 )
 
+// version is injected at build time via -ldflags="-X main.version=...".
+var version = "dev"
+
 // Migration represents a single migration
 type Migration struct {
 	Version   int64
@@ -363,9 +366,12 @@ func createMigration(dir, name string) error {
 		return fmt.Errorf("failed to get next version: %w", err)
 	}
 
-	// Sanitize name
-	name = strings.ToLower(name)
+	// Sanitize and validate name against path traversal.
+	name = strings.TrimSpace(strings.ToLower(name))
 	name = strings.ReplaceAll(name, " ", "_")
+	if name == "" || strings.Contains(name, "/") || strings.Contains(name, "\\") || strings.Contains(name, "..") {
+		return fmt.Errorf("invalid migration name %q: must not contain path separators or '..'", name)
+	}
 
 	// Create migration files
 	timestamp := time.Now().Format("20060102150405")

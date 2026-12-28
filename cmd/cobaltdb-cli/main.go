@@ -721,7 +721,9 @@ func runInteractive(path string, inMemory bool) {
 
 		// Meta commands only when not in multi-line mode
 		if !inMultiLine && strings.HasPrefix(line, ".") {
-			handleMetaCommand(line, db, state)
+			if handleMetaCommand(line, db, state) {
+				break
+			}
 			continue
 		}
 
@@ -754,14 +756,14 @@ func runInteractive(path string, inMemory bool) {
 	}
 }
 
-func handleMetaCommand(line string, db *engine.DB, state *sessionState) {
+func handleMetaCommand(line string, db *engine.DB, state *sessionState) bool {
 	parts := strings.Fields(line)
 	cmd := strings.ToLower(parts[0])
 
 	switch cmd {
 	case ".quit", ".exit":
 		fmt.Println("Goodbye!")
-		os.Exit(0)
+		return true
 
 	case ".help":
 		printHelp()
@@ -770,7 +772,7 @@ func handleMetaCommand(line string, db *engine.DB, state *sessionState) {
 		if len(parts) < 2 {
 			fmt.Printf("Current mode: %s\n", state.mode)
 			fmt.Println("Usage: .mode table|csv|json|line")
-			return
+			return false
 		}
 		m := strings.ToLower(parts[1])
 		switch m {
@@ -780,13 +782,13 @@ func handleMetaCommand(line string, db *engine.DB, state *sessionState) {
 		default:
 			fmt.Printf("Unknown mode: %s. Supported: table, csv, json, line\n", m)
 		}
-		return
+		return false
 
 	case ".timer":
 		if len(parts) < 2 {
 			fmt.Printf("Timer: %s\n", map[bool]string{true: "on", false: "off"}[state.timer])
 			fmt.Println("Usage: .timer on|off")
-			return
+			return false
 		}
 		switch strings.ToLower(parts[1]) {
 		case "on":
@@ -798,13 +800,13 @@ func handleMetaCommand(line string, db *engine.DB, state *sessionState) {
 		default:
 			fmt.Println("Usage: .timer on|off")
 		}
-		return
+		return false
 
 	case ".headers":
 		if len(parts) < 2 {
 			fmt.Printf("Headers: %s\n", map[bool]string{true: "on", false: "off"}[state.headers])
 			fmt.Println("Usage: .headers on|off")
-			return
+			return false
 		}
 		switch strings.ToLower(parts[1]) {
 		case "on":
@@ -816,13 +818,13 @@ func handleMetaCommand(line string, db *engine.DB, state *sessionState) {
 		default:
 			fmt.Println("Usage: .headers on|off")
 		}
-		return
+		return false
 
 	case ".tables":
 		tables := db.Tables()
 		if len(tables) == 0 {
 			fmt.Println("No tables found.")
-			return
+			return false
 		}
 		sort.Strings(tables)
 		for _, t := range tables {
@@ -843,12 +845,12 @@ func handleMetaCommand(line string, db *engine.DB, state *sessionState) {
 				fmt.Println(schema)
 				fmt.Println()
 			}
-			return
+			return false
 		}
 		schema, err := db.TableSchema(parts[1])
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			return
+			return false
 		}
 		fmt.Println(schema)
 
@@ -858,7 +860,7 @@ func handleMetaCommand(line string, db *engine.DB, state *sessionState) {
 			fmt.Println("       .backup list")
 			fmt.Println("       .backup restore <id>")
 			fmt.Println("       .backup delete <id>")
-			return
+			return false
 		}
 		handleBackupCommand(parts[1:], db)
 
@@ -866,7 +868,7 @@ func handleMetaCommand(line string, db *engine.DB, state *sessionState) {
 		data, err := db.GetMetrics()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			return
+			return false
 		}
 		fmt.Println(string(data))
 
@@ -882,7 +884,7 @@ func handleMetaCommand(line string, db *engine.DB, state *sessionState) {
 	case ".import":
 		if len(parts) < 3 {
 			fmt.Println("Usage: .import <file.csv> <table>")
-			return
+			return false
 		}
 		if err := importCSV(db, parts[1], parts[2]); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -891,7 +893,7 @@ func handleMetaCommand(line string, db *engine.DB, state *sessionState) {
 	case ".export":
 		if len(parts) < 3 {
 			fmt.Println("Usage: .export <table> <file.csv> [--format csv|json]")
-			return
+			return false
 		}
 		format := "csv"
 		if len(parts) > 4 && parts[3] == "--format" {
@@ -913,7 +915,7 @@ func handleMetaCommand(line string, db *engine.DB, state *sessionState) {
 	case ".restore":
 		if len(parts) < 2 {
 			fmt.Println("Usage: .restore <file.sql>")
-			return
+			return false
 		}
 		if err := restoreDatabase(db, parts[1]); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -922,6 +924,7 @@ func handleMetaCommand(line string, db *engine.DB, state *sessionState) {
 	default:
 		fmt.Printf("Unknown command: %s\nType '.help' for available commands.\n", cmd)
 	}
+	return false
 }
 
 // Subcommand handlers

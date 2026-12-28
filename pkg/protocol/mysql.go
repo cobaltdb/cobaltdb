@@ -3064,6 +3064,12 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 		return c.sendErrorPacket(1153, "query too large: it exceeds max_allowed_packet")
 	}
 	sql = strings.TrimSpace(sql)
+	// Deny preparation of statements the user may not execute BEFORE validating
+	// SQL or probing metadata so unauthorized users cannot probe schema details.
+	if err := c.authorizeStatement(sql); err != nil {
+		return c.sendErrorPacket(mysqlErrAccessDenied, sanitizeMySQLError(err))
+	}
+
 	ctx, cancel := c.queryContext()
 	defer cancel()
 
@@ -3079,12 +3085,6 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 	}
 	if len(c.getStmtMap()) >= maxMySQLPreparedStmts {
 		return c.sendErrorPacket(1461, fmt.Sprintf("Can't create more than max_prepared_stmt_count statements (current value: %d)", maxMySQLPreparedStmts))
-	}
-
-	// Deny preparation of statements the user may not execute (the metadata
-	// probe below actually runs read statements against the engine).
-	if err := c.authorizeStatement(sql); err != nil {
-		return c.sendErrorPacket(mysqlErrAccessDenied, sanitizeMySQLError(err))
 	}
 
 	var numColumns int
@@ -3533,6 +3533,7 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 	if id := result.OKInsertID(); id > 0 {
 		lastInsertID = uint64(id)
 	}
+	c.recordBinlogStatement(stmt.sql, rowsAffected)
 
 	return c.sendOKPacketInfo(rowsAffected, lastInsertID, c.updateInfo(result))
 }
