@@ -378,6 +378,20 @@ func (db *DB) GetIndexRecommendations() []*advisor.IndexRecommendation {
 	return db.indexAdvisor.Recommendations(existing)
 }
 
+// SetIndexAdvisorEnabled enables or disables synchronous per-query index
+// advisor analysis on the hot query path.
+func (db *DB) SetIndexAdvisorEnabled(enabled bool) {
+	if db == nil {
+		return
+	}
+	db.indexAdvisorDisabled.Store(!enabled)
+}
+
+// IndexAdvisorEnabled reports whether per-query index advisor analysis is active.
+func (db *DB) IndexAdvisorEnabled() bool {
+	return db != nil && db.indexAdvisor != nil && !db.indexAdvisorDisabled.Load()
+}
+
 // ResetIndexAdvisor clears all recorded query patterns.
 
 func (db *DB) ResetIndexAdvisor() {

@@ -178,8 +178,9 @@ type DB struct {
 	scheduler *scheduler.Scheduler
 
 	// IndexAdvisor analyzes queries and recommends missing indexes
-	indexAdvisor *advisor.IndexAdvisor
-	status       *serverStatus // SHOW STATUS counters (status.go)
+	indexAdvisor         *advisor.IndexAdvisor
+	indexAdvisorDisabled atomic.Bool
+	status               *serverStatus // SHOW STATUS counters (status.go)
 }
 
 // LastPanicRecovery returns the latest panic recovered from Exec or Query.

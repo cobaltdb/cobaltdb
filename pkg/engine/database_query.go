@@ -532,7 +532,7 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 		}
 		stmt = db.applyAutoIsNull(ctx, sql, stmt) // sql_auto_is_null (auto_is_null.go)
 		// Feed statement to index advisor for pattern analysis
-		if db.indexAdvisor != nil {
+		if db.indexAdvisor != nil && !db.indexAdvisorDisabled.Load() {
 			db.indexAdvisor.Analyze(stmt)
 		}
 		return nil
