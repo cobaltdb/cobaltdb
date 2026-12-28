@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-28
+
+### Added
+
+- **CI/Release:** Added `.github/workflows/release.yml` to build cross-compiled
+  binaries (`make release`), verify `checksums.txt`, and publish GitHub
+  Releases automatically on `v*` tag pushes.
+
+### Security & Hardening
+
+- **`pkg/security` (RLS):** Fixed inverted `AND`/`OR` and `NOT` operator
+  precedence to match SQL (`OR < AND < NOT`, preserving `BETWEEN ... AND ...`),
+  enforced fail-closed SQL `NULL` semantics across comparisons, `IN`/`NOT IN`,
+  and `LIKE`/`NOT LIKE`, fixed `parseValueList` panic on lone quotes and
+  quoted commas, and bounded expression nesting depth (`maxRLSExprDepth = 64`).
+- **`pkg/protocol`:** Enforced admin privilege (`1227`) and audit logging with
+  `SOURCE_PASSWORD`/`MASTER_PASSWORD` redaction on all replication and binlog
+  commands (`COM_REGISTER_REPLICA`, `COM_BINLOG_DUMP_GTID`, `CHANGE REPLICATION
+  SOURCE TO`, `START`/`STOP`/`RESET REPLICA`, `SHOW REPLICA STATUS`, `FLUSH
+  BINARY LOGS`, `SHOW BINARY LOG STATUS`/`LOGS`); moved `authorizeStatement`
+  ahead of `ValidateSQLForSession` in `COM_STMT_PREPARE`; recorded prepared
+  statement writes in binlog; unescaped SQL doubled quotes in replication
+  options.
+- **`pkg/auth` & `pkg/server`:** Revoked native wire auth sessions on
+  disconnect and re-authentication (preventing session-table exhaustion DoS);
+  keyed HTTP per-client rate limiting strictly on peer IP instead of spoofable
+  `X-Client-ID`; fixed case-sensitivity bypass in `BindCurrentUser` and
+  database-case consistency in `GrantPermission`/`RevokePermission`.
+- **`pkg/logger` & `pkg/replication`:** Escaped CR/LF in text log output and
+  sorted fields deterministically; made `ParseLevel` case-insensitive; switched
+  replication CRC32 to hardware-accelerated `hash/crc32.ChecksumIEEE`; added
+  `maxReplicationSlaves = 256` cap and bounded `DecodeRowsPayload` initial
+  allocation.
+- **`pkg/engine`, `pkg/scheduler`, `cmd/cobaltdb-cli`, `cmd/cobaltdb-migrate`:**
+  Masked binlog `TableID` to 48 bits; fixed scheduler worker disable/re-enable
+  `JobStatusRunning` race and retry timer leak; fixed `.quit`/`.exit` in
+  `cobaltdb-cli` to run `defer db.Close()`; added `version` variable and path
+  traversal validation to `cobaltdb-migrate`.
+
 ### Fixed
 
 - A multi-action ALTER TABLE reports the error MySQL 8.4 reports when several actions fail, in MySQL's phase order: a dropped column a foreign key of the table needs (1828, also next to a DROP FOREIGN KEY of another or a missing key), missing drop targets (1091), the new keys in statement order (a second primary key 1068, also before an added column's 1171; a missing key column 1072; a whole TEXT/BLOB column 1170), a dropped index a foreign key needs that no other action replaces (1553), the column types of the table's foreign keys, existing and added, over every MODIFY/CHANGE (3780), a copy renaming a foreign key's column (1846), the types of foreign keys referencing the table (3780), defaults (1067), row conversions (1366) and CHECK expressions (1054). Each used to come out in action order, so a later DEFAULT, CHECK or row error hid the one MySQL gives
