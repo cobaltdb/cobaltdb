@@ -1735,7 +1735,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   with a number bound, is the chosen date's DOUBLE or 0,
   `mixedTemporalExtreme`, `mixedExtremeNumber`, the engine's
   `mixedTemporalExtremeDecl`); of TIME values only they are a TIME
-  (`temporalExprBase`, `temporalExpr`); with a DOUBLE argument they compare numbers as
+  (`temporalExprBase`, `temporalExpr`), of a TIME and other values a
+  VARCHAR of the chosen argument's text, compared as strings
+  (`mixedTimeExtreme`: LEAST(TIME'00:00:00.0000', 0) is '0'); with a DOUBLE argument they compare numbers as
   doubles (`doubleExtremeArguments`); with a JSON argument they compare
   every argument as text, a JSON one as its JSON text (`jsonExtreme`:
   LEAST(5, j->'$.k') of "v" is '"v"'). SUM/AVG/STD/BIT_* of a temporal
@@ -2099,7 +2101,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (`PadTemporalDigits`): DATETIME UNION DATETIME(3) keeps
     '... 00:00:00.000' once. The engine's set operation sort orders TIME
     texts as durations (`catalog.CompareTimeTexts` in
-    `compareUnionValues`). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
+    `compareUnionValues`); in MySQL sessions it leaves ties as filesort
+    of the temporary table does (`catalog.FilesortTemporaryOrder` from
+    `applyUnionOrderBy`, `unionOrder.filesortShape`: std::sort, the
+    bounded queue with a LIMIT, records within the sort buffer, text keys
+    only up to 100 rows). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
     `DB.executeUnion`, whose UNION de-duplicates through
     `distinctSetOpRows`, `set_op_dedupe.go`, and derived `executeCTEUnion`) compare and sort the
     columns that fold folded (`setOpFolds`, from the first branch's

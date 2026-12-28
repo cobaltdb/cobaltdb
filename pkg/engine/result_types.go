@@ -430,6 +430,8 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				out = append(out, temporalStringDecl)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDeclFor(expr, lookup))
+			} else if mixedTimeExtreme(e, lookup) {
+				out = append(out, mixedTimeExtremeType(e, lookup))
 			} else if typ, ok := stringBranchType(e, lookup); ok {
 				out = append(out, typ) // IF(c, s, id): VARCHAR of the longest branch
 			} else if typ, ok := stringFunctionType(e, lookup); ok {
@@ -1212,7 +1214,7 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 	if s, ok := sameScaleBranches(expr, lookup, depth); ok {
 		return s, scaleDecimal
 	}
-	if fc, ok := expr.(*query.FunctionCall); ok && mixedTemporalExtremeDecl(fc, lookup) {
+	if fc, ok := expr.(*query.FunctionCall); ok && (mixedTemporalExtremeDecl(fc, lookup) || mixedTimeExtreme(fc, lookup)) {
 		return 0, scaleUnknown // a string, a DOUBLE in arithmetic
 	}
 	switch c := expr.(type) {
@@ -3807,6 +3809,72 @@ func mixedTemporalExtremeDecl(fc *query.FunctionCall, lookup func(qualifier, col
 		}
 	}
 	return date && other
+}
+
+// mixedTimeExtreme reports GREATEST/LEAST of a TIME argument (a TIME
+// column or expression) and other values, no DATE/DATETIME/TIMESTAMP
+// among them: MySQL compares them as strings and returns the chosen argument's
+// text, a VARCHAR (LEAST(TIME'00:00:00.0000', 0) is '0', not 0.0000).
+func mixedTimeExtreme(fc *query.FunctionCall, lookup func(qualifier, column string) string) bool {
+	if n := strings.ToUpper(fc.Name); n != "GREATEST" && n != "LEAST" {
+		return false
+	}
+	timeArg, number := false, false
+	for _, a := range fc.Args {
+		if _, ok := a.(*query.NullLiteral); ok {
+			continue
+		}
+		var typ string
+		switch c := a.(type) {
+		case *query.Identifier:
+			typ = lookup("", c.Name)
+		case *query.QualifiedIdentifier:
+			typ = lookup(c.Table, c.Column)
+		default:
+			typ = staticTemporalType(a, lookup, 0)
+		}
+		switch hintBase(strings.ToUpper(typ)) {
+		case "TIME":
+			timeArg = true
+			continue
+		case "DATE", "DATETIME", "TIMESTAMP", "YEAR":
+			return false
+		}
+		number = true // a number or string: compared as text
+	}
+	return timeArg && number
+}
+
+// mixedTimeExtremeType is mixedTimeExtreme's VARCHAR, as long as its
+// longest argument's text (a TIME(fsp) is 10 characters, plus fsp + 1).
+func mixedTimeExtremeType(fc *query.FunctionCall, lookup func(qualifier, column string) string) string {
+	n := 1
+	for _, a := range fc.Args {
+		l := 0
+		var typ string
+		switch c := a.(type) {
+		case *query.NullLiteral:
+			continue
+		case *query.Identifier:
+			typ = lookup("", c.Name)
+		case *query.QualifiedIdentifier:
+			typ = lookup(c.Table, c.Column)
+		default:
+			typ = staticTemporalType(a, lookup, 0)
+		}
+		if hintBase(strings.ToUpper(typ)) == "TIME" {
+			l = 10
+			if fsp, kind := declaredScale(typ); kind == scaleDecimal && fsp > 0 {
+				l += fsp + 1
+			}
+		} else if m, ok := operandLength(a, lookup, 0); ok {
+			l = m
+		}
+		if l > n {
+			n = l
+		}
+	}
+	return "VARCHAR(" + strconv.Itoa(n) + ")"
 }
 
 // setOpTextMarker starts the type commonSetOpType is given for a side

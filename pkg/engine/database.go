@@ -2053,7 +2053,19 @@ func (db *DB) unionOfIn(stmt *query.UnionStmt, args []interface{}, branch func(*
 
 	// Apply ORDER BY if present
 	if len(stmt.OrderBy) > 0 {
-		if err := db.applyUnionOrderBy(combined, columns, stmt.OrderBy, folds, declTypes); err != nil {
+		maxRows := -1
+		if stmt.Limit != nil {
+			if limit, ok := evalSetOpNumeric(stmt.Limit, args); ok && limit >= 0 {
+				maxRows = limit
+				if stmt.Offset != nil {
+					if offset, ok := evalSetOpNumeric(stmt.Offset, args); ok && offset > 0 {
+						maxRows += offset
+					}
+				}
+			}
+		}
+		var err error
+		if combined, err = db.applyUnionOrderBy(combined, columns, stmt.OrderBy, folds, declTypes, maxRows); err != nil {
 			return nil, err
 		}
 	}
@@ -2259,10 +2271,10 @@ func normalizeRowKey(row []interface{}) string {
 // value, so UNION ... ORDER BY put NULLs first in ascending order. An ORDER BY
 // term that names no result column, or a position outside the result, is an
 // error instead of being skipped.
-func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds, declTypes []string) error {
+func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds, declTypes []string, maxRows int) ([][]interface{}, error) {
 	o, err := db.newUnionOrder(columns, orderBy, folds, declTypes)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Keys folded once per row; row indexes sorted with the position
 	// breaking ties (stable), instead of folding in every comparison.
@@ -2271,6 +2283,20 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 	missing := make([]bool, len(rows)*no)
 	for r, row := range rows {
 		o.keys(row, keys[r*no:(r+1)*no], missing[r*no:(r+1)*no])
+	}
+	less := func(i, j int) bool {
+		return o.compare(keys[i*no:(i+1)*no], missing[i*no:(i+1)*no], keys[j*no:(j+1)*no], missing[j*no:(j+1)*no]) < 0
+	}
+	// MySQL sorts the set operation's temporary table with filesort,
+	// which leaves ties as its sort does (catalog.FilesortTemporaryOrder).
+	if varlen, lob, fits := o.filesortShape(rows, declTypes); fits {
+		if order, ok := catalog.FilesortTemporaryOrder(len(rows), maxRows, varlen, lob, less); ok {
+			sorted := make([][]interface{}, len(order))
+			for i, j := range order {
+				sorted[i] = rows[j]
+			}
+			return sorted, nil
+		}
 	}
 	order := make([]int, len(rows))
 	for i := range order {
@@ -2287,7 +2313,45 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 		sorted[i] = rows[j]
 	}
 	copy(rows, sorted)
-	return nil
+	return rows, nil
+}
+
+// filesortShape describes the set operation's sort for
+// catalog.FilesortTemporaryOrder: varlen is -1 when a sort key holds text
+// (its collation decides whether the key is variable-length), else 0;
+// lob reports a TEXT or BLOB column; fits is false when the records
+// (about each value's bytes) pass the sort buffer, which MySQL sorts in
+// chunks and merges.
+func (o *unionOrder) filesortShape(rows [][]interface{}, declTypes []string) (varlen int8, lob, fits bool) {
+	for _, t := range declTypes {
+		switch u := strings.ToUpper(t); {
+		case strings.Contains(u, "TEXT"), strings.Contains(u, "BLOB"):
+			lob = true
+		}
+	}
+	bytes := 0
+	for _, row := range rows {
+		for _, v := range row {
+			switch x := v.(type) {
+			case string:
+				bytes += len(x) + 2
+			case []byte:
+				bytes += len(x) + 2
+			default:
+				bytes += 9
+			}
+		}
+		for _, k := range o.idx {
+			if k < 0 || k >= len(row) {
+				continue
+			}
+			switch row[k].(type) {
+			case string, []byte, catalog.StringBox:
+				varlen = -1
+			}
+		}
+	}
+	return varlen, lob, bytes <= catalog.FilesortSortBufferBytes
 }
 
 // unionOrder is a set operation's ORDER BY over its result columns.

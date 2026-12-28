@@ -1393,3 +1393,27 @@ func pkRangeConjunct(where query.Expression, pk string) bool {
 	}
 	return false
 }
+
+// FilesortTemporaryOrder returns the order MySQL's filesort leaves n rows
+// of a temporary table in (a set operation's ORDER BY, the rows in the
+// order the table received them), as indexes cut to maxRows (LIMIT +
+// OFFSET, -1 without LIMIT); ok is false outside MySQL sessions or when
+// the order cannot be told (varlen -1: keys whose variable length is
+// unknown, past the 100 rows insertion and introsort handle alike). A
+// temporary table's row estimate is unknown, so a LIMIT takes the bounded
+// queue unless a sort record holds a TEXT or BLOB value (lob).
+func FilesortTemporaryOrder(n, maxRows int, varlen int8, lob bool, less func(a, b int) bool) ([]int, bool) {
+	if filesortTiesOff || !updateSetSequential() {
+		return nil, false
+	}
+	est := int64(n)
+	if maxRows > 0 {
+		est = math.MaxInt64
+	}
+	p := &filesortPlan{estRows: est, maxRows: maxRows, varlen: varlen, lob: lob}
+	return p.order(n, less)
+}
+
+// FilesortSortBufferBytes is the sort buffer share a sort's records must
+// fit in for FilesortTemporaryOrder to follow MySQL (one chunk).
+const FilesortSortBufferBytes = filesortSortBufferBytes

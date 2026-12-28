@@ -189,3 +189,37 @@ func TestMySQLJSONNullArgumentStops(t *testing.T) {
 		t.Errorf("got %q, want 1|1", got)
 	}
 }
+
+// A set operation's ORDER BY leaves ties as MySQL's filesort of its
+// temporary table does (std::sort past 16 rows, the bounded queue with
+// a LIMIT). Results are MySQL 8.4's.
+func TestMySQLSetOpFilesortTies(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE ut (id INT PRIMARY KEY, g INT, s VARCHAR(5))")
+	exec("INSERT INTO ut VALUES (1,1,'a'),(2,2,'b'),(3,1,'c'),(4,3,'d'),(5,2,'e'),(6,1,'f'),(7,3,'g'),(8,2,'h'),(9,1,'i'),(10,3,'j'),(11,2,'k'),(12,1,'l')")
+	for q, want := range map[string]string{
+		"SELECT g, s FROM ut UNION ALL SELECT g, CONCAT(s, s) FROM ut ORDER BY g":                       "1|aa;1|ll;1|ii;1|ff;1|cc;1|a;1|l;1|i;1|f;1|c;2|h;2|k;2|bb;2|e;2|ee;2|hh;2|kk;2|b;3|j;3|g;3|dd;3|d;3|gg;3|jj",
+		"SELECT g, s FROM ut UNION ALL SELECT g, CONCAT(s, s) FROM ut ORDER BY g LIMIT 5":               "1|a;1|ll;1|c;1|i;1|l",
+		"SELECT g, s FROM ut UNION ALL SELECT g, CONCAT(s, s) FROM ut ORDER BY g DESC LIMIT 3 OFFSET 2": "3|d;3|dd;3|g",
+	} {
+		if got := rowsOf(q); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", q, got, want)
+		}
+	}
+}
+
+// GREATEST/LEAST of a TIME and other values compare them as strings and
+// return the chosen argument's text, a VARCHAR. Results are MySQL 8.4's.
+func TestMySQLTimeExtremeIsText(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	if got := rowsOf("SELECT LEAST(TIME'00:00:00.0000', 0), GREATEST(TIME'00:00:00.0000', 0), LEAST(TIME'10:00:00', 9), LEAST(TIMEDIFF(1.0000, TRUE), 1 = 0)"); got != "0|00:00:00.0000|10:00:00|0" {
+		t.Errorf("got %q", got)
+	}
+	exec("CREATE TABLE lx AS SELECT LEAST(TIME'00:00:00.0000', 0) v, LEAST(TIME'00:00:00', 0) w, LEAST(TIME'00:00:00.00', 1.5) x")
+	if got := rowsOf("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'lx' ORDER BY ORDINAL_POSITION"); got != "varchar(15);varchar(10);varchar(13)" {
+		t.Errorf("types: got %q", got)
+	}
+	if got := rowsOf("SELECT * FROM lx"); got != "0|0|00:00:00.00" {
+		t.Errorf("rows: got %q", got)
+	}
+}

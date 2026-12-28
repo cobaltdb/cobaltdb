@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GREATEST/LEAST of a TIME and other values are a VARCHAR of the chosen argument's text, as in MySQL: LEAST(TIME'00:00:00.0000', 0) is '0' (it was the DECIMAL 0.0000), and CREATE TABLE ... AS SELECT makes a varchar column, where a TIME value failed the DECIMAL column with 1366.
+- A top-level set operation's ORDER BY leaves tied rows as MySQL's filesort of its temporary table does (std::sort past 16 rows, the bounded queue with a LIMIT) in MySQL sessions; ties used to keep the branches' row order.
 - JSON functions return NULL at a NULL document or path without evaluating the arguments after it, as MySQL does (JSON_SET('[1]', NULL, x), JSON_EXTRACT(NULL, p), JSON_MERGE_PRESERVE, JSON_CONTAINS, JSON_SEARCH, JSON_OVERLAPS, MEMBER OF): an error in a later argument used to fail the statement. JSON_VALUE's path must be a string literal (1064), as in MySQL's grammar.
 - SELECT DISTINCT of columns leading a covering index returns its rows in that index's order, as MySQL reads the index giving the grouping's order rather than the shortest covering key (SELECT DISTINCT c0 with KEY (c1, c0) and KEY (c0, c2)); with a LIMIT the shortest key is still read.
 - A DECIMAL division or product whose scale passes 30 is written with 30 decimals in string contexts (CONCAT(d / 1.5) of a DECIMAL(40,30) d, CAST AS CHAR, LENGTH), rounded as MySQL caps it, not with the quotient's internal digits.
