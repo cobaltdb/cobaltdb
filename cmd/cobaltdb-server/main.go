@@ -494,10 +494,12 @@ func main() {
 	}
 
 	// Print startup information
-	if tlsConfig != nil && tlsConfig.Enabled {
-		log.Printf("Wire protocol listening on: %s (TLS enabled)", *address)
-	} else {
-		log.Printf("Wire protocol listening on: %s", *address)
+	if *address != "" {
+		if tlsConfig != nil && tlsConfig.Enabled {
+			log.Printf("Wire protocol listening on: %s (TLS enabled)", *address)
+		} else {
+			log.Printf("Wire protocol listening on: %s", *address)
+		}
 	}
 	if *enableMySQL {
 		log.Printf("MySQL protocol listening on: %s", *mysqlAddr)
@@ -1020,8 +1022,9 @@ type MySQLServerComponent struct {
 	// insist on TLS (MariaDB 11.4+ tools) could not connect. The
 	// certificate is kept in autoTLSDir (a temporary directory for an
 	// in-memory server).
-	autoTLS    bool
-	autoTLSDir string
+	autoTLS        bool
+	autoTLSDir     string
+	autoTLSTempDir string
 }
 
 // autoTLSConfig creates or reuses the self-signed certificate of autoTLS.
@@ -1032,6 +1035,7 @@ func (m *MySQLServerComponent) autoTLSConfig() (*tls.Config, error) {
 		if err != nil {
 			return nil, err
 		}
+		m.autoTLSTempDir = tmp
 		dir = tmp
 	}
 	return server.LoadTLSConfig(&server.TLSConfig{
@@ -1076,6 +1080,10 @@ func (m *MySQLServerComponent) Stop(ctx context.Context) error {
 		// The separate databases close after their connections.
 		err = errors.Join(err, m.databases.Close())
 	}
+	if m.autoTLSTempDir != "" {
+		_ = os.RemoveAll(m.autoTLSTempDir)
+		m.autoTLSTempDir = ""
+	}
 	return err
 }
 
@@ -1086,6 +1094,12 @@ func (m *MySQLServerComponent) Drain(ctx context.Context) error {
 }
 
 func (m *MySQLServerComponent) Health() server.HealthStatus {
+	if m.server == nil || m.server.Addr() == nil {
+		return server.HealthStatus{
+			Healthy: false,
+			Message: "MySQL protocol server not listening",
+		}
+	}
 	return server.HealthStatus{
 		Healthy: true,
 		Message: "MySQL protocol server running",
