@@ -370,13 +370,11 @@ func (ps *ProductionServer) rateLimitHandler(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clientID := r.Header.Get(ps.RateLimiter.config.ClientHeader)
-		if clientID == "" {
-			if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-				clientID = host
-			} else {
-				clientID = r.RemoteAddr
-			}
+		// Key per-client rate limiting strictly on the TCP peer address rather
+		// than trusting a client-spoofable request header (e.g. X-Client-ID).
+		clientID := r.RemoteAddr
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			clientID = host
 		}
 		if !ps.RateLimiter.Allow(clientID) {
 			w.Header().Set("Retry-After", "1")

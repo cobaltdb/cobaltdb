@@ -1021,7 +1021,7 @@ func (a *Authenticator) GrantPermission(username, database, table string, action
 
 	// Check if permission already exists and update it
 	for i, perm := range user.Permissions {
-		if perm.Database == database && perm.Table == table {
+		if strings.EqualFold(perm.Database, database) && perm.Table == table {
 			// Merge actions
 			actionMap := make(map[string]bool)
 			for _, a := range perm.Actions {
@@ -1075,7 +1075,7 @@ func (a *Authenticator) RevokePermission(username, database, table string, actio
 
 	// Find and update permission
 	for i, perm := range user.Permissions {
-		if perm.Database == database && perm.Table == table {
+		if strings.EqualFold(perm.Database, database) && perm.Table == table {
 			actionMap := make(map[string]bool)
 			for _, a := range perm.Actions {
 				actionMap[a] = true

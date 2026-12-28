@@ -94,7 +94,9 @@ func (st *UserStatement) BindCurrentUser(name string) bool {
 		st.Usernames = []string{name}
 		st.Hosts = []string{"%"}
 	}
-	return strings.EqualFold(st.Username, name)
+	// Authenticator usernames are case-sensitive, so self-service password
+	// changes must match the authenticated username exactly.
+	return st.Username == name
 }
 
 // ParseUserStatement parses a user-management statement.

@@ -538,6 +538,7 @@ type ClientConn struct {
 	Server        *Server
 	reader        *bufio.Reader
 	username      string
+	authToken     string
 	authed        bool
 	ctx           context.Context
 	cancel        context.CancelFunc
@@ -560,6 +561,10 @@ func (c *ClientConn) Handle() {
 			c.Server.prodServer.DB().ReleaseSessionLocks(c.session)
 		}
 		c.cancel() // cancel any in-flight queries on disconnect
+		if c.authToken != "" && c.Server != nil && c.Server.auth != nil {
+			c.Server.auth.Logout(c.authToken)
+			c.authToken = ""
+		}
 		_ = c.Conn.Close()
 		c.Server.removeClient(c.ID)
 	}()
@@ -729,7 +734,11 @@ func (c *ClientConn) handleAuth(authMsg *wire.AuthMessage) interface{} {
 		return wire.NewErrorMessage(7, "invalid credentials")
 	}
 
+	if c.authToken != "" && c.Server != nil && c.Server.auth != nil {
+		c.Server.auth.Logout(c.authToken)
+	}
 	c.username = authMsg.Username
+	c.authToken = token
 	c.authed = true
 
 	return wire.NewAuthSuccessMessage(token)
