@@ -4623,6 +4623,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   and a SELECT's truth-valued items with MySQL's display length 1
   (`predicateDisplayLength`, `Rows.lengths`, set by `selectResult` only,
   so set operations and CTAS still read `intDecl`).
+- Integer display lengths: `declaredResult.lengths`
+  (`integerDisplayLength`, `integerPrecision`, `functionDisplayLengths`,
+  `integer_result_type.go`) gives integer expression items MySQL's
+  display length (`Rows.displayLengths`, a derived table's column
+  keeping its item's, `derivedColumnLength`), written into the integer
+  hints as `BIGINT(n)`/`INT(n)` only by `Rows.ColumnWireTypeHints`, which
+  the MySQL protocol reads; `ColumnTypeHints` keeps the plain names
+  (predicates aside, BIGINT(1)); columns keep their type's length
+  (declared display widths are not reported).
 - Result column metadata: `DB.resultColumnOrigins` (`result_origin.go`)
   gives result columns that read a base table's column (plain references
   and `*`) their table, original name and key flags

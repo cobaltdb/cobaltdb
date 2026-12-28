@@ -930,4 +930,17 @@ func TestMySQLPrepareMetadataBeforePlanning(t *testing.T) {
 	if u := defs[1]; u.flags&mysqlColumnFlagBinary == 0 {
 		t.Errorf("UNION of INT: flags %#x, want BINARY", u.flags)
 	}
+	// A computed DOUBLE is 23 long, MAX of a DOUBLE column the column's 22.
+	if _, err := db.Exec(t.Context(), "CREATE TABLE pmf (f DOUBLE)"); err != nil {
+		t.Fatal(err)
+	}
+	defs = prepare("SELECT f + 1, SUM(f), MAX(f), f FROM pmf")
+	if len(defs) != 4 {
+		t.Fatalf("%d column definitions", len(defs))
+	}
+	for i, want := range []uint32{23, 23, 22, 22} {
+		if defs[i].length != want {
+			t.Errorf("%s: length %d, want %d", defs[i].name, defs[i].length, want)
+		}
+	}
 }

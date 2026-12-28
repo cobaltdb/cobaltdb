@@ -37,6 +37,13 @@ type ColumnOrigin struct {
 	// or bit-value (b'1') literal: MySQL sends it with decimals 0, and a
 	// hexadecimal one UNSIGNED (HexLiteral 1, bit-value 2).
 	HexLiteral int
+	// ColumnExtreme marks MIN, MAX or ANY_VALUE of a column: MySQL sends
+	// it with the column's display length (MAX(double_col) is 22, where
+	// a computed DOUBLE is 23).
+	ColumnExtreme bool
+	// GroupConcat marks a GROUP_CONCAT item: past 512 characters MySQL
+	// sends it as a LONG_BLOB whatever its length (1024 bytes binary).
+	GroupConcat bool
 	// readsColumn marks a derived table's column that reads a column
 	// (SELECT x.id FROM (SELECT id FROM t) x): CTAS gives it no implicit
 	// DEFAULT 0, as it does an expression.
@@ -228,6 +235,18 @@ func (db *DB) resultColumnOriginsPlanned(stmt *query.SelectStmt, columns []strin
 			window := planned && exprHasWindow(expr)
 			o := ColumnOrigin{NotNull: exprNotNull(expr, lookup, 0), Expression: !typeAggregatingExpr(expr),
 				Computed: !window, Hybrid: !window && hybridTypedExpr(expr), ExprItem: true}
+			if fc, isCall := expr.(*query.FunctionCall); isCall && strings.EqualFold(fc.Name, "GROUP_CONCAT") {
+				o.GroupConcat = true
+			}
+			if fc, isCall := expr.(*query.FunctionCall); isCall && len(fc.Args) == 1 {
+				switch strings.ToUpper(fc.Name) {
+				case "MIN", "MAX", "ANY_VALUE":
+					switch fc.Args[0].(type) {
+					case *query.Identifier, *query.QualifiedIdentifier:
+						o.ColumnExtreme = true
+					}
+				}
+			}
 			if lit, isLit := expr.(*query.StringLiteral); isLit && lit.Hex && lit.Introducer == "" {
 				o.HexLiteral = 1
 				if lit.Bit {

@@ -94,10 +94,19 @@ func groupConcatType(fc *query.FunctionCall, lookup func(qualifier, column strin
 	n := catalog.BoundGroupConcatMaxLen()
 	bin := binaryOperand(fc.Args[0], lookup)
 	if n < 0 || n > 512 {
-		if bin {
-			return "LONGBLOB"
+		// MySQL sends the BLOB's length from group_concat_max_len: its
+		// bytes for a binary result, 64 times them for text (1024 is
+		// 65,536).
+		if n < 0 || n >= jsonTextChars {
+			if bin {
+				return "LONGBLOB"
+			}
+			return "LONGTEXT"
 		}
-		return "LONGTEXT"
+		if bin {
+			return "LONGBLOB(" + strconv.Itoa(n) + ")"
+		}
+		return longTextDecl(n * 4)
 	}
 	if bin {
 		return "VARBINARY(" + strconv.Itoa(n) + ")"

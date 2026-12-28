@@ -17,7 +17,7 @@ func TestEnumMinMaxTypes(t *testing.T) {
 		"SELECT ANY_VALUE(e) FROM emm":                                    "VARCHAR(2)",
 		"SELECT MIN(DISTINCT e) FROM emm GROUP BY g":                      "ENUM(2)",
 		"SELECT MIN(e), COUNT(DISTINCT id) FROM emm GROUP BY g":           "CHAR(2),BIGINT",
-		"SELECT MAX(s), GROUP_CONCAT(id ORDER BY id) FROM emm GROUP BY g": "CHAR(3),LONGTEXT",
+		"SELECT MAX(s), GROUP_CONCAT(id ORDER BY id) FROM emm GROUP BY g": "CHAR(3),LONGTEXT(4096)",
 	} {
 		rows, err := db.Query(ctx, q)
 		if err != nil {

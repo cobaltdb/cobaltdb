@@ -30,6 +30,9 @@ type resultSource struct {
 	name, alias string
 	cols, types []string
 	invisible   []bool // INVISIBLE columns, left out of *
+	// lengths are a derived table's integer items' display lengths
+	// (COUNT(*) AS c is 21), which a column reference to them keeps.
+	lengths []int
 	// derived memoizes derivedResultSource per select node (only on the
 	// derivedMemoKey entry).
 	derived map[*query.SelectStmt]derivedMemo
@@ -70,6 +73,9 @@ type declaredResult struct {
 	// stars expanded as the types expand them (#93): resultColumnNames
 	// names the items after their text there.
 	slots []int
+	// lengths is the display length MySQL sends for an integer
+	// expression item at its result column (v + 1 of an INT is 12), or 0.
+	lengths []int
 }
 
 // outerResultScope holds one enclosing query's sources so correlated scalar
@@ -631,7 +637,26 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 		}
 		nulls[i] = true
 	}
-	return declaredResult{types: out, nulls: nulls, slots: slots}
+	var lengths []int
+	for j, expr := range stmt.Columns {
+		if a, ok := expr.(*query.AliasExpr); ok {
+			expr = a.Expr
+		}
+		if _, star := expr.(*query.StarExpr); star || j >= len(slots) || slots[j] >= len(out) {
+			continue
+		}
+		n, ok := integerDisplayLength(expr, lookup)
+		if !ok {
+			n, ok = derivedColumnLength(expr, sources, matches)
+		}
+		if ok {
+			if lengths == nil {
+				lengths = make([]int, len(out))
+			}
+			lengths[slots[j]] = n
+		}
+	}
+	return declaredResult{types: out, nulls: nulls, slots: slots, lengths: lengths}
 }
 
 // branchColumnType is the type of IF/IFNULL/COALESCE/NULLIF/CASE whose
@@ -782,7 +807,20 @@ func widerIntegerColumn(have, t string) (string, bool) {
 		return norm, true
 	}
 	if strings.Contains(have, "UNSIGNED") != unsigned {
-		return "", false
+		// Signed next to unsigned merges by field type, signed, as MySQL
+		// does up to INT (IF(c, tinyint_col, int_unsigned_col) is int);
+		// BIGINT UNSIGNED next to a signed type is a DECIMAL.
+		hb := hintBase(have)
+		if hb == "INTEGER" {
+			hb = "INT"
+		}
+		if rank[hb] == 5 || r == 5 {
+			return "", false
+		}
+		if rank[hb] >= r {
+			return hb, true
+		}
+		return hintBase(norm), true
 	}
 	if rank[hintBase(have)] >= r {
 		return have, true
@@ -1174,6 +1212,13 @@ func (db *DB) PrepareColumns(ctx context.Context, sql string, numParams int) (ro
 		probe := *sel
 		probe.Limit = &query.NumberLiteral{Value: 0, Raw: "0"}
 		probe.Offset = nil
+		if probe.From == nil && len(probe.Joins) == 0 && probe.Where == nil && len(probe.GroupBy) == 0 && probe.Having == nil {
+			// A SELECT without FROM evaluates its items despite LIMIT 0;
+			// WHERE FALSE keeps a value that fails only when it runs
+			// (QUOTE(X'E282'), 3854) from failing the prepare, which
+			// MySQL's prepare does not evaluate.
+			probe.Where = &query.BooleanLiteral{Value: false}
+		}
 		stmt = &probe
 	}
 	rows, err = db.query(runCtx, sql, stmt, args)
@@ -2108,7 +2153,25 @@ func (db *DB) derivedResultSourceOnce(sel *query.SelectStmt, ctes map[string]res
 			types[i] = "BIGINT"
 		}
 	}
-	return resultSource{cols: names, types: types}, true
+	var lengths []int
+	if len(sel.Columns) == len(names) {
+		noColumns := func(string, string) string { return "" }
+		for i, expr := range sel.Columns {
+			if a, ok := expr.(*query.AliasExpr); ok {
+				expr = a.Expr
+			}
+			if fc, ok := expr.(*query.FunctionCall); !ok || functionDisplayLengths[strings.ToUpper(fc.Name)] == 0 {
+				continue // only functions whose length needs no column types
+			}
+			if n, ok := integerDisplayLength(expr, noColumns); ok {
+				if lengths == nil {
+					lengths = make([]int, len(names))
+				}
+				lengths[i] = n
+			}
+		}
+	}
+	return resultSource{cols: names, types: types, lengths: lengths}, true
 }
 
 // cteResultSources types the CTEs of stmt whose bodies are plain SELECTs,
@@ -4063,4 +4126,34 @@ func binarySetOpType(a, b string) (string, bool) {
 		return fmt.Sprintf("BINARY(%d)", n), true
 	}
 	return fmt.Sprintf("VARBINARY(%d)", n), true
+}
+
+// derivedColumnLength is the display length a column reference keeps from
+// the derived table it reads (t.c of (SELECT COUNT(*) AS c ...) t is 21),
+// or false.
+func derivedColumnLength(e query.Expression, sources []resultSource, matches func(resultSource, string) bool) (int, bool) {
+	var qualifier, column string
+	switch x := e.(type) {
+	case *query.Identifier:
+		column = x.Name
+	case *query.QualifiedIdentifier:
+		qualifier, column = x.Table, x.Column
+	default:
+		return 0, false
+	}
+	found, n := 0, 0
+	for _, s := range sources {
+		if !matches(s, qualifier) {
+			continue
+		}
+		for i, c := range s.cols {
+			if strings.EqualFold(c, column) {
+				found++
+				if i < len(s.lengths) {
+					n = s.lengths[i]
+				}
+			}
+		}
+	}
+	return n, found == 1 && n > 0
 }

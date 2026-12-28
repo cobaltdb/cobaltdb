@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -55,6 +56,7 @@ var integerFunctionTypes = map[string]string{
 	"BIT_AND": "BIGINT UNSIGNED", "BIT_OR": "BIGINT UNSIGNED", "BIT_XOR": "BIGINT UNSIGNED",
 	"JSON_CONTAINS": "BIGINT", "JSON_CONTAINS_PATH": "BIGINT",
 	"JSON_VALID": "BIGINT", "REGEXP_INSTR": "BIGINT", "JSON_SCHEMA_VALID": intDecl,
+	"JSON_OVERLAPS": "BIGINT",
 	"TIMESTAMPDIFF": "BIGINT", "INET_ATON": "BIGINT UNSIGNED",
 	"VALIDATE_PASSWORD_STRENGTH": intDecl,
 	"IS_IPV4":                    intDecl, "IS_IPV6": intDecl, "IS_IPV4_COMPAT": intDecl, "IS_IPV4_MAPPED": intDecl,
@@ -696,7 +698,9 @@ func doubleOperand(e query.Expression, lookup func(qualifier, column string) str
 	case *query.BinaryExpr:
 		return doubleArithmetic(x, lookup, depth)
 	case *query.FunctionCall:
-		return depth < 32 && (doubleFunction(x, lookup) || stringBranchesOperand(x, lookup)) // EXP(a) + 1 is DOUBLE
+		// EXP(a) + 1 is DOUBLE, and so is 0.1 - CONCAT(a): a string
+		// function's text in arithmetic (also without rows to infer it).
+		return depth < 32 && (doubleFunction(x, lookup) || stringBranchesOperand(x, lookup) || textFunctionOperand(x, lookup))
 	case *query.CaseExpr:
 		return stringBranchesOperand(x, lookup)
 	}
@@ -865,6 +869,7 @@ func ifnullIntegerType(e query.Expression, lookup func(qualifier, column string)
 	// signedRank and unsignedRank are the widest signed and unsigned
 	// arguments; a NULL argument has no type (COALESCE(n, NULL) is n's).
 	signedRank, unsignedRank := 0, 0
+	literal := false
 	for _, a := range fc.Args {
 		var declared string
 		switch x := a.(type) {
@@ -875,11 +880,21 @@ func ifnullIntegerType(e query.Expression, lookup func(qualifier, column string)
 				return "", false
 			}
 			declared = "BIGINT"
+			if coalesce && len(x.Raw) < 10 {
+				// COALESCE merges a literal by its field type: COALESCE(u,
+				// 0) of an INT UNSIGNED is int.
+				literal = true
+				continue
+			}
 		case *query.UnaryExpr:
 			if n, isNum := x.Expr.(*query.NumberLiteral); !isNum || x.Operator != query.TokenMinus || strings.ContainsAny(n.Raw, ".eE") {
 				return "", false
 			}
 			declared = "BIGINT"
+			if n, _ := x.Expr.(*query.NumberLiteral); coalesce && len(n.Raw) < 10 {
+				literal = true
+				continue
+			}
 		case *query.Identifier:
 			declared = lookup("", x.Name)
 		case *query.QualifiedIdentifier:
@@ -904,6 +919,12 @@ func ifnullIntegerType(e query.Expression, lookup func(qualifier, column string)
 		}
 	}
 	best, unsigned := maxInt(signedRank, unsignedRank), signedRank == 0
+	if literal {
+		if unsignedRank == 5 {
+			return "", false
+		}
+		unsigned = false
+	}
 	if signedRank > 0 && unsignedRank >= signedRank {
 		// A signed type one size wider holds both: TINYINT and SMALLINT
 		// UNSIGNED make a MEDIUMINT.
@@ -915,6 +936,9 @@ func ifnullIntegerType(e query.Expression, lookup func(qualifier, column string)
 	if best == 0 || coalesce && best < 4 {
 		// CREATE TABLE ... SELECT makes a small COALESCE an int.
 		return "", false
+	}
+	if literal && best == 4 && !unsigned {
+		return intDecl, true // a LONGLONG on the wire, an int in CTAS
 	}
 	names := []string{"", "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "BIGINT"}
 	t := names[best]
@@ -959,7 +983,23 @@ func unsignedBranchesType(e query.Expression, lookup func(qualifier, column stri
 		return "", false
 	}
 	unsigned, signed, wide, int32 := 0, 0, false, false
+	bigintColumn := false
 	for _, b := range branches {
+		if n, ok := unsignedColumnLength(b, lookup); ok && n <= 10 && b == minMaxColumnOperand(b) {
+			// An INT UNSIGNED (or smaller) column merges by its field
+			// type: IF(c, u, -1) is int, IF(c, u, b) of a BIGINT b bigint.
+			unsigned++
+			continue
+		}
+		if _, isNull := b.(*query.NullLiteral); isNull {
+			continue
+		}
+		switch x := b.(type) {
+		case *query.Identifier:
+			bigintColumn = bigintColumn || hintBase(strings.ToUpper(lookup("", x.Name))) == "BIGINT"
+		case *query.QualifiedIdentifier:
+			bigintColumn = bigintColumn || hintBase(strings.ToUpper(lookup(x.Table, x.Column))) == "BIGINT"
+		}
 		t, ok := integerResultType(b, lookup)
 		if !ok {
 			return "", false
@@ -992,7 +1032,7 @@ func unsignedBranchesType(e query.Expression, lookup func(qualifier, column stri
 		return intUnsignedDecl, true
 	case !wide && int32:
 		return "DECIMAL(10,0)", true // COALESCE(CRC32(s), 1)
-	case !wide && ifnull:
+	case !wide && (ifnull || bigintColumn):
 		return "BIGINT", true
 	case !wide:
 		// An INT UNSIGNED next to a signed integer fits BIGINT:
@@ -1094,4 +1134,277 @@ func predicateLengths(stmt *query.SelectStmt, n int) []int {
 		}
 	}
 	return out
+}
+
+// textFunctionOperand reports a string function, whose result MySQL
+// reads as a DOUBLE in arithmetic (CONCAT(a) + 1, CONCAT(0x41) + 1).
+func textFunctionOperand(fc *query.FunctionCall, _ func(qualifier, column string) string) bool {
+	return query.TextTypedExpression(fc)
+}
+
+// functionDisplayLengths are the display lengths MySQL 8.4 sends for
+// integer functions (LENGTH(s) is 10, MONTH(d) 3, JSON_LENGTH(j) 21).
+var functionDisplayLengths = map[string]int{
+	"SIGN": 21, "COUNT": 21, "UNIX_TIMESTAMP": 21, "BIT_AND": 21, "BIT_OR": 21, "BIT_XOR": 21,
+	"YEARWEEK": 7, "WEEKOFYEAR": 3, "WEEKDAY": 2, "WEEK": 3, "VALIDATE_PASSWORD_STRENGTH": 10,
+	"TO_SECONDS": 21, "TO_DAYS": 8, "TIME_TO_SEC": 10, "TIMESTAMPDIFF": 21, "SECOND": 3,
+	"REGEXP_INSTR": 21, "QUARTER": 2, "POSITION": 11, "PERIOD_DIFF": 21, "PERIOD_ADD": 21,
+	"ORD": 21, "OCTET_LENGTH": 10, "MONTH": 3, "MINUTE": 3, "MICROSECOND": 21, "LOCATE": 11,
+	"LENGTH": 10, "JSON_VALID": 21, "JSON_STORAGE_SIZE": 21, "JSON_STORAGE_FREE": 21,
+	"JSON_LENGTH": 21, "JSON_DEPTH": 21, "JSON_CONTAINS_PATH": 21, "JSON_CONTAINS": 21,
+	"INSTR": 11, "INET_ATON": 21, "HOUR": 4, "GTID_SUBSET": 21, "FIND_IN_SET": 3, "FIELD": 3,
+	"DAYOFYEAR": 4, "DAYOFWEEK": 2, "DAYOFMONTH": 3, "DAY": 3, "DATEDIFF": 9, "CRC32": 10,
+	"CHAR_LENGTH": 10, "CHARACTER_LENGTH": 10, "BIT_LENGTH": 10, "BIT_COUNT": 21, "ASCII": 3,
+}
+
+// unsignedLengthFunctions are the functions of functionDisplayLengths
+// whose length has no sign position.
+var unsignedLengthFunctions = map[string]bool{
+	"LENGTH": true, "OCTET_LENGTH": true, "CHAR_LENGTH": true, "CHARACTER_LENGTH": true,
+	"BIT_LENGTH": true, "CRC32": true, "ASCII": true, "VALIDATE_PASSWORD_STRENGTH": true, "TIME_TO_SEC": true,
+}
+
+// integerDisplayLength is the display length MySQL sends for an integer
+// expression: its decimal precision plus a sign position when signed (1
+// is 2, v + 1 of an INT 12, v * v 21, u + 1 of an INT UNSIGNED 11), and
+// 21 for bit operations; false for other expressions and plain columns,
+// which keep their column's length.
+func integerDisplayLength(e query.Expression, lookup func(qualifier, column string) string) (int, bool) {
+	switch x := e.(type) {
+	case *query.Identifier, *query.QualifiedIdentifier:
+		return 0, false
+	case *query.UnaryExpr:
+		if x.Operator == query.TokenBitNot {
+			return 21, true
+		}
+	case *query.BinaryExpr:
+		switch x.Operator {
+		case query.TokenBitAnd, query.TokenBitOr, query.TokenBitXor, query.TokenShiftLeft, query.TokenShiftRight:
+			return 21, true
+		}
+	case *query.FunctionCall:
+		up := strings.ToUpper(x.Name)
+		if n := functionDisplayLengths[up]; n > 0 {
+			return n, true
+		}
+		switch up {
+		case "CEIL", "CEILING", "FLOOR", "ROUND", "TRUNCATE":
+			return 21, true // of an integer (others are no integer hint)
+		case "MIN", "MAX", "ANY_VALUE":
+			if len(x.Args) == 1 && len(x.OrderBy) == 0 {
+				switch x.Args[0].(type) {
+				case *query.Identifier, *query.QualifiedIdentifier:
+					return 0, false // the column's own length
+				}
+				return integerDisplayLength(x.Args[0], lookup)
+			}
+		}
+	case *query.WindowExpr:
+		switch strings.ToUpper(x.Function) {
+		case "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE", "COUNT", "BIT_AND", "BIT_OR", "BIT_XOR":
+			return 21, true
+		case "MIN", "MAX", "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE", "LAG", "LEAD":
+			// The argument's length; a column's its type's, not its
+			// display width (MAX(t) OVER () of a TINYINT is 4).
+			if len(x.Args) == 0 {
+				return 0, false
+			}
+			switch a := x.Args[0].(type) {
+			case *query.Identifier, *query.QualifiedIdentifier:
+				if n, ok := unsignedColumnLength(a, lookup); ok {
+					return n, true
+				}
+				var typ string
+				if id, ok := a.(*query.Identifier); ok {
+					typ = lookup("", id.Name)
+				} else {
+					q := a.(*query.QualifiedIdentifier)
+					typ = lookup(q.Table, q.Column)
+				}
+				if n, ok := signedIntegerLength(typ); ok && n > 1 && typ != intDecl {
+					return n, true
+				}
+				return 0, false
+			}
+			return integerDisplayLength(x.Args[0], lookup)
+		}
+		return 0, false
+	case *query.CastExpr:
+		switch strings.ToUpper(x.TypeName) {
+		case "SIGNED", "SIGNED INTEGER", "INTEGER", "INT", "UNSIGNED", "UNSIGNED INTEGER":
+			return 21, true
+		}
+	}
+	if branches := lengthBranches(e); branches != nil {
+		// IF, CASE, IFNULL, COALESCE, GREATEST, LEAST, NULLIF: the
+		// longest branch (IF(v, 1, 0) is 2, IFNULL(v, 0) of an INT 11).
+		best := 0
+		for _, b := range branches {
+			if l, isNull := b.(*query.NullLiteral); isNull && l != nil {
+				continue
+			}
+			n, ok := branchDisplayLength(b, lookup)
+			if !ok {
+				return 0, false
+			}
+			best = maxInt(best, n)
+		}
+		return best, best > 0
+	}
+	p, unsigned, ok := integerPrecision(e, lookup, 0)
+	if !ok {
+		return 0, false
+	}
+	if !unsigned {
+		p++
+	}
+	return p, true
+}
+
+// lengthBranches are the value branches of an IF, CASE (a missing ELSE
+// is NULL), IFNULL, COALESCE, GREATEST, LEAST or NULLIF, or nil.
+func lengthBranches(e query.Expression) []query.Expression {
+	switch x := e.(type) {
+	case *query.CaseExpr:
+		var out []query.Expression
+		for _, w := range x.Whens {
+			out = append(out, w.Result)
+		}
+		if x.Else != nil {
+			out = append(out, x.Else)
+		}
+		return out
+	case *query.FunctionCall:
+		if branches, ok := valueBranches(x); ok {
+			return branches
+		}
+	}
+	return nil
+}
+
+// branchDisplayLength is a branch's display length: an integer column's
+// type's (INT 11, TINYINT UNSIGNED 3), else integerDisplayLength's.
+func branchDisplayLength(e query.Expression, lookup func(qualifier, column string) string) (int, bool) {
+	switch a := e.(type) {
+	case *query.Identifier, *query.QualifiedIdentifier:
+		if n, ok := unsignedColumnLength(a, lookup); ok {
+			return n, true
+		}
+		var typ string
+		if id, ok := a.(*query.Identifier); ok {
+			typ = lookup("", id.Name)
+		} else {
+			q := a.(*query.QualifiedIdentifier)
+			typ = lookup(q.Table, q.Column)
+		}
+		if n, ok := signedIntegerLength(typ); ok && typ != intDecl {
+			return n, true
+		}
+		return 0, false
+	}
+	return integerDisplayLength(e, lookup)
+}
+
+// integerPrecision is the decimal precision and signedness MySQL gives an
+// integer expression (Item::decimal_precision: + and - one more digit
+// than the longer operand, * the sum, % the longer, unary minus its
+// operand's, signed), or false.
+func integerPrecision(e query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool, bool) {
+	if depth > 32 {
+		return 0, false, false
+	}
+	switch x := e.(type) {
+	case *query.NumberLiteral:
+		if x.Raw == "" || strings.ContainsAny(x.Raw, ".eExX") {
+			return 0, false, false
+		}
+		digits := strings.TrimLeft(x.Raw, "+-")
+		if u, err := strconv.ParseUint(digits, 10, 64); err == nil && u > math.MaxInt64 {
+			return len(digits), true, true
+		}
+		return len(digits), false, true
+	case *query.Identifier, *query.QualifiedIdentifier:
+		var typ string
+		if id, ok := x.(*query.Identifier); ok {
+			typ = lookup("", id.Name)
+		} else {
+			q := x.(*query.QualifiedIdentifier)
+			typ = lookup(q.Table, q.Column)
+		}
+		if n, ok := unsignedColumnLength(x, lookup); ok {
+			return n, true, true
+		}
+		switch hintBase(strings.ToUpper(strings.TrimSpace(typ))) {
+		case "BOOLEAN", "BOOL", "TINYINT":
+			if !strings.Contains(strings.ToUpper(typ), "UNSIGNED") {
+				return 3, false, true // TINYINT(1) has TINYINT's precision
+			}
+		case "YEAR":
+			return 4, true, true
+		}
+		if n, ok := arithmeticOperandLength(x, lookup, depth+1); ok {
+			if _, plain := signedIntegerLength(typ); !plain {
+				return n, false, true // d + 0 reads a date as its number's digits
+			}
+		}
+		if n, ok := signedIntegerLength(typ); ok && n > 1 && typ != intDecl {
+			return n - 1, false, true
+		}
+		return 0, false, false
+	case *query.UnaryExpr:
+		if x.Operator != query.TokenMinus {
+			return 0, false, false
+		}
+		p, _, ok := integerPrecision(x.Expr, lookup, depth+1)
+		return p, false, ok
+	case *query.BinaryExpr:
+		switch x.Operator {
+		case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenPercent:
+		default:
+			return 0, false, false
+		}
+		lp, lu, lok := integerPrecision(x.Left, lookup, depth+1)
+		rp, ru, rok := integerPrecision(x.Right, lookup, depth+1)
+		if !lok || !rok {
+			return 0, false, false
+		}
+		switch x.Operator {
+		case query.TokenStar:
+			return lp + rp, lu || ru, true
+		case query.TokenPercent:
+			return maxInt(lp, rp), lu, true
+		}
+		return maxInt(lp, rp) + 1, lu || ru, true
+	case *query.FunctionCall:
+		if len(x.OrderBy) > 0 || x.Distinct {
+			return 0, false, false
+		}
+		up := strings.ToUpper(x.Name)
+		if up == "YEAR" && len(x.Args) == 1 && !x.Extract {
+			return 4, true, true // YEAR(d) + 1 is 5
+		}
+		if n := functionDisplayLengths[up]; n > 0 {
+			if unsignedLengthFunctions[up] {
+				return n, true, true // LENGTH(s) + 1 is 11
+			}
+			return n - 1, false, true // MONTH(d) + 1 is 4, COUNT(*) + 1 22
+		}
+		switch up {
+		case "ABS":
+			if len(x.Args) == 1 {
+				return integerPrecision(x.Args[0], lookup, depth+1)
+			}
+		case "MOD":
+			if len(x.Args) == 2 {
+				return integerPrecision(&query.BinaryExpr{Left: x.Args[0], Operator: query.TokenPercent, Right: x.Args[1]}, lookup, depth)
+			}
+		case "INTDIV":
+			if len(x.Args) == 2 {
+				if _, _, ok := integerPrecision(x.Args[1], lookup, depth+1); ok {
+					return integerPrecision(x.Args[0], lookup, depth+1)
+				}
+			}
+		}
+	}
+	return 0, false, false
 }

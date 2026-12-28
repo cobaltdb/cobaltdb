@@ -617,8 +617,9 @@ func ctasGroupConcatType(declTypes []string, sel query.Statement, i int) []strin
 	if fc, isCall := item.(*query.FunctionCall); !isCall || !strings.EqualFold(fc.Name, "GROUP_CONCAT") {
 		return declTypes
 	}
-	bin := strings.EqualFold(declTypes[i], "LONGBLOB")
-	if !bin && !strings.EqualFold(declTypes[i], "LONGTEXT") {
+	decl := plainLongText(declTypes[i])
+	bin := strings.EqualFold(decl, "LONGBLOB")
+	if !bin && !strings.EqualFold(decl, "LONGTEXT") {
 		return declTypes
 	}
 	n := catalog.BoundGroupConcatMaxLen()

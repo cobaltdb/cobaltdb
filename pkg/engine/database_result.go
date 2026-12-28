@@ -93,7 +93,11 @@ type Rows struct {
 	// lengths are MySQL's display lengths of a SELECT's truth-valued
 	// items (a = b is LONGLONG of length 1), 0 for the others.
 	lengths []int
-	origins []ColumnOrigin // base-table columns the result columns read (resultColumnOrigins)
+	// displayLengths are MySQL's display lengths of other integer items
+	// (v + 1 is 12, COUNT(*) 21), which only the wire metadata carries
+	// (ColumnWireTypeHints).
+	displayLengths []int
+	origins        []ColumnOrigin // base-table columns the result columns read (resultColumnOrigins)
 	// originsFn computes origins on the first ColumnOrigins call: only the
 	// MySQL protocol and CREATE TABLE ... SELECT read them, and working
 	// them out was 7% of a point SELECT.
@@ -243,6 +247,31 @@ func (r *Rows) JSONStringColumns() []bool {
 
 func (r *Rows) ColumnTypeHints() []string {
 	hints, _ := r.ColumnTypeHintsDeclared()
+	return hints
+}
+
+// ColumnWireTypeHints is ColumnTypeHints with the display lengths MySQL
+// gives integer expressions written into their hints (v + 1 is
+// BIGINT(12), LENGTH(s) BIGINT(10) UNSIGNED), for the MySQL protocol's
+// column definitions; the type's own length is left unmarked.
+func (r *Rows) ColumnWireTypeHints() []string {
+	hints := r.ColumnTypeHints()
+	for i, n := range r.displayLengths {
+		if n <= 0 || i >= len(hints) {
+			continue
+		}
+		base, rest, _ := strings.Cut(hints[i], " ")
+		own := map[string]int{"BIGINT": 20, "INT": 11, "MEDIUMINT": 9, "SMALLINT": 6, "TINYINT": 4}[base]
+		if own == 0 || (rest != "" && rest != "UNSIGNED") {
+			continue
+		}
+		if rest == "UNSIGNED" && base != "BIGINT" {
+			own--
+		}
+		if n != own {
+			hints[i] = strings.TrimSpace(base + "(" + strconv.Itoa(n) + ") " + rest)
+		}
+	}
 	return hints
 }
 

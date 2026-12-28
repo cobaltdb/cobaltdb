@@ -1896,12 +1896,13 @@ func (db *DB) selectResult(stmt *query.SelectStmt, columns []string, rows [][]in
 	// DATETIME values are full date-times already.
 	widenSetOpDates(rows, decl.types)
 	r := &Rows{
-		columns:   resultColumnNames(stmt, columns, decl.slots),
-		declTypes: decl.types,
-		nullItems: decl.nulls,
-		lengths:   predicateLengths(stmt, len(columns)),
-		rows:      rows,
-		pos:       0,
+		columns:        resultColumnNames(stmt, columns, decl.slots),
+		declTypes:      decl.types,
+		nullItems:      decl.nulls,
+		lengths:        predicateLengths(stmt, len(columns)),
+		displayLengths: decl.lengths,
+		rows:           rows,
+		pos:            0,
 	}
 	r.originsFn = func() []ColumnOrigin { return db.resultColumnOriginsPlanned(stmt, columns, !r.prepareProbe) }
 	return r

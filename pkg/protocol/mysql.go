@@ -244,6 +244,20 @@ type mysqlColumnTypeHintProvider interface {
 	ColumnTypeHints() []string
 }
 
+// mysqlWireTypeHintProvider gives hints carrying MySQL's display lengths
+// of integer expressions (engine.Rows.ColumnWireTypeHints).
+type mysqlWireTypeHintProvider interface {
+	ColumnWireTypeHints() []string
+}
+
+// wireTypeHints is rows' hints with their display lengths when it has them.
+func wireTypeHints(rows mysqlColumnTypeHintProvider) []string {
+	if w, ok := rows.(mysqlWireTypeHintProvider); ok {
+		return w.ColumnWireTypeHints()
+	}
+	return rows.ColumnTypeHints()
+}
+
 // MySQLServer implements a MySQL-compatible server
 type MySQLServer struct {
 	// databases is the database set in multi-database mode (nil: one
@@ -2248,6 +2262,18 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 				}
 			}
 		}
+		if def.typ == MySQLTypeJSON {
+			// A JSON column is sent binary, as MySQL stores it; a JSON
+			// expression in the result character set, 4294967292 long.
+			if o.OrgTable != "" {
+				def.charset = mysqlCharsetBinary
+			} else if def.length == 4294967295 {
+				def.length = 4294967292
+			}
+		}
+		if o.ExprItem && !o.ColumnExtreme && def.typ == MySQLTypeDouble && def.length == 22 && def.decimals == 31 {
+			def.length = 23 // a computed DOUBLE's DBL_DIG + 8, as MySQL sends it (a column's is 22)
+		}
 		if o.Hybrid && mysqlTemporalType(def.typ) && def.charset == mysqlCharsetBinary {
 			// MIN/MAX, IFNULL, GREATEST, ANY_VALUE or a scalar subquery of
 			// a temporal value is MySQL's hybrid string item: sent with the
@@ -2262,6 +2288,9 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 			}
 			if o.Expression && def.typ == MySQLTypeGeometry {
 				def.flags &^= mysqlColumnFlagBlob // POINT(1, 2): BINARY only
+			}
+			if o.GroupConcat && def.typ == MySQLTypeBlob {
+				def.typ = MySQLTypeLongBlob
 			}
 			if o.Expression && def.typ == MySQLTypeBlob && def.length > 65535 {
 				// An expression's long text or blob goes out typed by its
@@ -2373,7 +2402,7 @@ func (c *MySQLClient) buildColumnDefinitionsForRows(columns []string, rows mysql
 	defs := make([]mysqlColumnDefinition, len(columns))
 	var hints []string
 	if rows != nil {
-		hints = rows.ColumnTypeHints()
+		hints = wireTypeHints(rows)
 	}
 	for i, colName := range columns {
 		def := defaultMySQLColumnDefinition(colName)
@@ -2424,13 +2453,13 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		if n, ok := typeLengthArg(sqlType); ok && n == 1 {
 			return MySQLTypeTiny, mysqlCharsetBinary, 1, 0, unsigned // TINYINT(1), BOOLEAN
 		}
-		return MySQLTypeTiny, mysqlCharsetBinary, intDisplayLength(4, unsigned), 0, unsigned
+		return MySQLTypeTiny, mysqlCharsetBinary, intWidth(sqlType, 4, unsigned), 0, unsigned
 	case "SMALLINT":
-		return MySQLTypeShort, mysqlCharsetBinary, intDisplayLength(6, unsigned), 0, unsigned
+		return MySQLTypeShort, mysqlCharsetBinary, intWidth(sqlType, 6, unsigned), 0, unsigned
 	case "MEDIUMINT", "INT3":
-		return MySQLTypeInt24, mysqlCharsetBinary, intDisplayLength(9, unsigned), 0, unsigned
+		return MySQLTypeInt24, mysqlCharsetBinary, intWidth(sqlType, 9, unsigned), 0, unsigned
 	case "INT", "INT4", "INTEGER", "SERIAL":
-		return MySQLTypeLong, mysqlCharsetBinary, intDisplayLength(11, unsigned), 0, unsigned
+		return MySQLTypeLong, mysqlCharsetBinary, intWidth(sqlType, 11, unsigned), 0, unsigned
 	case "BIGINT", "INT8", "BIGSERIAL":
 		// BIGINT UNSIGNED: values past 2^63 read as negative without the
 		// flag (binary results carry the two's-complement bits). BIGINT(n)
@@ -3149,7 +3178,7 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 		version := c.engineDB().SchemaVersion()
 		rows, err := c.engineDB().PrepareColumns(ctx, sql, numParams)
 		if err == nil {
-			columnDefs = c.buildBinaryColumnDefinitions(rows.Columns(), rows.ColumnTypeHints())
+			columnDefs = c.buildBinaryColumnDefinitions(rows.Columns(), wireTypeHints(rows))
 			c.applyColumnOrigins(columnDefs, rows)
 			numColumns = len(columnDefs)
 			if err := rows.Close(); err != nil {
@@ -3641,7 +3670,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 		// clients. Mirror the text-protocol path and respond with an OK packet.
 		return c.sendOKPacket(uint64(rows.AffectedRows()), 0)
 	}
-	w, err := c.beginBinaryResult(rows, rows.ColumnTypeHints(), c.warningCount())
+	w, err := c.beginBinaryResult(rows, wireTypeHints(rows), c.warningCount())
 	if err != nil {
 		return err
 	}
@@ -3839,7 +3868,7 @@ func (c *MySQLClient) openStmtCursor(stmt *preparedStmt, rows *engine.Rows) erro
 		return c.sendOKPacket(0, 0)
 	}
 	columns := rows.Columns()
-	defs := c.buildBinaryColumnDefinitions(columns, rows.ColumnTypeHints())
+	defs := c.buildBinaryColumnDefinitions(columns, wireTypeHints(rows))
 	c.applyColumnOrigins(defs, rows)
 	colTypes := columnDefTypes(defs)
 	stmt.cursor = &stmtCursor{rows: rows, colTypes: colTypes, scales: decimalScales(defs), jsonCols: jsonColumns(defs),
@@ -4527,3 +4556,12 @@ func (c *MySQLClient) affectedRows(result engine.Result) int64 {
 
 // mysqlServerStatusNoBackslashEscapes is SERVER_STATUS_NO_BACKSLASH_ESCAPES.
 const mysqlServerStatusNoBackslashEscapes = 0x0200
+
+// intWidth is an integer type's display length: its declared display
+// width (INT(5) is 5, as MySQL sends it), else the type's own.
+func intWidth(sqlType string, signedLength uint32, unsigned uint16) uint32 {
+	if n, ok := typeLengthArg(sqlType); ok && n > 0 {
+		return n
+	}
+	return intDisplayLength(signedLength, unsigned)
+}

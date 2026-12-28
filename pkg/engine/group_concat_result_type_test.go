@@ -15,8 +15,8 @@ func TestGroupConcatResultType(t *testing.T) {
 		max, hints, ctas string
 	}{
 		{"100", "VARCHAR(100)|VARBINARY(100)", "varchar(100) varbinary(100)"},
-		{"1024", "LONGTEXT|LONGBLOB", "text blob"},
-		{"200000", "LONGTEXT|LONGBLOB", "mediumtext mediumblob"},
+		{"1024", "LONGTEXT(4096)|LONGBLOB(1024)", "text blob"},
+		{"200000", "LONGTEXT(800000)|LONGBLOB(200000)", "mediumtext mediumblob"},
 	} {
 		execAll(t, db, ctx, "SET group_concat_max_len = "+c.max)
 		rows, err := db.Query(ctx, "SELECT GROUP_CONCAT(h), GROUP_CONCAT(b) FROM gct")

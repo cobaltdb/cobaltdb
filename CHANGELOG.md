@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Integer expression results carry MySQL's display lengths in text and
+  prepared result metadata (they were all 20): an expression's decimal
+  precision plus a sign position (1 is 2, v + 1 of an INT 12, v * v 21,
+  -t of a TINYINT 4), 21 for bit operations, COUNT, SIGN, CAST AS
+  SIGNED/UNSIGNED, CEIL/FLOOR/ROUND/TRUNCATE and the ranking windows,
+  MySQL's lengths for integer functions (LENGTH 10, MONTH 3, JSON_LENGTH
+  21) and the longest branch's for IF, CASE, IFNULL, COALESCE, GREATEST
+  and LEAST (IF(v, 1, 0) is 2). JSON expressions are sent 4294967292
+  long and JSON columns with the binary character set, as MySQL sends
+  them; GROUP_CONCAT past 512 characters is a LONG_BLOB sized from
+  group_concat_max_len (65,536 for 1024). IF/CASE/COALESCE of an INT
+  UNSIGNED column and a signed value is an int (IF(c, u, -1), COALESCE(u,
+  0); it was DECIMAL(21,0) or BIGINT), and of a BIGINT column a bigint.
 - Column metadata follows MySQL's for hybrid temporal results and
   prepared statements: MIN/MAX, IFNULL, GREATEST, ANY_VALUE and scalar
   subqueries of a DATE/DATETIME/TIME value are sent with the result
@@ -20,7 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are UNSIGNED with 0 decimals, computed CHAR/ENUM, BLOB and GROUP_CONCAT
   results and rolled-up string columns have decimals 31, and
   PERCENT_RANK, CUME_DIST and STD/VARIANCE windows are DOUBLE in prepare
-  responses (they were VARCHAR).
+  responses (they were VARCHAR), as are JSON_OVERLAPS (BIGINT) and
+  arithmetic on a string function's result (0.1 - CONCAT(a) is a
+  DOUBLE). A computed DOUBLE is sent 23 long (a DOUBLE column and MAX of
+  one 22), set operations' prepared columns are MySQL's type holders (a
+  DATETIME column is a utf8mb4 string item), and a prepared SELECT
+  without FROM no longer fails because a value would fail when it runs
+  (QUOTE(X'E282')).
 
 ## [0.20.1] - 2026-12-28
 
