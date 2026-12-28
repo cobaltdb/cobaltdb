@@ -11,11 +11,19 @@ import (
 // as LOCATE(0xE9, 'xé') converts its binary substring to the string's
 // character set.
 type StringConversionError struct {
-	Value string // the bytes, as MySQL writes them ('a\xE9')
+	Value    string // the bytes, as MySQL writes them ('a\xE9')
+	From, To string // the character sets; binary and utf8mb4 when empty
 }
 
 func (e *StringConversionError) Error() string {
-	return fmt.Sprintf("Cannot convert string '%s' from binary to utf8mb4", e.Value) //nolint:staticcheck // MySQL's message (3854)
+	from, to := e.From, e.To
+	if from == "" {
+		from = "binary"
+	}
+	if to == "" {
+		to = "utf8mb4"
+	}
+	return fmt.Sprintf("Cannot convert string '%s' from %s to %s", e.Value, from, to) //nolint:staticcheck // MySQL's message (3854)
 }
 
 // binarySubstringError is the error of INSTR, LOCATE or POSITION whose
@@ -54,6 +62,14 @@ func binarySubstringError(name string, exprs []Expression, args []interface{}, e
 		return nil
 	case "CONCAT", "CONCAT_WS":
 		return concatLiteralConversionError(ev, exprs, args)
+	case "EXPORT_SET":
+		// The on, off and separator strings aggregate like CONCAT's:
+		// EXPORT_SET(1, CAST('a' AS CHAR), 0xFF) converts 0xFF (3854).
+		if len(exprs) >= 3 && len(exprs) == len(args) {
+			n := min(len(exprs), 4)
+			return concatLiteralConversionError(ev, exprs[1:n], args[1:n])
+		}
+		return nil
 	case "QUOTE":
 		// QUOTE converts a binary argument to the connection's character
 		// set: QUOTE(0xFF) is 3854.
@@ -82,6 +98,9 @@ func binarySubstringError(name string, exprs []Expression, args []interface{}, e
 		if args[i] == nil {
 			return nil
 		}
+	}
+	if err := convertedLiteralError(exprs[hayIdx], exprs, needles); err != nil {
+		return err
 	}
 	for _, needleIdx := range needles {
 		if needleIdx >= len(exprs) || !be.IsBinaryString(exprs[needleIdx]) {
@@ -299,4 +318,29 @@ func coercibleBinary(ev Evaluator, e Expression) bool {
 		return ok && be.IsBinaryString(x)
 	}
 	return false
+}
+
+// convertedLiteralError is the 3854 of a string literal converted to the
+// character set of a CONVERT(x USING cs) subject that cannot hold it:
+// REPLACE(CONVERT('abc' USING latin1), 'b', '💡') converts '💡' to latin1,
+// as the literal is the weaker (coercible) argument.
+func convertedLiteralError(hay Expression, exprs []Expression, needles []int) error {
+	c, ok := hay.(*CastExpr)
+	if !ok || c.Charset == "" || strings.EqualFold(c.Charset, "binary") || !IsCharCast(c) {
+		return nil
+	}
+	cs := strings.ToLower(c.Charset)
+	for _, i := range needles {
+		if i >= len(exprs) {
+			continue
+		}
+		sl, ok := exprs[i].(*StringLiteral)
+		if !ok || sl.Hex || sl.Introducer != "" && !strings.EqualFold(sl.Introducer, "_utf8mb4") {
+			continue
+		}
+		if !CharsetHolds(cs, sl.Value) {
+			return &StringConversionError{Value: conversionErrorText(sl.Value), From: "utf8mb4", To: cs}
+		}
+	}
+	return nil
 }

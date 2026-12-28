@@ -37,9 +37,11 @@ const (
 	derivImplicit  = 2
 	derivSysconst  = 3
 	derivCoercible = 4
+	derivNumeric   = 5
+	derivIgnorable = 6
 )
 
-var derivationNames = [...]string{"EXPLICIT", "NONE", "IMPLICIT", "SYSCONST", "COERCIBLE"}
+var derivationNames = [...]string{"EXPLICIT", "NONE", "IMPLICIT", "SYSCONST", "COERCIBLE", "NUMERIC", "IGNORABLE"}
 
 // collOperand is a string operand's collation as MySQL aggregates it.
 type collOperand struct {
@@ -555,12 +557,31 @@ func (c *Catalog) collationMixWalk(sc *collScope, e query.Expression, clause boo
 				return err
 			}
 		}
+		if op, args := stringResultArguments(x); args != nil {
+			if err := c.stringResultOperands(sc, op, clause, args); err != nil {
+				return err
+			}
+		}
 		for _, a := range x.Args {
 			if err := walk(a); err != nil {
 				return err
 			}
 		}
 	case *query.CaseExpr:
+		results := []query.Expression{}
+		for _, w := range x.Whens {
+			if w != nil {
+				results = append(results, w.Result)
+			}
+		}
+		if x.Else != nil {
+			results = append(results, x.Else)
+		}
+		if len(results) > 1 {
+			if err := c.stringResultOperands(sc, "case", clause, results); err != nil {
+				return err
+			}
+		}
 		parts := []query.Expression{x.Expr, x.Else}
 		for _, w := range x.Whens {
 			if w != nil {
@@ -582,6 +603,76 @@ func (c *Catalog) collationMixWalk(sc *collScope, e query.Expression, clause boo
 		if x.Subquery != nil {
 			return c.checkCollationMixIn(x.Subquery, sc)
 		}
+	}
+	return nil
+}
+
+// stringResultArguments are the arguments whose collations a string
+// function aggregates for its result, with MySQL's operation name; nil
+// for other calls.
+func stringResultArguments(x *query.FunctionCall) (string, []query.Expression) {
+	name := strings.ToUpper(x.Name)
+	a := x.Args
+	switch name {
+	case "CONCAT", "CONCAT_WS", "COALESCE", "IFNULL", "NULLIF":
+		if len(a) > 1 {
+			return strings.ToLower(name), a
+		}
+	case "GREATEST", "LEAST":
+		if len(a) > 1 {
+			for _, e := range a {
+				if _, num := e.(*query.NumberLiteral); num {
+					return "", nil // numbers make it a numeric comparison
+				}
+			}
+			return strings.ToLower(name), a
+		}
+	case "ELT", "MAKE_SET":
+		if len(a) > 2 {
+			return strings.ToLower(name), a[1:]
+		}
+	case "IF", "IIF":
+		if len(a) == 3 {
+			return "if", a[1:]
+		}
+	case "EXPORT_SET":
+		if len(a) >= 3 {
+			return "export_set", a[1:min(len(a), 4)]
+		}
+	}
+	return "", nil
+}
+
+// stringResultOperands checks the collations a string function's result
+// aggregates (MySQL's agg_arg_charsets_for_string_result): a constant
+// its winning character set cannot hold is 1267/1270 (CONCAT(CONVERT('a'
+// USING latin1), '💡')). Number literals and NULL take part as MySQL's
+// NUMERIC latin1 and IGNORABLE binary operands; other operands the
+// catalog cannot type leave the call alone.
+func (c *Catalog) stringResultOperands(sc *collScope, op string, clause bool, exprs []query.Expression) error {
+	ops := make([]collOperand, len(exprs))
+	str := false
+	for i, e := range exprs {
+		switch e.(type) {
+		case *query.NumberLiteral:
+			ops[i] = collOperand{name: "latin1_swedish_ci", charset: "latin1", deriv: derivNumeric, ascii: true}
+			continue
+		case *query.NullLiteral:
+			ops[i] = collOperand{name: "binary", charset: "binary", deriv: derivIgnorable, ascii: true}
+			continue
+		}
+		o, ok := c.collOperandOf(sc, e, clause, 0)
+		if !ok {
+			return nil
+		}
+		ops[i] = o
+		str = true
+	}
+	if !str {
+		return nil
+	}
+	if _, ok := aggregateAll(ops, true); !ok {
+		return collationMixError(op, ops)
 	}
 	return nil
 }

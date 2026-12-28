@@ -3991,7 +3991,7 @@ func numberAgainstText(a, b interface{}) bool {
 }
 
 // emptyStringItem reports a select item that is the empty string literal,
-// which MySQL names '' (no hex or introduced literal).
+// which MySQL names with the empty name (no hex or introduced literal).
 func emptyStringItem(col query.Expression) bool {
 	sl, ok := col.(*query.StringLiteral)
 	return ok && sl.Value == "" && !sl.Hex && sl.Introducer == ""

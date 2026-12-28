@@ -1985,7 +1985,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     DTCollation::aggregate over the operands' collations and
     derivations: comparison operators, LIKE, IN, BETWEEN, STRCMP, in
     whole SELECTs and through `CheckDataChangeCollationMix` in
-    UPDATE/DELETE; MySQL sessions only; a converted string a character
+    UPDATE/DELETE; MySQL sessions only; string functions' result
+    aggregation too, `stringResultOperands` over
+    `stringResultArguments`, numbers NUMERIC latin1 and NULL IGNORABLE
+    binary operands there; a converted string a character
     set lacks characters of, `query.CharsetHolds`); a column declared in a
     character set stored as UTF-8 (`ColumnDef.ForeignCharset`,
     `TableDef.ForeignCharset`, `foreignCollation`) is not checked, as its

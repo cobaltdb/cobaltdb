@@ -3496,7 +3496,8 @@ func inlinedSetOpBranch(s *query.SelectStmt) *query.UnionStmt {
 }
 
 // emptyStringLiteral reports a select item that is the empty string
-// literal, which MySQL names '' (no hex or introduced literal).
+// literal, which MySQL names with the empty name (no hex or introduced
+// literal).
 func emptyStringLiteral(col query.Expression) bool {
 	sl, ok := col.(*query.StringLiteral)
 	return ok && sl.Value == "" && !sl.Hex && sl.Introducer == ""

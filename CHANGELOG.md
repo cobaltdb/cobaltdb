@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- String functions aggregate their arguments' collations as MySQL does
+  for their result: CONCAT, CONCAT_WS, EXPORT_SET, ELT, MAKE_SET, IF,
+  IFNULL, COALESCE, NULLIF, CASE and GREATEST/LEAST of strings fail with
+  1267/1270 when a constant cannot be converted to the winning character
+  set (CONCAT(CONVERT('a' USING latin1), '💡')), numbers and NULL listed
+  as NUMERIC latin1 and IGNORABLE binary operands; REPLACE, LPAD/RPAD,
+  INSERT and SUBSTRING_INDEX of a CONVERT(x USING cs) subject fail with
+  3854 for a literal cs cannot hold, and EXPORT_SET converts a binary
+  argument beside a stronger text one (3854 when it is no UTF-8).
 - A set operation's TEXT column goes out with its branches' longest
   length in characters (TEXT UNION VARCHAR is 1,048,560 bytes in utf8mb4
   results, TINYTEXT 4,080), not a MEDIUMTEXT's; a prepared one holding a

@@ -92,7 +92,7 @@ type Rows struct {
 	// setOpLeaves are a set operation result's branches' column types in
 	// statement order (setOpDeclTypes folds them as MySQL does).
 	setOpLeaves [][]string
-	nullItems []bool   // columns of bare NULL select items: MySQL's NULL type (#89)
+	nullItems   []bool // columns of bare NULL select items: MySQL's NULL type (#89)
 	// lengths are MySQL's display lengths of a SELECT's truth-valued
 	// items (a = b is LONGLONG of length 1), 0 for the others.
 	lengths []int
