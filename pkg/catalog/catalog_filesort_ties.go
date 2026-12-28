@@ -287,7 +287,8 @@ func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, 
 	}
 	var inputCols []string
 	var inputDesc []bool
-	if stmt.Where != nil {
+	if stmt.Where != nil && !whereReadsNoKeyRange(stmt, alias, table, keys) {
+		// (A WHERE giving no key range is a table scan, as none.)
 		where := joinReadColumns(&query.SelectStmt{From: stmt.From, Where: stmt.Where}, alias, table.Columns)
 		if where == nil {
 			return nil, false
@@ -1442,3 +1443,54 @@ func FilesortTemporaryOrder(n, maxRows int, varlen int8, lob bool, less func(a, 
 // FilesortSortBufferBytes is the sort buffer share a sort's records must
 // fit in for FilesortTemporaryOrder to follow MySQL (one chunk).
 const FilesortSortBufferBytes = filesortSortBufferBytes
+
+// whereReadsNoKeyRange reports a WHERE no key can be read by ranges for:
+// every top-level conjunct is an OR with a side naming no key column, or
+// a LIKE whose pattern starts with a wildcard (s LIKE '_' OR id > 0).
+// MySQL then scans the table whatever the costs, as without a WHERE.
+func whereReadsNoKeyRange(stmt *query.SelectStmt, alias string, table *TableDef, keys [][]string) bool {
+	keyCol := map[string]bool{}
+	for _, k := range keys {
+		for _, name := range k {
+			keyCol[strings.ToLower(name)] = true
+		}
+	}
+	var ranged func(e query.Expression) (bool, bool)
+	// ranged reports whether e may give a key range, and whether that
+	// is known (false: a shape this does not read, treated as ranged).
+	ranged = func(e query.Expression) (bool, bool) {
+		switch x := e.(type) {
+		case *query.BinaryExpr:
+			switch x.Operator {
+			case query.TokenAnd:
+				l, lok := ranged(x.Left)
+				r, rok := ranged(x.Right)
+				return l || r, lok && rok
+			case query.TokenOr:
+				l, lok := ranged(x.Left)
+				r, rok := ranged(x.Right)
+				if lok && !l || rok && !r {
+					return false, true
+				}
+				return l && r, lok && rok
+			}
+		case *query.LikeExpr:
+			if lit, ok := x.Pattern.(*query.StringLiteral); ok && !x.Not && !lit.Hex && lit.Introducer == "" &&
+				(strings.HasPrefix(lit.Value, "%") || strings.HasPrefix(lit.Value, "_")) && filesortColumnName(x.Expr) != "" {
+				return false, true
+			}
+		}
+		read := joinReadColumns(&query.SelectStmt{From: stmt.From, Where: e}, alias, table.Columns)
+		if read == nil {
+			return true, false
+		}
+		for i, need := range read {
+			if need && keyCol[strings.ToLower(table.Columns[i].Name)] {
+				return true, true
+			}
+		}
+		return false, true
+	}
+	r, known := ranged(stmt.Where)
+	return known && !r
+}

@@ -70,6 +70,13 @@ func timeFractionArgument(exprs []Expression, args []interface{}, i int, ev Eval
 			if x {
 				f = 1
 			}
+		case uint64, Decimal:
+			// Past BIGINT: written exactly at the scale
+			// (SEC_TO_TIME(IF(c, 0.1, 18446744073709551615)) is 838:59:59.0).
+			if !approx {
+				args[i] = decimalAtScale(x, min(scale, 6))
+			}
+			return
 		default:
 			return
 		}
@@ -223,4 +230,26 @@ func preciseTimeResult(ev Evaluator, e *FunctionCall, precise []interface{}, sho
 		return full[:dot+1+digits]
 	}
 	return full
+}
+
+// decimalAtScale is v (a uint64 or Decimal) as a Decimal with scale
+// fractional digits, padded with zeros (a longer fraction is kept).
+func decimalAtScale(v interface{}, scale int) Decimal {
+	var text string
+	switch x := v.(type) {
+	case uint64:
+		text = strconv.FormatUint(x, 10)
+	case Decimal:
+		text = string(x)
+	default:
+		return Decimal("")
+	}
+	if scale <= 0 {
+		return Decimal(text)
+	}
+	whole, frac, _ := strings.Cut(text, ".")
+	if len(frac) < scale {
+		frac += strings.Repeat("0", scale-len(frac))
+	}
+	return Decimal(whole + "." + frac)
 }

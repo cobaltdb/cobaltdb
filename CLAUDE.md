@@ -1000,7 +1000,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   sort-based grouping MySQL reads by a table scan feeds its rows in the
   order its filesort by the group key leaves them (`groupFilesortPlan`,
   `filesortGroupInput`, `catalog_filesort_ties.go`; the full pass, not
-  streamed), which decides a case-insensitive group's spelling and
+  streamed; a WHERE giving no key range, an OR with a side naming no key
+  column or a LIKE starting with a wildcard, is such a scan,
+  `whereReadsNoKeyRange`), which decides a case-insensitive group's spelling and
   GROUP_CONCAT's order without ORDER BY; an ORDER BY of the leading GROUP
   BY columns gives that sort its directions (`groupSortDesc`). Their
   ORDER BY then sorts the groups (key order when MySQL's plan sorts them,

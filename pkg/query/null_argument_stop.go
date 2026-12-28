@@ -27,6 +27,7 @@ var nullStopFunctions = map[string]int{
 	"FROM_UNIXTIME": 1, "AES_ENCRYPT": 1, "LEFT": 1, "RIGHT": 1, "SUBSTR": 1,
 	"SUBSTRING": 1, "MID": 1, "SHA2": 1, "NULLIF": 1, "DATE_ADD": 1,
 	"DATE_SUB": 1, "ADDDATE": 1, "SUBDATE": 1, "FIELD": 1, "ELT": 1,
+	"GREATEST": nullStopAll, "LEAST": nullStopAll,
 }
 
 // nullStopCount is how many leading arguments of fn (called with n

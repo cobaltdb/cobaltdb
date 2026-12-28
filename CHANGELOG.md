@@ -20,6 +20,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scalar subquery of a TEXT column the type of four times its length
   (TEXT is mediumtext, TINYTEXT varchar(255)) and GROUP_CONCAT in a
   scalar subquery text.
+- A GROUP BY or ORDER BY whose WHERE gives no key range (an OR with a
+  side naming no key column, a LIKE starting with a wildcard) leaves ties
+  as MySQL's table scan and filesort do, which picks MIN's spelling under
+  a case-insensitive collation (MIN(s) was 'A' where MySQL gives 'a').
+- An INTEGER column IN a list holding a string that is no number reads
+  the column's index by the string's leading number ('a' is 0), as MySQL
+  does, so rows come in index order (a DOUBLE sum's last digits); a list
+  of constant strings compared with a number warns once per string, as
+  MySQL converts it before reading rows (it warned once per row).
+- SEC_TO_TIME, TIME and MAKETIME of a DECIMAL value past BIGINT keep its
+  scale when clamped (SEC_TO_TIME(IF(c, 0.1, 18446744073709551615)) is
+  838:59:59.0, as in MySQL; it was 838:59:59).
+- GREATEST and LEAST end at a NULL argument without evaluating the rest,
+  as MySQL does: GREATEST(NULL, POW(-0.75, 2.5)) is NULL, not error 1690,
+  and an argument after the NULL raises no warning.
 - LAG/LEAD with a default have MySQL's type of the column and the default
   together: LAG(double_col, 1, 0) is a DOUBLE (it was BIGINT), a string
   default makes a VARCHAR of the longer length (of a VARCHAR(10), CHAR,

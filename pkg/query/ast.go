@@ -3134,6 +3134,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = Decimal(FloatAtScale(f, s)) // its scale shows
 		} else if ok && s > 0 && isInt {
 			args[0] = Decimal(FloatAtScale(float64(n), s)) // a whole DECIMAL column value: 1.00
+		} else if ok && s > 0 {
+			switch args[0].(type) {
+			case uint64, Decimal:
+				args[0] = decimalAtScale(args[0], min(s, 6)) // past BIGINT: 838:59:59.00
+			}
 		}
 	}
 	timeFractionArguments(e.Name, e.Args, args, ev)
@@ -4315,6 +4320,19 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if binaryItem {
 		fold = nil
+	}
+	if cc, ok := ev.(ConstantComparandEvaluator); ok && !isEnum && isNumberValue(val) && allStringLiterals(e.List) {
+		// MySQL converts a list of constant strings once, before reading
+		// rows, each warning once (g IN ('x.5', 'y') warns for both, not
+		// once per row reaching 'x.5'); a list mixing numbers compares
+		// item by item, warning per row.
+		for i, item := range e.List {
+			if str, isStr := list[i].(string); isStr && literalConstant(item) {
+				if v, ok := cc.ConstantComparand(item, str, e.Expr); ok {
+					list[i] = v
+				}
+			}
+		}
 	}
 	if res, ok, err := mixedInWithDateColumn(ev, e, val, list); ok || err != nil {
 		return res, err
@@ -6639,4 +6657,25 @@ func untypedAddTime(e Expression) bool {
 		return true
 	}
 	return false
+}
+
+// allStringLiterals reports a list of string literals and parameters
+// (NULLs aside), at least one.
+func allStringLiterals(list []Expression) bool {
+	n := 0
+	for _, item := range list {
+		switch x := item.(type) {
+		case *NullLiteral:
+			continue
+		case *StringLiteral:
+			if x.Hex {
+				return false
+			}
+		case *PlaceholderExpr:
+		default:
+			return false
+		}
+		n++
+	}
+	return n > 0
 }

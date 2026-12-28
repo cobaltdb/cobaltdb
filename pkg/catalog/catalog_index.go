@@ -776,7 +776,13 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 			if v == nil {
 				return nil, false, false, nil
 			}
-			vals = append(vals, v)
+			v, keep, usable := c.integerColumnInValue(tableName, ident.Name, v)
+			if !usable {
+				return nil, false, false, nil
+			}
+			if keep {
+				vals = append(vals, v)
+			}
 		}
 		return c.exactLookupValues(tableName, ident.Name, vals)
 	case *query.LikeExpr:
@@ -1873,4 +1879,33 @@ func duplicateKeyPart(columns []string) error {
 		}
 	}
 	return nil
+}
+
+// integerColumnInValue is the value an IN list item v of an INTEGER
+// column is looked up by: a string that is no number compares by its
+// leading number, as MySQL compares them ('a' is 0, '2x' 2), so it is
+// looked up as that integer (g IN ('a', 2) reads index kg, as MySQL's
+// range does), or not at all when no integer equals it ('2.5'). usable
+// is false when the lookup cannot stand for the comparison.
+func (c *Catalog) integerColumnInValue(tableName, colName string, v interface{}) (out interface{}, keep, usable bool) {
+	s, isText := v.(string)
+	table := c.tables[tableName]
+	if !isText || table == nil {
+		return v, true, true
+	}
+	col := columnByName(table, colName)
+	if col == nil || col.Type != "INTEGER" {
+		return v, true, true
+	}
+	if _, ok := c.coerceIndexSearchValue(tableName, colName, v); ok {
+		return v, true, true
+	}
+	f, ok := toFloat64(quietArithmeticOperand(s))
+	if !ok || math.IsNaN(f) || math.Abs(f) > 9.007199254740992e15 {
+		return v, false, false
+	}
+	if f != math.Trunc(f) {
+		return nil, false, true // no integer equals it
+	}
+	return int64(f), true, true
 }
