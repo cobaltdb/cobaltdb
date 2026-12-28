@@ -23,5 +23,10 @@ type TransactionManager interface {
 	Begin(opts *Options) *Transaction
 	Get(txnID uint64) (*Transaction, error)
 	GetTransaction(txnID uint64) *Transaction
-	GetCurrentVersion(key string) uint64
+	GetCurrentVersion(treeName, key string) uint64
 }
+
+var (
+	_ LockManager        = (*Manager)(nil)
+	_ TransactionManager = (*Manager)(nil)
+)
