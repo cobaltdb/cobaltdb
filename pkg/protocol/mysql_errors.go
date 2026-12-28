@@ -180,6 +180,9 @@ var mysqlSQLStates = map[uint16]string{
 	1366: "HY000", // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
 	1367: "22007", // ER_ILLEGAL_VALUE_FOR_TYPE (a literal past DOUBLE)
 	3156: "22018", // ER_INVALID_JSON_VALUE_FOR_CAST
+	3665: "22035", // ER_JT_MISSING_VALUE
+	3666: "2203F", // ER_WRONG_JSON_TABLE_VALUE
+	3669: "22003", // ER_JT_VALUE_OUT_OF_RANGE
 	1396: "HY000", // ER_CANNOT_USER
 	1044: "42000", // ER_DBACCESS_DENIED_ERROR
 	1141: "42000", // ER_NONEXISTING_GRANT
@@ -369,7 +372,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1140 // ER_MIX_OF_GROUP_FUNC_AND_FIELDS
 	case strings.Contains(msg, "can contain neither aggregation nor window functions in recursive query block"):
 		return 3575 // ER_CTE_RECURSIVE_FORBIDS_AGGREGATION
-	case strings.Contains(msg, "should have one or more non-recursive query blocks followed by one or more recursive ones"):
+	case strings.Contains(msg, "should have one or more non-recursive query blocks followed by one or more recursive ones"),
+		strings.Contains(msg, "recursive common table expression '") && strings.HasSuffix(msg, "' should contain a union"):
 		return 3573 // ER_CTE_RECURSIVE_REQUIRES_NONRECURSIVE_FIRST
 	case strings.Contains(msg, "incorrect usage of update and order by"), strings.Contains(msg, "incorrect usage of update and limit"),
 		strings.Contains(msg, "incorrect usage of default and generated column"), strings.Contains(msg, "incorrect usage of all and distinct"):
@@ -678,7 +682,9 @@ func mysqlErrorCode(err error) uint16 {
 		strings.HasPrefix(msg, "table '") && strings.HasSuffix(msg, "' not found"),
 		strings.HasPrefix(msg, "table '") && strings.HasSuffix(msg, "' doesn't exist") && !strings.Contains(msg, "\n"),
 		// a table a derived table reads, under the engine's wrapper
-		strings.HasPrefix(msg, "error in derived table '") && strings.Contains(msg, "': table '") && strings.HasSuffix(msg, "' not found"):
+		strings.HasPrefix(msg, "error in derived table '") && strings.Contains(msg, "': table '") && strings.HasSuffix(msg, "' not found"),
+		// and a table a CTE reads, under "CTE c: "
+		strings.HasPrefix(msg, "cte ") && strings.Contains(msg, ": table '") && strings.HasSuffix(msg, "' not found"):
 		return 1146
 	case errors.Is(err, catalog.ErrColumnNotFound), has("column not found", "does not exist in table"):
 		return 1054
@@ -704,7 +710,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1352
 	case strings.HasSuffix(msg, "' is not view"), strings.HasSuffix(msg, "' is not base table"):
 		return 1347
-	case strings.HasPrefix(msg, "duplicate column name '"),
+	case strings.HasPrefix(msg, "duplicate column name '"), strings.HasPrefix(msg, "parse error: duplicate column name '"),
 		strings.HasPrefix(msg, "error in derived table '") && strings.Contains(msg, "': duplicate column name '"):
 		return 1060
 	case has("view's select contains a 'into' clause"):
@@ -816,6 +822,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3020 // ER_INVALID_ARGUMENT_FOR_LOGARITHM
 	case has("division by zero", "division by 0"):
 		return 1365
+	case strings.HasPrefix(msg, "value is out of range for json_table's column '"):
+		return 3669 // ER_JT_VALUE_OUT_OF_RANGE
 	case has("out of range"):
 		return 1264
 	case has("data too long"):
@@ -897,6 +905,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1292 // ER_TRUNCATED_WRONG_VALUE: a string read as a number
 	case strings.HasPrefix(msg, "invalid json value for cast to "):
 		return 3156 // ER_INVALID_JSON_VALUE_FOR_CAST
+	case strings.HasPrefix(msg, "missing value for json_table column '"):
+		return 3665 // ER_JT_MISSING_VALUE
+	case strings.HasPrefix(msg, "can't store an array or an object in the scalar json_table column '"):
+		return 3666 // ER_WRONG_JSON_TABLE_VALUE
 	case has("invalid integer value", "invalid real value", "invalid decimal value", "incorrect integer value", "incorrect decimal value: '"):
 		return 1366
 	case has("incorrect string value: '") && has("' for column '"):

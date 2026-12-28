@@ -57,10 +57,12 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 				rs, rok = f, true
 			}
 		}
-		if !lok && integerOperand(x.Left, ev) && rok {
+		// (rok/lok first: integerOperand walks the operand, and a chain
+		// of integer + took cubic time in its length.)
+		if !lok && rok && integerOperand(x.Left, ev) {
 			ls, lok = 0, true
 		}
-		if !rok && integerOperand(x.Right, ev) && lok {
+		if !rok && lok && integerOperand(x.Right, ev) {
 			rs, rok = 0, true
 		}
 		if x.Operator == TokenSlash && (lok || integerOperand(x.Left, ev)) && (rok || integerOperand(x.Right, ev)) {

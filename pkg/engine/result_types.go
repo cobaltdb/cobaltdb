@@ -30,7 +30,21 @@ type resultSource struct {
 	name, alias string
 	cols, types []string
 	invisible   []bool // INVISIBLE columns, left out of *
+	// derived memoizes derivedResultSource per select node (only on the
+	// derivedMemoKey entry).
+	derived map[*query.SelectStmt]derivedMemo
 }
+
+type derivedMemo struct {
+	src resultSource
+	ok  bool
+}
+
+// derivedMemoKey is a pseudo CTE entry holding derivedResultSource's memo:
+// a derived table is typed for its star (starOfOneTable) and again as a
+// source of the query reading it, so N nested derived tables were typed
+// 2^N times (a 20-deep SELECT * nest took seconds, 40 never finished).
+const derivedMemoKey = "\x00derived memo"
 
 // declaredResultTypesWith returns the declared type of each result column
 // of stmt that names a table column ("" for others), or nil when the
@@ -1994,6 +2008,23 @@ func integerLiteral(e query.Expression) bool {
 }
 
 func (db *DB) derivedResultSource(sel *query.SelectStmt, ctes map[string]resultSource) (resultSource, bool) {
+	if ctes == nil {
+		ctes = map[string]resultSource{}
+	}
+	memo := ctes[derivedMemoKey].derived
+	if memo == nil {
+		memo = map[*query.SelectStmt]derivedMemo{}
+		ctes[derivedMemoKey] = resultSource{derived: memo}
+	}
+	if m, ok := memo[sel]; ok {
+		return m.src, m.ok
+	}
+	src, ok := db.derivedResultSourceOnce(sel, ctes)
+	memo[sel] = derivedMemo{src: src, ok: ok}
+	return src, ok
+}
+
+func (db *DB) derivedResultSourceOnce(sel *query.SelectStmt, ctes map[string]resultSource) (resultSource, bool) {
 	names := make([]string, len(sel.Columns))
 	for i, expr := range sel.Columns {
 		switch e := expr.(type) {

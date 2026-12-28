@@ -3398,6 +3398,12 @@ func setTokenText(tok Token) string {
 	return tok.Literal
 }
 
+// joinSetName joins a SET target's tokens with spaces, but a qualified
+// name's period without them (NEW.note, as MySQL's 1193 writes it).
+func joinSetName(parts []string) string {
+	return strings.ReplaceAll(strings.Join(parts, " "), " . ", ".")
+}
+
 // parseSetAssignments parses `name = expression [, ...]` up to the end of
 // the statement, or returns nil when the SET has another form.
 func (p *Parser) parseSetAssignments() []*SetAssignment {
@@ -3417,7 +3423,7 @@ func (p *Parser) parseSetAssignments() []*SetAssignment {
 		if err != nil {
 			return nil
 		}
-		out = append(out, &SetAssignment{Name: strings.Join(name, " "), Value: value})
+		out = append(out, &SetAssignment{Name: joinSetName(name), Value: value})
 		if !p.match(TokenComma) {
 			break
 		}

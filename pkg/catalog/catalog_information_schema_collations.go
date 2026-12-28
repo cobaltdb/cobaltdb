@@ -140,8 +140,35 @@ func informationSchemaColumnCollation(table, column string) string {
 	if toUpperFast(table) == "ST_UNITS_OF_MEASURE" && toUpperFast(column) == "CONVERSION_FACTOR" {
 		return approxMarker + "DOUBLE" // a DOUBLE: SUM/ROUND of it are approximate
 	}
+	if t, ok := informationSchemaEnumColumns[toUpperFast(table)+"."+toUpperFast(column)]; ok {
+		return enumMarker + t // sorted by position, as MySQL's ENUM columns
+	}
 	if informationSchemaBinaryColumns[toUpperFast(table)+"."+toUpperFast(column)] {
 		return "utf8mb4_bin"
 	}
 	return "utf8mb4_general_ci"
+}
+
+// informationSchemaEnumColumns are MySQL 8.4's information_schema ENUM
+// columns (utf8mb3_bin), which ORDER BY sorts by member position:
+// ORDER BY ACTION_TIMING puts BEFORE first.
+var informationSchemaEnumColumns = map[string]string{
+	"COLLATIONS.PAD_ATTRIBUTE":             "enum('PAD SPACE','NO PAD')",
+	"COLUMNS.COLUMN_KEY":                   "enum('','PRI','UNI','MUL')",
+	"EVENTS.INTERVAL_FIELD":                "enum('YEAR','QUARTER','MONTH','DAY','HOUR','MINUTE','WEEK','SECOND','MICROSECOND','YEAR_MONTH','DAY_HOUR','DAY_MINUTE','DAY_SECOND','HOUR_MINUTE','HOUR_SECOND','MINUTE_SECOND','DAY_MICROSECOND','HOUR_MICROSECOND','MINUTE_MICROSECOND','SECOND_MICROSECOND')",
+	"PARAMETERS.ROUTINE_TYPE":              "enum('FUNCTION','PROCEDURE')",
+	"REFERENTIAL_CONSTRAINTS.DELETE_RULE":  "enum('NO ACTION','RESTRICT','CASCADE','SET NULL','SET DEFAULT')",
+	"REFERENTIAL_CONSTRAINTS.MATCH_OPTION": "enum('NONE','PARTIAL','FULL')",
+	"REFERENTIAL_CONSTRAINTS.UPDATE_RULE":  "enum('NO ACTION','RESTRICT','CASCADE','SET NULL','SET DEFAULT')",
+	"RESOURCE_GROUPS.RESOURCE_GROUP_TYPE":  "enum('SYSTEM','USER')",
+	"ROUTINES.ROUTINE_TYPE":                "enum('FUNCTION','PROCEDURE')",
+	"ROUTINES.SECURITY_TYPE":               "enum('DEFAULT','INVOKER','DEFINER')",
+	"ROUTINES.SQL_DATA_ACCESS":             "enum('CONTAINS SQL','NO SQL','READS SQL DATA','MODIFIES SQL DATA')",
+	"SCHEMATA.DEFAULT_ENCRYPTION":          "enum('NO','YES')",
+	"TABLES.ROW_FORMAT":                    "enum('Fixed','Dynamic','Compressed','Redundant','Compact','Paged')",
+	"TABLES.TABLE_TYPE":                    "enum('BASE TABLE','VIEW','SYSTEM VIEW')",
+	"TRIGGERS.ACTION_TIMING":               "enum('BEFORE','AFTER')",
+	"TRIGGERS.EVENT_MANIPULATION":          "enum('INSERT','UPDATE','DELETE')",
+	"VIEWS.CHECK_OPTION":                   "enum('NONE','LOCAL','CASCADED')",
+	"VIEWS.IS_UPDATABLE":                   "enum('NO','YES')",
 }

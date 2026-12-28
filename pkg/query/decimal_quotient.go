@@ -355,11 +355,6 @@ func decimalIntegerOverflow(ev Evaluator, e *BinaryExpr, left, right interface{}
 	if !aok || !bok {
 		return nil, false
 	}
-	_, ldec := decimalScaleOf(e.Left, ev)
-	_, rdec := decimalScaleOf(e.Right, ev)
-	if !ldec && !rdec {
-		return nil, false
-	}
 	x, y := big.NewInt(a), big.NewInt(b)
 	r := new(big.Int)
 	switch e.Operator {
@@ -371,6 +366,13 @@ func decimalIntegerOverflow(ev Evaluator, e *BinaryExpr, left, right interface{}
 		r.Mul(x, y)
 	}
 	if r.IsInt64() {
+		return nil, false
+	}
+	// Typed last: decimalScaleOf walks the operands, and every level of a
+	// long + chain asked it before.
+	_, ldec := decimalScaleOf(e.Left, ev)
+	_, rdec := decimalScaleOf(e.Right, ev)
+	if !ldec && !rdec {
 		return nil, false
 	}
 	return Decimal(r.String()), true

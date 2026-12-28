@@ -1031,7 +1031,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   executed by the engine, not answered by the protocol.
   MySQL protocol sessions (`updateSetIsSequential`) refuse a subquery of
   UPDATE/DELETE/INSERT ... VALUES that reads the changed table outside a
-  derived table (1093, `targetTableInSubquery`,
+  derived table (1093 naming the table's alias when it has one,
+  `targetTableInSubquery`,
   `update_target_subquery.go`), before `checkSafeUpdate`.
   `sql_safe_updates` is checked at the top of `DB.Exec`
   (`checkSafeUpdate`, `safe_updates.go`), before ORDER BY/LIMIT rewrites.
@@ -1508,7 +1509,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the session's table filter (`Session.SetTableFilter`, set by both
   protocols from `Authenticator.HasAnyPrivilegeOnTable`) limits the
   tables and views it lists to those the user holds some privilege on,
-  as in MySQL. ENGINE reads `InnoDB` for compatibility; TABLE_ROWS is
+  as in MySQL. Its ENUM columns (`informationSchemaEnumColumns`) carry
+  `enumMarker` and sort by member position (`markOrderByFolds`).
+  ENGINE reads `InnoDB` for compatibility; TABLE_ROWS is
   the tree's keys less dead tuples (`estimatedTableRows`).
   COLUMNS and STATISTICS rows are ordered by name within each table,
   ignoring case (`sortInformationSchemaRows`), as MySQL 8 returns them
@@ -2136,7 +2139,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `alias.column` references to either are rewritten. A JSON_TABLE column
     named like a column of that table is stored as `jtalias\x1fname`.
     Column values convert like MySQL (wrong type or non-scalar: ON ERROR,
-    default NULL). `[INNER] JOIN` without ON is a cross join.
+    default NULL; ERROR ON ERROR/EMPTY gives MySQL's 3156, 3665, 3666 and
+    3669, `jsonTableColumnValue`; repeated column names are 1060,
+    `duplicateJSONTableColumn`). `[INNER] JOIN` without ON is a cross join.
     `LATERAL (SELECT ...) alias` (`TableRef.Lateral`) is expanded by the
     same pass (`expandOneLateral`; `mergeLateral` is shared): the subquery
     runs per row of the one earlier table it references, with that row's
@@ -2214,6 +2219,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`systemVariableScope`), and the column keeps the text as written
   (`selectItemText`, and `parseSelectItem` for substituted session
   variables).
+- **Expression typing cost** — typing walks (`decimalScaleOf`,
+  `integerOperand`, `stringOperandLength`, `derivedResultSource`) must
+  not ask the same subtree twice per level: a nested shape then costs
+  2^depth (derived tables are memoized per select node,
+  `derivedMemoKey`; COALESCE measures each argument once), and parser
+  look-aheads that backtrack keep what they parsed (`keepLookahead`,
+  `takeLookahead`). `TestNestedExpressionCost` covers the known shapes.
+- **CTEs naming themselves** — a CTE whose body reads its own name
+  without a UNION is 3573 under RECURSIVE; otherwise the name is the
+  table of that name, so the body is materialized before the CTE exists
+  (`ExecuteCTE`): registered as a view, it was inlined into itself until
+  the stack overflowed.
 - **Recursive CTE members** — `recursiveCTEMembers` flattens the UNION;
   members reading the CTE are recursive (`selectReadsTable`), run per
   iteration after the anchors; LIMIT/OFFSET over the UNION cap the rows,
@@ -3475,7 +3492,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   of a statement runs before its first row is written (the rows are
   validated after their triggers, before any write). BEFORE INSERT triggers run right
   after `buildInsertRow`, before validation and encoding, on a copy of the
-  row (trigger bodies reuse `ts.rowBuf`, the transaction's scratch row,
+  row (a generated AUTO_INCREMENT key reads 0 there,
+  `autoIncrementTriggerSlot`, and a key the trigger sets keys the row and
+  raises the counter, `autoIncrementAfterTriggers`,
+  `singlePrimaryKeyChanged`) (trigger bodies reuse `ts.rowBuf`, the transaction's scratch row,
   which `buildInsertRow` clears first: omitted columns kept the previous
   INSERT's values); BEFORE UPDATE triggers run after
   the scan, which then skips the row's NOT NULL/type/CHECK checks

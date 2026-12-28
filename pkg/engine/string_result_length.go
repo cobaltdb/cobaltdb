@@ -619,28 +619,44 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 		if len(args) == 0 {
 			return 0, false
 		}
-		longest, all := 0, true
-		for _, a := range args {
-			n, ok := stringOperandLength(a, lookup, depth)
-			if !ok {
+		// Each argument's length is worked out once: asking again for the
+		// string test and the text lengths made nested COALESCE calls
+		// cost 2^depth.
+		lens := make([]int, len(args))
+		oks := make([]bool, len(args))
+		longest, all, anyString := 0, true, false
+		for i, a := range args {
+			lens[i], oks[i] = stringOperandLength(a, lookup, depth)
+			if !oks[i] {
 				all = false
-				break
+				continue
 			}
-			if n > longest {
-				longest = n
+			if lens[i] > longest {
+				longest = lens[i]
+			}
+			switch a.(type) {
+			case *query.NullLiteral, *query.FunctionCall:
+			default:
+				anyString = true // anyStringOperand's test
 			}
 		}
 		if all {
 			return longest, true
 		}
-		if strings.EqualFold(fc.Name, "GREATEST") || strings.EqualFold(fc.Name, "LEAST") || !anyStringOperand(args, lookup, depth) {
+		if strings.EqualFold(fc.Name, "GREATEST") || strings.EqualFold(fc.Name, "LEAST") || !anyString {
 			return 0, false // IFNULL(i, 0) is a number
 		}
 		// A number next to a string counts its text: IFNULL(code, 0) of
 		// a CHAR(5) is VARCHAR(5).
 		longest = 0
-		for _, a := range args {
-			n, ok := operandLength(a, lookup, depth)
+		for i, a := range args {
+			n, ok := lens[i], oks[i]
+			switch a.(type) {
+			case *query.StringLiteral, *query.NullLiteral, *query.FunctionCall, *query.JSONPathExpr, *query.CastExpr:
+				// stringOperandLength is operandLength for these
+			default:
+				n, ok = operandLength(a, lookup, depth)
+			}
 			if !ok {
 				return 0, false
 			}

@@ -681,6 +681,21 @@ func (c *Catalog) markOrderByFolds(stmt *query.SelectStmt, selectCols []selectCo
 			}
 		}
 		_, ci.folds = ctx.operandCollation(expr)
+		// An ENUM column of the derived result (information_schema's,
+		// enumMarker) sorts by member position.
+		name := ""
+		switch x := expr.(type) {
+		case *query.Identifier:
+			name = x.Name
+		case *query.QualifiedIdentifier:
+			name = x.Column
+		}
+		for j := range columns {
+			if name != "" && strings.EqualFold(columns[j].Name, name) && enumValues(columns[j].SQLType) != nil {
+				ci.enum = orderValues(columns[j].SQLType)
+				break
+			}
+		}
 	}
 }
 

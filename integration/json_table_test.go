@@ -70,7 +70,7 @@ func TestJSONTable(t *testing.T) {
 	_ = rows.Close()
 
 	if _, err := db.Query(ctx, "SELECT * FROM JSON_TABLE('{bad', '$' COLUMNS (v INT PATH '$')) x"); err == nil ||
-		!strings.Contains(err.Error(), "invalid JSON") {
+		!strings.Contains(err.Error(), "Invalid JSON text in argument 1 to function json_table") {
 		t.Errorf("invalid document: %v", err)
 	}
 	if _, err := db.Query(ctx, "SELECT * FROM JSON_TABLE('[]', '$[*]' COLUMNS (v INT PATH '$')) "); err == nil {

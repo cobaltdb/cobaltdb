@@ -26,9 +26,13 @@ func errTargetTableInSubquery(table string) error {
 func targetTableInSubquery(stmt query.Statement) string {
 	var targets []string
 	var exprs []interface{}
+	// alias is the changed table's alias: MySQL's error names the target
+	// as the statement wrote it.
+	alias := ""
 	switch s := stmt.(type) {
 	case *query.UpdateStmt:
 		targets = append(targets, s.Table)
+		alias = s.Alias
 		for _, set := range s.Set {
 			if set != nil {
 				exprs = append(exprs, set.Value)
@@ -41,6 +45,7 @@ func targetTableInSubquery(stmt query.Statement) string {
 	case *query.DeleteStmt:
 		if !s.KeepFrom {
 			targets = append(targets, s.Table)
+			alias = s.Alias
 		}
 		targets = append(targets, s.ExtraTargets...)
 		exprs = append(exprs, s.Where, s.OrderBy)
@@ -96,6 +101,9 @@ func targetTableInSubquery(stmt query.Statement) string {
 	}
 	for _, e := range exprs {
 		eachSubquery(reflect.ValueOf(e), check)
+	}
+	if found != "" && alias != "" && len(targets) > 0 && strings.EqualFold(found, targets[0]) {
+		return alias
 	}
 	return found
 }

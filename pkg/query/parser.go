@@ -13,9 +13,15 @@ import (
 
 // Parser parses SQL tokens into an AST
 type Parser struct {
-	tokens                 []Token
-	pos                    int
-	placeholderCount       int // Counter for auto-assigning placeholder indices
+	tokens           []Token
+	pos              int
+	placeholderCount int // Counter for auto-assigning placeholder indices
+	// lookahead keeps an expression a keyword-form look-ahead (TRIM ...
+	// FROM, SUBSTRING ... FROM) parsed before backtracking, by its start
+	// position, for the plain argument list to reuse: parsed again, each
+	// nested call doubled the work (SUBSTRING(SUBSTRING(...), 1, 2) 18
+	// deep took 0.4 s).
+	lookahead              map[int]lookaheadParse
 	derivedAliasCount      int // Counter for generated aliases on anonymous derived tables
 	depth                  int
 	strict                 bool // When true, expect() errors instead of silently advancing on known-token mismatches
@@ -1925,4 +1931,30 @@ func (p *Parser) parseHistogramClause(stmt *TableMaintenanceStmt) error {
 		return syntaxErrorAt(fmt.Errorf("unexpected %s", t.Literal), p.input, t)
 	}
 	return nil
+}
+
+type lookaheadParse struct {
+	expr    Expression
+	end, ph int
+}
+
+// keepLookahead records expr, parsed from start up to the current
+// position, before a look-ahead backtracks to start.
+func (p *Parser) keepLookahead(start int, expr Expression) {
+	if p.lookahead == nil {
+		p.lookahead = map[int]lookaheadParse{}
+	}
+	p.lookahead[start] = lookaheadParse{expr: expr, end: p.pos, ph: p.placeholderCount}
+}
+
+// takeLookahead returns the expression a look-ahead parsed at the current
+// position, moving past it.
+func (p *Parser) takeLookahead() (Expression, bool) {
+	l, ok := p.lookahead[p.pos]
+	if !ok {
+		return nil, false
+	}
+	delete(p.lookahead, p.pos)
+	p.pos, p.placeholderCount = l.end, l.ph
+	return l.expr, true
 }

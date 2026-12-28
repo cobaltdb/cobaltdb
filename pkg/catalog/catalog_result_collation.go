@@ -70,6 +70,11 @@ const binaryMarker = "\x00binary:"
 // DECIMAL sum).
 const approxMarker = "\x00approx:"
 
+// enumMarker + an ENUM type is the "collation" of a derived column whose
+// values are that ENUM's members (information_schema's ENUM columns):
+// a utf8mb4_bin column of that declared type, sorted by member position.
+const enumMarker = "\x00enum:"
+
 // approximateDeclaredType reports a FLOAT, DOUBLE or REAL declared type.
 func approximateDeclaredType(sqlType string) bool {
 	t := strings.ToUpper(strings.TrimSpace(sqlType))
@@ -565,6 +570,9 @@ func columnsWithCollations(names, collations []string) []ColumnDef {
 				}
 				if t, ok := strings.CutPrefix(collations[i], binaryMarker); ok {
 					cols[i].SQLType, cols[i].Collation = t, ""
+				}
+				if t, ok := strings.CutPrefix(collations[i], enumMarker); ok {
+					cols[i].SQLType, cols[i].Collation = t, "utf8mb4_bin"
 				}
 				if t, ok := strings.CutPrefix(collations[i], approxMarker); ok {
 					// REAL: a FLOAT column's values print as floats

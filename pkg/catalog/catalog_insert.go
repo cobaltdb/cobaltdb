@@ -847,6 +847,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			}
 
 			var rowValues []interface{}
+			triggerKeyed := false
 			if n := len(table.Columns); n <= 8 && ts != nil {
 				rowValues = ts.rowBuf[:n]
 			} else {
@@ -862,12 +863,19 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			if len(snap.triggers) > 0 {
 				// A trigger body's own INSERT reuses ts.rowBuf.
 				rowValues = append([]interface{}(nil), rowValues...)
+				keyBefore := singlePrimaryKeyValue(table, rowValues)
+				slot := autoIncrementTriggerSlot(table, rowValues, autoIncValue)
 				if trigErr := c.executeTriggersListLocking(ctx, snap.triggers, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
 					// The row was never written: InnoDB has not used its value.
 					c.releaseAutoIncrement(table, autoIncValue)
 					insertErr = fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
 					break
 				}
+				if v := c.autoIncrementAfterTriggers(table, rowValues, slot, autoIncValue, &raise); v != autoIncValue {
+					ignored.ungenerated(autoIncValue)
+					autoIncValue = v
+				}
+				triggerKeyed = singlePrimaryKeyChanged(table, rowValues, keyBefore)
 				if repErr := replaceConflictsAfterTriggers(ctx, table.Name, rowValues); repErr != nil {
 					// REPLACE met its conflict: InnoDB raised the counter
 					// to the explicit key before deleting the rows in the
@@ -902,7 +910,8 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 					break
 				}
 			}
-			key, skipRow, insertErr = c.validateInsertRowSnapshot(table, rowTree, stmt, rowValues, args, compositePK, key, ts, snap.indexes, snap.fkRefs)
+			// A key a BEFORE INSERT trigger set is built from the stored row.
+			key, skipRow, insertErr = c.validateInsertRowSnapshot(table, rowTree, stmt, rowValues, args, compositePK || triggerKeyed, key, ts, snap.indexes, snap.fkRefs)
 			if insertErr != nil {
 				c.releaseAutoIncrementOnCheck(table, autoIncValue, insertErr)
 				break
@@ -1706,6 +1715,91 @@ func (g *ignoredAutoIncrements) generated(v int64) {
 		g.first = v
 	}
 	g.count++
+}
+
+// ungenerated takes back a value generated tells of: a BEFORE INSERT
+// trigger gave the row its own key (autoIncrementAfterTriggers).
+func (g *ignoredAutoIncrements) ungenerated(v int64) {
+	if v <= 0 || g.count == 0 {
+		return
+	}
+	g.count--
+	if g.first == v {
+		g.first = 0
+	}
+}
+
+// singlePrimaryKeyValue is the value of a single-column primary key in
+// row (nil without one).
+func singlePrimaryKeyValue(table *TableDef, row []interface{}) interface{} {
+	if len(table.PrimaryKey) != 1 {
+		return nil
+	}
+	if i := table.GetColumnIndex(table.PrimaryKey[0]); i >= 0 && i < len(row) {
+		return row[i]
+	}
+	return nil
+}
+
+// singlePrimaryKeyChanged reports a BEFORE INSERT trigger's change of a
+// single-column primary key: the row is then keyed by its stored value
+// (it was stored under the key computed before the trigger ran, where
+// lookups by its key never found it).
+func singlePrimaryKeyChanged(table *TableDef, row []interface{}, before interface{}) bool {
+	if len(table.PrimaryKey) != 1 {
+		return false
+	}
+	after := singlePrimaryKeyValue(table, row)
+	return after != nil && (before == nil || compareValues(before, after) != 0)
+}
+
+// autoIncrementTriggerSlot is the position of the single AUTO_INCREMENT
+// primary key column when its value in row is the generated one (else
+// -1), which it sets to 0: MySQL generates the value after the BEFORE
+// INSERT triggers ran, so they read NEW.id as 0.
+func autoIncrementTriggerSlot(table *TableDef, row []interface{}, generated int64) int {
+	if generated <= 0 || len(table.PrimaryKey) != 1 || nonKeyAutoIncrement(table) {
+		return -1
+	}
+	i := table.GetColumnIndex(table.PrimaryKey[0])
+	if i < 0 || i >= len(row) || !table.Columns[i].AutoIncrement {
+		return -1
+	}
+	if n, ok := toInt64(row[i]); !ok || n != generated {
+		return -1
+	}
+	row[i] = int64(0)
+	return i
+}
+
+// autoIncrementAfterTriggers puts the generated value back in the slot
+// autoIncrementTriggerSlot hid when the triggers left it 0 or NULL, and
+// returns it; a value of the triggers' own is the row's key, as an
+// explicit one: the generated value is given back, the key raises the
+// counter, and 0 is returned (the statement generated nothing for it).
+func (c *Catalog) autoIncrementAfterTriggers(table *TableDef, row []interface{}, slot int, generated int64, raise *explicitAutoRaise) int64 {
+	if slot < 0 {
+		return generated
+	}
+	if row[slot] == nil {
+		row[slot] = generated
+		return generated
+	}
+	n, ok := toInt64(row[slot])
+	if !ok {
+		if f, isFloat := row[slot].(float64); isFloat && f == math.Trunc(f) && math.Abs(f) < 1<<62 {
+			n, ok = int64(f), true
+		}
+	}
+	if ok && n == 0 {
+		row[slot] = generated
+		return generated
+	}
+	c.releaseAutoIncrement(table, generated)
+	if ok && n > 0 {
+		raise.raise(table, n)
+	}
+	return 0
 }
 
 // bulkReserved is how many values InnoDB's doubling batches reserve for n.
@@ -2516,14 +2610,19 @@ func (c *Catalog) prepareInsertRow(
 	}
 	// BEFORE INSERT triggers run before the row is checked and encoded, as
 	// in MySQL, so SET NEW.col changes what is validated and stored.
+	triggerKeyed := false
 	if len(c.getTriggersForTableLocked(stmt.Table, "INSERT")) > 0 {
 		// A trigger body's own INSERT reuses ts.rowBuf.
 		rowValues = append([]interface{}(nil), rowValues...)
+		keyBefore := singlePrimaryKeyValue(table, rowValues)
+		slot := autoIncrementTriggerSlot(table, rowValues, autoIncValue)
 		if trigErr := c.executeTriggers(ctx, stmt.Table, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
 			// The row was never written: InnoDB has not used its value.
 			c.releaseAutoIncrement(table, autoIncValue)
 			return nil, "", 0, false, fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
 		}
+		autoIncValue = c.autoIncrementAfterTriggers(table, rowValues, slot, autoIncValue, raise)
+		triggerKeyed = singlePrimaryKeyChanged(table, rowValues, keyBefore)
 		if repErr := replaceConflictsAfterTriggers(ctx, table.Name, rowValues); repErr != nil {
 			raise.keep() // REPLACE met its conflict: InnoDB keeps the raise
 			return nil, "", 0, false, repErr
@@ -2547,7 +2646,8 @@ func (c *Catalog) prepareInsertRow(
 			return nil, "", 0, false, err
 		}
 	}
-	key, skipRow, err = c.validateInsertRow(table, tree, stmt, rowValues, args, compositePK, key, ts)
+	// A key a BEFORE INSERT trigger set is built from the stored row.
+	key, skipRow, err = c.validateInsertRow(table, tree, stmt, rowValues, args, compositePK || triggerKeyed, key, ts)
 	if err != nil {
 		c.releaseAutoIncrementOnCheck(table, autoIncValue, err)
 	} else if k, ok := c.defaultPrimaryKeyKey(table, rowValues, hasPrimaryKey, compositePK, autoIncValue); ok {

@@ -1772,9 +1772,12 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	if p.current().Type != TokenRParen {
 		for {
 			argPos := p.pos
-			arg, err := p.parseExpression()
-			if err != nil {
-				return nil, err
+			arg, kept := p.takeLookahead()
+			if !kept {
+				var err error
+				if arg, err = p.parseExpression(); err != nil {
+					return nil, err
+				}
 			}
 			if err := p.windowIntegerArgument(upperName, len(args), argPos); err != nil {
 				return nil, err
@@ -2209,6 +2212,7 @@ func (p *Parser) parseTrimFrom() (Expression, bool, error) {
 			if mode != "" {
 				return nil, false, fmt.Errorf("expected FROM in TRIM, got %s", p.current().Literal)
 			}
+			p.keepLookahead(start, e)
 			p.pos, p.placeholderCount = start, startPH
 			return nil, false, nil
 		}
@@ -2235,6 +2239,9 @@ func (p *Parser) parseSubstringFrom(name string) (Expression, bool, error) {
 	start, startPH := p.pos, p.placeholderCount
 	str, err := p.parseExpression()
 	if err != nil || p.current().Type != TokenFrom {
+		if err == nil {
+			p.keepLookahead(start, str)
+		}
 		p.pos, p.placeholderCount = start, startPH
 		return nil, false, nil
 	}

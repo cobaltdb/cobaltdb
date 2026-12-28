@@ -219,7 +219,24 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 		}
 
 		// Non-recursive CTE: register as a view or execute as union
-		if selectQuery, ok := cte.Query.(*query.SelectStmt); ok {
+		if selectQuery, ok := cte.Query.(*query.SelectStmt); ok && selectReadsTable(selectQuery, strings.ToLower(cte.Name)) {
+			// A CTE naming itself without a UNION: under RECURSIVE MySQL's
+			// 3573; otherwise the name in its body is the table of that
+			// name, so the body runs before the CTE exists (registered as
+			// a view, it was inlined into itself until the stack overflowed).
+			if stmt.IsRecursive {
+				return nil, nil, fmt.Errorf("Recursive Common Table Expression '%s' should contain a UNION", cte.Name) //nolint:staticcheck // MySQL's message (3573)
+			}
+			cols, rows, err := c.selectBlock(selectQuery, args)
+			if err != nil {
+				return nil, nil, err
+			}
+			if cols, err = applyCTEColumnAliases(derivedColumnNames(selectQuery, cols), cte.Columns); err != nil {
+				return nil, nil, err
+			}
+			c.cteResults[cteName] = &cteResultSet{columns: cols, rows: rows, collations: c.resultCollations(selectQuery)}
+			createdCTEResults = append(createdCTEResults, cteName)
+		} else if selectQuery, ok := cte.Query.(*query.SelectStmt); ok {
 			createdCTEViews = append(createdCTEViews, cte.Name)
 			// Register the view with the DECLARED column names applied. The view
 			// is inlined by tryViewSelect (catalog_core.go) whenever the main
