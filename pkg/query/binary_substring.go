@@ -233,7 +233,23 @@ func literalConvertedTo(ev Evaluator, textExpr, litExpr Expression, litVal inter
 	if utf8.ValidString(s) || !winningText(ev, textExpr) {
 		return nil
 	}
+	if name, ok := reportedCollation(ev, textExpr); ok {
+		if cs, _, _ := strings.Cut(name, "_"); !multiByteCharsets[cs] {
+			// An 8-bit character set takes any bytes: CONVERT(x USING
+			// latin1) >= X'E282' compares, as MySQL's
+			// my_well_formed_len_8bit accepts them.
+			return nil
+		}
+	}
 	return &StringConversionError{Value: conversionErrorText(s)}
+}
+
+// multiByteCharsets are MySQL's character sets whose byte sequences can
+// be malformed; the others are 8-bit.
+var multiByteCharsets = map[string]bool{
+	"utf8mb4": true, "utf8mb3": true, "utf8": true, "ucs2": true, "utf16": true, "utf16le": true,
+	"utf32": true, "big5": true, "sjis": true, "cp932": true, "gbk": true, "gb2312": true,
+	"gb18030": true, "euckr": true, "ujis": true, "eucjpms": true,
 }
 
 // winningText reports e, text whose collation a literal yields to: a

@@ -1277,6 +1277,9 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 					if v, err = catalog.IntegerVariableValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
 						return Result{}, err
 					}
+					if v, err = catalog.BooleanVariableValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
+						return Result{}, err
+					}
 				}
 				if v, err = numericCharsetValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
 					return Result{}, err

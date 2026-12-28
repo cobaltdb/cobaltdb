@@ -456,6 +456,11 @@ func TestMySQLConvertHexKeepsCharsetCollation(t *testing.T) {
 		t.Errorf("comparisons: got %q", got)
 	}
 	fails("SELECT REGEXP_REPLACE(CONVERT('%' USING latin1), 'a', 0x616263)", 3995)
+	// An 8-bit character set takes any bytes; utf8mb4 refuses them.
+	if got := rowsOf("SELECT CONVERT('a' USING latin1) = X'E2'"); got != "0" {
+		t.Errorf("latin1 against bytes: got %q", got)
+	}
+	fails("SELECT CONVERT('a' USING utf8mb4) = X'E2'", 3854)
 }
 
 // An INSERT ... SELECT row refused while its values are filled (1264,
@@ -505,5 +510,49 @@ func TestMySQLIntervalYearZeroDays(t *testing.T) {
 	}
 	if got := rowsOf("SELECT TIMESTAMPDIFF(DAY, '0000-01-01', '0001-01-01')"); got != "365" {
 		t.Errorf("TIMESTAMPDIFF: got %q", got)
+	}
+}
+
+// COLLATION() of a derived table's column is the column's collation, and
+// COERCIBILITY() of a numeric or temporal column is 5. Results are MySQL
+// 8.4's.
+func TestMySQLDerivedCollationAndCoercibility(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE cs1 (a VARCHAR(5) COLLATE utf8mb4_bin, c TEXT COLLATE utf8mb4_0900_ai_ci, d INT, e DATE, b BLOB)")
+	exec("INSERT INTO cs1 VALUES ('x', 'z', 1, '2024-01-01', 'q')")
+	if got := rowsOf("SELECT COLLATION(a), COLLATION(c), COLLATION(x) FROM (SELECT a, c, UPPER(c) x FROM cs1) t"); got != "utf8mb4_bin|utf8mb4_0900_ai_ci|utf8mb4_0900_ai_ci" {
+		t.Errorf("derived collations: got %q", got)
+	}
+	if got := rowsOf("SELECT COERCIBILITY(a), COERCIBILITY(d), COERCIBILITY(e), COERCIBILITY(b) FROM cs1"); got != "2|5|5|2" {
+		t.Errorf("coercibility: got %q", got)
+	}
+	if got := rowsOf("SELECT COERCIBILITY(x) FROM (SELECT d x FROM cs1) t"); got != "5" {
+		t.Errorf("derived coercibility: got %q", got)
+	}
+}
+
+// SET of a boolean system variable takes 0, 1, ON and OFF only: other
+// values are 1231, a fraction 1232. Results are MySQL 8.4's.
+func TestMySQLBooleanVariableValues(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	for _, q := range []string{"SET autocommit = 'maybe'", "SET autocommit = '1'", "SET autocommit = 2", "SET autocommit = NULL", "SET foreign_key_checks = 'true'"} {
+		fails(q, 1231)
+	}
+	fails("SET autocommit = 1.5", 1232)
+	exec("SET sql_safe_updates = 'on'")
+	exec("SET unique_checks = FALSE")
+	if got := rowsOf("SELECT @@sql_safe_updates, @@unique_checks, @@autocommit"); got != "1|0|1" {
+		t.Errorf("switches: got %q", got)
+	}
+}
+
+// A DECIMAL value with more than 45 integer digits keeps the fractional
+// digits its last nine-digit words hold (MySQL's nine words), not the
+// result scale. Results are MySQL 8.4's.
+func TestMySQLDecimalWordLimit(t *testing.T) {
+	_, rowsOf, _ := partitionTestConn(t)
+	got := rowsOf("SELECT CAST('99999999999999999999999999999999999' AS DECIMAL(65,30)) * CAST('99999999999.123456789012345678901234567' AS DECIMAL(65,30))")
+	if want := "9999999999912345678899999999999999900000000000.876543211000000000000000000"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

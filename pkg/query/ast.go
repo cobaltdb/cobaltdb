@@ -3211,7 +3211,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		return v, nil
 	}
 	if strings.EqualFold(e.Name, "COERCIBILITY") && len(e.Args) == 1 && len(args) == 1 {
-		return coercibility(e.Args[0], args[0]), nil
+		return coercibility(e.Args[0], args[0], ev), nil
 	}
 	if v, ok := binaryCaseConversion(e.Name, e.Args, args, ev); ok {
 		return v, nil
@@ -3934,12 +3934,28 @@ func foldedLocate(name string, exprs []Expression, args []interface{}, ev Evalua
 	return int64(0), true
 }
 
+// ColumnCoercibilityEvaluator gives a column's COERCIBILITY: 5 for a
+// numeric or temporal column (DERIVATION_NUMERIC), 2 for the others.
+type ColumnCoercibilityEvaluator interface {
+	ColumnCoercibility(e Expression) (int64, bool)
+}
+
 // coercibility is MySQL's COERCIBILITY(x): 0 an explicit COLLATE, 2 a
 // column, 3 a system constant (USER(), DATABASE(), VERSION()), 4 a string
 // literal or expression, 5 a number, 6 NULL. The function was missing.
-func coercibility(e Expression, v interface{}) int64 {
+// A numeric or temporal column is 5 too (ColumnCoercibilityEvaluator).
+func coercibility(e Expression, v interface{}, ev Evaluator) int64 {
 	switch x := e.(type) {
 	case *Identifier, *QualifiedIdentifier:
+		if cc, ok := ev.(ColumnCoercibilityEvaluator); ok {
+			if n, known := cc.ColumnCoercibility(e); known {
+				return n
+			}
+		}
+		switch v.(type) {
+		case int64, float64, uint64, Decimal:
+			return 5 // a derived column of numbers
+		}
 		return 2
 	case *StringLiteral:
 		if x.Session != "" {

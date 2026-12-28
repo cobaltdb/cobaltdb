@@ -4,6 +4,10 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // variableRange is an integer system variable's range.
@@ -376,4 +380,65 @@ func IntegerVariableValue(name string, v interface{}) (interface{}, error) {
 		return IntegerVariableValue(name, int64(x))
 	}
 	return refuse()
+}
+
+// BooleanVariableValue checks a value SET assigns to one of MySQL's
+// switches (mysqlBooleanVariables): the integers 0 and 1, or the strings
+// ON and OFF in any case (Sys_var_bool's typelib). Other strings and
+// integers, '1' and 'true' included, and NULL are 1231; a fractional
+// number is 1232.
+func BooleanVariableValue(name string, v interface{}) (interface{}, error) {
+	n := bareSystemVariable(name)
+	if !mysqlBooleanVariables[n] {
+		return v, nil
+	}
+	refuse := func(text string) (interface{}, error) {
+		return nil, fmt.Errorf("Variable '%s' can't be set to the value of '%s'", n, errConvText(text)) //nolint:staticcheck // MySQL's message (1231)
+	}
+	switch x := v.(type) {
+	case nil:
+		return refuse("NULL")
+	case bool:
+		return v, nil
+	case int64:
+		if x != 0 && x != 1 {
+			return refuse(strconv.FormatInt(x, 10))
+		}
+	case int:
+		if x != 0 && x != 1 {
+			return refuse(strconv.Itoa(x))
+		}
+	case uint64:
+		if x > 1 {
+			return refuse(strconv.FormatUint(x, 10))
+		}
+	case float64, float32, query.Decimal:
+		return nil, fmt.Errorf("Incorrect argument type to variable '%s'", n) //nolint:staticcheck // MySQL's message (1232)
+	case string:
+		switch strings.ToUpper(x) {
+		case "ON", "OFF":
+		default:
+			return refuse(x)
+		}
+	case StringBox:
+		return BooleanVariableValue(name, x.String())
+	}
+	return v, nil
+}
+
+// errConvText writes a value in an error message as MySQL's err_conv
+// does: control bytes as \xHH, and the bytes from 0x80 too when the text
+// is no UTF-8 (a binary string's).
+func errConvText(s string) string {
+	valid := utf8.ValidString(s)
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || (c >= 0x80 && !valid) {
+			fmt.Fprintf(&b, "\\x%02X", c)
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }

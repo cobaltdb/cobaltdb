@@ -1233,6 +1233,15 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 		if col == nil {
 			return "", false
 		}
+		if col.Type == "" && col.SQLType == "" {
+			// A derived result's column of unknown type: the collation it
+			// carries (COLLATION(a) FROM (SELECT a FROM t) d is a's), else
+			// unknown, not binary.
+			if col.Collation != "" && !isResultMarker(col.Collation) {
+				return col.Collation, true
+			}
+			return "", false
+		}
 		if !columnTakesCollation(col) {
 			return "binary", true
 		}
@@ -1387,4 +1396,40 @@ func (ctx *EvalContext) IsBinaryStringColumn(e query.Expression) bool {
 // engine names it.
 func castCharsetCollation(cs string) string {
 	return normalizeCollation(query.CharsetDefaultCollation(cs))
+}
+
+// ColumnCoercibility implements query.ColumnCoercibilityEvaluator: a
+// numeric or temporal column is MySQL's DERIVATION_NUMERIC (5), a
+// character, binary, JSON, ENUM/SET, BIT or spatial one a column (2).
+// A derived column of unknown type is left to its value.
+func (ctx *EvalContext) ColumnCoercibility(e query.Expression) (int64, bool) {
+	var col *ColumnDef
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	if col == nil {
+		return 0, false
+	}
+	if col.SQLType != "" {
+		d, ok := mysqlDeclaredColumnType(col.SQLType)
+		if !ok {
+			return 0, false
+		}
+		switch d.dataType {
+		case "tinyint", "smallint", "mediumint", "int", "bigint", "decimal", "float", "double",
+			"date", "datetime", "timestamp", "time", "year":
+			return 5, true
+		}
+		return 2, true
+	}
+	switch strings.ToUpper(col.Type) {
+	case "INTEGER", "INT", "REAL", "NUMERIC", "BOOLEAN", "FLOAT", "DOUBLE", "DECIMAL":
+		return 5, true
+	case "":
+		return 0, false
+	}
+	return 2, true
 }

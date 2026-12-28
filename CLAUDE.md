@@ -1105,7 +1105,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   MySQL server; removed ones old drivers read, `legacyVariableNames`,
   still answer, read and SET), and integer variables check SET values against their
   ranges (`catalog.IntegerVariableValue`, `mysqlIntegerVariables`: 1232,
-  clamped with 1292). sql_require_primary_key refuses CREATE TABLE without a primary
+  clamped with 1292), switches take 0, 1, ON or OFF
+  (`catalog.BooleanVariableValue`: 1231, a fraction 1232). sql_require_primary_key refuses CREATE TABLE without a primary
   key and DROP PRIMARY KEY (3750, `requirePrimaryKey`). `SELECT @...` is
   executed by the engine, not answered by the protocol.
   MySQL protocol sessions (`updateSetIsSequential`) refuse a subquery of

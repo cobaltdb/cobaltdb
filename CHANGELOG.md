@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A DECIMAL result with more than 45 integer digits shows the fractional digits MySQL's nine-word decimals keep (27 for 46 to 54 integer digits) instead of padding to a scale of 30.
+- SET of a boolean system variable (autocommit, foreign_key_checks, sql_safe_updates, ...) takes 0, 1, ON and OFF only, as in MySQL: another value, the strings '1' and 'true' and NULL are 1231 and a fraction 1232 (any value was accepted, 'maybe' as ON).
+- A binary literal that is no UTF-8 compared with text of an 8-bit character set (CONVERT(x USING latin1) >= X'E282') compares as in MySQL instead of failing with 3854; only multi-byte character sets refuse it.
+- COLLATION() of a derived table's or view's column is the column's collation (it was 'binary'), and COERCIBILITY() of a numeric or temporal column is 5, as in MySQL (it was 2).
 - Day and time-unit interval arithmetic near year 0 follows MySQL's day numbers, whose year 0 has 365 days: '0000-01-01' + INTERVAL 365 DAY is '0001-01-01' (it was '0000-00-00'), and a result on day 0 keeps its time ('0000-01-01' - INTERVAL 1 SECOND is '0000-00-00 23:59:59'; it was NULL); TIMESTAMPDIFF counts the same days (TIMESTAMPDIFF(DAY, '0000-01-01', '0001-01-01') is 365, not 366).
 - GREATEST/LEAST of an IF/CASE of integers and DECIMALs has the widest branch's scale (GREATEST(IF(c, 100, 1.0000), -1) is 100.0000), and a GREATEST/LEAST of a TIME and other values makes COALESCE/IFNULL/IF a string, so a DECIMAL branch keeps its scale there (COALESCE(1.50, LEAST(0.1, t)) is '1.50').
 - CONVERT(X'..' USING cs) of a hex constant keeps cs's default collation, as MySQL's: COLLATION() reports it (latin1_swedish_ci, utf8mb4_0900_ai_ci under any connection collation), it wins a comparison with a literal, and a regular expression function's 3995 names it.
