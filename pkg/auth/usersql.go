@@ -37,14 +37,16 @@ type UserStatement struct {
 	// Notes are MySQL's notes the statement left (IF [NOT] EXISTS of an
 	// account that exists or does not: 3163, 3162), set by
 	// ExecUserStatement as code and message.
-	Notes       []UserNote
-	Password    string
-	Admin       bool
-	IfExists    bool
-	IfNotExists bool
-	Database    string // "" = all databases
-	Table       string // "" = all tables
-	Actions     []string
+	Notes              []UserNote
+	Password           string
+	ReplacePassword    string
+	HasReplacePassword bool
+	Admin              bool
+	IfExists           bool
+	IfNotExists        bool
+	Database           string // "" = all databases
+	Table              string // "" = all tables
+	Actions            []string
 }
 
 // UserNote is a note a user-management statement leaves.
@@ -194,9 +196,10 @@ func ParseUserStatement(sql string) (*UserStatement, error) {
 			return nil, err
 		}
 		if p.acceptWords("REPLACE") {
-			if _, err = p.stringLiteral(); err != nil {
+			if st.ReplacePassword, err = p.stringLiteral(); err != nil {
 				return nil, err
 			}
+			st.HasReplacePassword = true
 		}
 		p.acceptWords("RETAIN", "CURRENT", "PASSWORD")
 	case "GRANT", "REVOKE":
@@ -291,7 +294,12 @@ func (a *Authenticator) ExecUserStatement(st *UserStatement) error {
 		}
 		return err
 	case "SET PASSWORD":
-		err := a.SetUserPassword(st.Username, st.Password)
+		var err error
+		if st.HasReplacePassword {
+			err = a.ChangePassword(st.Username, st.ReplacePassword, st.Password)
+		} else {
+			err = a.SetUserPassword(st.Username, st.Password)
+		}
 		if errors.Is(err, ErrUserNotFound) {
 			return ErrNoMatchingUser
 		}

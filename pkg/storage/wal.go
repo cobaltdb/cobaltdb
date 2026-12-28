@@ -165,7 +165,11 @@ func (t *walRecoveryBufferTracker) remove(records []*WALRecord) {
 
 // WAL (Write-Ahead Log) provides durability and crash recovery
 type WAL struct {
-	file       walFile
+	file walFile
+	// fileMu serializes unlocked file.Sync() calls in flushPendingLocked
+	// (RLock) against CheckpointBefore and Close closing/reopening w.file
+	// (Lock). Lock order is always fileMu -> mu.
+	fileMu     sync.RWMutex
 	mu         sync.Mutex
 	bufWriter  *bufio.Writer
 	lsn        uint64 // Log Sequence Number (monotonic)
@@ -1333,6 +1337,7 @@ func (w *WAL) groupCommitAppend(record *WALRecord) error {
 func (w *WAL) flushPendingLocked() error {
 	pending := w.popPendingSyncs()
 
+	w.fileMu.RLock()
 	var flushErr error
 	var file walFile
 	w.mu.Lock()
@@ -1353,10 +1358,15 @@ func (w *WAL) flushPendingLocked() error {
 	if file != nil && flushErr == nil {
 		if err := file.Sync(); err != nil {
 			w.mu.Lock()
-			flushErr = w.failLocked(fmt.Errorf("WAL sync: %w", err))
+			if w.file == nil {
+				flushErr = ErrWALClosed
+			} else if w.file == file {
+				flushErr = w.failLocked(fmt.Errorf("WAL sync: %w", err))
+			}
 			w.mu.Unlock()
 		}
 	}
+	w.fileMu.RUnlock()
 
 	signalPendingSyncs(pending, flushErr)
 	return flushErr
@@ -1631,6 +1641,8 @@ func (w *WAL) CheckpointBefore(bp *BufferPool, mark WALMark) error {
 	if err := w.flushPendingLocked(); err != nil {
 		return err
 	}
+	w.fileMu.Lock()
+	defer w.fileMu.Unlock()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.file == nil {

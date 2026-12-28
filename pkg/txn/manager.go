@@ -1281,9 +1281,6 @@ func (m *Manager) Begin(opts *Options) *Transaction {
 
 	txn := m.initTxn(id, ctx, cancel, opts)
 
-	// Record metrics
-	metrics.GetTransactionMetrics().RecordTxnStart()
-
 	return txn
 }
 
@@ -1311,6 +1308,8 @@ func (m *Manager) initTxn(id uint64, ctx context.Context, cancel context.CancelF
 	m.activeShards[shard].Lock()
 	m.activeShards[shard].m[id] = txn
 	m.activeShards[shard].Unlock()
+
+	metrics.GetTransactionMetrics().RecordTxnStart()
 
 	return txn
 }
@@ -1366,8 +1365,12 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, e
 				return nil, err
 			}
 			seq := atomic.AddUint64(&m.commitSeq, 1)
-			m.versionShards[shard].versions[writeWk] = seq
-			m.versionShards[shard].mu.Unlock()
+			vs := &m.versionShards[shard]
+			vs.versions[writeWk] = seq
+			if n := len(vs.versions); n > vs.peak {
+				vs.peak = n
+			}
+			vs.mu.Unlock()
 			return wait, nil
 		}
 
@@ -1393,8 +1396,12 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, e
 					return nil, err
 				}
 				seq := atomic.AddUint64(&m.commitSeq, 1)
-				m.versionShards[shard].versions[writeWk] = seq
-				m.versionShards[shard].mu.Unlock()
+				vs := &m.versionShards[shard]
+				vs.versions[writeWk] = seq
+				if n := len(vs.versions); n > vs.peak {
+					vs.peak = n
+				}
+				vs.mu.Unlock()
 				return wait, nil
 			}
 		}
@@ -1549,6 +1556,9 @@ func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 	}
 	var wait func() error
 	nWrites := txn.writeCount()
+	if nWrites == 0 {
+		return nil, nil
+	}
 	// Fast path: single-write transaction with stack-allocated records.
 	// This avoids two heap-allocated WALRecord structs for the common case.
 	if nWrites == 1 {

@@ -1,6 +1,9 @@
 package auth
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestBindCurrentUserCaseSensitive(t *testing.T) {
 	st, err := ParseUserStatement("SET PASSWORD FOR 'alice' = 'NewPass123!'")
@@ -34,5 +37,37 @@ func TestGrantRevokeDatabaseCaseInsensitiveConsistency(t *testing.T) {
 	}
 	if a.HasPermission("bob", "AppDB", "orders", "SELECT") {
 		t.Fatal("permission remained active after RevokePermission with different database case")
+	}
+}
+
+func TestSetPasswordReplaceVerifiesCurrentPassword(t *testing.T) {
+	a := NewAuthenticator()
+	a.Enable()
+	if err := a.CreateUser("carol", "OldPass123!", false); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	// Wrong REPLACE password must fail and leave the existing password intact.
+	st, err := ParseUserStatement("SET PASSWORD FOR 'carol' = 'NewPass456!' REPLACE 'WrongPass!'")
+	if err != nil {
+		t.Fatalf("ParseUserStatement: %v", err)
+	}
+	if err := a.ExecUserStatement(st); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials for wrong REPLACE, got %v", err)
+	}
+	if err := a.ValidateCredentials("carol", "OldPass123!"); err != nil {
+		t.Fatalf("old password should still work after failed REPLACE: %v", err)
+	}
+
+	// Matching REPLACE password must succeed.
+	st, err = ParseUserStatement("SET PASSWORD FOR 'carol' = 'NewPass456!' REPLACE 'OldPass123!'")
+	if err != nil {
+		t.Fatalf("ParseUserStatement: %v", err)
+	}
+	if err := a.ExecUserStatement(st); err != nil {
+		t.Fatalf("expected matching REPLACE to succeed, got %v", err)
+	}
+	if err := a.ValidateCredentials("carol", "NewPass456!"); err != nil {
+		t.Fatalf("new password should work after REPLACE: %v", err)
 	}
 }
