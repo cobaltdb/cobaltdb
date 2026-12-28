@@ -430,6 +430,11 @@ func main() {
 			mysqlSrv.SetBinlogDir(dir)
 			mysqlSrv.SetBinlogWriter(bw)
 		}
+		if !*inMemory {
+			if err := mysqlSrv.SetReplicaStatePath(filepath.Join(*dataDir, "replica.json")); err != nil {
+				log.Fatalf("Failed to load replica state: %v", err)
+			}
+		}
 		if err := mysqlSrv.SetAuthPlugin(*mysqlAuthPlugin); err != nil {
 			log.Fatalf("Invalid -mysql-auth-plugin: %v", err)
 		}

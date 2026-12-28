@@ -155,3 +155,139 @@ func TestMySQLReplicaSQLChangeStartShowStop(t *testing.T) {
 		t.Fatalf("RESET REPLICA ALL: %v", err)
 	}
 }
+
+func TestMySQLReplicaSQLPersistsAndResumesAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	primaryPath := filepath.Join(dir, "primary.db")
+	replicaPath := filepath.Join(dir, "replica.db")
+	binlogDir := filepath.Join(dir, "binlog")
+	statePath := filepath.Join(dir, "replica.json")
+
+	primary, err := engine.Open(primaryPath, nil)
+	if err != nil {
+		t.Fatalf("open primary: %v", err)
+	}
+	defer func() { _ = primary.Close() }()
+
+	bw, err := binlog.OpenWriter(binlog.Config{
+		Dir:        binlogDir,
+		BaseName:   "binlog",
+		ServerID:   1,
+		ServerUUID: primary.ServerUUID(),
+	})
+	if err != nil {
+		t.Fatalf("OpenWriter: %v", err)
+	}
+	defer func() { _ = bw.Close() }()
+	primary.SetBinlogWriter(bw)
+	defer primary.SetBinlogWriter(nil)
+
+	ctx := context.Background()
+	ddl := `CREATE TABLE events (id INT PRIMARY KEY, note VARCHAR(64))`
+	if _, err := primary.Exec(ctx, ddl); err != nil {
+		t.Fatalf("primary CREATE TABLE: %v", err)
+	}
+	if _, err := bw.WriteQuery("app", ddl, time.Now().UTC()); err != nil {
+		t.Fatalf("WriteQuery: %v", err)
+	}
+	if _, err := primary.Exec(ctx, `INSERT INTO events VALUES (1, 'before-restart')`); err != nil {
+		t.Fatalf("primary INSERT 1: %v", err)
+	}
+	if _, err := primary.FlushCommittedBinlogRows("app"); err != nil {
+		t.Fatalf("flush 1: %v", err)
+	}
+
+	primarySrv := NewMySQLServer(primary, "8.4.6-CobaltDB")
+	primarySrv.SetBinlogDir(binlogDir)
+	primarySrv.SetBinlogWriter(bw)
+	if err := primarySrv.Listen("127.0.0.1:0"); err != nil {
+		t.Fatalf("primary Listen: %v", err)
+	}
+	defer func() { _ = primarySrv.Close() }()
+
+	_, portStr, err := net.SplitHostPort(primarySrv.Addr().String())
+	if err != nil {
+		t.Fatalf("SplitHostPort: %v", err)
+	}
+
+	// First replica lifecycle: configure + START REPLICA + clean shutdown.
+	replica1, err := engine.Open(replicaPath, nil)
+	if err != nil {
+		t.Fatalf("open replica1: %v", err)
+	}
+	replicaSrv1 := NewMySQLServer(replica1, "8.4.6-CobaltDB")
+	if err := replicaSrv1.SetReplicaStatePath(statePath); err != nil {
+		t.Fatalf("SetReplicaStatePath 1: %v", err)
+	}
+	if err := replicaSrv1.Listen("127.0.0.1:0"); err != nil {
+		t.Fatalf("replicaSrv1 Listen: %v", err)
+	}
+	db1, err := sql.Open("mysql", fmt.Sprintf("root@tcp(%s)/app?tls=false", replicaSrv1.Addr().String()))
+	if err != nil {
+		t.Fatalf("sql.Open 1: %v", err)
+	}
+	if _, err := db1.ExecContext(ctx, fmt.Sprintf(
+		"CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=%s, SOURCE_USER='root', SOURCE_AUTO_POSITION=1",
+		portStr,
+	)); err != nil {
+		t.Fatalf("CHANGE REPLICATION SOURCE TO: %v", err)
+	}
+	if _, err := db1.ExecContext(ctx, "START REPLICA"); err != nil {
+		t.Fatalf("START REPLICA: %v", err)
+	}
+	_ = db1.Close()
+	_ = replicaSrv1.Close()
+	_ = replica1.Close()
+
+	// Write a new row on primary while replica is offline.
+	if _, err := primary.Exec(ctx, `INSERT INTO events VALUES (2, 'after-restart')`); err != nil {
+		t.Fatalf("primary INSERT 2: %v", err)
+	}
+	if _, err := primary.FlushCommittedBinlogRows("app"); err != nil {
+		t.Fatalf("flush 2: %v", err)
+	}
+
+	// Restart replica with the same DB and statePath: it must resume automatically.
+	replica2, err := engine.Open(replicaPath, nil)
+	if err != nil {
+		t.Fatalf("open replica2: %v", err)
+	}
+	defer func() { _ = replica2.Close() }()
+	replicaSrv2 := NewMySQLServer(replica2, "8.4.6-CobaltDB")
+	if err := replicaSrv2.SetReplicaStatePath(statePath); err != nil {
+		t.Fatalf("SetReplicaStatePath 2: %v", err)
+	}
+	if err := replicaSrv2.Listen("127.0.0.1:0"); err != nil {
+		t.Fatalf("replicaSrv2 Listen: %v", err)
+	}
+	defer func() { _ = replicaSrv2.Close() }()
+
+	db2, err := sql.Open("mysql", fmt.Sprintf("root@tcp(%s)/app?tls=false", replicaSrv2.Addr().String()))
+	if err != nil {
+		t.Fatalf("sql.Open 2: %v", err)
+	}
+	defer func() { _ = db2.Close() }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	var note string
+	for {
+		if err := db2.QueryRowContext(ctx, "SELECT note FROM events WHERE id = 2").Scan(&note); err == nil && note == "after-restart" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for auto-resumed replica to replicate row 2")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	var srcHost, srcUser, ioRun, sqlRun, execGTID, lastErr string
+	var srcPort, autoPos int
+	if err := db2.QueryRowContext(ctx, "SHOW REPLICA STATUS").Scan(
+		&srcHost, &srcUser, &srcPort, &ioRun, &sqlRun, &execGTID, &autoPos, &lastErr,
+	); err != nil {
+		t.Fatalf("SHOW REPLICA STATUS after restart: %v", err)
+	}
+	if ioRun != "Yes" || sqlRun != "Yes" || execGTID == "" || lastErr != "" {
+		t.Fatalf("unexpected resumed SHOW REPLICA STATUS: io=%q sql=%q gtid=%q err=%q", ioRun, sqlRun, execGTID, lastErr)
+	}
+}

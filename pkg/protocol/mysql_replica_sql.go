@@ -2,8 +2,12 @@ package protocol
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,8 +17,21 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
+type persistedReplicaState struct {
+	Configured   bool   `json:"configured"`
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	User         string `json:"user"`
+	Password     string `json:"password,omitempty"`
+	AutoPosition bool   `json:"auto_position"`
+	ServerID     uint32 `json:"server_id"`
+	ExecutedGTID string `json:"executed_gtid_set"`
+	Running      bool   `json:"running"`
+}
+
 type replicaSQLState struct {
 	mu           sync.Mutex
+	statePath    string
 	configured   bool
 	host         string
 	port         int
@@ -42,6 +59,63 @@ func (s *MySQLServer) getReplicaState() *replicaSQLState {
 	return s.replica
 }
 
+// SetReplicaStatePath configures the file path (e.g. <dataDir>/replica.json)
+// where inbound replication configuration and executed GTIDs are persisted
+// atomically with 0600 permissions. If an existing state file is found, it is
+// loaded immediately, and if replication was running before shutdown, the
+// background sync loop is resumed automatically.
+func (s *MySQLServer) SetReplicaStatePath(path string) error {
+	if s == nil {
+		return nil
+	}
+	r := s.getReplicaState()
+	r.mu.Lock()
+	r.statePath = path
+	r.mu.Unlock()
+
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- server-configured state path.
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read replica state %s: %w", path, err)
+	}
+	var ps persistedReplicaState
+	if err := json.Unmarshal(data, &ps); err != nil {
+		return fmt.Errorf("decode replica state %s: %w", path, err)
+	}
+	execSet, err := binlog.ParseGTIDSet(ps.ExecutedGTID)
+	if err != nil {
+		return fmt.Errorf("parse replica state GTIDs: %w", err)
+	}
+	if ps.Port <= 0 || ps.Port > 65535 {
+		ps.Port = 3306
+	}
+	if ps.ServerID == 0 {
+		ps.ServerID = 2
+	}
+
+	r.mu.Lock()
+	r.configured = ps.Configured
+	r.host = ps.Host
+	r.port = ps.Port
+	r.user = ps.User
+	r.password = ps.Password
+	r.autoPosition = ps.AutoPosition
+	r.serverID = ps.ServerID
+	r.executed = execSet
+	shouldResume := ps.Running && ps.Configured && ps.Host != "" && s.db != nil
+	r.mu.Unlock()
+
+	if shouldResume {
+		r.startBackgroundLoop(s.db)
+	}
+	return nil
+}
+
 func (s *MySQLServer) stopReplica() {
 	s.mu.Lock()
 	r := s.replica
@@ -49,16 +123,21 @@ func (s *MySQLServer) stopReplica() {
 	if r == nil {
 		return
 	}
-	r.stop()
+	// On server shutdown, stop the goroutine without clearing the persisted
+	// "running" flag so a subsequent restart resumes automatically.
+	r.stop(false)
 }
 
-func (r *replicaSQLState) stop() {
+func (r *replicaSQLState) stop(persistStopped bool) {
 	r.mu.Lock()
 	cancel := r.cancel
 	done := r.done
 	r.running = false
 	r.cancel = nil
 	r.done = nil
+	if persistStopped {
+		_ = r.saveLocked()
+	}
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -66,6 +145,130 @@ func (r *replicaSQLState) stop() {
 	if done != nil {
 		<-done
 	}
+}
+
+func (r *replicaSQLState) saveLocked() error {
+	if r.statePath == "" {
+		return nil
+	}
+	ps := persistedReplicaState{
+		Configured:   r.configured,
+		Host:         r.host,
+		Port:         r.port,
+		User:         r.user,
+		Password:     r.password,
+		AutoPosition: r.autoPosition,
+		ServerID:     r.serverID,
+		ExecutedGTID: r.executed.String(),
+		Running:      r.running,
+	}
+	raw, err := json.MarshalIndent(ps, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+
+	dir := filepath.Dir(r.statePath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".replica-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, r.statePath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func (r *replicaSQLState) removeStateFileLocked() {
+	if r.statePath != "" {
+		_ = os.Remove(r.statePath)
+	}
+}
+
+func (r *replicaSQLState) startBackgroundLoop(db *engine.DB) {
+	r.mu.Lock()
+	if r.running {
+		r.mu.Unlock()
+		return
+	}
+	loopCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	r.running = true
+	r.cancel = cancel
+	r.done = done
+	_ = r.saveLocked()
+	r.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		syncOnce := func() {
+			r.mu.Lock()
+			prevGTID := r.executed.String()
+			pollCfg := binlog.ReplicaClientConfig{
+				Address:       net.JoinHostPort(r.host, strconv.Itoa(r.port)),
+				Username:      r.user,
+				Password:      r.password,
+				ServerID:      r.serverID,
+				ExecutedGTIDs: r.executed,
+			}
+			r.mu.Unlock()
+
+			stepCtx, stepCancel := context.WithTimeout(loopCtx, 5*time.Second)
+			nextSet, err := db.SyncFromMySQLSource(stepCtx, pollCfg)
+			stepCancel()
+
+			r.mu.Lock()
+			if nextSet != nil {
+				r.executed = nextSet
+			}
+			if err != nil && loopCtx.Err() == nil {
+				r.lastError = err.Error()
+			} else if err == nil {
+				r.lastError = ""
+			}
+			if r.executed.String() != prevGTID {
+				_ = r.saveLocked()
+			}
+			r.mu.Unlock()
+		}
+
+		// Immediate sync on resume/start, then poll periodically.
+		syncOnce()
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case <-ticker.C:
+				syncOnce()
+			}
+		}
+	}()
 }
 
 func (c *MySQLClient) handleReplicaSQL(sql string) (bool, error) {
@@ -142,6 +345,9 @@ func (c *MySQLClient) handleChangeReplicationSource(sql string) error {
 		}
 	}
 	r.lastError = ""
+	if err := r.saveLocked(); err != nil {
+		return c.sendErrorPacket(1236, fmt.Sprintf("persist replica state: %v", err))
+	}
 	return c.sendOKPacket(0, 0)
 }
 
@@ -176,60 +382,20 @@ func (c *MySQLClient) handleStartReplica() error {
 	}
 	if syncErr != nil {
 		r.lastError = syncErr.Error()
+		_ = r.saveLocked()
 		r.mu.Unlock()
 		return c.sendErrorPacket(1236, fmt.Sprintf("START REPLICA initial sync failed: %v", syncErr))
 	}
 	r.lastError = ""
-	loopCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	r.running = true
-	r.cancel = cancel
-	r.done = done
 	r.mu.Unlock()
 
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(250 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-loopCtx.Done():
-				return
-			case <-ticker.C:
-				r.mu.Lock()
-				pollCfg := binlog.ReplicaClientConfig{
-					Address:       net.JoinHostPort(r.host, strconv.Itoa(r.port)),
-					Username:      r.user,
-					Password:      r.password,
-					ServerID:      r.serverID,
-					ExecutedGTIDs: r.executed,
-				}
-				r.mu.Unlock()
-
-				stepCtx, stepCancel := context.WithTimeout(loopCtx, 5*time.Second)
-				nextSet, err := db.SyncFromMySQLSource(stepCtx, pollCfg)
-				stepCancel()
-
-				r.mu.Lock()
-				if nextSet != nil {
-					r.executed = nextSet
-				}
-				if err != nil && loopCtx.Err() == nil {
-					r.lastError = err.Error()
-				} else if err == nil {
-					r.lastError = ""
-				}
-				r.mu.Unlock()
-			}
-		}
-	}()
-
+	r.startBackgroundLoop(db)
 	return c.sendOKPacket(0, 0)
 }
 
 func (c *MySQLClient) handleStopReplica() error {
 	r := c.server.getReplicaState()
-	r.stop()
+	r.stop(true)
 	return c.sendOKPacket(0, 0)
 }
 
@@ -249,6 +415,9 @@ func (c *MySQLClient) handleResetReplica(all bool) error {
 		r.user = ""
 		r.password = ""
 		r.autoPosition = false
+		r.removeStateFileLocked()
+	} else {
+		_ = r.saveLocked()
 	}
 	r.mu.Unlock()
 	return c.sendOKPacket(0, 0)
