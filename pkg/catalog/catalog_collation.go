@@ -1238,9 +1238,11 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 					allNull = false
 				}
 			}
-			if allNull {
-				return "binary", true // CONCAT(NULL)
+			if allNull || nullStringCall(x, 0) {
+				return "binary", true // CONCAT(NULL), LEFT(NULL, 2)
 			}
+		} else if nullStringCall(x, 0) {
+			return "binary", true // REPEAT(NULL, 2)
 		}
 	case *query.CastExpr:
 		if query.IsCharCast(x) {

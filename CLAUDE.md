@@ -1557,7 +1557,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   character set and found under its collation (`foldedLocate`;
   LOCATE(0x62, 'ABC') is 2, no UTF-8 is 3854, `binarySubstringError`,
   which also covers REPLACE, SUBSTRING_INDEX, LPAD/RPAD, INSERT, TRIM,
-  QUOTE and FIELD of text, `fieldConversionError`), a binary string
+  QUOTE and FIELD of text, `fieldConversionError`; a comparison, IN,
+  LIKE or BETWEEN of a binary literal with text whose collation wins,
+  a character column, CAST AS CHAR or a collation-keeping function of
+  one, `winningText` with `ImplicitText`, is 3854 too,
+  `binaryLiteralConversionError`, IN/LIKE/BETWEEN only for a hex or
+  _binary literal operand, `binaryLiteralShape`), a binary string
   searched compares bytes, and the search's number is then a binary
   string in string functions (`searchedArgument` in `binaryStringExpr`:
   INSERT(LOCATE(0xC3, 0xE2), 1, 1, 0xFF) converts nothing; FIELD by its
@@ -1989,7 +1994,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     when the first and another compare folded (`foldCollatedArguments`,
     `pkg/query/ast.go`; INSTR/LOCATE/POSITION compare same-byte-length
     stretches, as MySQL's my_instr_mb, `foldedLocate`); REPLACE stays case-sensitive, as in MySQL. GREATEST/LEAST of strings
-    compare folded and return the argument as given (`foldedExtreme`). Regular expression functions
+    compare folded and return the argument as given (`foldedExtreme`; next
+    to numbers every argument compares as its text under the strings'
+    collation, the numbers' positions from `mixedExtremeText`, and the
+    winner's text is returned: LEAST('€', 0) is '€' under
+    utf8mb4_0900_ai_ci). Regular expression functions
     (REGEXP/RLIKE, REGEXP_LIKE/INSTR/SUBSTR/REPLACE) are compiled
     case-insensitively when subject and pattern compare folded and
     match_type has no 'c' (`caseInsensitiveRegexp`, `pkg/query/ast.go`,
@@ -2016,7 +2025,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     columns but not BLOBs, `binaryResultFunctions` and collation-keeping
     functions of one, `catalog_regexp_charset.go`; an LPAD/RPAD of a
     constant NULL or negative length, or REPEAT of such a count, is none,
-    as MySQL folds it, `foldsToNullPad`; the same test,
+    as MySQL folds it, `foldsToNullPad`; a string function whose
+    deciding arguments are all NULL is one, `nullStringCall`
+    (CHARSET(LEFT(NULL, 2)) is binary, REGEXP_LIKE(LOWER(NULL), 'a')
+    3995; it gives way to other arguments as a NULL does; IFNULL,
+    COALESCE, NULLIF and IF fold to a NULL constant; a search
+    function's number inside a string function takes the searched
+    string's character set, `searchedArgument`, while REGEXP_REPLACE's
+    result is neither, matched against both); the same test,
     `IsBinaryString`, makes LIKE match bytes and CHARSET()/COLLATION()
     'binary'). MySQL refuses it when
     the statement is resolved; here only a call that runs fails. ORDER BY
@@ -3459,7 +3475,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   index (one value too for a composite index) are put in the index's
   order before the scan reads them (`orderIndexCandidates`,
   `catalog_index_candidate_order.go`: by the index columns' folded
-  values, then row key; not with ORDER BY, past `maxOrderedCandidates`,
+  values, DESC key parts descending, then row key; not with ORDER BY, past `maxOrderedCandidates`,
   for ENUM/SET key parts, when MySQL's hints keep the read off the
   index, `TableRef.IndexHints`, or when a primary key range reads no
   more rows, `primaryKeyRangeCheaper`; LIKE prefixes,

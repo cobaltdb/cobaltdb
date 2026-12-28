@@ -12,9 +12,14 @@ func TestMySQLIndexReadOrder(t *testing.T) {
 		"(6, 7, 7, 7, 'z'), (7, 6, 6, 6, 'w'), (8, 5, 5, 5, 'v'), (9, 4, 4, 4, 'u'), (10, 1, 1, 1, 'ab')")
 	// A key of this name on another table: EXPLAIN shows the table's own.
 	exec("CREATE TABLE iq2 (id INT PRIMARY KEY, s INT, KEY ks (s))")
+	// A DESC key part is read in its own order, the rest ascending.
+	exec("CREATE TABLE iq3 (id INT PRIMARY KEY, c INT, d INT, e INT, KEY kc (c DESC, d))")
+	exec("INSERT INTO iq3 VALUES (1, 0, 5, 1), (2, 1, NULL, 2), (3, 1, 2, 3), (4, 0, 1, 4), (5, 1, 2, 5), " +
+		"(6, 2, 0, 6), (7, 3, 0, 7), (8, 4, 0, 8), (9, 5, 0, 9), (10, 6, 0, 10)")
 	for _, c := range []struct{ q, want string }{
 		{"SELECT id FROM iq WHERE a IN (3, 2, 1)", "10;3;2;1"},
 		{"SELECT id FROM iq WHERE a = 1", "10;3"},
+		{"SELECT e FROM iq3 WHERE c IN (0, 1)", "2;3;5;4;1"},
 		{"SELECT id FROM iq WHERE s IN ('b', 'a', 'A')", "2;3;1"},
 		{"SELECT id FROM iq WHERE s LIKE 'a%'", "2;3;10"},
 		{"SELECT id FROM iq WHERE a IN (3, 2, 1) LIMIT 2", "10;3"},

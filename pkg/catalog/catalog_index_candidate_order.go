@@ -46,7 +46,7 @@ func (c *Catalog) orderIndexCandidatesBy(table *TableDef, stmt *query.SelectStmt
 	if len(keys) < 2 || len(keys) > maxOrderedCandidates || stmt.Where == nil || table.Partition != nil || !indexOrderedCandidates.Load() || !updateSetSequential() {
 		return keys
 	}
-	cols := c.candidateIndexColumns(table, stmt, args)
+	cols, desc := c.candidateIndexColumns(table, stmt, args)
 	if len(cols) == 0 {
 		return keys
 	}
@@ -82,7 +82,7 @@ func (c *Catalog) orderIndexCandidatesBy(table *TableDef, stmt *query.SelectStmt
 		if a != nil && b != nil {
 			for n := range a {
 				if cmp := compareValues(a[n], b[n]); cmp != 0 {
-					return cmp < 0
+					return cmp < 0 != desc[n]
 				}
 			}
 		}
@@ -96,11 +96,11 @@ func (c *Catalog) orderIndexCandidatesBy(table *TableDef, stmt *query.SelectStmt
 
 // candidateIndexColumns names the columns (positions) of the secondary
 // index a lookup of stmt's WHERE reads several values or a range of, in
-// the index's order; nil when the lookup reads key order (a primary key,
+// the index's order, with their DESC key parts; nil when the lookup reads key order (a primary key,
 // one value of a one-column index, an index merge) or an ENUM/SET or
 // expression column orders the index. One value of a composite index
 // reads its rows in the order of the other columns.
-func (c *Catalog) candidateIndexColumns(table *TableDef, stmt *query.SelectStmt, args []interface{}) []int {
+func (c *Catalog) candidateIndexColumns(table *TableDef, stmt *query.SelectStmt, args []interface{}) ([]int, []bool) {
 	alias := ""
 	if stmt.From != nil {
 		alias = stmt.From.Alias
@@ -115,12 +115,12 @@ func (c *Catalog) candidateIndexColumns(table *TableDef, stmt *query.SelectStmt,
 	} else if col, ranges := c.whereLookupRanges(table, where, args); col >= 0 {
 		name := table.Columns[col].Name
 		if len(table.PrimaryKey) == 1 && strings.EqualFold(table.PrimaryKey[0], name) {
-			return nil
+			return nil, nil
 		}
 		point = len(ranges) == 1 && ranges[0].lo != nil && ranges[0].hi != nil && compareValues(ranges[0].lo, ranges[0].hi) == 0
 		idxName = c.lookupIndexFor(table.Name, name)
 		if c.primaryKeyRangeCheaper(table, stmt, where, name, args) {
-			return nil // MySQL reads the primary key's range
+			return nil, nil // MySQL reads the primary key's range
 		}
 	} else if col := c.likeLookupColumn(table, where, args); col >= 0 {
 		idxName = c.lookupIndexFor(table.Name, table.Columns[col].Name)
@@ -129,24 +129,26 @@ func (c *Catalog) candidateIndexColumns(table *TableDef, stmt *query.SelectStmt,
 	}
 	idx := c.indexes[idxName]
 	if idx == nil || idx.TableName != table.Name || point && len(idx.Columns) < 2 {
-		return nil // one value of a one-column index: key order
+		return nil, nil // one value of a one-column index: key order
 	}
 	if stmt.From != nil && hintsExcludeIndex(stmt.From.IndexHints, idx.DisplayName()) {
-		return nil // MySQL reads the table, or another index
+		return nil, nil // MySQL reads the table, or another index
 	}
 	cols := make([]int, 0, len(idx.Columns))
-	for _, name := range idx.Columns {
+	desc := make([]bool, 0, len(idx.Columns))
+	for i, name := range idx.Columns {
 		ci := table.GetColumnIndex(name)
 		if ci < 0 {
-			return nil
+			return nil, nil
 		}
 		t := strings.ToUpper(table.Columns[ci].SQLType)
 		if strings.HasPrefix(t, "ENUM") || strings.HasPrefix(t, "SET") {
-			return nil
+			return nil, nil
 		}
 		cols = append(cols, ci)
+		desc = append(desc, idx.partDesc(i))
 	}
-	return cols
+	return cols, desc
 }
 
 // indexOrderedCandidates turns orderIndexCandidates on (tests compare it

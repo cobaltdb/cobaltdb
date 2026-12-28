@@ -468,14 +468,19 @@ var collationKeepingFunctions = map[string]bool{
 	"SUBSTRING": true, "SUBSTR": true, "MID": true, "LEFT": true, "RIGHT": true, "CONCAT": true,
 	"CONCAT_WS": true, "COALESCE": true, "IFNULL": true, "NULLIF": true, "REPLACE": true, "MIN": true,
 	"MAX": true, "ANY_VALUE": true, "LPAD": true, "RPAD": true, "REVERSE": true,
-	"IF": true, "IIF": true, "GREATEST": true, "LEAST": true,
+	"IF": true, "IIF": true, "GREATEST": true, "LEAST": true, "MYSQL_TRIM": true,
 }
 
 // collationArgs are the arguments whose collation a collation-keeping
-// function takes: IF's result branches, not its condition.
+// function takes: IF's result branches, not its condition, and the
+// string of TRIM(... FROM str) (MYSQL_TRIM(str, remstr, mode)), as
+// TRIM(LEADING 'a' FROM NULL) is binary in MySQL.
 func collationArgs(fc *query.FunctionCall) []query.Expression {
-	if n := strings.ToUpper(fc.Name); (n == "IF" || n == "IIF") && len(fc.Args) == 3 {
+	switch n := strings.ToUpper(fc.Name); {
+	case (n == "IF" || n == "IIF") && len(fc.Args) == 3:
 		return fc.Args[1:]
+	case n == "MYSQL_TRIM" && len(fc.Args) > 0:
+		return fc.Args[:1]
 	}
 	return fc.Args
 }

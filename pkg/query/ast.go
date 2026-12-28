@@ -3061,9 +3061,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := jsonExtreme(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
-	mixedExtremeText(e.Name, e.Args, args, ev)
+	numbers := mixedExtremeText(e.Name, e.Args, args, ev)
 	doubleExtremeArguments(e, args, ev)
-	if v, ok := foldedExtreme(e.Name, e.Args, args, ev); ok && !e.BinaryCollation {
+	if v, ok := foldedExtreme(e.Name, e.Args, args, numbers, ev); ok && !e.BinaryCollation {
 		return v, nil
 	}
 	if temporalRound {
@@ -3526,11 +3526,12 @@ func roundTemporalFormat(temporal bool, v, d interface{}) (interface{}, bool) {
 // mixedExtremeText writes the number arguments of a GREATEST or LEAST
 // that also has a string argument as their text, as MySQL compares and
 // returns them then: a DECIMAL keeps its scale (LEAST(1.50, 0x41) is
-// '1.50', it was '1.5').
-func mixedExtremeText(name string, exprs []Expression, args []interface{}, ev Evaluator) {
+// '1.50', it was '1.5'). It returns the positions of the numbers, nil
+// when nothing mixes.
+func mixedExtremeText(name string, exprs []Expression, args []interface{}, ev Evaluator) []bool {
 	upper := strings.ToUpper(name)
 	if (upper != "GREATEST" && upper != "LEAST") || len(exprs) != len(args) {
-		return
+		return nil
 	}
 	text, number := false, false
 	for _, a := range args {
@@ -3543,16 +3544,19 @@ func mixedExtremeText(name string, exprs []Expression, args []interface{}, ev Ev
 		}
 	}
 	if !text || !number {
-		return
+		return nil
 	}
+	numbers := make([]bool, len(args))
 	for i, a := range args {
 		if !NumberCompared(a) {
 			continue
 		}
+		numbers[i] = true
 		if t, ok := StringContextText(exprs[i], a, ev).(string); ok {
 			args[i] = t
 		}
 	}
+	return numbers
 }
 
 // jsonExtreme answers GREATEST/LEAST with a JSON argument: MySQL types
@@ -3660,7 +3664,7 @@ type JSONArgumentChecker interface {
 	CheckJSONArguments(name string, exprs []Expression, args []interface{}) error
 }
 
-func foldedExtreme(name string, exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {
+func foldedExtreme(name string, exprs []Expression, args []interface{}, numbers []bool, ev Evaluator) (interface{}, bool) {
 	upper := strings.ToUpper(name)
 	if (upper != "GREATEST" && upper != "LEAST") || len(args) < 2 || len(exprs) != len(args) {
 		return nil, false
@@ -3668,17 +3672,53 @@ func foldedExtreme(name string, exprs []Expression, args []interface{}, ev Evalu
 	if _, ok := ev.(CollationEvaluator); !ok {
 		return nil, false
 	}
-	for _, a := range args {
-		if _, isString := textArgument(a); !isString {
+	// Numbers among strings compare as their text under the strings'
+	// collation, and the result is a string: LEAST('€', 0) is '€' under
+	// utf8mb4_0900_ai_ci, where symbols sort before digits.
+	var strs []Expression
+	mixed := false
+	for i, a := range args {
+		if _, isString := textArgument(a); isString {
+			if i < len(numbers) && numbers[i] {
+				mixed = true // a number mixedExtremeText wrote as text
+			} else {
+				strs = append(strs, exprs[i])
+			}
+			continue
+		}
+		switch a.(type) {
+		case int64, uint64, float64, Decimal:
+			mixed = true
+		default:
 			return nil, false
 		}
 	}
+	if len(strs) == 0 {
+		return nil, false
+	}
 	var f Folder
-	for i := 1; i < len(exprs) && f == nil; i++ {
-		f = comparisonFold(ev, exprs[0], exprs[i])
+	if mixed {
+		for i := 0; i < len(strs) && f == nil; i++ {
+			f = comparisonFold(ev, strs[i], strs[i])
+		}
+	} else {
+		for i := 1; i < len(exprs) && f == nil; i++ {
+			f = comparisonFold(ev, exprs[0], exprs[i])
+		}
 	}
 	if f == nil {
 		return nil, false
+	}
+	if mixed {
+		texts := make([]interface{}, len(args))
+		for i, a := range args {
+			if _, isString := textArgument(a); isString {
+				texts[i] = a
+			} else {
+				texts[i] = binaryCastText(StringContextText(exprs[i], a, ev))
+			}
+		}
+		args = texts
 	}
 	best, bestKey := args[0], fmt.Sprint(f.Fold(args[0]))
 	for _, a := range args[1:] {
@@ -4109,6 +4149,22 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if e.Subquery == nil && len(e.List) <= 32 {
+		// 0xE282 IN (CAST('a' AS CHAR)) is 3854, as the comparison is.
+		lit := binaryLiteralShape(e.Expr)
+		for _, item := range e.List {
+			if !lit && !binaryLiteralShape(item) {
+				continue
+			}
+			iv, err := item.Evaluate(ev)
+			if err != nil {
+				return nil, err
+			}
+			if err := binaryLiteralConversionError(ev, e.Expr, item, val, iv); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if r, ok, err := textInDateColumnList(ev, e, val); ok || err != nil {
 		return r, err
 	}
@@ -4445,6 +4501,15 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	upper, err := e.Upper.Evaluate(ev)
 	if err != nil {
 		return nil, err
+	}
+	if binaryLiteralShape(e.Expr) || binaryLiteralShape(e.Lower) || binaryLiteralShape(e.Upper) {
+		// 0xE282 BETWEEN CAST('a' AS CHAR) AND 'z' is 3854.
+		if err := binaryLiteralConversionError(ev, e.Expr, e.Lower, val, lower); err != nil {
+			return nil, err
+		}
+		if err := binaryLiteralConversionError(ev, e.Expr, e.Upper, val, upper); err != nil {
+			return nil, err
+		}
 	}
 	val, lower, upper = numericHexBetween(e, val, lower, upper)
 	if isGoNumber(lower) || isGoNumber(upper) {
@@ -5004,6 +5069,12 @@ func (e *LikeExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	pattern, err := e.Pattern.Evaluate(ev)
 	if err != nil {
 		return nil, err
+	}
+	if binaryLiteralShape(e.Expr) || binaryLiteralShape(e.Pattern) {
+		// 0xFF LIKE CAST('a' AS CHAR) is 3854, as the comparison is.
+		if err := binaryLiteralConversionError(ev, e.Expr, e.Pattern, val, pattern); err != nil {
+			return nil, err
+		}
 	}
 	var escape interface{}
 	if e.Escape != nil {

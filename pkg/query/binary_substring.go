@@ -135,16 +135,20 @@ func fieldConversionError(exprs []Expression, args []interface{}, ev Evaluator) 
 	return nil
 }
 
-// conversionErrorText writes s as MySQL's 3854 does: printable ASCII as
-// is, other bytes as \xHH.
+// conversionErrorText writes s as MySQL's 3854 does (convert_to_printable
+// of six bytes): ASCII from 0x20 to 0x7F as is, other bytes as \xHH, and
+// "..." when more follow.
 func conversionErrorText(s string) string {
 	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; c >= 0x20 && c < 0x7f {
+	for i := 0; i < len(s) && i < 6; i++ {
+		if c := s[i]; c >= 0x20 && c <= 0x7f {
 			b.WriteByte(c)
 		} else {
 			fmt.Fprintf(&b, "\\x%02X", c)
 		}
+	}
+	if len(s) > 6 {
+		b.WriteString("...") // convert_to_printable reads six bytes
 	}
 	return b.String()
 }
@@ -233,7 +237,8 @@ func literalConvertedTo(ev Evaluator, textExpr, litExpr Expression, litVal inter
 }
 
 // winningText reports e, text whose collation a literal yields to: a
-// character column or CAST AS CHAR (not a binary string).
+// character column or CAST AS CHAR, or a collation-keeping function of
+// one (CONCAT(CAST('a' AS CHAR), 'b')), not a binary string.
 func winningText(ev Evaluator, e Expression) bool {
 	if be, ok := ev.(BinaryStringEvaluator); ok && be.IsBinaryString(e) {
 		return false
@@ -241,8 +246,25 @@ func winningText(ev Evaluator, e Expression) bool {
 	if IsCharCast(e) {
 		return true
 	}
-	ce, ok := ev.(CharacterColumnEvaluator)
-	return ok && ce.IsCharacterColumn(e)
+	if ce, ok := ev.(CharacterColumnEvaluator); ok && ce.IsCharacterColumn(e) {
+		return true
+	}
+	it, ok := ev.(ImplicitTextEvaluator)
+	return ok && it.ImplicitText(e)
+}
+
+// ImplicitTextEvaluator reports text of implicit derivation: a character
+// column, CAST AS CHAR, or a collation-keeping function of one (the
+// catalog's EvalContext).
+type ImplicitTextEvaluator interface {
+	ImplicitText(e Expression) bool
+}
+
+// binaryLiteralShape reports a hex or _binary literal: the cheap test
+// IN, LIKE and BETWEEN make before binaryLiteralConversionError.
+func binaryLiteralShape(e Expression) bool {
+	lit, ok := e.(*StringLiteral)
+	return ok && (lit.Hex || strings.EqualFold(lit.Introducer, "_binary"))
 }
 
 // coercibleBinary reports a binary string of coercible collation: a hex
