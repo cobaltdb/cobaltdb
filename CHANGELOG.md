@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-28
+
+### Added
+
+- **Inbound replica reconnect resilience (`pkg/protocol`):**
+  - Background GTID sync loop now applies exponential backoff (`250ms` up to
+    `5s` default or `SOURCE_CONNECT_RETRY` seconds) on consecutive primary
+    outages and resets immediately on recovery.
+  - `SHOW REPLICA STATUS` reports `Replica_IO_Running = 'Connecting'` and
+    `Last_Error` during primary outages, returning to `'Yes'` with cleared
+    error once reconnected.
+  - Persisted `connect_retry_sec` in `replica.json` and added
+    `TestMySQLReplicaSQLReconnectsAfterPrimaryOutage`.
+
 ## [0.17.0] - 2026-12-28
 
 ### Added
