@@ -380,10 +380,15 @@ func (l *Lifecycle) setupSignalHandling() {
 	signal.Notify(sigCh, l.config.ShutdownSignals...)
 
 	go func() {
-		sig := <-sigCh
-		l.logInfof("received signal %v, initiating graceful shutdown", sig)
-		if err := l.Stop(); err != nil {
-			l.logErrorf("shutdown error: %v", err)
+		defer signal.Stop(sigCh)
+		select {
+		case sig := <-sigCh:
+			l.logInfof("received signal %v, initiating graceful shutdown", sig)
+			if err := l.Stop(); err != nil {
+				l.logErrorf("shutdown error: %v", err)
+			}
+		case <-l.ctx.Done():
+		case <-l.shutdownCh:
 		}
 	}()
 }

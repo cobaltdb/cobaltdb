@@ -92,7 +92,17 @@ func main() {
 	case "up":
 		err = migrateUp(db, *dir, *version)
 	case "down":
-		err = migrateDown(db, *dir, *version)
+		versionSet := false
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "version" {
+				versionSet = true
+			}
+		})
+		if !versionSet {
+			err = fmt.Errorf("target version required for down migration (use -version 0 to revert all)")
+		} else {
+			err = migrateDown(db, *dir, *version)
+		}
 	case "status":
 		err = showStatus(db, *dir)
 	case "create":
@@ -301,8 +311,8 @@ func migrateDown(db *sql.DB, dir string, targetVersion int64) error {
 		return fmt.Errorf("failed to get applied migrations: %w", err)
 	}
 
-	if targetVersion == 0 {
-		return fmt.Errorf("target version required for down migration")
+	if targetVersion < 0 {
+		return fmt.Errorf("target version must be >= 0 for down migration")
 	}
 
 	// Sort migrations in reverse order for down
@@ -369,12 +379,6 @@ func createMigration(dir, name string) error {
 		return fmt.Errorf("failed to create migrations directory: %w", err)
 	}
 
-	// Get next version number
-	version, err := getNextVersion(dir)
-	if err != nil {
-		return fmt.Errorf("failed to get next version: %w", err)
-	}
-
 	// Sanitize and validate name against path traversal.
 	name = strings.TrimSpace(strings.ToLower(name))
 	name = strings.ReplaceAll(name, " ", "_")
@@ -382,7 +386,8 @@ func createMigration(dir, name string) error {
 		return fmt.Errorf("invalid migration name %q: must not contain path separators or '..'", name)
 	}
 
-	// Create migration files
+	// Create migration files using the same timestamp version in both filename
+	// and header comments so they match what loadMigrations parses.
 	timestamp := time.Now().Format("20060102150405")
 	baseName := fmt.Sprintf("%s_%s", timestamp, name)
 
@@ -390,13 +395,13 @@ func createMigration(dir, name string) error {
 	downFile := filepath.Join(dir, fmt.Sprintf("%s_down.sql", baseName))
 
 	// Create up file
-	upContent := fmt.Sprintf("-- Migration: %s\n-- Version: %d\n\n", name, version)
+	upContent := fmt.Sprintf("-- Migration: %s\n-- Version: %s\n\n", name, timestamp)
 	if err := os.WriteFile(upFile, []byte(upContent), 0600); err != nil {
 		return fmt.Errorf("failed to create up file: %w", err)
 	}
 
 	// Create down file
-	downContent := fmt.Sprintf("-- Rollback: %s\n-- Version: %d\n\n", name, version)
+	downContent := fmt.Sprintf("-- Rollback: %s\n-- Version: %s\n\n", name, timestamp)
 	if err := os.WriteFile(downFile, []byte(downContent), 0600); err != nil {
 		return fmt.Errorf("failed to create down file: %w", err)
 	}

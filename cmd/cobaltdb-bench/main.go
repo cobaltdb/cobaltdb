@@ -60,6 +60,10 @@ Examples:
 }
 
 func runBenchmarks() {
+	if flagRows < 1 {
+		fmt.Fprintf(os.Stderr, "Error: -rows must be >= 1 (got %d)\n", flagRows)
+		os.Exit(1)
+	}
 	fmt.Printf("CobaltDB Benchmark Tool\n")
 	fmt.Printf("========================\n")
 	fmt.Printf("Rows: %d\n", flagRows)
@@ -142,8 +146,14 @@ func runSelectBenchmark(db *engine.DB, ctx context.Context) {
 	// Benchmark - Full scan
 	start := time.Now()
 	for i := 0; i < 100; i++ {
-		rows, _ := db.Query(ctx, "SELECT * FROM bench_select")
-		rows.Close()
+		rows, err := db.Query(ctx, "SELECT * FROM bench_select")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Full Table Scan query error: %v\n", err)
+			return
+		}
+		for rows.Next() {
+		}
+		_ = rows.Close()
 	}
 	elapsed := time.Since(start)
 
@@ -156,8 +166,14 @@ func runSelectBenchmark(db *engine.DB, ctx context.Context) {
 	fmt.Println("=== SELECT with PK Lookup ===")
 	start = time.Now()
 	for i := 0; i < 1000; i++ {
-		rows, _ := db.Query(ctx, "SELECT * FROM bench_select WHERE id = ?", i%(flagRows-1)+1)
-		rows.Close()
+		rows, err := db.Query(ctx, "SELECT * FROM bench_select WHERE id = ?", i%flagRows+1)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "PK Lookup query error: %v\n", err)
+			return
+		}
+		for rows.Next() {
+		}
+		_ = rows.Close()
 	}
 	elapsed = time.Since(start)
 
@@ -170,8 +186,14 @@ func runSelectBenchmark(db *engine.DB, ctx context.Context) {
 	fmt.Println("=== SELECT with Index Lookup ===")
 	start = time.Now()
 	for i := 0; i < 1000; i++ {
-		rows, _ := db.Query(ctx, "SELECT * FROM bench_select WHERE age = ?", i%100)
-		rows.Close()
+		rows, err := db.Query(ctx, "SELECT * FROM bench_select WHERE age = ?", i%100)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Index Lookup query error: %v\n", err)
+			return
+		}
+		for rows.Next() {
+		}
+		_ = rows.Close()
 	}
 	elapsed = time.Since(start)
 
@@ -196,7 +218,7 @@ func runUpdateBenchmark(db *engine.DB, ctx context.Context) {
 	fmt.Println("--- PK Lookup Update ---")
 	start := time.Now()
 	for i := 0; i < 1000; i++ {
-		db.Exec(ctx, "UPDATE bench_update SET age = ? WHERE id = ?", i+1000, i%(flagRows-1)+1)
+		_, _ = db.Exec(ctx, "UPDATE bench_update SET age = ? WHERE id = ?", i+1000, i%flagRows+1)
 	}
 	elapsed := time.Since(start)
 
@@ -230,9 +252,9 @@ func runDeleteBenchmark(db *engine.DB, ctx context.Context) {
 	fmt.Println("--- PK Lookup Delete ---")
 	start := time.Now()
 	for i := 0; i < 1000; i++ {
-		id := i%(flagRows-1) + 1
-		db.Exec(ctx, "DELETE FROM bench_delete WHERE id = ?", id)
-		db.Exec(ctx, "INSERT INTO bench_delete (id, name, age) VALUES (?, ?, ?)", id, fmt.Sprintf("user-%d", id), id%100)
+		id := i%flagRows + 1
+		_, _ = db.Exec(ctx, "DELETE FROM bench_delete WHERE id = ?", id)
+		_, _ = db.Exec(ctx, "INSERT INTO bench_delete (id, name, age) VALUES (?, ?, ?)", id, fmt.Sprintf("user-%d", id), id%100)
 	}
 	elapsed := time.Since(start)
 
@@ -261,9 +283,20 @@ func runTransactionBenchmark(db *engine.DB, ctx context.Context) {
 	// Single statement in transaction
 	start := time.Now()
 	for i := 0; i < 1000; i++ {
-		tx, _ := db.Begin(ctx)
-		tx.Exec(ctx, "INSERT INTO bench_tx (name) VALUES (?)", fmt.Sprintf("user-%d", i))
-		tx.Commit()
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Begin error: %v\n", err)
+			return
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO bench_tx (name) VALUES (?)", fmt.Sprintf("user-%d", i)); err != nil {
+			_ = tx.Rollback()
+			fmt.Fprintf(os.Stderr, "Tx exec error: %v\n", err)
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			fmt.Fprintf(os.Stderr, "Commit error: %v\n", err)
+			return
+		}
 	}
 	elapsed := time.Since(start)
 
@@ -273,13 +306,24 @@ func runTransactionBenchmark(db *engine.DB, ctx context.Context) {
 	fmt.Println()
 
 	// Batch insert in transaction
-	db.Exec(ctx, "DELETE FROM bench_tx")
+	_, _ = db.Exec(ctx, "DELETE FROM bench_tx")
 	start = time.Now()
-	tx, _ := db.Begin(ctx)
-	for i := 0; i < 1000; i++ {
-		tx.Exec(ctx, "INSERT INTO bench_tx (name) VALUES (?)", fmt.Sprintf("user-%d", i))
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Batch Begin error: %v\n", err)
+		return
 	}
-	tx.Commit()
+	for i := 0; i < 1000; i++ {
+		if _, err := tx.Exec(ctx, "INSERT INTO bench_tx (name) VALUES (?)", fmt.Sprintf("user-%d", i)); err != nil {
+			_ = tx.Rollback()
+			fmt.Fprintf(os.Stderr, "Batch Tx exec error: %v\n", err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		fmt.Fprintf(os.Stderr, "Batch Commit error: %v\n", err)
+		return
+	}
 	elapsed = time.Since(start)
 
 	fmt.Printf("Batch (1000 rows) - Time: %v\n", elapsed)
