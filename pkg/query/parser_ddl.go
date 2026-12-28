@@ -573,6 +573,78 @@ func (p *Parser) parseCreateForeignTable() (*CreateForeignTableStmt, error) {
 }
 
 // partitionNameList reads p1[, p2 ...].
+// partitionCountLiteral reads the integer of COALESCE PARTITION n and
+// ADD PARTITION PARTITIONS n.
+func (p *Parser) partitionCountLiteral() (int, error) {
+	tok := p.current()
+	if tok.Type != TokenNumber || strings.ContainsAny(tok.Literal, ".eE") {
+		return 0, syntaxErrorAt(fmt.Errorf("expected a partition count, got %s", tok.Literal), p.input, tok)
+	}
+	n, err := strconv.ParseUint(tok.Literal, 10, 31)
+	if err != nil {
+		return 0, syntaxErrorAt(fmt.Errorf("partition count %s out of range", tok.Literal), p.input, tok)
+	}
+	p.advance()
+	return int(n), nil
+}
+
+// parsePartitionMaintenance parses ALTER TABLE t ANALYZE | CHECK |
+// OPTIMIZE | REPAIR PARTITION {p[, ...] | ALL} [options] into a
+// TableMaintenanceStmt; ok is false (nothing consumed) for other ALTER
+// TABLE statements. MySQL takes no other action with them.
+func (p *Parser) parsePartitionMaintenance() (Statement, bool, error) {
+	at := func(i int) Token {
+		if p.pos+i < len(p.tokens) {
+			return p.tokens[p.pos+i]
+		}
+		return Token{Type: TokenEOF}
+	}
+	if at(1).Type != TokenTable || at(4).Type != TokenPartition {
+		return nil, false, nil
+	}
+	var op string
+	switch word := at(3); {
+	case word.Type == TokenCheck:
+		op = "CHECK"
+	case word.Type == TokenAnalyze:
+		op = "ANALYZE"
+	case isKeywordIdentifier(word, "OPTIMIZE"), isKeywordIdentifier(word, "REPAIR"):
+		op = strings.ToUpper(word.Literal)
+	default:
+		return nil, false, nil
+	}
+	table := at(2)
+	if table.Type != TokenIdentifier && (table.Literal == "" || table.Type == TokenEOF) {
+		return nil, false, nil
+	}
+	p.pos += 5
+	stmt := &TableMaintenanceStmt{Op: op, Tables: []string{table.Literal}, OnPartitions: true}
+	if !p.match(TokenAll) {
+		names, err := p.partitionNameList()
+		if err != nil {
+			return nil, true, err
+		}
+		stmt.Partitions = names
+	}
+	for {
+		t := p.current()
+		w := strings.ToUpper(t.Literal)
+		if t.Type == TokenEOF || t.Type == TokenSemicolon {
+			return stmt, true, nil
+		}
+		switch {
+		case op == "CHECK" && (w == "QUICK" || w == "FAST" || w == "MEDIUM" || w == "EXTENDED" || w == "CHANGED"),
+			op == "REPAIR" && (w == "QUICK" || w == "EXTENDED" || w == "USE_FRM"):
+			p.advance()
+		case op == "CHECK" && w == "FOR" && isKeywordIdentifier(p.peek(), "UPGRADE"):
+			p.advance()
+			p.advance()
+		default:
+			return nil, true, syntaxErrorAt(fmt.Errorf("unexpected %s after %s PARTITION", t.Literal, op), p.input, t)
+		}
+	}
+}
+
 func (p *Parser) partitionNameList() ([]string, error) {
 	var names []string
 	for {
@@ -612,6 +684,10 @@ func (p *Parser) parsePartitionBy() (*PartitionDef, error) {
 	def := &PartitionDef{}
 	if p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "LINEAR") {
 		p.advance()
+		def.Linear = true
+		if t := p.current().Type; t != TokenHash && t != TokenKey {
+			return nil, syntaxErrorAt(fmt.Errorf("LINEAR takes HASH or KEY"), p.input, p.current())
+		}
 	}
 	switch p.current().Type {
 	case TokenRange:
@@ -630,6 +706,11 @@ func (p *Parser) parsePartitionBy() (*PartitionDef, error) {
 		if p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "ALGORITHM") {
 			p.advance()
 			p.match(TokenEq)
+			alg := p.current()
+			if alg.Literal != "1" && alg.Literal != "2" {
+				return nil, syntaxErrorAt(fmt.Errorf("KEY ALGORITHM is 1 or 2"), p.input, alg)
+			}
+			def.Algorithm = int(alg.Literal[0] - '0')
 			p.advance()
 		}
 	default:
@@ -653,9 +734,18 @@ func (p *Parser) parsePartitionBy() (*PartitionDef, error) {
 			def.Expression = expr
 		}
 		for p.match(TokenComma) { // further COLUMNS / KEY columns
-			if _, err := p.parseExpression(); err != nil {
+			more, err := p.parseExpression()
+			if err != nil {
 				return nil, err
 			}
+			id, ok := more.(*Identifier)
+			if !ok || def.Column == "" {
+				return nil, syntaxErrorAt(fmt.Errorf("a partitioning column list takes column names"), p.input, p.current())
+			}
+			if def.ColumnList == nil {
+				def.ColumnList = []string{def.Column}
+			}
+			def.ColumnList = append(def.ColumnList, id.Name)
 		}
 	}
 	if _, err := p.expect(TokenRParen); err != nil {
@@ -773,10 +863,12 @@ func (p *Parser) parsePartitionDefs(def *PartitionDef) error {
 					return err
 				}
 				part.Values = append(part.Values, valExpr)
-				for p.match(TokenComma) { // RANGE COLUMNS bounds: routed by the first
-					if _, err := p.parseExpression(); err != nil {
+				for p.match(TokenComma) { // RANGE COLUMNS (a, b) bounds
+					more, err := p.parseExpression()
+					if err != nil {
 						return err
 					}
+					part.Values = append(part.Values, more)
 				}
 				if _, err := p.expect(TokenRParen); err != nil {
 					return err
@@ -793,10 +885,7 @@ func (p *Parser) parsePartitionDefs(def *PartitionDef) error {
 					if err != nil {
 						return err
 					}
-					if row, isRow := v.(*RowExpr); isRow && len(row.Items) > 0 {
-						v = row.Items[0] // LIST COLUMNS (a, b): routed by the first
-					}
-					part.Values = append(part.Values, v)
+					part.Values = append(part.Values, v) // a RowExpr for LIST COLUMNS (a, b)
 					if !p.match(TokenComma) {
 						break
 					}
@@ -2756,6 +2845,19 @@ func (p *Parser) parseParenthesizedIndexColumns() ([]string, error) {
 
 func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 	switch p.current().Type {
+	case TokenCoalesce:
+		// COALESCE PARTITION n (HASH/KEY tables)
+		p.advance()
+		if _, err := p.expect(TokenPartition); err != nil {
+			return err
+		}
+		n, err := p.partitionCountLiteral()
+		if err != nil {
+			return err
+		}
+		stmt.Action = "COALESCE_PARTITION"
+		stmt.PartitionCount = n
+		return nil
 	case TokenTruncate:
 		// TRUNCATE PARTITION p1[, p2 ...] | ALL
 		p.advance()
@@ -2997,6 +3099,21 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			p.advance()
 			stmt.Action = "REMOVE_PARTITIONING"
 			return nil
+		case word == "REBUILD" && p.peek().Type == TokenPartition:
+			// REBUILD PARTITION p[, ...] | ALL: InnoDB rebuilds them; here
+			// the names are only checked.
+			p.advance()
+			p.advance()
+			stmt.Action = "REBUILD_PARTITION"
+			if p.match(TokenAll) {
+				return nil
+			}
+			names, err := p.partitionNameList()
+			if err != nil {
+				return err
+			}
+			stmt.PartitionNames = names
+			return nil
 		case word == "REORGANIZE":
 			// REORGANIZE PARTITION p[, ...] INTO (PARTITION ..., ...)
 			p.advance()
@@ -3091,8 +3208,39 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			stmt.Action = "CONVERT_CHARSET"
 			stmt.TableCollation = collation
 		case word == "WITHOUT" && isKeywordIdentifier(p.peek(), "VALIDATION"):
-			// Only EXCHANGE PARTITION takes it.
-			return fmt.Errorf("Incorrect usage of ALTER and WITHOUT VALIDATION") //nolint:staticcheck // MySQL's message (1221)
+			// Only EXCHANGE PARTITION takes it; MySQL's message names WITH.
+			return fmt.Errorf("Incorrect usage of ALTER and WITH VALIDATION") //nolint:staticcheck // MySQL's message (1221)
+		case word == "EXCHANGE" && p.peek().Type == TokenPartition:
+			// EXCHANGE PARTITION p WITH TABLE t [{WITH | WITHOUT} VALIDATION]
+			p.advance()
+			p.advance()
+			part, err := p.expect(TokenIdentifier)
+			if err != nil {
+				return err
+			}
+			if _, err := p.expect(TokenWith); err != nil {
+				return err
+			}
+			if _, err := p.expect(TokenTable); err != nil {
+				return err
+			}
+			table, err := p.alterName("table name")
+			if err != nil {
+				return err
+			}
+			stmt.Action = "EXCHANGE_PARTITION"
+			stmt.PartitionNames = []string{part.Literal}
+			stmt.ExchangeTable = table
+			switch {
+			case p.current().Type == TokenWith && isKeywordIdentifier(p.peek(), "VALIDATION"):
+				p.advance()
+				p.advance()
+			case isKeywordIdentifier(p.current(), "WITHOUT") && isKeywordIdentifier(p.peek(), "VALIDATION"):
+				p.advance()
+				p.advance()
+				stmt.WithoutValidation = true
+			}
+			return nil
 		case word == "ALGORITHM" || word == "LOCK" || word == "FORCE":
 			// Online DDL hints: ALGORITHM [=] INPLACE, LOCK [=] NONE, FORCE.
 			p.advance()
@@ -3887,6 +4035,17 @@ func (p *Parser) parseAlterAdd(stmt *AlterTableStmt) error {
 		}
 		stmt.Action = "ADD_PRIMARY_KEY"
 		return p.parseAlterIndexDef(stmt)
+	case p.current().Type == TokenPartition && p.peek().Type == TokenPartitions:
+		// ADD PARTITION PARTITIONS n (HASH/KEY tables)
+		p.advance()
+		p.advance()
+		n, err := p.partitionCountLiteral()
+		if err != nil {
+			return err
+		}
+		stmt.Action = "ADD_PARTITION_COUNT"
+		stmt.PartitionCount = n
+		return nil
 	case p.current().Type == TokenPartition:
 		// ADD PARTITION (PARTITION p VALUES LESS THAN (...), ...)
 		p.advance()

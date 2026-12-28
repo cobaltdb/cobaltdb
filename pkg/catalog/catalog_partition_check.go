@@ -49,6 +49,9 @@ func partitionLayoutError(ptype query.PartitionType, columnsForm bool, numParts 
 			}
 			// Integer bounds only: RANGE COLUMNS bounds may be tuples, of
 			// which only the first value is kept.
+			if len(cur.Bounds) > 0 && len(prev.Bounds) > 0 && compareBoundTuples(prev.Bounds, cur.Bounds) >= 0 {
+				return fmt.Errorf("VALUES LESS THAN value must be strictly increasing for each partition") //nolint:staticcheck // MySQL's message (1493)
+			}
 			if !columnsForm && !cur.IsMax && cur.Bound == "" && prev.Bound == "" && cur.MaxValue <= prev.MaxValue {
 				return fmt.Errorf("VALUES LESS THAN value must be strictly increasing for each partition") //nolint:staticcheck // MySQL's message (1493)
 			}
@@ -83,7 +86,9 @@ type partitionTarget struct {
 // column (1503).
 func partitionColumnsError(def *query.PartitionDef, target partitionTarget) error {
 	var names []string
-	if def.Column != "" {
+	if len(def.ColumnList) > 0 {
+		names = append(names, def.ColumnList...)
+	} else if def.Column != "" {
 		names = append(names, def.Column)
 	}
 	if def.Expression != nil {

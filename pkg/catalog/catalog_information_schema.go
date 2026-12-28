@@ -1021,13 +1021,33 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			}
 			method := map[query.PartitionType]string{query.PartitionTypeRange: "RANGE", query.PartitionTypeList: "LIST",
 				query.PartitionTypeHash: "HASH", query.PartitionTypeKey: "KEY"}[t.Partition.Type]
-			expr := mysqlQuote(t.Partition.Column)
+			switch {
+			case t.Partition.Linear:
+				method = "LINEAR " + method
+			case t.Partition.ColumnsForm:
+				method += " COLUMNS"
+			}
+			cols := t.Partition.Columns
+			if len(cols) == 0 && t.Partition.Column != "" {
+				cols = []string{t.Partition.Column}
+			}
+			var expr interface{}
+			if len(cols) > 0 {
+				quoted := make([]string, len(cols))
+				for i, col := range cols {
+					quoted[i] = mysqlQuote(col)
+				}
+				expr = strings.Join(quoted, ",")
+			}
 			if t.Partition.Expr != "" {
 				expr = mysqlGeneratedText(t.Partition.Expr) // year(`created`), as MySQL writes it
 			}
 			for i, p := range t.Partition.Partitions {
 				var desc interface{}
-				if t.Partition.Type == query.PartitionTypeRange {
+				switch {
+				case t.Partition.Type == query.PartitionTypeRange && len(p.Bounds) > 0:
+					desc = partitionBoundsText(p.Bounds)
+				case t.Partition.Type == query.PartitionTypeRange:
 					desc = strconv.FormatInt(p.MaxValue, 10)
 					switch {
 					case p.MaxValue == 1<<63-1 || p.IsMax:
@@ -1035,6 +1055,8 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					case p.Bound != "":
 						desc = "'" + p.Bound + "'"
 					}
+				case t.Partition.Type == query.PartitionTypeList && len(p.ListKeys) > 0:
+					desc = partitionListText(p.ListKeys, len(t.Partition.Columns) > 1)
 				}
 				// TABLE_ROWS: the partition tree's live rows (it read 0, then
 				// counted deleted rows' tombstones).

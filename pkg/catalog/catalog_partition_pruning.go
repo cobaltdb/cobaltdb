@@ -94,8 +94,8 @@ func (c *Catalog) prunePartitionTreeNames(table *TableDef, alias string, where q
 		return tn, pn, false
 	}
 
-	if where == nil {
-		return allResult()
+	if where == nil || len(table.Partition.Columns) > 1 {
+		return allResult() // several columns: no pruning by one column's value
 	}
 
 	// Support monotonic expression-based RANGE partitioning:

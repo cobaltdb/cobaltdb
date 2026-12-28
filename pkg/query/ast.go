@@ -544,6 +544,12 @@ type PartitionDef struct {
 	Partitions    []*SinglePartition // Individual partition definitions
 	NumPartitions int                // For HASH/KEY partitioning
 	Columns       bool               // RANGE COLUMNS / LIST COLUMNS
+	// ColumnList holds every column of RANGE/LIST COLUMNS (a, b) and KEY
+	// (a, b) when there are several (Column is the first).
+	ColumnList []string
+	// Linear: LINEAR HASH / LINEAR KEY; Algorithm: KEY ALGORITHM = n.
+	Linear    bool
+	Algorithm int
 }
 
 // SinglePartition represents a single partition definition
@@ -5766,6 +5772,10 @@ type TableMaintenanceStmt struct {
 	// Quick: CHECKSUM TABLE ... QUICK (a live checksum, which InnoDB has
 	// none of).
 	Quick bool
+	// OnPartitions: ALTER TABLE t ANALYZE|CHECK|OPTIMIZE|REPAIR PARTITION
+	// Partitions (nil for ALL).
+	OnPartitions bool
+	Partitions   []string
 }
 
 func (s *TableMaintenanceStmt) nodeType() string { return "TableMaintenanceStmt" }
@@ -5940,6 +5950,14 @@ type AlterTableStmt struct {
 	// "DROP_PARTITION" and "TRUNCATE_PARTITION" (nil: TRUNCATE PARTITION ALL).
 	NewPartitions  *PartitionDef
 	PartitionNames []string // also REORGANIZE PARTITION's (into NewPartitions)
+	// PartitionCount is the n of "COALESCE_PARTITION" (COALESCE PARTITION
+	// n) and "ADD_PARTITION_COUNT" (ADD PARTITION PARTITIONS n).
+	PartitionCount int
+	// ExchangeTable is the table of "EXCHANGE_PARTITION" (EXCHANGE
+	// PARTITION PartitionNames[0] WITH TABLE ExchangeTable), whose rows are
+	// checked against the partition unless WithoutValidation.
+	ExchangeTable     string
+	WithoutValidation bool
 	// TableCollation and TableComment are the table options of Action
 	// "TABLE_OPTIONS" (ALTER TABLE t DEFAULT CHARSET=x COLLATE y
 	// COMMENT='z'); TableComment is nil when no COMMENT was given.

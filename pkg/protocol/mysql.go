@@ -1943,8 +1943,11 @@ func isExecOnlyStatement(sql string) bool {
 	case "INSERT", "REPLACE", "UPDATE", "DELETE":
 		// DML with RETURNING produces a result set.
 		return !containsKeywordFold(s[end:], "RETURNING")
+	case "ALTER":
+		// ALTER TABLE t ANALYZE|CHECK|OPTIMIZE|REPAIR PARTITION returns rows.
+		return !containsKeywordFold(s[end:], "PARTITION")
 	case "SET", "USE", "BEGIN", "START", "COMMIT", "ROLLBACK",
-		"SAVEPOINT", "RELEASE", "CREATE", "ALTER", "DROP", "TRUNCATE",
+		"SAVEPOINT", "RELEASE", "CREATE", "DROP", "TRUNCATE",
 		"LOCK", "UNLOCK", "PREPARE", "DEALLOCATE", "DO", "FLUSH",
 		"VACUUM", "REINDEX", "RENAME":
 		return true

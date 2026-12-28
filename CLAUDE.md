@@ -562,7 +562,21 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   JOIN's ON or a derived table, `pkg/engine/partition_selection.go`, and
   INSERT ... PARTITION is checked per row, `checkInsertPartitions`; ALTER
   TABLE ... PARTITION BY / REMOVE PARTITIONING move every row,
-  `RepartitionTable`); WAL records name the partition tree
+  `RepartitionTable`; COALESCE PARTITION, ADD PARTITION PARTITIONS n and
+  ADD PARTITION of a HASH/KEY table move every row too,
+  `repartitionLocked`; RANGE/LIST COLUMNS and KEY over several columns
+  route by the tuple of the row's values (`PartitionInfo.Columns`,
+  `PartitionDef.Bounds` with `maxValueBound`, tuple ListKeys by
+  `partitionTupleKey`; `partitionSpecFor` converts definitions; no
+  pruning), LINEAR HASH/KEY by `linearHashIndex`; subpartitioning is
+  parsed and dropped; EXCHANGE PARTITION swaps the partition's tree
+  with the table's and rebuilds both tables' indexes,
+  `ExchangePartition`, while `t PARTITION (p)` selection still routes
+  by value, so a row exchanged WITHOUT VALIDATION into the wrong
+  partition is not selected there; ALTER TABLE ... ANALYZE/CHECK/OPTIMIZE/REPAIR
+  PARTITION parse to a `TableMaintenanceStmt` with `OnPartitions`, and
+  the protocol sends an ALTER naming PARTITION through Query,
+  `isExecOnlyStatement`); WAL records name the partition tree
   ("table:partition:key") and replay resolves it (`replayTree`).
   Partitioned DELETEs are buffered like the other writes (applied
   directly, a checkpoint during the transaction made an uncommitted delete
@@ -2402,6 +2416,26 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`catalog.ExpandSharedAliases` in `declaredResultInfoWithOuter`). A derived table or CTE repeating a column name is 1060
   (`duplicateDerivedColumn`, `cteDuplicateColumn`; the parser's
   `__derived_n` wrappers exempt).
+- **Identifier names** — names a statement defines are checked after it
+  parses (`identifierNameError`, `pkg/query/identifier_names.go`: 1059
+  past 64 characters, 3061 for SET user variables, 1280/1103 for index and
+  dropped table names ending with a space, 1458 routine, 1102 database; a
+  renamed column past 64 characters is 1166); table names keep the
+  catalog's check (`validateTableName`). Aliases are not limited (MySQL
+  accepts 256-character select aliases and long derived table aliases).
+- **Table definition limits** — `Catalog.TableDefinitionLimitError`
+  (`catalog_table_limits.go`, after CREATE TABLE with its cleanup and
+  after ALTER TABLE in its implicit transaction; CREATE INDEX checks first,
+  `NewIndexLimitError`): 1017 columns, 64 keys, 16 key parts, comment
+  lengths (cut with a warning when lenient). Key length (1071) and row
+  size (1118) are not checked: columns of other character sets are stored
+  as utf8mb4, so their byte lengths are not known.
+- **Join table limit** — a SELECT block, multi-table UPDATE or DELETE
+  joining more than 61 tables is 1116 when parsed (`tooManyTablesError`,
+  `pkg/query/join_table_limit.go`; a parenthesized join counts its
+  tables, a view or derived table one, as MySQL merges them only when
+  they fit); query blocks nest at most 64 deep (`Parser.selectDepth`,
+  1473).
 - **Parenthesized joins** — a group first in FROM is flattened by the
   parser (left-nested groups join in order). A group elsewhere
   (`JOIN (a JOIN b ON ...) ON ...`) is `TableRef.JoinGroup`; at the start
@@ -2760,7 +2794,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   32-bit range). information_schema nevertheless reports declared INTEGER
   as `int`, MySQL's meaning, which ORMs (Prisma) compare against.
 - **Column definitions MySQL refuses** are refused at CREATE/ALTER TABLE
-  by `validateDeclaredType` (`catalog_type_validation.go`: lengths by
+  by `validateDeclaredType` (`catalog_type_validation.go`; ENUM/SET
+  members by `validateListMembers`: 255 characters, 64 SET members, no
+  comma, duplicates under the column's, table's or default collation,
+  `validateDeclaredTypeIn`; a non-strict CREATE TABLE converts an
+  over-long VARCHAR/VARBINARY to MEDIUM/LONG TEXT/BLOB, `lenientLOBType`,
+  note 1246, not ALTER, whose table charset is unknown; lengths by
   character set, `varcharLimit`, with the table's collation as written
   at CREATE and `unknownTableCollation` for ALTER, since tables store
   latin1 as utf8mb4; precisions, widths, duplicate ENUM/SET members) and
@@ -4223,6 +4262,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CAST(temporal AS JSON) is the value's JSON text (`temporalJSONText`,
   dates as is, times with six fractional digits; JSON_TYPE still reads
   them as STRING, JSON values carry no temporal types).
+  JSON text nested past 100 arrays/objects is 3157 (`jsonTextTooDeep`,
+  `json_depth_limit.go`: before JSON function dispatch on
+  `jsonDocumentArgs` and JSON_VALID, in CAST AS JSON and JSON column
+  writes; a syntax error before the limit wins).
   JSON text that does not parse gets RapidJSON's reason and position
   (`jsonSyntaxError`, `json_syntax_error.go`): JSON function errors are
   reworded at dispatch by function name (`jsonDocumentArgumentError`,

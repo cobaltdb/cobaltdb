@@ -1,0 +1,224 @@
+package protocol
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
+	_ "github.com/go-sql-driver/mysql"
+)
+
+// Partition maintenance as MySQL 8.4 answers it: ALTER TABLE ... ANALYZE |
+// CHECK | OPTIMIZE | REPAIR PARTITION return the maintenance result set,
+// COALESCE PARTITION and ADD PARTITION [PARTITIONS n | (definitions)] of a
+// HASH/KEY table move every row to its new partition, and the errors
+// (1505, 1507, 1508, 1509, 1514, 1515, 1492, 1735, 1567) are MySQL's.
+// partitionTestConn starts a MySQL server over an in-memory engine and
+// returns statement helpers for one connection to it.
+func partitionTestConn(t *testing.T) (exec func(string), rowsOf func(string) string, fails func(string, int)) {
+	t.Helper()
+	db, err := engine.Open(":memory:", engine.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	srv := NewMySQLServer(db, "8.4.0-CobaltDB")
+	if err := srv.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	c, err := sql.Open("mysql", fmt.Sprintf("app@tcp(%s)/dfz?timeout=3s&readTimeout=10s", srv.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	c.SetMaxOpenConns(1)
+	exec = func(q string) {
+		t.Helper()
+		if _, err := c.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	rowsOf = func(q string) string {
+		t.Helper()
+		rows, err := c.QueryContext(ctx, q)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		defer rows.Close()
+		cols, _ := rows.Columns()
+		var out []string
+		for rows.Next() {
+			vals := make([]sql.NullString, len(cols))
+			ptrs := make([]interface{}, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			var parts []string
+			for _, v := range vals {
+				parts = append(parts, v.String)
+			}
+			out = append(out, strings.Join(parts, "|"))
+		}
+		return strings.Join(out, ";")
+	}
+	fails = func(q string, code int) {
+		t.Helper()
+		_, err := c.ExecContext(ctx, q)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("Error %d", code)) {
+			t.Errorf("%s: %v, want %d", q, err, code)
+		}
+	}
+	return exec, rowsOf, fails
+}
+
+func TestMySQLPartitionMaintenance(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+
+	exec("CREATE TABLE pr (a INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (20))")
+	for q, want := range map[string]string{
+		"ALTER TABLE pr ANALYZE PARTITION p0":    "dfz.pr|analyze|status|OK",
+		"ALTER TABLE pr CHECK PARTITION ALL":     "dfz.pr|check|status|OK",
+		"ALTER TABLE pr REPAIR PARTITION p0, p1": "dfz.pr|repair|status|OK",
+		"ALTER TABLE pr OPTIMIZE PARTITION p1":   "dfz.pr|optimize|note|Table does not support optimize on partitions. All partitions will be rebuilt and analyzed.;dfz.pr|optimize|status|OK",
+		"ALTER TABLE pr ANALYZE PARTITION px":    "dfz.pr|analyze|Error|Error in list of partitions to dfz.pr;dfz.pr|analyze|status|Operation failed",
+		"ALTER TABLE nosuch CHECK PARTITION p0":  "dfz.nosuch|check|Error|Table 'dfz.nosuch' doesn't exist;dfz.nosuch|check|status|Operation failed",
+	} {
+		if got := rowsOf(q); got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+	exec("ALTER TABLE pr REBUILD PARTITION ALL")
+	fails("ALTER TABLE pr REBUILD PARTITION px", 1507)
+	fails("ALTER TABLE pr COALESCE PARTITION 1", 1509)
+	fails("ALTER TABLE pr ADD PARTITION PARTITIONS 1", 1492)
+	fails("ALTER TABLE pr DROP PARTITION px, py", 1508) // counted before the names
+	fails("ALTER TABLE pr TRUNCATE PARTITION px", 1735)
+	fails("ALTER TABLE pr ADD PARTITION (PARTITION `p2 ` VALUES LESS THAN (30))", 1567)
+	fails("ALTER TABLE pr ANALYZE PARTITION p0, ADD COLUMN b INT", 1064)
+	exec("CREATE TABLE np (a INT)")
+	fails("ALTER TABLE np COALESCE PARTITION 1", 1505)
+	fails("ALTER TABLE np REBUILD PARTITION p0", 1505)
+
+	exec("CREATE TABLE ph (a INT) PARTITION BY HASH(a) PARTITIONS 4")
+	exec("INSERT INTO ph VALUES (1),(2),(3),(4),(5),(6),(7),(8)")
+	fails("ALTER TABLE ph COALESCE PARTITION 0", 1515)
+	fails("ALTER TABLE ph COALESCE PARTITION 4", 1508)
+	fails("ALTER TABLE ph ADD PARTITION PARTITIONS 0", 1514)
+	exec("ALTER TABLE ph COALESCE PARTITION 2")
+	if got := rowsOf("SELECT a FROM ph PARTITION (p1) ORDER BY a"); got != "1;3;5;7" {
+		t.Errorf("after COALESCE, p1 = %q", got)
+	}
+	exec("ALTER TABLE ph ADD PARTITION PARTITIONS 1")
+	if got := rowsOf("SELECT a FROM ph PARTITION (p2) ORDER BY a"); got != "2;5;8" {
+		t.Errorf("after ADD PARTITIONS, p2 = %q", got)
+	}
+	exec("ALTER TABLE ph ADD PARTITION (PARTITION p3)")
+	if got := rowsOf("SELECT a FROM ph PARTITION (p3) ORDER BY a"); got != "3;7" {
+		t.Errorf("after ADD PARTITION (p3), p3 = %q", got)
+	}
+	// Pruning finds every row in its new partition.
+	for a := 1; a <= 8; a++ {
+		if got := rowsOf(fmt.Sprintf("SELECT COUNT(*) FROM ph WHERE a = %d", a)); got != "1" {
+			t.Errorf("a = %d: %s rows", a, got)
+		}
+	}
+	if got := rowsOf("SHOW CREATE TABLE ph"); !strings.Contains(got, "PARTITION p3 ENGINE = InnoDB") {
+		t.Errorf("SHOW CREATE TABLE ph = %q", got)
+	}
+
+	// EXCHANGE PARTITION swaps rows; the table's rows must belong to the
+	// partition unless WITHOUT VALIDATION.
+	exec("CREATE TABLE ea (a INT PRIMARY KEY, b INT, KEY kb (b)) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (20))")
+	exec("CREATE TABLE eb (A INT PRIMARY KEY, b INT DEFAULT 5 COMMENT 'c', KEY kb2 (b))")
+	exec("INSERT INTO ea VALUES (1, 10), (15, 150)")
+	exec("INSERT INTO eb VALUES (2, 20), (3, 30)")
+	exec("ALTER TABLE ea EXCHANGE PARTITION p0 WITH TABLE eb")
+	if got := rowsOf("SELECT a, b FROM ea ORDER BY a"); got != "2|20;3|30;15|150" {
+		t.Errorf("ea after EXCHANGE = %q", got)
+	}
+	if got := rowsOf("SELECT A FROM eb WHERE b = 10"); got != "1" { // through the rebuilt index
+		t.Errorf("eb after EXCHANGE = %q", got)
+	}
+	if got := rowsOf("SELECT a FROM ea WHERE b = 30"); got != "3" {
+		t.Errorf("ea index after EXCHANGE = %q", got)
+	}
+	exec("INSERT INTO eb VALUES (12, 120)")
+	fails("ALTER TABLE ea EXCHANGE PARTITION p0 WITH TABLE eb", 1737)
+	exec("ALTER TABLE ea EXCHANGE PARTITION p0 WITH TABLE eb WITHOUT VALIDATION")
+	if got := rowsOf("SELECT a FROM ea ORDER BY a"); got != "1;12;15" {
+		t.Errorf("p0 after EXCHANGE WITHOUT VALIDATION = %q", got)
+	}
+	exec("CREATE TABLE ec (a INT PRIMARY KEY, b BIGINT, KEY kb (b))")
+	fails("ALTER TABLE ea EXCHANGE PARTITION p0 WITH TABLE ec", 1736)
+	fails("ALTER TABLE ea EXCHANGE PARTITION px WITH TABLE ec", 1735)
+	fails("ALTER TABLE ea EXCHANGE PARTITION p0 WITH TABLE ph", 1732)
+	fails("ALTER TABLE np EXCHANGE PARTITION p0 WITH TABLE ec", 1505)
+	fails("ALTER TABLE ea EXCHANGE PARTITION p0 WITH TABLE nosuch", 1146)
+	exec("CREATE TEMPORARY TABLE et (a INT PRIMARY KEY, b INT, KEY kb (b))")
+	fails("ALTER TABLE ea EXCHANGE PARTITION p0 WITH TABLE et", 1733)
+	exec("CREATE TABLE er (a INT PRIMARY KEY, b INT, KEY kb (b), FOREIGN KEY (a) REFERENCES eb (A))")
+	fails("ALTER TABLE ea EXCHANGE PARTITION p0 WITH TABLE er", 1740)
+}
+
+// RANGE/LIST COLUMNS over several columns route rows by the tuple of their
+// values (only the first column was read), LINEAR HASH by MySQL's
+// powers-of-two rule, and both are shown as MySQL shows them.
+func TestMySQLMultiColumnAndLinearPartitioning(t *testing.T) {
+	exec, rowsOf, fails := partitionTestConn(t)
+	exec("CREATE TABLE rc (a INT, b INT) PARTITION BY RANGE COLUMNS (a, b) (PARTITION p0 VALUES LESS THAN (1, 10), PARTITION p1 VALUES LESS THAN (1, MAXVALUE), PARTITION p2 VALUES LESS THAN (MAXVALUE, MAXVALUE))")
+	exec("INSERT INTO rc VALUES (1, 5), (1, 50), (0, 99), (2, 0)")
+	for p, want := range map[string]string{"p0": "0|99;1|5", "p1": "1|50", "p2": "2|0"} {
+		if got := rowsOf("SELECT a, b FROM rc PARTITION (" + p + ") ORDER BY a, b"); got != want {
+			t.Errorf("rc %s = %q, want %q", p, got, want)
+		}
+	}
+	if got := rowsOf("SHOW CREATE TABLE rc"); !strings.Contains(got, "PARTITION BY RANGE  COLUMNS(a,b)\n(PARTITION p0 VALUES LESS THAN (1,10) ENGINE = InnoDB,\n PARTITION p1 VALUES LESS THAN (1,MAXVALUE)") {
+		t.Errorf("SHOW CREATE TABLE rc = %q", got)
+	}
+	exec("CREATE TABLE lc (a INT, b CHAR(2)) PARTITION BY LIST COLUMNS (a, b) (PARTITION p0 VALUES IN ((1, 'a'), (2, NULL)), PARTITION p1 VALUES IN ((3, 'c')))")
+	exec("INSERT INTO lc VALUES (1, 'a'), (2, NULL), (3, 'c')")
+	fails("INSERT INTO lc VALUES (1, 'c')", 1526)
+	if got := rowsOf("SELECT a FROM lc PARTITION (p1)"); got != "3" {
+		t.Errorf("lc p1 = %q", got)
+	}
+	if got := rowsOf("SELECT PARTITION_METHOD, PARTITION_EXPRESSION, PARTITION_DESCRIPTION FROM information_schema.PARTITIONS WHERE TABLE_NAME = 'lc' ORDER BY PARTITION_ORDINAL_POSITION"); got != "LIST COLUMNS|`a`,`b`|(1,'a'),(2,NULL);LIST COLUMNS|`a`,`b`|(3,'c')" {
+		t.Errorf("lc PARTITIONS = %q", got)
+	}
+	fails("CREATE TABLE e1 (a INT, b INT) PARTITION BY RANGE COLUMNS (a, b) (PARTITION p0 VALUES LESS THAN (1, 10), PARTITION p1 VALUES LESS THAN (1, 10))", 1493)
+	fails("CREATE TABLE e2 (a INT, b INT) PARTITION BY LIST COLUMNS (a, b) (PARTITION p0 VALUES IN ((1, 2), (1, 2)))", 1495)
+	fails("CREATE TABLE e3 (a INT, b INT) PARTITION BY LIST COLUMNS (a, b) (PARTITION p0 VALUES IN (1, 2))", 1064)
+	fails("CREATE TABLE e4 (a INT, b INT) PARTITION BY RANGE COLUMNS (a, b) (PARTITION p0 VALUES LESS THAN (1))", 1064)
+	fails("CREATE TABLE e5 (a INT, b INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (1, 2))", 1657)
+	fails("CREATE TABLE e6 (a INT) PARTITION BY HASH(a) PARTITIONS 3 (PARTITION x, PARTITION y)", 1064)
+	fails("CREATE TABLE e7 (a INT PRIMARY KEY, b INT) PARTITION BY KEY (a, b) PARTITIONS 2", 1503)
+
+	// MySQL 8.4's LINEAR HASH placement of these values over 6 partitions.
+	exec("CREATE TABLE lh (a INT) PARTITION BY LINEAR HASH(a) PARTITIONS 6")
+	exec("INSERT INTO lh VALUES (-7),(-1),(0),(1),(2),(3),(4),(5),(6),(7),(8),(13),(NULL)")
+	for p, want := range map[string]string{"p0": ";0;8", "p1": "-7;1", "p2": "2;6", "p3": "-1;3;7", "p4": "4", "p5": "5;13"} {
+		if got := rowsOf("SELECT a FROM lh PARTITION (" + p + ") ORDER BY a"); got != want {
+			t.Errorf("lh %s = %q, want %q", p, got, want)
+		}
+	}
+	if got := rowsOf("SHOW CREATE TABLE lh"); !strings.Contains(got, "PARTITION BY LINEAR HASH (`a`)\nPARTITIONS 6 */") {
+		t.Errorf("SHOW CREATE TABLE lh = %q", got)
+	}
+	exec("CREATE TABLE lk (a INT, b INT, PRIMARY KEY (a, b)) PARTITION BY LINEAR KEY ALGORITHM=1 (a, b) PARTITIONS 3")
+	if got := rowsOf("SHOW CREATE TABLE lk"); !strings.Contains(got, "PARTITION BY LINEAR KEY */ /*!50611 ALGORITHM = 1 */ /*!50100 (a,b)\nPARTITIONS 3 */") {
+		t.Errorf("SHOW CREATE TABLE lk = %q", got)
+	}
+	exec("CREATE TABLE hn (a INT) PARTITION BY HASH(a) PARTITIONS 2 (PARTITION x, PARTITION y)")
+	if got := rowsOf("SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION) FROM information_schema.PARTITIONS WHERE TABLE_NAME = 'hn'"); got != "x,y" {
+		t.Errorf("hn partitions = %q", got)
+	}
+}

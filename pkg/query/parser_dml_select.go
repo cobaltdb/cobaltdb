@@ -14,6 +14,11 @@ var errIncorrectAllDistinct = errors.New("Incorrect usage of ALL and DISTINCT") 
 
 // parseSelect parses a SELECT statement
 func (p *Parser) parseSelect() (*SelectStmt, error) {
+	p.selectDepth++
+	defer func() { p.selectDepth-- }()
+	if p.selectDepth > maxSelectNesting {
+		return nil, errSelectNesting
+	}
 	stmt := &SelectStmt{}
 	p.advance() // consume SELECT
 
@@ -157,6 +162,9 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 	}
 
 	if err := groupFunctionUseError(stmt); err != nil {
+		return nil, err
+	}
+	if err := tooManyTablesError(stmt); err != nil {
 		return nil, err
 	}
 	return stmt, nil
@@ -4029,8 +4037,10 @@ func (p *Parser) parseValuesStatement() (*SelectStmt, error) {
 	var body Statement
 	width, rows := -1, 0
 	for {
-		if p.current().Type == TokenRow {
-			p.advance()
+		// Every row is ROW(...): MySQL's table value constructor takes no
+		// bare (...) lists.
+		if _, err := p.expect(TokenRow); err != nil {
+			return nil, syntaxErrorAt(err, p.input, p.current())
 		}
 		if _, err := p.expect(TokenLParen); err != nil {
 			return nil, err

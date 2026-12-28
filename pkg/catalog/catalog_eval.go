@@ -1980,6 +1980,9 @@ func (ctx *EvalContext) evalFunctionCall(name string, args []interface{}, distin
 
 	// Dispatch from the scalar function table (covers NULLIF, TYPEOF, DATE/TIME, etc.)
 	if handler, ok := scalarFunctionHandlers[funcName]; ok {
+		if err := jsonDepthArgumentError(funcName, args); err != nil {
+			return nil, err
+		}
 		v, err := handler(args)
 		if err != nil {
 			err = jsonDocumentArgumentError(funcName, args, err)
@@ -1997,6 +2000,9 @@ func (ctx *EvalContext) evalFunctionCall(name string, args []interface{}, distin
 	}
 
 	// Check for JSON functions
+	if err := jsonDepthArgumentError(funcName, args); err != nil {
+		return nil, err
+	}
 	v, err := evaluateJSONFunction(funcName, args)
 	if err != nil {
 		err = jsonDocumentArgumentError(funcName, args, err)
@@ -2151,6 +2157,9 @@ func (ctx *EvalContext) EvalCast(val interface{}, dataType query.TokenType) (int
 		// Text must be a JSON document (MySQL's 3141); it was returned as
 		// given, so CAST('x' AS JSON) stored invalid JSON.
 		if s, ok := toString(val); ok && val != nil {
+			if jsonTextTooDeep(s) {
+				return nil, errJSONTooDeep
+			}
 			if !json.Valid([]byte(s)) {
 				return nil, invalidJSONTextError("cast_as_json", 1, s, errors.New("invalid JSON text"))
 			}

@@ -99,6 +99,14 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		for _, more := range s.More {
 			add(more.Table, "ALTER")
 		}
+		if s.ExchangeTable != "" {
+			// MySQL wants ALTER, INSERT, CREATE and DROP on both tables.
+			for _, t := range []string{s.Table, s.ExchangeTable} {
+				add(t, "ALTER")
+				add(t, "INSERT")
+				add(t, "DROP")
+			}
+		}
 	case *LoadDataStmt:
 		add(s.Table, "INSERT")
 		if s.Replace {

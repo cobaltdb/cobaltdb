@@ -113,6 +113,10 @@ var mysqlSQLStates = map[uint16]string{
 	1049: "42000", // ER_BAD_DB_ERROR
 	1060: "42S21", // ER_DUP_FIELDNAME
 	1166: "42000", // ER_WRONG_COLUMN_NAME
+	1097: "HY000", // ER_TOO_BIG_SET
+	1818: "HY000", // ER_INVALID_YEAR_COLUMN_LENGTH
+	1102: "42000", // ER_WRONG_DB_NAME
+	1458: "42000", // ER_SP_WRONG_NAME
 	1110: "42000", // ER_FIELD_SPECIFIED_TWICE
 	1348: "HY000", // ER_NONUPDATEABLE_COLUMN
 	1471: "HY000", // ER_NON_INSERTABLE_TABLE
@@ -146,6 +150,8 @@ var mysqlSQLStates = map[uint16]string{
 	1109: "42S02", // ER_UNKNOWN_TABLE (MULTI DELETE)
 	1103: "42000", // ER_WRONG_TABLE_NAME
 	1059: "42000", // ER_TOO_LONG_IDENT
+	1280: "42000", // ER_WRONG_NAME_FOR_INDEX
+	3061: "42000", // ER_USER_VARIABLE_NAME_IS_ILLEGAL
 	1347: "HY000", // ER_WRONG_OBJECT
 	1356: "HY000", // ER_VIEW_INVALID
 	1792: "25006", // ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
@@ -171,6 +177,7 @@ var mysqlSQLStates = map[uint16]string{
 	3165: "42000", // ER_INVALID_JSON_PATH_ARRAY_CELL
 	3153: "42000", // ER_JSON_VACUOUS_PATH
 	1176: "42000", // ER_KEY_DOES_NOT_EXITS
+	1177: "42000", // ER_CHECK_NO_SUCH_TABLE
 	1701: "42000", // ER_TRUNCATE_ILLEGAL_FK
 	1264: "22003", // ER_WARN_DATA_OUT_OF_RANGE
 	1265: "01000", // WARN_DATA_TRUNCATED (an error in strict mode)
@@ -180,6 +187,7 @@ var mysqlSQLStates = map[uint16]string{
 	1366: "HY000", // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
 	1367: "22007", // ER_ILLEGAL_VALUE_FOR_TYPE (a literal past DOUBLE)
 	3156: "22018", // ER_INVALID_JSON_VALUE_FOR_CAST
+	3157: "22032", // ER_JSON_DOCUMENT_TOO_DEEP
 	3665: "22035", // ER_JT_MISSING_VALUE
 	3666: "2203F", // ER_WRONG_JSON_TABLE_VALUE
 	3669: "22003", // ER_JT_VALUE_OUT_OF_RANGE
@@ -234,6 +242,7 @@ var mysqlSQLStates = map[uint16]string{
 	1252: "42000", // ER_SPATIAL_CANT_HAVE_NULL
 	1687: "42000", // ER_SPATIAL_MUST_HAVE_GEOM_COL
 	1070: "42000", // ER_TOO_MANY_KEY_PARTS
+	1069: "42000", // ER_TOO_MANY_KEYS
 	3548: "SR001", // ER_SRS_NOT_FOUND
 	3616: "22S02", // ER_LONGITUDE_OUT_OF_RANGE
 	3617: "22S03", // ER_LATITUDE_OUT_OF_RANGE
@@ -372,6 +381,53 @@ func mysqlErrorCode(err error) uint16 {
 		return 1140 // ER_MIX_OF_GROUP_FUNC_AND_FIELDS
 	case strings.Contains(msg, "can contain neither aggregation nor window functions in recursive query block"):
 		return 3575 // ER_CTE_RECURSIVE_FORBIDS_AGGREGATION
+	case strings.HasSuffix(msg, "too many columns"):
+		return 1117 // ER_TOO_MANY_FIELDS
+	case strings.Contains(msg, "too many keys specified; max 64 keys allowed"):
+		return 1069 // ER_TOO_MANY_KEYS
+	case strings.Contains(msg, "too many key parts specified; max 16 parts allowed"):
+		return 1070 // ER_TOO_MANY_KEY_PARTS
+	case strings.HasPrefix(msg, "comment for table '") && strings.Contains(msg, "' is too long (max = "):
+		return 1628 // ER_TOO_LONG_TABLE_COMMENT
+	case strings.HasPrefix(msg, "comment for field '") && strings.Contains(msg, "' is too long (max = "):
+		return 1629 // ER_TOO_LONG_FIELD_COMMENT
+	case strings.HasPrefix(msg, "comment for index '") && strings.Contains(msg, "' is too long (max = "):
+		return 1688 // ER_TOO_LONG_INDEX_COMMENT
+	case strings.TrimPrefix(msg, "parse error: ") == "incorrect partition name":
+		return 1567 // ER_WRONG_PARTITION_NAME
+	case strings.HasPrefix(msg, "table to exchange with partition is temporary: '"):
+		return 1733 // ER_PARTITION_EXCHANGE_TEMP_TABLE
+	case strings.HasPrefix(msg, "table to exchange with partition is partitioned: '"):
+		return 1732 // ER_PARTITION_EXCHANGE_PART_TABLE
+	case strings.HasPrefix(msg, "table to exchange with partition has foreign key references: '"):
+		return 1740 // ER_PARTITION_EXCHANGE_FOREIGN_KEY
+	case msg == "tables have different definitions":
+		return 1736 // ER_TABLES_DIFFERENT_METADATA
+	case msg == "found a row that does not match the partition":
+		return 1737 // ER_ROW_DOES_NOT_MATCH_PARTITION
+	case msg == "can't open table":
+		return 1177 // ER_CHECK_NO_SUCH_TABLE
+	case strings.HasPrefix(msg, "inconsistency in usage of column lists for partitioning"),
+		strings.HasPrefix(msg, "row expressions in values in only allowed for multi-field column partitioning"),
+		strings.HasPrefix(msg, "wrong number of partitions defined, mismatch with previous setting"):
+		return 1064 // MySQL's parser reports them
+	case strings.HasPrefix(msg, "cannot have more than one value for this type of range partitioning"):
+		return 1657 // ER_TOO_MANY_VALUES_ERROR
+	case strings.Contains(msg, "at least one partition must be coalesced"):
+		return 1515 // ER_COALESCE_PARTITION_NO_PARTITION
+	case strings.Contains(msg, "at least one partition must be added"):
+		return 1514 // ER_ADD_PARTITION_NO_NEW_PARTITION
+	case strings.Contains(msg, "coalesce partition can only be used on hash/key partitions"):
+		return 1509 // ER_COALESCE_ONLY_ON_HASH_PARTITION
+	case strings.HasPrefix(msg, "for range partitions each partition must be defined"),
+		strings.HasPrefix(msg, "for list partitions each partition must be defined"):
+		return 1492 // ER_PARTITIONS_MUST_BE_DEFINED_ERROR
+	case strings.Contains(msg, "too high level of nesting for select"):
+		return 1473 // ER_TOO_HIGH_LEVEL_OF_NESTING_FOR_SELECT
+	case strings.Contains(msg, "too many tables; mysql can only use 61 tables in a join"):
+		return 1116 // ER_TOO_MANY_TABLES
+	case strings.Contains(msg, "the json document exceeds the maximum depth."):
+		return 3157 // ER_JSON_DOCUMENT_TOO_DEEP
 	case strings.Contains(msg, "should have one or more non-recursive query blocks followed by one or more recursive ones"),
 		strings.Contains(msg, "recursive common table expression '") && strings.HasSuffix(msg, "' should contain a union"):
 		return 3573 // ER_CTE_RECURSIVE_REQUIRES_NONRECURSIVE_FIRST
@@ -696,9 +752,19 @@ func mysqlErrorCode(err error) uint16 {
 		return 1353
 	case strings.HasPrefix(msg, "failed to add the foreign key constraint. missing unique key for constraint '"):
 		return 6125
-	case strings.HasPrefix(msg, "incorrect table name '"):
+	case strings.HasPrefix(strings.TrimPrefix(msg, "parse error: "), "incorrect table name '"):
 		return 1103
-	case strings.HasPrefix(msg, "identifier name '") && strings.HasSuffix(msg, "' is too long"):
+	case strings.HasPrefix(msg, "parse error: incorrect column name '"):
+		return 1166 // ER_WRONG_COLUMN_NAME
+	case strings.HasPrefix(strings.TrimPrefix(msg, "parse error: "), "incorrect routine name '"):
+		return 1458 // ER_SP_WRONG_NAME
+	case strings.HasPrefix(strings.TrimPrefix(msg, "parse error: "), "incorrect database name '"):
+		return 1102 // ER_WRONG_DB_NAME
+	case strings.HasPrefix(strings.TrimPrefix(msg, "parse error: "), "incorrect index name '"):
+		return 1280 // ER_WRONG_NAME_FOR_INDEX
+	case strings.HasPrefix(strings.TrimPrefix(msg, "parse error: "), "user variable name '") && strings.HasSuffix(msg, "' is illegal"):
+		return 3061 // ER_USER_VARIABLE_NAME_IS_ILLEGAL (sic)
+	case strings.HasPrefix(strings.TrimPrefix(msg, "parse error: "), "identifier name '") && strings.HasSuffix(msg, "' is too long"):
 		return 1059
 	case strings.HasPrefix(msg, "duplicate index '") && strings.Contains(msg, "' defined on the table '"):
 		return 1831
@@ -753,6 +819,16 @@ func mysqlErrorCode(err error) uint16 {
 		return 1367
 	case strings.HasPrefix(msg, "incorrect column specifier for column '"):
 		return 1063
+	case strings.HasPrefix(msg, "too long enumeration/set value for column "):
+		return 3505 // ER_TOO_LONG_SET_ENUM_VALUE
+	case strings.HasPrefix(msg, "too many strings for column ") && strings.HasSuffix(msg, " and set"):
+		return 1097 // ER_TOO_BIG_SET
+	case strings.HasPrefix(msg, "illegal set '") && strings.HasSuffix(msg, "' value found during parsing"):
+		return 1367 // ER_ILLEGAL_VALUE_FOR_TYPE
+	case msg == "invalid display width. use year instead.":
+		return 1818 // ER_INVALID_YEAR_COLUMN_LENGTH
+	case strings.HasPrefix(msg, "converting column '") && (strings.HasSuffix(msg, " to text") || strings.HasSuffix(msg, " to blob")):
+		return 1246 // ER_AUTO_CONVERT
 	case strings.HasPrefix(msg, "display width out of range for column '"):
 		return 1439
 	case strings.HasPrefix(msg, "invalid size for column '"):
@@ -1203,6 +1279,8 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "Can't update table '"); i > 0 {
 			return msg[i:] // without the trigger wrappers
 		}
+	case 3157:
+		return "The JSON document exceeds the maximum depth." // without "column 'j': "
 	case 3573, 3575:
 		if i := strings.Index(msg, "Recursive Common Table Expression '"); i > 0 {
 			return msg[i:] // without the engine's "recursive CTE r: "
@@ -1215,8 +1293,12 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "Unknown table '"); i > 0 {
 			return msg[i:] // without the parser's "parse error: " prefix
 		}
-	case 1056, 1111, 1241, 1504, 3568, 3569, 3579, 3580, 3581, 3582, 3583, 3591, 3593, 3595, 3942, 3954:
+	case 1056, 1059, 1069, 1070, 1102, 1103, 1111, 1116, 1117, 1166, 1280, 1458, 1628, 1629, 1688, 3061, 1241, 1504, 3568, 3569, 3579, 3580, 3581, 3582, 3583, 3591, 3593, 3595, 3942, 3954:
 		return strings.TrimPrefix(msg, "parse error: ") // the parser's checks (namedWindowError, lockingTargetError, ...)
+	case 1473:
+		return "Too high level of nesting for select" // without the derived tables' prefixes
+	case 1567:
+		return "Incorrect partition name"
 	case 1222:
 		return "The used SELECT statements have a different number of columns" // without a derived table's prefix
 	case 1792:

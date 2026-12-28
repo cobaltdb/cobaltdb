@@ -164,6 +164,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		return ErrTableExists
 	}
 
+	var lobTypes map[string]string // lenientLOBType's conversions
 	if len(stmt.Columns) > 0 {
 		visible := false
 		seen := make(map[string]bool, len(stmt.Columns))
@@ -182,7 +183,16 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			} else {
 				seen[key] = true
 			}
-			if err := validateDeclaredType(col, stmt.Collation); err != nil {
+			if lob, ok := lenientLOBType(col, stmt.Collation); ok {
+				converted := *col
+				converted.SQLType = lob
+				col = &converted
+				if lobTypes == nil {
+					lobTypes = map[string]string{}
+				}
+				lobTypes[strings.ToLower(col.Name)] = lob
+			}
+			if err := validateDeclaredTypeIn(col, stmt.Collation, c.defaultCollation); err != nil {
 				return err
 			}
 		}
@@ -245,7 +255,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		tableDef.Columns[i] = ColumnDef{
 			Name:              col.Name,
 			Type:              tokenTypeToColumnType(col.Type),
-			SQLType:           col.SQLType,
+			SQLType:           lobTypeOr(lobTypes, col),
 			NotNull:           col.NotNull,
 			Unique:            col.Unique,
 			PrimaryKey:        col.PrimaryKey,
@@ -1694,7 +1704,7 @@ func (c *Catalog) pruneFailedCreateTableUndoLocked(tableName string, indexNames 
 }
 
 func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
-	if err := validateDeclaredType(&stmt.Column, unknownTableCollation); err != nil {
+	if err := validateDeclaredTypeIn(&stmt.Column, unknownTableCollation, c.storedTableCollation(stmt.Table)); err != nil {
 		return err
 	}
 	// Exclusive against DML statements and commits (see schemaSeq); lock
@@ -4098,4 +4108,15 @@ func (c *Catalog) setTriggerOrder(stmt *query.CreateTriggerStmt, key int64) {
 		c.triggerOrder = make(map[string]int64)
 	}
 	c.triggerOrder[stmt.Name] = key
+}
+
+// storedTableCollation is table's default collation as the catalog keeps
+// it, else the catalog's default (validateDeclaredTypeIn's listCollation).
+func (c *Catalog) storedTableCollation(table string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if t := c.tables[table]; t != nil && t.Collation != "" {
+		return t.Collation
+	}
+	return c.defaultCollation
 }

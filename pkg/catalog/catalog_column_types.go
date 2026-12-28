@@ -458,6 +458,9 @@ func checkJSONColumnValue(v interface{}) (interface{}, error) {
 	default:
 		return v, nil
 	}
+	if jsonTextTooDeep(text) {
+		return nil, errJSONTooDeep
+	}
 	if !json.Valid([]byte(text)) {
 		preview := text
 		if len(preview) > 40 {

@@ -32,7 +32,7 @@ func TestCreateTableNameErrors(t *testing.T) {
 				break
 			}
 		}
-		if err == nil || err.Error() != c.want {
+		if err == nil || strings.TrimPrefix(err.Error(), "parse error: ") != c.want {
 			t.Errorf("%s: %v, want %s", c.q, err, c.want)
 		}
 	}

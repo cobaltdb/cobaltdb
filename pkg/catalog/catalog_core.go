@@ -66,6 +66,14 @@ type PartitionInfo struct {
 	Expr string `json:"expr,omitempty"`
 	// ColumnsForm: declared RANGE COLUMNS / LIST COLUMNS (SHOW CREATE).
 	ColumnsForm bool `json:"columns_form,omitempty"`
+	// Columns are the columns of RANGE/LIST COLUMNS (a, b) and KEY (a, b)
+	// when there are several (Column is the first): rows are partitioned
+	// by the tuple of their values.
+	Columns []string `json:"column_list,omitempty"`
+	// Linear: LINEAR HASH / LINEAR KEY (MySQL's powers-of-two routing);
+	// Algorithm: KEY ALGORITHM = 1 (2 is the default, kept as 0).
+	Linear    bool `json:"linear,omitempty"`
+	Algorithm int  `json:"algorithm,omitempty"`
 }
 
 // partitionExprs caches parsed partitioning expressions by their text
@@ -84,8 +92,11 @@ type PartitionDef struct {
 	Bound string `json:"bound,omitempty"`
 	IsMax bool   `json:"is_max,omitempty"`
 	// ListKeys are a LIST partition's values (partitionValueKey; "NULL"
-	// for NULL).
+	// for NULL; a tuple's keys joined by \x1f, partitionTupleKey).
 	ListKeys []string `json:"list_keys,omitempty"`
+	// Bounds is a multi-column RANGE COLUMNS partition's upper bound, one
+	// value per column (maxValueBound for MAXVALUE).
+	Bounds []interface{} `json:"bounds,omitempty"`
 }
 
 // TableDef holds the schema definition for a table or collection.
@@ -4351,6 +4362,33 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 		return "", errNoPartition(v)
 	}
 	name := func(i int) string { return t.Name + ":" + parts[i].Name }
+	if tuple, ok := v.([]interface{}); ok {
+		// Several COLUMNS / KEY columns: the tuple of their values.
+		switch t.Partition.Type {
+		case query.PartitionTypeRange:
+			for i := range parts {
+				if parts[i].IsMax || tupleBelowBound(tuple, parts[i].Bounds) {
+					return name(i), nil
+				}
+			}
+		case query.PartitionTypeList:
+			key := partitionTupleKey(tuple)
+			for i := range parts {
+				for _, k := range parts[i].ListKeys {
+					if k == key {
+						return name(i), nil
+					}
+				}
+			}
+		case query.PartitionTypeKey:
+			h := int64(crc32.ChecksumIEEE([]byte(partitionTupleKey(tuple))))
+			if t.Partition.Linear {
+				return name(linearHashIndex(h, len(parts))), nil
+			}
+			return name(int(h % int64(len(parts)))), nil
+		}
+		return "", errNoPartition(nil)
+	}
 	switch t.Partition.Type {
 	case query.PartitionTypeRange:
 		if v == nil {
@@ -4400,6 +4438,9 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 			}
 			n = int64(f)
 		}
+		if t.Partition.Linear {
+			return name(linearHashIndex(n, len(parts))), nil
+		}
 		idx := n % int64(len(parts))
 		if idx < 0 {
 			idx = -idx
@@ -4410,6 +4451,9 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 			return name(0), nil
 		}
 		h := crc32.ChecksumIEEE([]byte(ValueToStringKey(v)))
+		if t.Partition.Linear {
+			return name(linearHashIndex(int64(h), len(parts))), nil
+		}
 		return name(int(h % uint32(len(parts)))), nil
 	}
 	return "", errNoPartition(v)
@@ -4430,6 +4474,17 @@ func (c *Catalog) partitionValue(t *TableDef, row []interface{}) (interface{}, e
 			cached, _ = partitionExprs.LoadOrStore(info.Expr, e)
 		}
 		return evaluateExpression(c, row, t.Columns, cached.(query.Expression), nil)
+	}
+	if len(info.Columns) > 1 {
+		tuple := make([]interface{}, len(info.Columns))
+		for i, name := range info.Columns {
+			idx := t.GetColumnIndex(name)
+			if idx < 0 || idx >= len(row) {
+				return nil, fmt.Errorf("partition column '%s' not found in table '%s'", name, t.Name)
+			}
+			tuple[i] = row[idx]
+		}
+		return tuple, nil
 	}
 	col := info.Column
 	if col == "" && len(t.PrimaryKey) > 0 {

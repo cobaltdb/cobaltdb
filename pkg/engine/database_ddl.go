@@ -165,6 +165,10 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			return Result{}, cleanupOnError(err)
 		}
 	}
+	// MySQL's limits: 1017 columns, 64 keys, 16 key parts, comments.
+	if err := db.catalog.TableDefinitionLimitError(stmt.Table); err != nil {
+		return Result{}, cleanupOnError(err)
+	}
 	return Result{RowsAffected: 0}, nil
 }
 
@@ -746,6 +750,10 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 	nullable := db.catalog.NullableUniqueKeyColumns(stmt.Table)
 	res, err := db.executeAlterTableActions(ctx, stmt)
 	if err == nil && stmt.Action != "RENAME_TABLE" {
+		// The statement's implicit transaction undoes the actions.
+		err = db.catalog.TableDefinitionLimitError(stmt.Table)
+	}
+	if err == nil && stmt.Action != "RENAME_TABLE" {
 		primaryAdded, notNull := alterPrimaryKeyAdded(stmt)
 		db.catalog.ResetNullPartKeys(stmt.Table, nullable, primaryAdded, notNull)
 	}
@@ -1186,6 +1194,27 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		if err := db.catalog.TruncatePartitions(stmt.Table, stmt.PartitionNames); err != nil {
 			return Result{}, err
 		}
+	case "COALESCE_PARTITION":
+		if err := db.catalog.CoalescePartitions(stmt.Table, stmt.PartitionCount); err != nil {
+			return Result{}, err
+		}
+	case "ADD_PARTITION_COUNT":
+		if err := db.catalog.AddPartitionCount(stmt.Table, stmt.PartitionCount); err != nil {
+			return Result{}, err
+		}
+	case "EXCHANGE_PARTITION":
+		if err := db.catalog.ExchangePartition(stmt.Table, stmt.PartitionNames[0], stmt.ExchangeTable, stmt.WithoutValidation); err != nil {
+			return Result{}, err
+		}
+	case "REBUILD_PARTITION":
+		// InnoDB rebuilds the partitions; the trees here need nothing.
+		unknown, err := db.catalog.PartitionsUnknown(stmt.Table, stmt.PartitionNames)
+		if err != nil {
+			return Result{}, err
+		}
+		if unknown {
+			return Result{}, fmt.Errorf("Error in list of partitions to REBUILD") //nolint:staticcheck // MySQL's message (1507)
+		}
 	default:
 		return Result{}, fmt.Errorf("unsupported ALTER TABLE action: %s", stmt.Action)
 	}
@@ -1352,10 +1381,31 @@ func (db *DB) executeCreateIndexOnly(ctx context.Context, stmt *query.CreateInde
 		named.Index, named.KeyName = name, key
 		stmt = &named
 	}
+	if stmt.Table != "" && !stmt.Hidden {
+		functional := 0
+		for _, col := range stmt.Columns {
+			if query.IsFunctionalKeyPart(col) {
+				functional++
+			}
+		}
+		limited := *stmt // the comment may be cut
+		if err := db.catalog.NewIndexLimitError(stmt.Table, indexDisplayName(stmt), len(stmt.Columns), functional, &limited.Comment); err != nil {
+			return Result{}, err
+		}
+		stmt = &limited
+	}
 	if err := db.createUserIndex(stmt); err != nil {
 		return Result{}, err
 	}
 	return Result{RowsAffected: 0}, nil
+}
+
+// indexDisplayName is the name an index statement gives in the table.
+func indexDisplayName(stmt *query.CreateIndexStmt) string {
+	if stmt.KeyName != "" {
+		return stmt.KeyName
+	}
+	return stmt.Index
 }
 
 // executeCreateView executes CREATE VIEW

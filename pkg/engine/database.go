@@ -3203,6 +3203,9 @@ func (db *DB) missingAlterTable(s *query.AlterTableStmt) string {
 		if !exists(table) {
 			return table
 		}
+		if a.ExchangeTable != "" && !exists(a.ExchangeTable) {
+			return a.ExchangeTable
+		}
 		if a.Action == "RENAME_TABLE" && a.NewName != "" {
 			gone[strings.ToLower(table)] = true
 			delete(added, strings.ToLower(table))

@@ -91,6 +91,19 @@ func (db *DB) executeTableMaintenance(ctx context.Context, stmt *query.TableMain
 			add(t, "status", "Operation failed")
 			continue
 		}
+		if stmt.OnPartitions {
+			// ALTER TABLE t ... PARTITION: the table's partitions are
+			// checked first; the operation then covers the whole table.
+			unknown, err := db.catalog.PartitionsUnknown(t, stmt.Partitions)
+			if err == nil && unknown {
+				err = fmt.Errorf("Error in list of partitions to %s", shown(t)) //nolint:staticcheck // MySQL's message
+			}
+			if err != nil {
+				add(t, "Error", err.Error())
+				add(t, "status", "Operation failed")
+				continue
+			}
+		}
 		var problems []string
 		var err error
 		switch stmt.Op {
@@ -123,11 +136,13 @@ func (db *DB) executeTableMaintenance(ctx context.Context, stmt *query.TableMain
 			add(t, "error", "Corrupt")
 			continue
 		}
-		if stmt.Op == "OPTIMIZE" {
+		if stmt.Op == "OPTIMIZE" && stmt.OnPartitions {
+			add(t, "note", "Table does not support optimize on partitions. All partitions will be rebuilt and analyzed.")
+		} else if stmt.Op == "OPTIMIZE" {
 			// InnoDB's note, which tools (phpMyAdmin, mysqlcheck) show.
 			add(t, "note", "Table does not support optimize, doing recreate + analyze instead")
 		}
-		if stmt.Op == "REPAIR" {
+		if stmt.Op == "REPAIR" && !stmt.OnPartitions {
 			// The indexes were rebuilt; InnoDB answers with this note.
 			add(t, "note", "The storage engine for the table doesn't support repair")
 			continue

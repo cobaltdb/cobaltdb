@@ -38,21 +38,39 @@ func (c *Catalog) PartitionSelection(table, qualifier string, names []string) (q
 	if err != nil {
 		return nil, err
 	}
-	value, err := partitionValueExpr(def)
-	if err != nil {
-		return nil, err
+	var values []query.Expression
+	if len(def.Partition.Columns) > 1 {
+		for _, col := range def.Partition.Columns {
+			values = append(values, &query.Identifier{Name: col}) // routed by the tuple
+		}
+	} else {
+		value, err := partitionValueExpr(def)
+		if err != nil {
+			return nil, err
+		}
+		values = []query.Expression{value}
 	}
 	if qualifier != "" {
 		cols := make(map[string]query.Expression, len(def.Columns))
 		for _, col := range def.Columns {
 			cols[strings.ToLower(col.Name)] = &query.QualifiedIdentifier{Table: qualifier, Column: col.Name}
 		}
-		value, _ = SubstituteIdentifiers(value, cols)
+		for i := range values {
+			values[i], _ = SubstituteIdentifiers(values[i], cols)
+		}
 	}
 	return &query.PredicateFunc{Fn: func(ev query.Evaluator) (interface{}, error) {
-		v, err := value.Evaluate(ev)
-		if err != nil {
-			return nil, err
+		vals := make([]interface{}, len(values))
+		for i, e := range values {
+			v, err := e.Evaluate(ev)
+			if err != nil {
+				return nil, err
+			}
+			vals[i] = v
+		}
+		var v interface{} = vals
+		if len(vals) == 1 {
+			v = vals[0]
 		}
 		name, err := def.partitionForValue(v)
 		if err != nil {

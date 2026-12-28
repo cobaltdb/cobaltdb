@@ -371,12 +371,25 @@ func mysqlPartitionClause(t *TableDef) string {
 	if kind == "" {
 		return ""
 	}
+	cols := info.Columns
+	if len(cols) == 0 && info.Column != "" {
+		cols = []string{info.Column}
+	}
+	if info.Linear {
+		kind = "LINEAR " + kind
+	}
 	version, head := "50100", ""
 	switch {
 	case info.ColumnsForm:
-		version, head = "50500", kind+"  COLUMNS("+info.Column+")"
+		version, head = "50500", kind+"  COLUMNS("+strings.Join(cols, ",")+")"
 	case info.Expr != "":
 		head = kind + " (" + mysqlGeneratedText(info.Expr) + ")"
+	case info.Type == query.PartitionTypeKey && info.Algorithm == 1:
+		// MySQL writes KEY's column list unquoted; ALGORITHM = 2 is the
+		// default and not shown.
+		head = kind + " */ /*!50611 ALGORITHM = 1 */ /*!50100 (" + strings.Join(cols, ",") + ")"
+	case info.Type == query.PartitionTypeKey:
+		head = kind + " (" + strings.Join(cols, ",") + ")"
 	case info.Column == "":
 		head = kind + " ()"
 	default:
@@ -390,6 +403,8 @@ func mysqlPartitionClause(t *TableDef) string {
 	for i, p := range info.Partitions {
 		def := "PARTITION " + p.Name
 		switch {
+		case info.Type == query.PartitionTypeRange && len(p.Bounds) > 0:
+			def += " VALUES LESS THAN (" + partitionBoundsText(p.Bounds) + ")"
 		case info.Type == query.PartitionTypeRange && (p.IsMax || p.MaxValue == math.MaxInt64):
 			if info.ColumnsForm {
 				def += " VALUES LESS THAN (MAXVALUE)"
@@ -401,22 +416,66 @@ func mysqlPartitionClause(t *TableDef) string {
 		case info.Type == query.PartitionTypeRange:
 			def += " VALUES LESS THAN (" + strconv.FormatInt(p.MaxValue, 10) + ")"
 		case info.Type == query.PartitionTypeList:
-			var vals []string
-			for _, k := range p.ListKeys {
-				switch {
-				case k == "NULL":
-					vals = append([]string{"NULL"}, vals...) // MySQL lists NULL first
-				case strings.HasPrefix(k, "S:"):
-					vals = append(vals, mysqlCommentLiteral(k[2:]))
-				default:
-					vals = append(vals, k[2:])
-				}
-			}
-			def += " VALUES IN (" + strings.Join(vals, ",") + ")"
+			def += " VALUES IN (" + partitionListText(p.ListKeys, len(info.Columns) > 1) + ")"
 		}
 		parts[i] = def + " ENGINE = InnoDB"
 	}
 	return out + "\n(" + strings.Join(parts, ",\n ") + ") */"
+}
+
+// partitionListKeyText is one LIST key as MySQL writes it.
+func partitionListKeyText(k string) string {
+	switch {
+	case k == "NULL":
+		return "NULL"
+	case strings.HasPrefix(k, "S:"):
+		return mysqlCommentLiteral(k[2:])
+	case len(k) > 2 && k[1] == ':':
+		return k[2:]
+	}
+	return k
+}
+
+// partitionListText is a LIST partition's values as SHOW CREATE TABLE and
+// PARTITION_DESCRIPTION write them: NULL first, tuples parenthesized.
+func partitionListText(keys []string, tuples bool) string {
+	var vals []string
+	for _, k := range keys {
+		if tuples {
+			parts := strings.Split(k, "\x1f")
+			for i := range parts {
+				parts[i] = partitionListKeyText(parts[i])
+			}
+			vals = append(vals, "("+strings.Join(parts, ",")+")")
+			continue
+		}
+		if k == "NULL" {
+			vals = append([]string{"NULL"}, vals...) // MySQL lists NULL first
+			continue
+		}
+		vals = append(vals, partitionListKeyText(k))
+	}
+	return strings.Join(vals, ",")
+}
+
+// partitionBoundsText is a RANGE COLUMNS tuple bound as MySQL writes it.
+func partitionBoundsText(bounds []interface{}) string {
+	parts := make([]string, len(bounds))
+	for i, b := range bounds {
+		switch v := b.(type) {
+		case string:
+			if v == maxValueBound {
+				parts[i] = "MAXVALUE"
+			} else {
+				parts[i] = mysqlCommentLiteral(v)
+			}
+		case float64:
+			parts[i] = strconv.FormatFloat(v, 'f', -1, 64)
+		default:
+			parts[i] = fmt.Sprint(v)
+		}
+	}
+	return strings.Join(parts, ",")
 }
 
 // mysqlCommentLiteral quotes a comment as SHOW CREATE TABLE writes it:

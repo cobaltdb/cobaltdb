@@ -268,6 +268,9 @@ func visitTableNames(v reflect.Value, f func(name *string, alias *string)) {
 			}
 		case *query.AlterTableStmt:
 			f(&s.Table, nil)
+			if s.ExchangeTable != "" {
+				f(&s.ExchangeTable, nil)
+			}
 		case *query.DropTableStmt:
 			f(&s.Table, nil)
 			for i := range s.More {

@@ -16,6 +16,9 @@ type Parser struct {
 	tokens           []Token
 	pos              int
 	placeholderCount int // Counter for auto-assigning placeholder indices
+	// selectDepth is the nesting of the query blocks being parsed
+	// (parseSelect), held to MySQL's limit (maxSelectNesting).
+	selectDepth int
 	// lookahead keeps an expression a keyword-form look-ahead (TRIM ...
 	// FROM, SUBSTRING ... FROM) parsed before backtracking, by its start
 	// position, for the plain argument list to reuse: parsed again, each
@@ -117,6 +120,9 @@ func (p *Parser) Parse() (Statement, error) {
 	}
 	if err := p.expectStatementEnd(); err != nil {
 		return nil, syntaxErrorAt(err, p.input, p.current())
+	}
+	if err := identifierNameError(stmt); err != nil {
+		return nil, err
 	}
 	return p.placeInto(stmt) // into_placement.go
 }
@@ -220,9 +226,9 @@ func (p *Parser) parseStatement() (Statement, error) {
 	case TokenReplace:
 		return p.parseReplace()
 	case TokenUpdate:
-		return p.parseUpdate()
+		return withTableLimit(p.parseUpdate())
 	case TokenDelete:
-		return p.parseDelete()
+		return withTableLimit(p.parseDelete())
 	case TokenTruncate:
 		return p.parseTruncate()
 	case TokenCreate:
@@ -287,6 +293,9 @@ func (p *Parser) parseStatement() (Statement, error) {
 				return nil, syntaxErrorAt(fmt.Errorf("unexpected %s in ALTER %s", t.Literal, name.Literal), p.input, t)
 			}
 			return stmt, nil
+		}
+		if stmt, ok, err := p.parsePartitionMaintenance(); ok {
+			return stmt, err
 		}
 		return p.parseAlterTable()
 	case TokenRename:
