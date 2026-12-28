@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -47,6 +48,8 @@ func (c *Catalog) windowFilesortOrder(we *query.WindowExpr, rows, fullRows [][]i
 			if j := table.GetColumnIndex(x.Column); j >= 0 {
 				keyCols[i] = &table.Columns[j]
 			}
+		default:
+			keyCols[i] = expressionSortColumn(k, table)
 		}
 	}
 	plan, _ := c.filesortTablePlan(table, stmt, keyCols)
@@ -211,4 +214,113 @@ func windowsLeaveOrderBySort(stmt *query.SelectStmt, selectCols []selectColInfo)
 		}
 	}
 	return true
+}
+
+// integerKeyExpr reports a sort key that is integer arithmetic (+ - * %
+// DIV, unary minus) of integer columns and integer literals: a fixed-
+// length BIGINT sort key.
+func integerKeyExpr(e query.Expression, table *TableDef) bool {
+	switch x := e.(type) {
+	case *query.NumberLiteral:
+		return !strings.ContainsAny(x.Raw, ".eE")
+	case *query.Identifier, *query.QualifiedIdentifier:
+		name := derivedSourceName(x)
+		j := table.GetColumnIndex(name)
+		if j < 0 {
+			return false
+		}
+		d, ok := mysqlDeclaredColumnType(table.Columns[j].SQLType)
+		if !ok {
+			return false
+		}
+		switch d.dataType {
+		case "tinyint", "smallint", "mediumint", "int", "integer", "bigint":
+			return true
+		}
+		return false
+	case *query.UnaryExpr:
+		return x.Operator == query.TokenMinus && integerKeyExpr(x.Expr, table)
+	case *query.BinaryExpr:
+		switch x.Operator {
+		case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenPercent:
+			return integerKeyExpr(x.Left, table) && integerKeyExpr(x.Right, table)
+		}
+	case *query.FunctionCall:
+		if strings.EqualFold(x.Name, "INTDIV") || strings.EqualFold(x.Name, "MOD") {
+			return len(x.Args) == 2 && integerKeyExpr(x.Args[0], table) && integerKeyExpr(x.Args[1], table)
+		}
+	}
+	return false
+}
+
+// expressionSortColumn stands for an expression sort key whose kind is
+// known in a filesort plan, or is nil: integer arithmetic is a fixed-
+// length BIGINT key, a string function of character columns under a 0900
+// collation a variable-length one (its result keeps their collation).
+func expressionSortColumn(e query.Expression, table *TableDef) *ColumnDef {
+	if integerKeyExpr(e, table) {
+		return &ColumnDef{Type: "INTEGER", SQLType: "bigint"}
+	}
+	fc, ok := e.(*query.FunctionCall)
+	if !ok {
+		return nil
+	}
+	switch strings.ToUpper(fc.Name) {
+	case "CONCAT", "CONCAT_WS", "LOWER", "UPPER", "LCASE", "UCASE", "LEFT", "RIGHT", "SUBSTRING", "SUBSTR",
+		"TRIM", "LTRIM", "RTRIM", "REPLACE", "REVERSE", "LPAD", "RPAD":
+	default:
+		return nil
+	}
+	coll := ""
+	length := int64(0)
+	sums := strings.EqualFold(fc.Name, "CONCAT") || strings.EqualFold(fc.Name, "CONCAT_WS")
+	for ai, a := range fc.Args {
+		n := int64(0)
+		switch x := a.(type) {
+		case *query.StringLiteral:
+			if x.Hex || x.Introducer != "" {
+				return nil
+			}
+			n = int64(len([]rune(x.Value)))
+		case *query.NumberLiteral:
+			n = int64(len(x.Raw))
+		case *query.Identifier, *query.QualifiedIdentifier:
+			j := table.GetColumnIndex(derivedSourceName(a))
+			if j < 0 {
+				return nil
+			}
+			col := &table.Columns[j]
+			d, ok := mysqlDeclaredColumnType(col.SQLType)
+			if !ok {
+				return nil
+			}
+			switch d.dataType {
+			case "char", "varchar":
+				if filesortVarlen(col) != 1 {
+					return nil
+				}
+				n, _ = d.charLen.(int64)
+				coll = col.Collation
+			case "tinyint", "smallint", "mediumint", "int", "integer", "bigint":
+				// A number argument converts to text in the
+				// character argument's collation, its display width
+				// long.
+				n = 11
+				if d.dataType == "bigint" {
+					n = 20
+				}
+			default:
+				return nil
+			}
+		default:
+			return nil
+		}
+		if sums || ai == 0 {
+			length += n // CONCAT sums its arguments' lengths
+		}
+	}
+	if coll == "" || length <= 0 {
+		return nil
+	}
+	return &ColumnDef{Type: "TEXT", SQLType: fmt.Sprintf("varchar(%d)", length), Collation: coll}
 }

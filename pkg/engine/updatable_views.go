@@ -596,6 +596,7 @@ func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewT
 		alias = newUpsertAlias(s.OnConflict)
 	}
 	var kept [][]query.Expression
+	var prior []map[string]query.Expression // the rows checked before, as stored
 	for _, row := range s.Values {
 		known := map[string]query.Expression{}
 		for i, col := range s.Columns {
@@ -628,6 +629,17 @@ func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewT
 			if !ignore {
 				if refusedValue(def, known) {
 					return s, nil // the INSERT reports the value's error first, as MySQL does
+				}
+				if !odku {
+					// MySQL checks each row just before writing it: an
+					// earlier row's error comes first.
+					first, err := db.earlierRowFails(ctx, def, prior, from, q, args)
+					if err != nil {
+						return nil, err
+					}
+					if first {
+						return s, nil
+					}
 				}
 				return nil, errCheckOption(t.view)
 			}
@@ -685,6 +697,7 @@ func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewT
 			}
 		}
 		kept = append(kept, row)
+		prior = append(prior, known)
 	}
 	if !ignore || len(kept) == len(s.Values) {
 		return s, nil
@@ -967,6 +980,51 @@ func (db *DB) probeRows(ctx context.Context, from *query.TableRef, cond query.Ex
 	}
 	defer rows.Close()
 	return rows.Next(), nil
+}
+
+// earlierRowFails reports whether one of the rows an INSERT through a
+// view writes before the row its check option refuses fails on its own:
+// a value its column refuses, or a unique key the table or an earlier
+// row of the statement holds. The INSERT then reports that error, as
+// MySQL, which checks each row just before writing it, does.
+func (db *DB) earlierRowFails(ctx context.Context, def *catalog.TableDef, prior []map[string]query.Expression, from *query.TableRef, q string, args []interface{}) (bool, error) {
+	if len(prior) == 0 {
+		return false, nil
+	}
+	keys := db.tableUniqueKeys(def)
+	seen := map[string]bool{}
+	for _, known := range prior {
+		if refusedValue(def, known) {
+			return true, nil
+		}
+		for ki, key := range keys {
+			var b strings.Builder
+			fmt.Fprintf(&b, "%d", ki)
+			complete := true
+			for _, col := range key {
+				v, ok := literalValue(known[strings.ToLower(col)])
+				if !ok || v == nil {
+					complete = false
+					break
+				}
+				fmt.Fprintf(&b, "\x00%T:%v", v, v)
+			}
+			if !complete {
+				continue
+			}
+			if seen[b.String()] {
+				return true, nil
+			}
+			seen[b.String()] = true
+		}
+		if match := rowKeyMatch(keys, known, q); match != nil {
+			dup, err := db.probeRows(ctx, from, match, args)
+			if err != nil || dup {
+				return dup, err
+			}
+		}
+	}
+	return false, nil
 }
 
 // refusedValue reports whether a literal among values (by lower-case

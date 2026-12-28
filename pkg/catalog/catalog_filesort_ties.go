@@ -94,7 +94,9 @@ func (c *Catalog) mysqlFilesortPlan(table *TableDef, stmt *query.SelectStmt, arg
 	}
 	keyCols := make([]*ColumnDef, len(stmt.OrderBy))
 	for i, ob := range stmt.OrderBy {
-		keyCols[i] = filesortOrderColumn(ob.Expr, i, stmt, selectCols, table)
+		if keyCols[i] = filesortOrderColumn(ob.Expr, i, stmt, selectCols, table); keyCols[i] == nil {
+			keyCols[i] = expressionSortColumn(ob.Expr, table)
+		}
 	}
 	plan, pkWhere := c.filesortTablePlan(table, stmt, keyCols)
 	if plan == nil || plan.inputCols != nil {
@@ -302,7 +304,9 @@ func (c *Catalog) filesortTablePlanFor(table *TableDef, stmt *query.SelectStmt, 
 	for _, col := range keyCols {
 		if col == nil {
 			rec += 64
-			plan.varlen = -1
+			if plan.varlen != 1 {
+				plan.varlen = -1 // one variable-length key decides alone
+			}
 			continue
 		}
 		n, _ := filesortColumnBytes(col)

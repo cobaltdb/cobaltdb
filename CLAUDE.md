@@ -812,7 +812,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the estimate being the table's or the key range's rows,
   `pkRangeRows`, which reads `id <> v` as the ranges around v; a TEXT or
   BLOB key or column read counts as max_sort_length bytes and takes no
-  bounded queue, `filesortLOB`; an ORDER BY of constants only, a
+  bounded queue, `filesortLOB`; past 100 rows the sort algorithm needs
+  each key's kind, and an expression key has one when it is integer
+  arithmetic or a string function of a 0900-collated character column,
+  numbers allowed (`expressionSortColumn`), else MySQL's order is not
+  followed; an ORDER BY of constants only, a
   literal select item named by position or alias included, is no sort,
   `constantOrderBy`; `TestFilesortTiesMatchMySQL`; MySQL's own estimate lags
   after bulk changes until InnoDB's statistics catch up)
@@ -1046,9 +1050,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_warnings.go`; lent to parallel workers with the clock, reset
   before a statement restarts, `catalog.ResetWarnings`; multi-row
   INSERTs set the row warnings and strict conversion errors name,
-  `setWarningRow`, UPDATE its matched row's ordinal and ALTER MODIFY its
-  scanned row's (MySQL counts rows read, so an UPDATE with a WHERE can
-  differ), LOAD DATA its batch offset, `SetWarningRowOffset`);
+  `setWarningRow`, UPDATE the rows it read up to the row, matched or
+  not, as MySQL counts them (`updateSnapshot.readRows`, the direct
+  path's `read`; a primary key range, ORs of ranges included, reads only
+  its rows, `updateReadRange`; with ORDER BY the matched row's ordinal)
+  and ALTER MODIFY its scanned row's, LOAD DATA its batch offset, `SetWarningRowOffset`);
   `DB.Exec`/`Query`
   bind a collector for session statements and store the conditions in the
   session (`pkg/engine/diagnostics.go`), except for SHOW WARNINGS/ERRORS/
@@ -2364,7 +2370,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   without one only what a CASCADED view above asks; the error names the
   view written, and a literal its column refuses in a strict statement
   is left to the write's own error, which MySQL reports first
-  (`refusedValue`). A REPLACE through a view that would replace a row the
+  (`refusedValue`), and so is an earlier row's refused value or
+  duplicate key (`earlierRowFails`: MySQL checks each row just before
+  writing it). A REPLACE through a view that would replace a row the
   view's WHERE hides is 3059 (`checkViewReplace`, after the check option),
   and the check reads values as their columns store them (`storedValues`).
   ON DUPLICATE KEY UPDATE through such a view checks the proposed row and,
