@@ -183,6 +183,16 @@ func (c *Catalog) groupIndexRead(table *TableDef, stmt *query.SelectStmt, specs 
 			return nil
 		}
 	}
+	// WHERE qa.id >= 1 names the table's id: the checks below read bare
+	// names.
+	where := stmt.Where
+	if where != nil {
+		alias := ""
+		if stmt.From != nil {
+			alias = stmt.From.Alias
+		}
+		where = unqualifyIndexExpr(where, table.Name, []string{alias})
+	}
 	for _, idx := range c.indexes {
 		if !strings.EqualFold(idx.TableName, table.Name) || len(idx.Columns) < len(cols) {
 			continue
@@ -197,11 +207,11 @@ func (c *Catalog) groupIndexRead(table *TableDef, stmt *query.SelectStmt, specs 
 		if !leads {
 			continue
 		}
-		if stmt.Where == nil {
+		if where == nil {
 			return cols
 		}
 		inIndex := true
-		for _, name := range unqualifiedColumnNames(stmt.Where) {
+		for _, name := range unqualifiedColumnNames(where) {
 			found := false
 			for _, ic := range idx.Columns {
 				if strings.EqualFold(ic, name) {
@@ -214,7 +224,7 @@ func (c *Catalog) groupIndexRead(table *TableDef, stmt *query.SelectStmt, specs 
 				break
 			}
 		}
-		if inIndex || !c.whereLeadsOtherKey(table, stmt.Where, idx.Name) {
+		if inIndex || !c.whereLeadsOtherKey(table, where, idx.Name) {
 			return cols
 		}
 	}

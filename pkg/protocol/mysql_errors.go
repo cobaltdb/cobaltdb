@@ -361,6 +361,10 @@ func mysqlErrorCode(err error) uint16 {
 	if errors.As(err, &conversion) {
 		return 3854 // ER_CANNOT_CONVERT_STRING: LOCATE(0xE9, 'xé')
 	}
+	var collationMix *catalog.CollationMixError
+	if errors.As(err, &collationMix) {
+		return collationMix.Code // 1267/1270/1271: a = b of two collations
+	}
 	var charsetMismatch *query.CharsetMismatchError
 	if errors.As(err, &charsetMismatch) {
 		return 3995 // ER_CHARACTER_SET_MISMATCH: 0x41 REGEXP 'a'

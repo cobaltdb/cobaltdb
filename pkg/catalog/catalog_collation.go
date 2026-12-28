@@ -133,6 +133,11 @@ func (ctx *EvalContext) comparisonFoldKind(a, b query.Expression) foldKind {
 	case explicitB:
 		return foldB
 	}
+	if ctx.binaryColumnRef(a) || ctx.binaryColumnRef(b) {
+		// A BINARY/VARBINARY/BLOB column's binary charset wins over an
+		// implicit collation: s = b compares bytes ('ABC' = 'abc' is 0).
+		return foldNone
+	}
 	if foldA == foldNone && foldB == foldNone && ctx.Catalog != nil &&
 		(ctx.implicitCharOperand(a) && ctx.binaryLiteralOperand(b) || ctx.implicitCharOperand(b) && ctx.binaryLiteralOperand(a)) {
 		// A binary literal is coercible: CAST(x AS CHAR) (implicit)
@@ -152,6 +157,30 @@ func (ctx *EvalContext) comparisonFoldKind(a, b query.Expression) foldKind {
 		return foldNone
 	}
 	return foldA.orFold(foldB)
+}
+
+// binaryColumnRef reports a reference to a BINARY, VARBINARY or BLOB
+// column.
+func (ctx *EvalContext) binaryColumnRef(e query.Expression) bool {
+	return ctx.binaryColumnRefAt(e, 0)
+}
+
+func (ctx *EvalContext) binaryColumnRefAt(e query.Expression, depth int) bool {
+	switch x := e.(type) {
+	case *query.Identifier, *query.QualifiedIdentifier:
+		return ctx.IsBinaryStringColumn(e)
+	case *query.FunctionCall:
+		// UPPER(b), CONCAT(b, 'x'): a binary column's string.
+		if depth > 8 || !collationKeepingFunctions[strings.ToUpper(x.Name)] || !ctx.IsBinaryString(x) {
+			return false
+		}
+		for _, a := range collationArgs(x) {
+			if ctx.binaryColumnRefAt(a, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // literalFold is the fold literals compare under: the session's
@@ -488,6 +517,7 @@ func applyTableCollation(t *TableDef) {
 	for i := range t.Columns {
 		if t.Columns[i].Collation == "" && columnTakesCollation(&t.Columns[i]) {
 			t.Columns[i].Collation = t.Collation
+			t.Columns[i].ForeignCharset = t.ForeignCharset
 		}
 	}
 }
@@ -564,6 +594,14 @@ func normalizeCollation(name string) string {
 	return "utf8mb4_bin"
 }
 
+// foreignCollation reports a declared collation of a character set the
+// engine does not keep (latin1_swedish_ci, ascii_bin, NOCASE): stored as
+// UTF-8 under a utf8mb4 collation (normalizeCollation).
+func foreignCollation(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	return n != "" && n != "binary" && !strings.HasPrefix(n, "utf8mb4_") && !strings.HasPrefix(n, "utf8mb3_") && !strings.HasPrefix(n, "utf8_")
+}
+
 // collationCharset is the character set a collation belongs to:
 // utf8mb3 for utf8mb3_x, else utf8mb4.
 // CollationCharset is the character set MySQL reports for a collation.
@@ -588,8 +626,14 @@ func tableCollation(t *TableDef) string {
 // normalizeTableCollations normalizes the collations of a table and its
 // columns.
 func normalizeTableCollations(t *TableDef) {
+	if foreignCollation(t.Collation) {
+		t.ForeignCharset = true
+	}
 	t.Collation = normalizeCollation(t.Collation)
 	for i := range t.Columns {
+		if foreignCollation(t.Columns[i].Collation) {
+			t.Columns[i].ForeignCharset = true
+		}
 		t.Columns[i].Collation = normalizeCollation(t.Columns[i].Collation)
 		if t.Columns[i].Collation != "" && t.Columns[i].SQLType != "" {
 			// A BLOB/BINARY column given the table's collation (CobaltDB

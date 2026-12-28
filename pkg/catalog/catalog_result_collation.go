@@ -481,6 +481,10 @@ func collationArgs(fc *query.FunctionCall) []query.Expression {
 		return fc.Args[1:]
 	case n == "MYSQL_TRIM" && len(fc.Args) > 0:
 		return fc.Args[:1]
+	case n == "NULLIF" && len(fc.Args) == 2:
+		// NULLIF returns its first argument: COLLATION(NULLIF('a', 0x61))
+		// is the connection's, NULLIF(0x61, 'a') binary.
+		return fc.Args[:1]
 	}
 	return fc.Args
 }

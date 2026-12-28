@@ -1914,9 +1914,11 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 			}
 		}
 	}
+	newCol.ForeignCharset = foreignCollation(newCol.Collation)
 	newCol.Collation = normalizeCollation(newCol.Collation)
 	if newCol.Collation == "" && table.Collation != "" && columnTakesCollation(&newCol) {
 		newCol.Collation = table.Collation
+		newCol.ForeignCharset = table.ForeignCharset
 	}
 	c.noteCollation([]ColumnDef{newCol})
 
@@ -3922,13 +3924,14 @@ func (c *Catalog) SetTableOptions(tableName, collation string, comment *string, 
 	if !ok {
 		return ErrTableNotFound
 	}
-	oldCollation, oldComment := table.Collation, table.Comment
+	oldCollation, oldComment, oldForeign := table.Collation, table.Comment, table.ForeignCharset
 	var saved *savedTableOptions
 	if len(options) > 0 {
 		saved = &savedTableOptions{rowFormat: table.RowFormat, options: cloneTableOptions(table.Options)}
 	}
 	if collation != "" {
 		table.Collation = normalizeCollation(collation)
+		table.ForeignCharset = foreignCollation(collation)
 	}
 	if comment != nil {
 		table.Comment = *comment
@@ -3940,7 +3943,7 @@ func (c *Catalog) SetTableOptions(tableName, collation string, comment *string, 
 		table.Options = setTableOptions(table.Options, options)
 	}
 	if err := c.storeTableDef(table); err != nil {
-		table.Collation, table.Comment = oldCollation, oldComment
+		table.Collation, table.Comment, table.ForeignCharset = oldCollation, oldComment, oldForeign
 		if saved != nil {
 			table.RowFormat, table.Options = saved.rowFormat, saved.options
 		}

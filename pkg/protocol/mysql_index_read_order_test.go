@@ -42,3 +42,28 @@ func TestMySQLIndexReadOrder(t *testing.T) {
 		}
 	}
 }
+
+// A sort over rows read through a secondary index's range meets them in
+// the index's order, and MySQL's filesort (a bounded queue with LIMIT)
+// leaves ties as that order gives them; an UPDATE or DELETE ... ORDER BY
+// ... LIMIT picks its rows the same way. Results are MySQL 8.4's.
+func TestMySQLIndexReadFilesortTies(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE fsi (id INT PRIMARY KEY, a INT, b INT, c VARCHAR(5), KEY kb (b))")
+	exec("INSERT INTO fsi VALUES (1, NULL, 3, 'yz'), (2, NULL, 4, NULL), (3, 12, 3, NULL), (4, NULL, 1, 'X'), (5, NULL, 2, 'x'), (6, NULL, 4, NULL), (7, NULL, NULL, 'x'), (8, NULL, 4, 'x'), (10, 30, 1, NULL)")
+	for _, c := range []struct{ q, want string }{
+		{"SELECT id FROM fsi WHERE b BETWEEN 1 AND 4 ORDER BY a LIMIT 1", "4"},
+		{"SELECT id FROM fsi WHERE b BETWEEN 1 AND 4 ORDER BY a LIMIT 3", "2;4;1"},
+		{"SELECT id FROM fsi WHERE b BETWEEN 1 AND 4 ORDER BY a", "4;5;1;2;6;8;3;10"},
+		{"SELECT id FROM fsi WHERE b IN (1, 3, 4) ORDER BY a, c", "2;6;4;8;1;3;10"},
+		{"SELECT id FROM fsi WHERE b IN (4, 1) ORDER BY a DESC LIMIT 2", "10;4"},
+	} {
+		if got := rowsOf(c.q); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.q, got, c.want)
+		}
+	}
+	exec("DELETE FROM fsi WHERE b BETWEEN 1 AND 4 ORDER BY a LIMIT 1")
+	if got, want := rowsOf("SELECT id FROM fsi ORDER BY id"), "1;2;3;5;6;7;8;10"; got != want {
+		t.Errorf("after DELETE: got %q, want %q", got, want)
+	}
+}

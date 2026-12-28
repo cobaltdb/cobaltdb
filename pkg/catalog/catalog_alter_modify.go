@@ -107,9 +107,11 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 		}
 		// MySQL: a MODIFY/CHANGE without COLLATE gives the column the
 		// table's default collation.
+		newCol.ForeignCharset = foreignCollation(newCol.Collation)
 		newCol.Collation = normalizeCollation(newCol.Collation)
 		if newCol.Collation == "" && table.Collation != "" && columnTakesCollation(&newCol) {
 			newCol.Collation = table.Collation
+			newCol.ForeignCharset = table.ForeignCharset
 		}
 		c.noteCollation([]ColumnDef{newCol})
 		// A generated column may change its expression and type, keeping

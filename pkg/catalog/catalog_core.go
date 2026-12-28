@@ -134,7 +134,10 @@ type TableDef struct {
 	AutoIncSeq        int64           `json:"auto_inc_seq"`        // Per-table auto-increment counter
 	Partition         *PartitionInfo  `json:"partition,omitempty"` // Table partitioning info
 	Collation         string          `json:"collation,omitempty"` // default collation of text columns (COLLATE= table option)
-	Temporary         bool            `json:"-"`                   // Session-local table, not persisted
+	// ForeignCharset: the default collation was declared in a character
+	// set other than utf8mb4/utf8mb3 (ColumnDef.ForeignCharset).
+	ForeignCharset bool `json:"foreign_charset,omitempty"`
+	Temporary      bool `json:"-"` // Session-local table, not persisted
 	// Performance: cache column indices (not persisted)
 	columnIndices map[string]int `json:"-"`
 }
@@ -243,9 +246,14 @@ type ColumnDef struct {
 	// ExplicitCollation marks a collation the column declared (COLLATE),
 	// not one taken from its table: SHOW CREATE TABLE writes it with its
 	// CHARACTER SET, as MySQL 8 does. Unset for columns of older tables.
-	ExplicitCollation bool   `json:"explicit_collation,omitempty"`
-	Comment           string `json:"comment,omitempty"`    // COMMENT 'text'
-	Dimensions        int    `json:"dimensions,omitempty"` // For VECTOR type: number of dimensions
+	ExplicitCollation bool `json:"explicit_collation,omitempty"`
+	// ForeignCharset: the column was declared in a character set other
+	// than utf8mb4/utf8mb3 (latin1, ascii, ...), which it stores as UTF-8
+	// under the normalized collation (normalizeCollation), so its
+	// collation is not MySQL's (catalog_collation_mix.go leaves it alone).
+	ForeignCharset bool   `json:"foreign_charset,omitempty"`
+	Comment        string `json:"comment,omitempty"`    // COMMENT 'text'
+	Dimensions     int    `json:"dimensions,omitempty"` // For VECTOR type: number of dimensions
 	// Invisible: MySQL's INVISIBLE column (catalog_invisible.go). Hidden
 	// columns hold functional index parts; they are invisible and absent
 	// from every metadata view.
@@ -1713,6 +1721,12 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		if err := cat.checkHavingNames(stmt); err != nil {
 			return nil, nil, err
 		}
+		// Comparisons of collations MySQL cannot aggregate are 1267
+		// (catalog_collation_mix.go); nested statements see outer
+		// references as literals, so only the whole one is checked.
+		if err := cat.checkCollationMix(stmt); err != nil {
+			return nil, nil, err
+		}
 	}
 	// GROUP BY 1.0 / ORDER BY 1e0 are constants, not positions
 	// (catalog_number_constants.go). WITH ROLLUP gets the items as written:
@@ -2340,7 +2354,14 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		cat.selectScans.Add(1)
 	}
 	if !tableSnapshot.BackwardTies {
-		tableSnapshot.filesort = cat.mysqlFilesortPlan(table, stmt, args, selectCols, hasWindowFuncs, useCovering, isMV)
+		if useIndex && !useCovering && !isMV && table.Partition == nil {
+			// Rows read through a secondary index's range reach the sort
+			// in its order (catalog_index_candidate_order.go).
+			tableSnapshot.filesort = cat.mysqlIndexFilesortPlan(table, stmt, args, selectCols, hasWindowFuncs, len(indexMatches))
+		}
+		if tableSnapshot.filesort == nil {
+			tableSnapshot.filesort = cat.mysqlFilesortPlan(table, stmt, args, selectCols, hasWindowFuncs, useCovering, isMV)
+		}
 	}
 	canUnlock := canReleaseLock && !hasSubqueries(stmt)
 	// A statement whose rows need only OFFSET and LIMIT after the scan
@@ -2584,7 +2605,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	} else if useIndex {
 		if table.Partition != nil && len(stmt.OrderBy) == 0 {
 			indexMatches = cat.orderPartitionCandidates(table, stmt, args, append([]string(nil), indexMatches...))
-		} else if len(stmt.OrderBy) == 0 && len(trees) == 1 {
+		} else if (len(stmt.OrderBy) == 0 || fs != nil && fs.indexRead) && len(trees) == 1 {
 			indexMatches = cat.orderIndexCandidates(table, stmt, args, append([]string(nil), indexMatches...), trees[0])
 		}
 		// A single tree reads the candidates a chunk at a time (GetMany: a

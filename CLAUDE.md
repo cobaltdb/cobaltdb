@@ -805,7 +805,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   are reversed before the stable sort). In MySQL sessions other
   single-table ORDER BYs over a table read in primary key order (INTEGER
   key or none, or a range of it; no index whose leading columns are the
-  sort keys, none on a WHERE column, none covering the statement) whose
+  sort keys, none on a WHERE column, none covering the statement; a
+  WHERE of primary key ranges only, without LIMIT, is read and sorted
+  even when such an index exists, unless the index covers the statement
+  and the WHERE is `id <> v`, `pkRangeRead`) whose
   sort fits MySQL's sort buffer leave ties as MySQL 8.4's filesort does (`mysqlFilesortPlan`,
   `catalog_filesort_ties.go`: ports of libstdc++'s std::sort and
   nth_element and of the Bounded_queue heap, chosen as filesort chooses,
@@ -1956,7 +1959,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     1273 and a string literal of another character set than the
     collation's (introducer, binary for hex, else the connection's) 1253
     (`EvalContext.CheckCollate`, `catalog_collate_check.go`; columns are
-    not checked, as they are stored as utf8mb4). Folding is applied by `BinaryExpr`, `InExpr`
+    not checked, as they are stored as utf8mb4). Comparisons whose
+    collations do not aggregate are 1267, or 1270 for three operands
+    (`checkCollationMix`, `catalog_collation_mix.go`, a port of
+    DTCollation::aggregate over the operands' collations and
+    derivations: comparison operators, LIKE, IN, BETWEEN, STRCMP, in
+    whole SELECTs and through `CheckDataChangeCollationMix` in
+    UPDATE/DELETE; MySQL sessions only; a converted string a character
+    set lacks characters of, `query.CharsetHolds`); a column declared in a
+    character set stored as UTF-8 (`ColumnDef.ForeignCharset`,
+    `TableDef.ForeignCharset`, `foreignCollation`) is not checked, as its
+    collation is not MySQL's. A BINARY/VARBINARY/BLOB column (or a string
+    function of one) compares bytes against any implicit collation
+    (`binaryColumnRef`; an IN list with one, `binaryItem`). Folding is applied by `BinaryExpr`, `InExpr`
     (lists), `BetweenExpr` and `LikeExpr` through the optional
     `query.CollationEvaluator` (implemented by `EvalContext`; the column
     lookup runs only once some column folds, `Catalog.foldingCollations`),
@@ -1989,7 +2004,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     the outer query evaluates with (`columnsWithCollations`; CAST AS CHAR
     takes the default collation, recursive CTEs their anchor's,
     `executeRecursiveCTE`), and
-    `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. NULLIF compares like = (`nullIfByEquality`). INSTR,
+    `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. NULLIF compares like = (`nullIfByEquality`) and has its first argument's collation (`collationArgs`). INSTR,
     LOCATE, POSITION, FIELD, STRCMP and FIND_IN_SET fold their arguments
     when the first and another compare folded (`foldCollatedArguments`,
     `pkg/query/ast.go`; INSTR/LOCATE/POSITION compare same-byte-length
@@ -2207,7 +2222,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `parsePredicate`) bind tighter than comparisons: `a = b IN (0)` is
     `a = (b IN (0))`. A hex literal as a condition is its number
     (`evalConditionOperand`), and so is an IF/CASE choosing one in
-    operators, conditions and `hexNumberFunctions` (`hexBranchOperand`,
+    operators, conditions, IN lists, BETWEEN, `hexNumberFunctions` and
+    integer parameters (`hexBranchOperand`, ELT's chosen argument too,
+    `eltCall`,
     `pkg/query/chosen_branch.go`: the operand becomes the literal, or a
     copy whose conditions are the truth values they gave, so none runs
     twice; arithmetic reads the chosen literal as a DOUBLE,
@@ -3475,7 +3492,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   index (one value too for a composite index) are put in the index's
   order before the scan reads them (`orderIndexCandidates`,
   `catalog_index_candidate_order.go`: by the index columns' folded
-  values, DESC key parts descending, then row key; not with ORDER BY, past `maxOrderedCandidates`,
+  values, DESC key parts descending, then row key; with ORDER BY only
+  for MySQL's filesort of them, `mysqlIndexFilesortPlan`: the sort's
+  ties and bounded queue follow that order, the range's rows its
+  estimate, so UPDATE/DELETE ... ORDER BY ... LIMIT pick MySQL's rows;
+  past `maxOrderedCandidates`,
   for ENUM/SET key parts, when MySQL's hints keep the read off the
   index, `TableRef.IndexHints`, or when a primary key range reads no
   more rows, `primaryKeyRangeCheaper`; LIKE prefixes,

@@ -548,6 +548,9 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		if err := db.catalog.CheckDataChangeTemporalConstants(stmt, strictMode); err != nil {
 			return Result{}, err
 		}
+		if err := db.catalog.CheckDataChangeCollationMix(stmt); err != nil {
+			return Result{}, err
+		}
 	}
 	if sess := sessionFrom(ctx); sess != nil {
 		if !sess.ForeignKeyChecks() {

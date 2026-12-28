@@ -42,12 +42,15 @@ func (c *Catalog) ConvertTableCharset(tableName, collation string) error {
 		// A column with its own collation keeps it declared (MySQL's SHOW
 		// CREATE then writes CHARACTER SET and COLLATE for it).
 		col.Collation = norm
+		col.ForeignCharset = foreignCollation(collation)
 	}
 	table.Columns = cols
+	oldForeign := table.ForeignCharset
 	table.Collation = norm
+	table.ForeignCharset = foreignCollation(collation)
 	table.buildColumnIndexCache()
 	if err := c.rebuildTableIndexesLocked(tableName); err != nil {
-		table.Columns, table.Collation = oldCols, oldCollation
+		table.Columns, table.Collation, table.ForeignCharset = oldCols, oldCollation, oldForeign
 		table.buildColumnIndexCache()
 		return err
 	}

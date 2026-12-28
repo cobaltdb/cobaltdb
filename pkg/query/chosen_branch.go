@@ -2,6 +2,7 @@ package query
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -42,9 +43,17 @@ func ChosenHexCondition(ev Evaluator, e Expression) (Expression, bool, error) {
 func (e *FunctionCall) withChosenBranches(ev Evaluator) (*FunctionCall, bool, error) {
 	up := strings.ToUpper(e.Name)
 	var args []Expression
-	if hexNumberFunctions[up] || hexConditionFunctions[up] {
-		// ABS(IF(1, 0x41, 2)) is 65: the chosen hex literal's number.
+	if hexNumberFunctions[up] || hexConditionFunctions[up] || integerArgumentPositions[up] != nil {
+		// ABS(IF(1, 0x41, 2)) is 65: the chosen hex literal's number, and
+		// so is LEFT('abcdef', IF(1, 0x02, 9))'s length, 2.
+		ints := integerArgumentPositions[up]
 		for i, a := range e.Args {
+			if !hexNumberFunctions[up] && !hexConditionFunctions[up] && !slices.Contains(ints, i) {
+				continue
+			}
+			if c, ok := a.(*FunctionCall); ok && up == "INTDIV" && eltCall(c) {
+				continue // DIV reads ELT's string (it has no decimal value): 0
+			}
 			x, changed, err := hexBranchOperand(ev, a)
 			if err != nil {
 				return nil, false, err
@@ -469,6 +478,30 @@ func hexBranchOperand(ev Evaluator, x Expression) (Expression, bool, error) {
 		}
 		return first, true, nil
 	}
+	if c, ok := x.(*FunctionCall); ok && eltCall(c) {
+		if !hasHexBranch(x, 0) {
+			return x, false, nil
+		}
+		// ELT reads the string it chooses by the context (val_int of
+		// args[n]): ELT(1, 0x41) + 0 is 65. The index is read once here.
+		nv, err := c.Args[0].Evaluate(ev)
+		if err != nil {
+			return nil, false, err
+		}
+		vals := []interface{}{nv}
+		integerArguments("ELT", c.Args[:1], vals, ev, true)
+		n, isInt := vals[0].(int64)
+		if !isInt || n < 1 || n >= int64(len(c.Args)) {
+			return &NullLiteral{}, true, nil
+		}
+		chosen := c.Args[n]
+		if isHexBranch(chosen, 0) {
+			if op, _, err := hexBranchOperand(ev, chosen); err != nil || op != nil {
+				return op, true, err
+			}
+		}
+		return chosen, true, nil
+	}
 	if !hasHexBranch(x, 0) {
 		return x, false, nil
 	}
@@ -482,6 +515,9 @@ func hexBranchOperand(ev Evaluator, x Expression) (Expression, bool, error) {
 		}
 		if hexNullIf(branch) {
 			return hexBranchOperand(ev, branch)
+		}
+		if c, ok := branch.(*FunctionCall); ok && eltCall(c) && hasHexBranch(c, 0) {
+			return hexBranchOperand(ev, branch) // IF(1, ELT(1, 0x41), 2) + 0
 		}
 	}
 	if literal {
@@ -498,6 +534,14 @@ func hasHexBranch(x Expression, depth int) bool {
 	}
 	switch c := x.(type) {
 	case *FunctionCall:
+		if eltCall(c) {
+			for _, a := range c.Args[1:] {
+				if isHexBranch(a, depth) {
+					return true
+				}
+			}
+			return false
+		}
 		if up := strings.ToUpper(c.Name); (up != "IF" && up != "IIF") || len(c.Args) != 3 {
 			return false
 		}
@@ -612,6 +656,11 @@ func fixBranches(ev Evaluator, x Expression, depth int) (Expression, bool, error
 		return &ce, false, nil
 	}
 	return x, true, nil
+}
+
+// eltCall reports ELT(n, str, ...), which returns the string it chooses.
+func eltCall(c *FunctionCall) bool {
+	return strings.EqualFold(c.Name, "ELT") && len(c.Args) >= 2
 }
 
 // isChoice reports an IF or CASE expression.

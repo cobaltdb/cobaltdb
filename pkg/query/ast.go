@@ -4145,6 +4145,17 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		return re.EvalRowInSubquery(vals, e.Subquery, e.Not)
 	}
+	if e.Subquery == nil && (hasHexBranch(e.Expr, 0) || hexNullIf(e.Expr)) {
+		// IF(1, 0x41, '') IN (65) is 1: the chosen hex literal, compared
+		// as a hex literal is (its number next to numbers).
+		if x, changed, err := hexBranchOperand(ev, e.Expr); err != nil {
+			return nil, err
+		} else if changed {
+			cp := *e
+			cp.Expr = x
+			return cp.Evaluate(ev)
+		}
+	}
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err
@@ -4261,6 +4272,7 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	list := make([]interface{}, len(e.List))
 	_, collated := ev.(CollationEvaluator)
 	var fold Folder
+	binaryItem := false
 	for i, item := range e.List {
 		v, err := item.Evaluate(ev)
 		if err != nil {
@@ -4282,6 +4294,12 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if collated && fold == nil {
 			fold = comparisonFold(ev, e.Expr, item)
 		}
+		if be, ok := ev.(BinaryColumnEvaluator); ok && collated && isColumnRef(item) && be.IsBinaryStringColumn(item) {
+			binaryItem = true // s IN (b, 'x'): the binary column decides the whole list
+		}
+	}
+	if binaryItem {
+		fold = nil
 	}
 	if res, ok, err := mixedInWithDateColumn(ev, e, val, list); ok || err != nil {
 		return res, err
@@ -4487,6 +4505,16 @@ type BetweenExpr struct {
 func (e *BetweenExpr) nodeType() string { return "BetweenExpr" }
 func (e *BetweenExpr) expressionNode()  {}
 func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
+	if hasHexBranch(e.Expr, 0) || hexNullIf(e.Expr) {
+		// IF(1, 0x41, '') BETWEEN 60 AND 70 is 1, as IN is.
+		if x, changed, err := hexBranchOperand(ev, e.Expr); err != nil {
+			return nil, err
+		} else if changed {
+			cp := *e
+			cp.Expr = x
+			return cp.Evaluate(ev)
+		}
+	}
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err
