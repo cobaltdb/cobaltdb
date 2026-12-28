@@ -765,7 +765,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`catalog_derived_order.go`: `markIgnoredDerivedOrders` marks derived
   queries from `selectLockedInternal`, `selectBlock` and
   `eachDerivedBatch` run them without it, `viewWithoutIgnoredOrder`
-  copies a shared view before `tryViewSelect` decides to merge it).
+  copies a shared view before `tryViewSelect` decides to merge it; a
+  view a marked derived query reads drops its ORDER BY too,
+  `viewOrdersIgnored`, keyed by goroutine and alias since the block is
+  copied as it runs). A merged derived query runs with the plain items its
+  outer block does not read as NULLs, a star of its table expanded
+  (`narrowedDerived`, `outerReadItems`), so a covering index serves it
+  as MySQL's merge does, while a dropped ORDER BY's columns still count
+  as read (`blockExtraReads`, read by `coveringReadOrder`); the covering
+  order's keys are qualified when a select item is aliased like the
+  column (`selectAliasNamed`). A materialized derived result (DISTINCT,
+  LIMIT, ...) meets a sort-based grouping in filesort order by the group
+  key (`materializedGroupInput`, `catalog_derived_group_sort.go`).
 - **ORDER BY resolution** — an ORDER BY item that is not a plain result
   column gets a hidden result column that is stripped before returning:
   `addHiddenOrderByCols` (single table, including window functions),

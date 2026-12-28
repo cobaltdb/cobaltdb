@@ -3111,6 +3111,10 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 	if err != nil {
 		return nil, nil, err
 	}
+	// A materialized derived result's rows meet a sort-based grouping in
+	// the order MySQL's filesort by the group key leaves them
+	// (catalog_derived_group_sort.go).
+	filteredRows = materializedGroupInput(stmt, filteredRows, columns)
 	returnCols := outerAggregateColumnNames(stmt)
 	if written != stmt {
 		// The engine names unaliased items after their text only when the

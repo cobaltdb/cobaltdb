@@ -331,6 +331,13 @@ func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, has
 			}
 		}
 	}
+	if extra, ok := blockExtraReads.Load(extraReadKey(stmt.From)); ok {
+		for _, name := range extra.([]string) {
+			if k := table.GetColumnIndex(name); k >= 0 {
+				read[k] = true
+			}
+		}
+	}
 	best, leaders, covering := c.coveringScanIndex(table, read)
 	if best == nil {
 		return nil
@@ -362,12 +369,22 @@ func (c *Catalog) coveringReadOrder(table *TableDef, stmt *query.SelectStmt, has
 	}
 	order := make([]*query.OrderByExpr, 0, len(best.Columns)+len(table.PrimaryKey))
 	seen := map[string]bool{}
+	qualifier := alias
+	if qualifier == "" {
+		qualifier = stmt.From.Name
+	}
 	add := func(name string, desc bool) {
 		if seen[strings.ToLower(name)] {
 			return
 		}
 		seen[strings.ToLower(name)] = true
-		order = append(order, &query.OrderByExpr{Expr: &query.Identifier{Name: name}, Desc: desc})
+		// Qualified: a select item aliased like the column (SELECT id,
+		// NULL AS g) must not stand for it.
+		var key query.Expression = &query.Identifier{Name: name}
+		if qualifier != "" && selectAliasNamed(stmt, name) {
+			key = &query.QualifiedIdentifier{Table: qualifier, Column: name}
+		}
+		order = append(order, &query.OrderByExpr{Expr: key, Desc: desc})
 	}
 	for i, name := range best.Columns {
 		desc := i < len(best.ColumnOptions) && strings.Contains(strings.ToUpper(best.ColumnOptions[i]), "DESC")
@@ -484,7 +501,8 @@ func markWholeStatement(stmt *query.SelectStmt) func() {
 // table, a CTE, a set operation's branch, a view materialized): MySQL
 // reads it through a covering index like a whole statement.
 func (c *Catalog) selectBlock(stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
-	stmt = withoutIgnoredOrder(stmt) // catalog_derived_order.go
+	stmt, done := withoutIgnoredOrder(stmt) // catalog_derived_order.go
+	defer done()
 	if _, free := orderFreeBlocks.Load(stmt); !free {
 		defer markWholeStatement(stmt)()
 	}
@@ -1043,4 +1061,27 @@ func (c *Catalog) coveringShape(table *TableDef, stmt *query.SelectStmt, hasWind
 		}
 	}
 	return true
+}
+
+// selectAliasNamed reports a select item of stmt aliased name that is not
+// the column of that name itself.
+func selectAliasNamed(stmt *query.SelectStmt, name string) bool {
+	for _, e := range stmt.Columns {
+		ae, ok := e.(*query.AliasExpr)
+		if !ok || !strings.EqualFold(ae.Alias, name) {
+			continue
+		}
+		switch x := ae.Expr.(type) {
+		case *query.Identifier:
+			if strings.EqualFold(x.Name, name) {
+				continue
+			}
+		case *query.QualifiedIdentifier:
+			if strings.EqualFold(x.Column, name) {
+				continue
+			}
+		}
+		return true
+	}
+	return false
 }

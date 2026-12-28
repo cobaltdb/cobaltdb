@@ -1107,6 +1107,7 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}, wh
 	// Without the view's ORDER BY when the outer query ignores it, as
 	// MySQL does (catalog_derived_order.go); the view may then merge. A
 	// copy: views are shared.
+	origView := view
 	view = viewWithoutIgnoredOrder(stmt, view)
 
 	// A view that carries its own ORDER BY / LIMIT / OFFSET must be evaluated as
@@ -1293,6 +1294,11 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}, wh
 		// merges the view and reads its table through a covering index
 		// in its order (catalog_covering_order.go).
 		defer markWholeStatement(mergedStmt)()
+	}
+	if len(origView.OrderBy) > 0 && len(view.OrderBy) == 0 {
+		// The view's dropped ORDER BY columns still count as read
+		// (blockExtraReads).
+		defer noteBlockExtraReads(mergedStmt, orderByColumnNames(origView.OrderBy))()
 	}
 	cols, rows, err := cat.selectLocked(mergedStmt, args)
 	return true, cols, rows, nil, err
@@ -1690,7 +1696,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	defer cat.pushOuterSource(stmt)()
 	// Derived queries whose ORDER BY this block ignores, as MySQL does
 	// (catalog_derived_order.go).
-	defer markIgnoredDerivedOrders(stmt)()
+	defer cat.markIgnoredDerivedOrders(stmt)()
 	// Names nested subqueries read from an outer scope are resolved before
 	// any rewrite or shortcut reads rows (catalog_outer_ambiguity.go).
 	if err := cat.checkNestedOuterAmbiguity(stmt); err != nil {
