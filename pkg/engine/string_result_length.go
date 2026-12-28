@@ -423,7 +423,9 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 			return 0, false
 		}
 		return operandLength(args[0], lookup, depth)
-	case "JSON_PRETTY", "GTID_SUBTRACT":
+	case "JSON_PRETTY":
+		return 16777216, true // 268435456 bytes on the wire, as MySQL sends it
+	case "GTID_SUBTRACT":
 		return jsonTextChars, true
 	case "JSON_QUOTE":
 		// Every character may become a six-character escape, plus the

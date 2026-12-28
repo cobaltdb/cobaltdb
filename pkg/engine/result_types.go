@@ -3860,6 +3860,32 @@ func (db *DB) storesInTemporaryTable(stmt *query.SelectStmt) bool {
 // COM_STMT_PREPARE probe) these were VARCHAR(16383), and MAX of a
 // TIMESTAMP(3) or TIME(2) a DECIMAL.
 func windowValueColumnType(e *query.WindowExpr, lookup func(qualifier, column string) string) (string, bool) {
+	if fn := strings.ToUpper(e.Function); (fn == "LAG" || fn == "LEAD") && len(e.Args) == 3 {
+		bare := *e
+		bare.Args = e.Args[:2]
+		base, ok := windowValueColumnType(&bare, lookup)
+		if !ok {
+			return "", false
+		}
+		if s, isStr := e.Args[2].(*query.StringLiteral); isStr && !s.Hex && s.Introducer == "" {
+			// An integer column beside a string default is a VARCHAR of
+			// the column's display length (LAG(int_col, 1, 'x') is
+			// VARCHAR(11)).
+			var colType string
+			switch a := e.Args[0].(type) {
+			case *query.Identifier:
+				colType = lookup("", a.Name)
+			case *query.QualifiedIdentifier:
+				colType = lookup(a.Table, a.Column)
+			}
+			if !strings.Contains(strings.ToUpper(colType), "UNSIGNED") {
+				if n, isInt := signedIntegerLength(colType); isInt {
+					return "VARCHAR(" + strconv.Itoa(maxInt(n, utf8.RuneCountInString(s.Value))) + ")", true
+				}
+			}
+		}
+		return lagDefaultType(base, e.Args[2])
+	}
 	switch strings.ToUpper(e.Function) {
 	case "MIN", "MAX", "FIRST_VALUE", "LAST_VALUE":
 		if len(e.Args) != 1 {
@@ -3903,6 +3929,50 @@ func windowValueColumnType(e *query.WindowExpr, lookup func(qualifier, column st
 		"TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT", "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB",
 		"JSON", "DOUBLE", "REAL", "FLOAT":
 		return typ, true
+	}
+	return "", false
+}
+
+// lagDefaultType is the type of LAG/LEAD of a column of type base with
+// the default d, as MySQL aggregates the two: NULL keeps it, a string
+// default makes a character or date column a VARCHAR of the longer
+// length (LAG(s, 1, 'zz') of a VARCHAR(10) is VARCHAR(10), of a DATE
+// VARCHAR(10)), a number keeps a DOUBLE or integer column's type
+// (LAG(f, 1, 0) is a DOUBLE; it was BIGINT). Other pairs are false.
+func lagDefaultType(base string, d query.Expression) (string, bool) {
+	upper := strings.ToUpper(base)
+	switch x := d.(type) {
+	case *query.NullLiteral:
+		return base, true
+	case *query.StringLiteral:
+		if x.Hex || x.Introducer != "" {
+			return "", false
+		}
+		n := utf8.RuneCountInString(x.Value)
+		length := 0
+		switch hintBase(upper) {
+		case "VARCHAR":
+			length, _ = typeLength(upper)
+		case "DATE":
+			length = 10
+		case "DATETIME", "TIMESTAMP":
+			length = 19
+			if p, ok := typeLength(upper); ok && p > 0 {
+				length += p + 1
+			}
+		default:
+			return "", false
+		}
+		return "VARCHAR(" + strconv.Itoa(maxInt(length, n)) + ")", true
+	case *query.NumberLiteral:
+		switch hintBase(upper) {
+		case "DOUBLE", "REAL":
+			return base, true
+		case "INT", "BIGINT":
+			if !strings.ContainsAny(x.Raw, ".eE") {
+				return base, true
+			}
+		}
 	}
 	return "", false
 }

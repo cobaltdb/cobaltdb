@@ -2289,8 +2289,28 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 			if o.Expression && def.typ == MySQLTypeGeometry {
 				def.flags &^= mysqlColumnFlagBlob // POINT(1, 2): BINARY only
 			}
+			if o.BinText && (def.typ == MySQLTypeVarString || def.typ == MySQLTypeString || def.typ == MySQLTypeBlob ||
+				def.typ == MySQLTypeMediumBlob || def.typ == MySQLTypeLongBlob || def.typ == MySQLTypeTinyBlob) {
+				def.flags |= mysqlColumnFlagBinary // utf8mb4_bin text, as MySQL flags it
+			}
+			if o.ExprItem && o.Computed {
+				// Only fields carry BLOB_FLAG: a table's column or a
+				// temporary table's (grouped MAX(text_col)); an item
+				// (MAX(text_col), CONCAT(t, 'x'), GROUP_CONCAT) has none.
+				def.flags &^= mysqlColumnFlagBlob
+			}
 			if o.GroupConcat && def.typ == MySQLTypeBlob {
 				def.typ = MySQLTypeLongBlob
+			}
+			if o.ColumnExtreme && def.typ == MySQLTypeBlob {
+				// MIN/MAX/ANY_VALUE or a scalar subquery of a TEXT/BLOB
+				// column keeps the column's BLOB type; ungrouped it is
+				// MySQL's hybrid item, its text length four bytes a
+				// character of it (MAX(text_col) is 1048560).
+				if o.Hybrid && def.charset != mysqlCharsetBinary {
+					def.length = uint32(min(uint64(def.length)*4, 4294967295))
+				}
+				continue
 			}
 			if o.Expression && def.typ == MySQLTypeBlob && def.length > 65535 {
 				// An expression's long text or blob goes out typed by its

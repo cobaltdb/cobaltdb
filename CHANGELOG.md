@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Result metadata of TEXT values follows MySQL 8.4: MIN/MAX/ANY_VALUE
+  and scalar subqueries of a TEXT column keep the column's BLOB type (four
+  times its length ungrouped, MAX(text_col) is 1048560; they were MEDIUM
+  or LONG blobs), only table and temporary-table fields carry BLOB_FLAG
+  (CONCAT(t, 'x') and GROUP_CONCAT had it), GROUP_CONCAT in a scalar
+  subquery stays a LONG_BLOB, JSON_PRETTY is 268435456 bytes, and
+  JSON_UNQUOTE, `->>`, JSON_QUOTE, JSON_TYPE, JSON_VALUE and JSON_PRETTY
+  carry the BINARY flag. CREATE TABLE ... AS SELECT makes ANY_VALUE or a
+  scalar subquery of a TEXT column the type of four times its length
+  (TEXT is mediumtext, TINYTEXT varchar(255)) and GROUP_CONCAT in a
+  scalar subquery text.
+- LAG/LEAD with a default have MySQL's type of the column and the default
+  together: LAG(double_col, 1, 0) is a DOUBLE (it was BIGINT), a string
+  default makes a VARCHAR of the longer length (of a VARCHAR(10), CHAR,
+  DATE or INT column: VARCHAR(10), VARCHAR(3), VARCHAR(10), VARCHAR(11);
+  they were VARCHAR(16383)); MIN/MAX/FIRST_VALUE/LAST_VALUE/NTH_VALUE
+  OVER (...) of a DOUBLE column have its length 22.
 - Integer expression results carry MySQL's display lengths in text and
   prepared result metadata (they were all 20): an expression's decimal
   precision plus a sign position (1 is 2, v + 1 of an INT 12, v * v 21,

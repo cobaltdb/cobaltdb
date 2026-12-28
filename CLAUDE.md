@@ -4632,6 +4632,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the MySQL protocol reads; `ColumnTypeHints` keeps the plain names
   (predicates aside, BIGINT(1)); columns keep their type's length
   (declared display widths are not reported).
+- TEXT/BLOB result metadata: only fields carry BLOB_FLAG (table columns,
+  temporary-table fields: `ColumnOrigin.Computed` false), not items;
+  MIN/MAX/ANY_VALUE and scalar subqueries of a column keep its BLOB type
+  (`ColumnOrigin.ColumnExtreme`), four times as long when hybrid; a
+  scalar subquery takes its item's GROUP_CONCAT LONG_BLOB; JSON
+  functions' text results carry BINARY (`ColumnOrigin.BinText`). CTAS
+  widens ANY_VALUE and scalar subqueries of TEXT columns
+  (`ctasHybridTextType`). LAG/LEAD with a default are typed by
+  `lagDefaultType` (in `windowValueColumnType`).
 - Result column metadata: `DB.resultColumnOrigins` (`result_origin.go`)
   gives result columns that read a base table's column (plain references
   and `*`) their table, original name and key flags

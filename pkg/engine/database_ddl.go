@@ -454,6 +454,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 				}
 				declTypes = ctasYearFunctionType(declTypes, stmt.AsSelect, i)
 				declTypes = ctasGroupConcatType(declTypes, stmt.AsSelect, i)
+				declTypes = ctasHybridTextType(declTypes, stmt.AsSelect, i)
 				declTypes = ctasCastTextType(declTypes, stmt.AsSelect, i)
 				declTypes = ctasNullType(declTypes, stmt.AsSelect, i)
 				def := ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i)
@@ -614,6 +615,9 @@ func ctasGroupConcatType(declTypes []string, sel query.Statement, i int) []strin
 	if a, isAlias := item.(*query.AliasExpr); isAlias {
 		item = a.Expr
 	}
+	if sq, isSub := item.(*query.SubqueryExpr); isSub {
+		item = scalarSubqueryItem(sq) // a scalar subquery takes its item's type
+	}
 	if fc, isCall := item.(*query.FunctionCall); !isCall || !strings.EqualFold(fc.Name, "GROUP_CONCAT") {
 		return declTypes
 	}
@@ -636,6 +640,69 @@ func ctasGroupConcatType(declTypes []string, sel query.Statement, i int) []strin
 	} else {
 		out[i] = typ + "TEXT"
 	}
+	return out
+}
+
+// scalarSubqueryItem is the one select item of sq without its alias, or
+// nil.
+func scalarSubqueryItem(sq *query.SubqueryExpr) query.Expression {
+	if sq == nil || sq.Query == nil || len(sq.Query.Columns) != 1 {
+		return nil
+	}
+	item := sq.Query.Columns[0]
+	if a, ok := item.(*query.AliasExpr); ok {
+		item = a.Expr
+	}
+	return item
+}
+
+// ctasHybridTextType gives the CTAS column of ANY_VALUE of a TEXT column,
+// or of a scalar subquery of one (or of MIN/MAX/ANY_VALUE of one), the
+// type of four times its length, as MySQL's hybrid item creates it
+// (TINYTEXT is varchar(255), TEXT mediumtext, MEDIUMTEXT longtext);
+// MIN/MAX of the column keep its type.
+func ctasHybridTextType(declTypes []string, sel query.Statement, i int) []string {
+	s, ok := sel.(*query.SelectStmt)
+	if !ok || i >= len(declTypes) || len(s.Columns) != len(declTypes) {
+		return declTypes
+	}
+	item := s.Columns[i]
+	if a, isAlias := item.(*query.AliasExpr); isAlias {
+		item = a.Expr
+	}
+	isColumn := func(e query.Expression) bool {
+		switch e.(type) {
+		case *query.Identifier, *query.QualifiedIdentifier:
+			return true
+		}
+		return false
+	}
+	columnCall := func(e query.Expression, names ...string) bool {
+		fc, isCall := e.(*query.FunctionCall)
+		if !isCall || len(fc.Args) != 1 || !isColumn(fc.Args[0]) {
+			return false
+		}
+		for _, n := range names {
+			if strings.EqualFold(fc.Name, n) {
+				return true
+			}
+		}
+		return false
+	}
+	hybrid := columnCall(item, "ANY_VALUE")
+	if sq, isSub := item.(*query.SubqueryExpr); isSub {
+		in := scalarSubqueryItem(sq)
+		hybrid = isColumn(in) || columnCall(in, "MIN", "MAX", "ANY_VALUE")
+	}
+	if !hybrid {
+		return declTypes
+	}
+	wider := map[string]string{"TINYTEXT": "VARCHAR(255)", "TEXT": "MEDIUMTEXT", "MEDIUMTEXT": "LONGTEXT"}[strings.ToUpper(declTypes[i])]
+	if wider == "" {
+		return declTypes
+	}
+	out := append([]string(nil), declTypes...)
+	out[i] = wider
 	return out
 }
 

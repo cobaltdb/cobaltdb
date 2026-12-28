@@ -28,7 +28,7 @@ func TestJSONTextResultTypes(t *testing.T) {
 	}
 	got := strings.Join(rows.ColumnTypeHints(), "|")
 	_ = rows.Close()
-	if want := "LONGTEXT|LONGTEXT|LONGTEXT|LONGTEXT|LONGTEXT|LONGTEXT|VARCHAR(20)|LONGTEXT|LONGTEXT"; got != want {
+	if want := "LONGTEXT|LONGTEXT|LONGTEXT|LONGTEXT|LONGTEXT(16777216)|LONGTEXT|VARCHAR(20)|LONGTEXT|LONGTEXT"; got != want { // JSON_PRETTY: 268435456 bytes on the wire
 		t.Errorf("hints\n got  %s\n want %s", got, want)
 	}
 	for _, q := range []string{"SELECT s->'$' FROM jt", "SELECT s->>'$' FROM jt", "SELECT JSON_UNQUOTE(JSON_EXTRACT(s, '$')) FROM jt"} {

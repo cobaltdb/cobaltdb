@@ -44,6 +44,10 @@ type ColumnOrigin struct {
 	// GroupConcat marks a GROUP_CONCAT item: past 512 characters MySQL
 	// sends it as a LONG_BLOB whatever its length (1024 bytes binary).
 	GroupConcat bool
+	// BinText marks a JSON function's text result (JSON_UNQUOTE and ->>,
+	// JSON_QUOTE, JSON_TYPE, JSON_VALUE, JSON_PRETTY): utf8mb4_bin in
+	// MySQL, sent with the BINARY flag.
+	BinText bool
 	// readsColumn marks a derived table's column that reads a column
 	// (SELECT x.id FROM (SELECT id FROM t) x): CTAS gives it no implicit
 	// DEFAULT 0, as it does an expression.
@@ -235,8 +239,28 @@ func (db *DB) resultColumnOriginsPlanned(stmt *query.SelectStmt, columns []strin
 			window := planned && exprHasWindow(expr)
 			o := ColumnOrigin{NotNull: exprNotNull(expr, lookup, 0), Expression: !typeAggregatingExpr(expr),
 				Computed: !window, Hybrid: !window && hybridTypedExpr(expr), ExprItem: true}
-			if fc, isCall := expr.(*query.FunctionCall); isCall && strings.EqualFold(fc.Name, "GROUP_CONCAT") {
-				o.GroupConcat = true
+			if fc, isCall := expr.(*query.FunctionCall); isCall {
+				switch strings.ToUpper(fc.Name) {
+				case "GROUP_CONCAT":
+					o.GroupConcat = true
+				case "JSON_UNQUOTE", "JSON_QUOTE", "JSON_TYPE", "JSON_VALUE", "JSON_PRETTY":
+					o.BinText = true
+				}
+			}
+			if we, isWin := expr.(*query.WindowExpr); isWin && len(we.Args) >= 1 {
+				// MIN/MAX/FIRST_VALUE/LAST_VALUE/NTH_VALUE OVER (...) of a
+				// column hold its field (a DOUBLE's length 22), where
+				// LAG/LEAD compute theirs (23).
+				switch strings.ToUpper(we.Function) {
+				case "MIN", "MAX", "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE":
+					switch we.Args[0].(type) {
+					case *query.Identifier, *query.QualifiedIdentifier:
+						o.ColumnExtreme = true
+					}
+				}
+			}
+			if jp, isPath := expr.(*query.JSONPathExpr); isPath && jp.AsText {
+				o.BinText = true // col->>'$.k'
 			}
 			if fc, isCall := expr.(*query.FunctionCall); isCall && len(fc.Args) == 1 {
 				switch strings.ToUpper(fc.Name) {
@@ -244,6 +268,31 @@ func (db *DB) resultColumnOriginsPlanned(stmt *query.SelectStmt, columns []strin
 					switch fc.Args[0].(type) {
 					case *query.Identifier, *query.QualifiedIdentifier:
 						o.ColumnExtreme = true
+					}
+				}
+			}
+			if sq, isSub := expr.(*query.SubqueryExpr); isSub && sq.Query != nil && len(sq.Query.Columns) == 1 {
+				// A scalar subquery's item gives it its type: a column's
+				// (or MIN/MAX of one) stays the column's, GROUP_CONCAT a
+				// LONG_BLOB.
+				item := sq.Query.Columns[0]
+				if a, ok := item.(*query.AliasExpr); ok {
+					item = a.Expr
+				}
+				switch x := item.(type) {
+				case *query.Identifier, *query.QualifiedIdentifier:
+					o.ColumnExtreme = true
+				case *query.FunctionCall:
+					switch strings.ToUpper(x.Name) {
+					case "GROUP_CONCAT":
+						o.GroupConcat = true
+					case "MIN", "MAX", "ANY_VALUE":
+						if len(x.Args) == 1 {
+							switch x.Args[0].(type) {
+							case *query.Identifier, *query.QualifiedIdentifier:
+								o.ColumnExtreme = true
+							}
+						}
 					}
 				}
 			}
