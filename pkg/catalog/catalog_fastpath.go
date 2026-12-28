@@ -3,6 +3,7 @@ package catalog
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"math"
 	"strings"
 	"time"
@@ -305,23 +306,43 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 	if err != nil {
 		return nil, nil, false, nil
 	}
-	if table.Partition != nil {
+	// A partitioned table is read partition by partition, as the full
+	// path reads it; with a WHERE the full path's lookups serve it.
+	partitioned := table.Partition != nil
+	if partitioned && (stmt.Where != nil || table.Type == "foreign") {
 		return nil, nil, false, nil
 	}
 	if topLevel && cat.ungroupedCoveringOrder(table, stmt) != nil {
 		return nil, nil, false, nil // a floating sum in a covering index's order
 	}
-	tree, exists := cat.tableTrees[stmt.From.Name]
-	if !exists {
-		return nil, nil, false, nil
+	var (
+		tree  btree.TreeStore
+		parts []btree.TreeStore
+	)
+	if partitioned {
+		for _, name := range table.getPartitionTreeNames() {
+			pt, exists := cat.tableTrees[name]
+			if !exists {
+				return nil, nil, false, nil
+			}
+			parts = append(parts, cat.tableTreeForRead(name, pt))
+		}
+	} else {
+		t, exists := cat.tableTrees[stmt.From.Name]
+		if !exists {
+			return nil, nil, false, nil
+		}
+		tree = cat.tableTreeForRead(stmt.From.Name, t)
 	}
-	tree = cat.tableTreeForRead(stmt.From.Name, tree)
 
 	// If there are pending buffered writes for this table, the fast path
 	// will miss uncommitted INSERT/UPDATE/DELETE. Fall back to normal scan
 	// so read-your-writes works correctly.
 	if ts := cat.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		if _, ok := ts.getPendingWriteMap()[stmt.From.Name]; ok {
+			return nil, nil, false, nil
+		}
+		if partitioned && len(ts.pendingWriteMapsFor(table)) > 0 {
 			return nil, nil, false, nil
 		}
 	}
@@ -356,7 +377,7 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 					ok bool
 				)
 				if len(table.PrimaryKey) == 1 && strings.EqualFold(table.PrimaryKey[0], spec.colName) && table.Columns[spec.colIdx].Type == "INTEGER" {
-					v, ok = cat.primaryKeyExtreme(table, tree, spec.colIdx, spec.funcName == "MAX")
+					v, ok = cat.primaryKeyExtremeOf(table, tree, parts, spec.colIdx, spec.funcName == "MAX")
 				} else {
 					v, ok = cat.secondaryIndexTextExtreme(table, &table.Columns[spec.colIdx], spec.funcName == "MAX")
 				}
@@ -508,9 +529,12 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 				orderFree = false
 			}
 		}
-		if orderFree {
+		switch {
+		case partitioned:
+			iter = &partitionChainIterator{trees: parts, unordered: orderFree}
+		case orderFree:
 			iter, err = scanUnordered(tree)
-		} else {
+		default:
 			iter, err = tree.Scan(nil, nil)
 		}
 		if err != nil {
@@ -924,3 +948,98 @@ func (c *Catalog) columnLeadsIndex(table *TableDef, col string) bool {
 	}
 	return false
 }
+
+// primaryKeyExtremeOf is primaryKeyExtreme over the table's tree, or over
+// each partition tree of a partitioned table (parts), the extreme of
+// theirs.
+func (cat *Catalog) primaryKeyExtremeOf(table *TableDef, tree btree.TreeStore, parts []btree.TreeStore, colIdx int, last bool) (interface{}, bool) {
+	if parts == nil {
+		return cat.primaryKeyExtreme(table, tree, colIdx, last)
+	}
+	var best interface{}
+	for _, pt := range parts {
+		v, ok := cat.primaryKeyExtreme(table, pt, colIdx, last)
+		if !ok {
+			return nil, false
+		}
+		if v == nil {
+			continue
+		}
+		if best == nil {
+			best = v
+			continue
+		}
+		if cmp := compareValues(v, best); (last && cmp > 0) || (!last && cmp < 0) {
+			best = v
+		}
+	}
+	return best, true
+}
+
+// partitionChainIterator reads partition trees one after the other, each
+// in key order or (unordered) in any order.
+type partitionChainIterator struct {
+	trees     []btree.TreeStore
+	unordered bool
+	cur       btree.TreeIterator
+	err       error
+}
+
+func (it *partitionChainIterator) HasNext() bool {
+	for {
+		if it.err != nil {
+			return true // Next reports it
+		}
+		if it.cur != nil {
+			if it.cur.HasNext() {
+				return true
+			}
+			it.cur.Close()
+			it.cur = nil
+		}
+		if len(it.trees) == 0 {
+			return false
+		}
+		t := it.trees[0]
+		it.trees = it.trees[1:]
+		if it.unordered {
+			it.cur, it.err = scanUnordered(t)
+		} else {
+			it.cur, it.err = t.Scan(nil, nil)
+		}
+	}
+}
+
+func (it *partitionChainIterator) Next() ([]byte, []byte, error) {
+	if it.err != nil {
+		err := it.err
+		it.err = nil
+		it.trees = nil
+		return nil, nil, err
+	}
+	if it.cur == nil && !it.HasNext() {
+		return nil, nil, io.EOF
+	}
+	if it.err != nil {
+		return it.Next()
+	}
+	return it.cur.Next()
+}
+
+func (it *partitionChainIterator) NextString() (string, []byte, error) {
+	k, v, err := it.Next()
+	return string(k), v, err
+}
+
+func (it *partitionChainIterator) Close() error {
+	if it.cur != nil {
+		it.cur.Close()
+		it.cur = nil
+	}
+	it.trees = nil
+	return nil
+}
+
+func (it *partitionChainIterator) First() bool { return it.HasNext() }
+
+func (it *partitionChainIterator) Valid() bool { return it.cur != nil || len(it.trees) > 0 }

@@ -89,7 +89,9 @@ func (c *Catalog) streamInsertSelect(stmt *query.InsertStmt, numCols int, args [
 	}
 	unbind := BindRowSink(stmt.Select, sink)
 	c.mu.RLock()
+	unordered := BindOrderedPartitionReads()
 	cols, rows, err := c.selectLockedInternal(stmt.Select, args, true)
+	unordered()
 	c.mu.RUnlock()
 	unbind()
 	switch {

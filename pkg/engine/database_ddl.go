@@ -367,7 +367,11 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 	}
 	// MySQL reads the source rows as current (locking) reads, not
 	// from a REPEATABLE READ transaction's read view.
+	// Partitioned tables are read in index order, as MySQL's CTAS reads
+	// them (catalog.BindOrderedPartitionReads).
+	unbind := catalog.BindOrderedPartitionReads()
 	rows, err := db.query(withinDataChange(withCurrentRead(ctx)), "", stmt.AsSelect, nil)
+	unbind()
 	if err != nil {
 		return Result{}, err
 	}

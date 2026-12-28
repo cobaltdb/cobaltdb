@@ -88,7 +88,11 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		return Result{}, planErr
 	}
 	if stmt.Select != nil {
+		// Partitioned tables come in index order, as the INSERT's own
+		// SELECT reads them (catalog.BindOrderedPartitionReads).
+		unbind := catalog.BindOrderedPartitionReads()
 		rows, qerr := db.query(ctx, "", sourceSel, args)
+		unbind()
 		if qerr != nil {
 			return Result{}, qerr
 		}

@@ -484,6 +484,7 @@ func markWholeStatement(stmt *query.SelectStmt) func() {
 // table, a CTE, a set operation's branch, a view materialized): MySQL
 // reads it through a covering index like a whole statement.
 func (c *Catalog) selectBlock(stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
+	stmt = withoutIgnoredOrder(stmt) // catalog_derived_order.go
 	if _, free := orderFreeBlocks.Load(stmt); !free {
 		defer markWholeStatement(stmt)()
 	}

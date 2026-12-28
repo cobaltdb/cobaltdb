@@ -509,3 +509,127 @@ func TestMySQLPartitionedLookups(t *testing.T) {
 	}
 	exec("ROLLBACK")
 }
+
+// Aggregates of a whole partitioned table read the partitions in place
+// (MySQL 8.4's results), rows moved between partitions counted once.
+func TestMySQLPartitionedAggregates(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE fa (id INT PRIMARY KEY, a INT, f DOUBLE, d DECIMAL(10,3), s VARCHAR(10), KEY ks (s)) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (100), PARTITION p1 VALUES LESS THAN (200), PARTITION p2 VALUES LESS THAN MAXVALUE)")
+	exec("INSERT INTO fa WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 300) SELECT n, n % 17 - 5, n * 0.1 + 1e-17 * n, n * 1.125, CONCAT('s', LPAD(n % 37, 2, '0')) FROM r")
+	exec("UPDATE fa SET id = id + 400 WHERE id BETWEEN 40 AND 45")
+	exec("DELETE FROM fa WHERE id IN (5, 250)")
+	check := func(cases []struct{ q, want string }) {
+		t.Helper()
+		for _, c := range cases {
+			if got := rowsOf(c.q); got != c.want {
+				t.Errorf("%s = %q, want %q", c.q, got, c.want)
+			}
+		}
+	}
+	check([]struct{ q, want string }{
+		{"SELECT COUNT(*), COUNT(a), SUM(a), AVG(a), MIN(a), MAX(a) FROM fa", "298|298|871|2.9228|-5|11"},
+		{"SELECT SUM(f), AVG(f), SUM(d), AVG(d), MIN(d), MAX(d) FROM fa", "4489.499999999999|15.065436241610735|50506.875|169.4861577|1.125|337.500"},
+		{"SELECT MIN(id), MAX(id), MIN(s), MAX(s) FROM fa", "1|445|s00|s36"},
+	})
+	exec("CREATE TABLE fc (id INT PRIMARY KEY, v INT) PARTITION BY KEY () PARTITIONS 3")
+	check([]struct{ q, want string }{{"SELECT MIN(id), MAX(id), SUM(v), COUNT(*) FROM fc", "|||0"}})
+	exec("INSERT INTO fc VALUES (-7, 1), (9, 2)")
+	check([]struct{ q, want string }{{"SELECT MIN(id), MAX(id), SUM(v), COUNT(*), AVG(v) FROM fc", "-7|9|3|2|1.5000"}})
+	// The transaction's own writes are counted.
+	exec("BEGIN")
+	exec("INSERT INTO fc VALUES (20, 5)")
+	exec("DELETE FROM fc WHERE id = -7")
+	check([]struct{ q, want string }{{"SELECT MIN(id), MAX(id), SUM(v), COUNT(*) FROM fc", "9|20|7|2"}})
+	exec("ROLLBACK")
+}
+
+// A keyless table's rows coming in by EXCHANGE PARTITION keep apart from
+// the rows of its other partitions that had the same row ids (the
+// exchanged row was hidden from COUNT(*), PARTITION (p) and grouped
+// reads). Results are MySQL 8.4's.
+func TestMySQLExchangePartitionKeylessRowIDs(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE q1 (a BIGINT, d DATE, s VARCHAR(10) COLLATE utf8mb4_bin, v INT, c VARCHAR(12)) PARTITION BY KEY (s) PARTITIONS 3")
+	exec("INSERT INTO q1 VALUES (-644904200, '2010-10-10', 'z0  ', 9, 'x0'), (132749951, NULL, NULL, NULL, 'x1'), (22, '2010-10-10', '2', 7, 'x2'), (5, '2024-02-29', NULL, NULL, 'x3')")
+	exec("CREATE TABLE q1_x LIKE q1")
+	exec("ALTER TABLE q1_x REMOVE PARTITIONING")
+	exec("INSERT INTO q1_x VALUES (NULL, '2020-01-15', 'ab80', NULL, 'x80'), (1, '2020-01-16', 'ab80', 3, 'x81')")
+	exec("CREATE INDEX iv ON q1 (v)")
+	exec("CREATE INDEX iv ON q1_x (v)")
+	exec("ALTER TABLE q1 EXCHANGE PARTITION p1 WITH TABLE q1_x")
+	for _, c := range []struct{ q, want string }{
+		{"SELECT COUNT(*), GROUP_CONCAT(c ORDER BY c) FROM q1", "6|x0,x1,x2,x3,x80,x81"},
+		{"SELECT GROUP_CONCAT(c ORDER BY c) FROM q1 PARTITION (p1)", "x80,x81"},
+		{"SELECT c FROM q1 WHERE v = 3", "x81"},
+		{"SELECT s, COUNT(*) FROM q1 GROUP BY s ORDER BY s", "|2;2|1;ab80|2;z0  |1"},
+		{"SELECT COUNT(*) FROM q1_x", "0"},
+	} {
+		if got := rowsOf(c.q); got != c.want {
+			t.Errorf("%s = %q, want %q", c.q, got, c.want)
+		}
+	}
+	exec("INSERT INTO q1 VALUES (0, NULL, 'ab80', 4, 'x90')")
+	if got := rowsOf("SELECT COUNT(*) FROM q1 PARTITION (p1)"); got != "3" {
+		t.Errorf("after insert: %q", got)
+	}
+	if got := rowsOf("CHECK TABLE q1"); !strings.HasSuffix(got, "OK") {
+		t.Errorf("CHECK TABLE: %q", got)
+	}
+}
+
+// REPLACE of a row of a partitioned table replaces it (1062 came back:
+// the INSERT did not see the DELETE its partition's pending writes held).
+// Results are MySQL 8.4's.
+func TestMySQLPartitionedReplace(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE r1 (a BIGINT NOT NULL, d DATE NOT NULL, c VARCHAR(12), PRIMARY KEY (a, d)) PARTITION BY KEY (a) PARTITIONS 5")
+	exec("INSERT INTO r1 VALUES (2, '2024-02-29', 'x2'), (20, '1999-12-31', 'x5')")
+	exec("REPLACE INTO r1 VALUES (2, '2024-02-29', 'x63')")
+	exec("CREATE TABLE r5 (a INT NOT NULL, u INT, c VARCHAR(12), PRIMARY KEY (a), UNIQUE KEY uu (u, a)) PARTITION BY HASH (a) PARTITIONS 3")
+	exec("INSERT INTO r5 VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 30, 'c')")
+	exec("REPLACE INTO r5 VALUES (2, 21, 'B'), (4, 40, 'd'), (4, 41, 'D')")
+	for _, c := range []struct{ q, want string }{
+		{"SELECT * FROM r1 ORDER BY a", "2|2024-02-29|x63;20|1999-12-31|x5"},
+		{"SELECT * FROM r5 ORDER BY a", "1|10|a;2|21|B;3|30|c;4|41|D"},
+	} {
+		if got := rowsOf(c.q); got != c.want {
+			t.Errorf("%s = %q, want %q", c.q, got, c.want)
+		}
+	}
+	exec("BEGIN")
+	exec("REPLACE INTO r5 VALUES (3, 31, 'C')")
+	exec("DELETE FROM r5 WHERE a = 1")
+	exec("REPLACE INTO r5 VALUES (1, 11, 'A')")
+	if got := rowsOf("SELECT * FROM r5 ORDER BY a"); got != "1|11|A;2|21|B;3|31|C;4|41|D" {
+		t.Errorf("in transaction: %q", got)
+	}
+	exec("COMMIT")
+	exec("INSERT INTO r5 VALUES (1, 12, 'x') ON DUPLICATE KEY UPDATE c = 'odku'")
+	if got := rowsOf("SELECT * FROM r5 ORDER BY a"); got != "1|11|odku;2|21|B;3|31|C;4|41|D" {
+		t.Errorf("after commit: %q", got)
+	}
+	if got := rowsOf("CHECK TABLE r5"); !strings.HasSuffix(got, "OK") {
+		t.Errorf("CHECK TABLE: %q", got)
+	}
+}
+
+// INSERT ... SELECT reads a range of a partitioned table in index order,
+// as MySQL's ordered index scan gives it (a SELECT reads each range
+// partition by partition): AUTO_INCREMENT values follow it. MySQL 8.4's
+// results.
+func TestMySQLPartitionedInsertSelectOrder(t *testing.T) {
+	exec, rowsOf, _ := partitionTestConn(t)
+	exec("CREATE TABLE ma0 (id INT NOT NULL, g INT, PRIMARY KEY (id)) PARTITION BY LIST (id) (PARTITION p0 VALUES IN (20,10,29,14,22,25,28,13,8,23,7,9,12,27,4), PARTITION p1 VALUES IN (6,19,26,18,24,3,21,5,11,16,1,17,0,2,15))")
+	exec("INSERT INTO ma0 WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 28) SELECT n, n % 4 FROM r")
+	exec("CREATE TABLE zv (n INT AUTO_INCREMENT PRIMARY KEY, a INT)")
+	exec("INSERT INTO zv (a) SELECT id FROM ma0 WHERE id < 5")
+	exec("INSERT INTO zv (a) SELECT id FROM ma0 WHERE id < 5 ON DUPLICATE KEY UPDATE a = a")
+	for _, c := range []struct{ q, want string }{
+		{"SELECT GROUP_CONCAT(a ORDER BY n) FROM zv", "1,2,3,4,1,2,3,4"},
+		{"SELECT GROUP_CONCAT(id) FROM (SELECT id FROM ma0 WHERE id < 5) q", "4,1,2,3"},
+	} {
+		if got := rowsOf(c.q); got != c.want {
+			t.Errorf("%s = %q, want %q", c.q, got, c.want)
+		}
+	}
+}

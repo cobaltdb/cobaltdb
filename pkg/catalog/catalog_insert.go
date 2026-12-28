@@ -1525,10 +1525,22 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 				}
 			}
 		}
+		var pending map[string]*pendingTreeWrites
+		if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
+			pending = ts.getPendingWriteMap()
+		}
 		for _, partitionTree := range partitionTrees {
 			candidate := partitionTree.tree
 			if candidate == nil {
 				continue
+			}
+			if pw, exists := pending[partitionTree.name].get(key); exists {
+				// The transaction wrote the key in this partition: a
+				// delete frees it (REPLACE's DELETE of its holder), a
+				// live write was refused above.
+				if vrow, decErr := decodeVersionedRow(pw.Value, len(table.Columns)); decErr == nil && vrow.Version.DeletedAt > 0 {
+					continue
+				}
 			}
 			var data []byte
 			var err error
@@ -2981,7 +2993,9 @@ func (c *Catalog) selectInsertRows(stmt *query.InsertStmt, numCols int, args []i
 	// The source is a whole statement: its rows come in a covering
 	// index's order, as MySQL inserts them (catalog_covering_order.go).
 	unmark := markWholeStatement(stmt.Select)
+	unbind := BindOrderedPartitionReads()
 	selectCols, selectRows, err := c.selectLocked(stmt.Select, args)
+	unbind()
 	unmark()
 	if err != nil {
 		return nil, fmt.Errorf("INSERT...SELECT failed: %w", err)

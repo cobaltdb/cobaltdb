@@ -149,7 +149,7 @@ func (c *Catalog) eachDerivedBatch(ref *query.TableRef, args []interface{}, fn b
 		}
 		return fn(cols, rows)
 	}
-	return c.eachSelectBatch(sel, args, func(cols []string, rows [][]interface{}) error {
+	return c.eachSelectBatch(withoutIgnoredOrder(sel), args, func(cols []string, rows [][]interface{}) error {
 		cols, err := nameColumns(cols)
 		if err != nil {
 			return err

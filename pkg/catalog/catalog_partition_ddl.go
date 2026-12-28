@@ -947,6 +947,9 @@ func (c *Catalog) ExchangePartition(tableName, partition, otherName string, with
 		}
 		iter.Close()
 	}
+	if err := c.rekeyExchangedRowsLocked(table, other, partKey, otherTree); err != nil {
+		return err
+	}
 	c.tableTrees[partKey], c.tableTrees[other.Name] = otherTree, partTree
 	table.Partition.Partitions[pi].RootPageID = otherTree.RootPageID()
 	other.RootPageID = partTree.RootPageID()
@@ -1016,4 +1019,75 @@ func (c *Catalog) sameExchangeDefinitionLocked(a, b *TableDef) bool {
 		return out
 	}
 	return strings.Join(keys(a.Name), ";") == strings.Join(keys(b.Name), ";")
+}
+
+// rekeyExchangedRowsLocked gives the rows of a keyless table's EXCHANGE
+// PARTITION that come in (incoming, the other table's tree) new row ids
+// from the table's counter where another partition already uses theirs:
+// a row id names one row across a table's partitions (indexes and the
+// reads merging partition trees take it so), and the other table
+// numbered its rows by its own counter, so the row came in hidden behind
+// the partitioned table's row of that id.
+func (c *Catalog) rekeyExchangedRowsLocked(table, other *TableDef, partKey string, incoming btree.TreeStore) error {
+	if len(table.PrimaryKey) > 0 {
+		return nil
+	}
+	for i := range table.Columns {
+		if table.Columns[i].AutoIncrement {
+			return nil // rows keyed by the column's values
+		}
+	}
+	var others []btree.TreeStore
+	for _, name := range table.getPartitionTreeNames() {
+		if name != partKey {
+			if t := c.tableTrees[name]; t != nil {
+				others = append(others, t)
+			}
+		}
+	}
+	if len(others) == 0 {
+		return nil
+	}
+	type move struct{ key, value []byte }
+	var moves []move
+	iter, err := incoming.Scan(nil, nil)
+	if err != nil {
+		return err
+	}
+	for iter.HasNext() {
+		k, v, err := iter.Next()
+		if err != nil {
+			iter.Close()
+			return err
+		}
+		for _, t := range others {
+			if _, err := t.Get(k); err == nil {
+				moves = append(moves, move{append([]byte(nil), k...), append([]byte(nil), v...)})
+				break
+			}
+		}
+	}
+	iter.Close()
+	if len(moves) == 0 {
+		return nil
+	}
+	// New ids above every key of both tables.
+	c.raiseAutoIncrementToKeysLocked(table.Name)
+	c.raiseAutoIncrementToKeysLocked(other.Name)
+	if other.AutoIncSeq > table.AutoIncSeq {
+		table.AutoIncSeq = other.AutoIncSeq
+	}
+	for _, m := range moves {
+		id, err := nextAutoIncrement(table)
+		if err != nil {
+			return err
+		}
+		if err := incoming.Delete(m.key); err != nil {
+			return err
+		}
+		if err := incoming.Put([]byte(formatKey(id)), m.value); err != nil {
+			return err
+		}
+	}
+	return nil
 }

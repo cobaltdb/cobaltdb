@@ -758,6 +758,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`outerReadsHiddenViewColumn`); a view whose columns are not plain column
   references, or an outer query with a subquery, is evaluated as a derived
   table instead.
+- **Derived ORDER BY** — a mergeable derived table's, view's or CTE's
+  ORDER BY without LIMIT holds only when its outer block takes it over
+  (no GROUP BY, aggregates, windows, DISTINCT, HAVING or ORDER BY, and
+  it is the only source); otherwise it is dropped, as MySQL drops it
+  (`catalog_derived_order.go`: `markIgnoredDerivedOrders` marks derived
+  queries from `selectLockedInternal`, `selectBlock` and
+  `eachDerivedBatch` run them without it, `viewWithoutIgnoredOrder`
+  copies a shared view before `tryViewSelect` decides to merge it).
 - **ORDER BY resolution** — an ORDER BY item that is not a plain result
   column gets a hidden result column that is stripped before returning:
   `addHiddenOrderByCols` (single table, including window functions),

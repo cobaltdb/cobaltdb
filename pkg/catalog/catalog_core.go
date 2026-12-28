@@ -1104,6 +1104,10 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}, wh
 	if viewErr != nil {
 		return false, nil, nil, nil, nil
 	}
+	// Without the view's ORDER BY when the outer query ignores it, as
+	// MySQL does (catalog_derived_order.go); the view may then merge. A
+	// copy: views are shared.
+	view = viewWithoutIgnoredOrder(stmt, view)
 
 	// A view that carries its own ORDER BY / LIMIT / OFFSET must be evaluated as
 	// a derived table (the "complex" path), not inlined: the merge path copies
@@ -1684,6 +1688,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// The source a qualified reference of a nested query may name to read
 	// this statement's row (catalog_qualified_outer.go).
 	defer cat.pushOuterSource(stmt)()
+	// Derived queries whose ORDER BY this block ignores, as MySQL does
+	// (catalog_derived_order.go).
+	defer markIgnoredDerivedOrders(stmt)()
 	// Names nested subqueries read from an outer scope are resolved before
 	// any rewrite or shortcut reads rows (catalog_outer_ambiguity.go).
 	if err := cat.checkNestedOuterAmbiguity(stmt); err != nil {

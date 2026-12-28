@@ -3,6 +3,7 @@ package catalog
 import (
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -145,6 +146,18 @@ func (c *Catalog) orderPartitionCandidates(table *TableDef, stmt *query.SelectSt
 		pending = ts.getPendingWriteMap()
 	}
 	colIdx, ranges := c.lookupRanges(table, stmt, args)
+	// Bound ordered reads take a range in index order; points (=, IN)
+	// still come partition by partition, as MySQL reads them.
+	_, ordered := orderedPartitionReads.Load(goroutineID())
+	if ordered {
+		ordered = false
+		for _, r := range ranges {
+			if r.lo == nil || r.hi == nil || compareValues(r.lo, r.hi) != 0 {
+				ordered = true
+				break
+			}
+		}
+	}
 	type placed struct {
 		key   string
 		group int
@@ -187,7 +200,7 @@ func (c *Catalog) orderPartitionCandidates(table *TableDef, stmt *query.SelectSt
 		if a.group != b.group {
 			return a.group < b.group
 		}
-		if a.part != b.part {
+		if a.part != b.part && !ordered {
 			return a.part < b.part
 		}
 		if colIdx >= 0 {
@@ -339,4 +352,21 @@ func (c *Catalog) conjunctRanges(e query.Expression, args []interface{}) (string
 		return id.Name, ranges, true
 	}
 	return "", nil, false
+}
+
+// orderedPartitionReads holds goroutines whose lookups of partitioned
+// tables come in index order across the partitions, as MySQL's ordered
+// index scans give them to INSERT ... SELECT and CREATE TABLE ... SELECT
+// (a SELECT reads each range partition by partition).
+var orderedPartitionReads sync.Map // goroutine id -> struct{}
+
+// BindOrderedPartitionReads makes the calling goroutine's lookups of
+// partitioned tables come in index order until the returned function
+// runs.
+func BindOrderedPartitionReads() func() {
+	gid := goroutineID()
+	if _, had := orderedPartitionReads.LoadOrStore(gid, struct{}{}); had {
+		return func() {}
+	}
+	return func() { orderedPartitionReads.Delete(gid) }
 }
