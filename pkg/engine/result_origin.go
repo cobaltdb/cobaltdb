@@ -33,6 +33,10 @@ type ColumnOrigin struct {
 	// reference (a derived column of a literal is not one): MySQL sends a
 	// computed string with decimals 31.
 	ExprItem bool
+	// HexLiteral marks a select item that is a hexadecimal (0x41, x'41')
+	// or bit-value (b'1') literal: MySQL sends it with decimals 0, and a
+	// hexadecimal one UNSIGNED (HexLiteral 1, bit-value 2).
+	HexLiteral int
 	// readsColumn marks a derived table's column that reads a column
 	// (SELECT x.id FROM (SELECT id FROM t) x): CTAS gives it no implicit
 	// DEFAULT 0, as it does an expression.
@@ -60,6 +64,12 @@ func (r *Rows) ColumnOrigins() []ColumnOrigin {
 // or a JOIN, and the columns a * expands to. It returns nil when the
 // result columns cannot be matched one to one.
 func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []ColumnOrigin {
+	return db.resultColumnOriginsPlanned(stmt, columns, true)
+}
+
+// resultColumnOriginsPlanned is resultColumnOrigins; planned false leaves
+// out what MySQL's temporary table changes, as its prepare metadata does.
+func (db *DB) resultColumnOriginsPlanned(stmt *query.SelectStmt, columns []string, planned bool) []ColumnOrigin {
 	if stmt == nil {
 		return nil
 	}
@@ -213,9 +223,17 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 			// An item with a window function is read from MySQL's window
 			// temporary table: numbers without the BINARY flag, temporal
 			// values with it.
-			window := exprHasWindow(expr)
+			// MySQL's prepare metadata precedes the window's temporary
+			// table: COUNT(*) OVER () is a computed number there (BINARY).
+			window := planned && exprHasWindow(expr)
 			o := ColumnOrigin{NotNull: exprNotNull(expr, lookup, 0), Expression: !typeAggregatingExpr(expr),
 				Computed: !window, Hybrid: !window && hybridTypedExpr(expr), ExprItem: true}
+			if lit, isLit := expr.(*query.StringLiteral); isLit && lit.Hex && lit.Introducer == "" {
+				o.HexLiteral = 1
+				if lit.Bit {
+					o.HexLiteral = 2
+				}
+			}
 			known = true
 			out = append(out, o)
 		}
@@ -230,7 +248,7 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 	if !known || columns != nil && len(out) != len(columns) {
 		return nil
 	}
-	if db.storesInTemporaryTable(stmt) {
+	if planned && db.storesInTemporaryTable(stmt) {
 		// Items read back from MySQL's temporary table (DISTINCT, a
 		// grouping through one, windows) are its fields: numbers without
 		// the BINARY flag, temporal values with it.
@@ -260,7 +278,9 @@ func rollupColumnOrigins(stmt *query.SelectStmt, out []ColumnOrigin) {
 		nullable := star || i >= len(stmt.Columns) || readsColumnOutsideAggregates(stmt.Columns[i])
 		// A rolled-up group column is computed (MySQL's rollup group
 		// item): a number goes out with the BINARY flag.
-		out[i] = ColumnOrigin{Expression: true, NotNull: out[i].NotNull && !nullable, Computed: out[i].Computed || nullable && !star, Hybrid: out[i].Hybrid, ExprItem: out[i].ExprItem}
+		// A string goes out with decimals 31 (ExprItem), as MySQL sends a
+		// rolled-up ENUM or VARCHAR column.
+		out[i] = ColumnOrigin{Expression: true, NotNull: out[i].NotNull && !nullable, Computed: out[i].Computed || nullable && !star, Hybrid: out[i].Hybrid, ExprItem: out[i].ExprItem || nullable && !star}
 	}
 }
 
@@ -497,9 +517,19 @@ func hybridTypedExpr(e query.Expression) bool {
 	if typeAggregatingExpr(e) {
 		return true
 	}
-	if f, ok := e.(*query.FunctionCall); ok {
-		switch strings.ToUpper(f.Name) {
-		case "MIN", "MAX", "GREATEST", "LEAST":
+	switch x := e.(type) {
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "MIN", "MAX", "GREATEST", "LEAST", "ANY_VALUE":
+			return true
+		}
+	case *query.SubqueryExpr:
+		return true // a scalar subquery's temporal value is a string item in MySQL
+	case *query.WindowExpr:
+		// MAX(t) OVER (...): hybrid in MySQL's prepare metadata (the
+		// executed result reads it from the window's temporary table).
+		switch strings.ToUpper(x.Function) {
+		case "MIN", "MAX":
 			return true
 		}
 	}

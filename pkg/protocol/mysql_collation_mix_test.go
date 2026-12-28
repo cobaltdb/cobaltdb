@@ -3,6 +3,8 @@ package protocol
 import (
 	"strings"
 	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
 // Comparisons of strings whose collations MySQL cannot aggregate are 1267
@@ -855,5 +857,77 @@ func TestMySQLDeleteOrderLimitReadsRange(t *testing.T) {
 		if got := rowsOf("SELECT GROUP_CONCAT(id ORDER BY id) FROM dr WHERE c IS NULL OR c <> 'Z'"); got != c.want {
 			t.Errorf("%s: left %s, want %s", c.stmt, got, c.want)
 		}
+	}
+}
+
+// TestMySQLPrepareMetadataBeforePlanning: MySQL 8.4's COM_STMT_PREPARE
+// response describes the statement before it plans a temporary table:
+// MAX of a DATETIME in a grouped query is a hybrid string item (result
+// character set, 76 bytes), and COUNT(*) of a grouped query and a window
+// are computed numbers flagged BINARY. A hex literal is UNSIGNED with
+// decimals 0, and PERCENT_RANK() OVER () a DOUBLE without rows to infer
+// it from.
+func TestMySQLPrepareMetadataBeforePlanning(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(t.Context(), "CREATE TABLE pmb (id INT, t DATETIME)"); err != nil {
+		t.Fatal(err)
+	}
+	prepare := func(sql string) []parsedColumnDefinition {
+		client, conn := newTestClient(db)
+		if err := client.handleStmtPrepare(sql); err != nil {
+			t.Fatalf("prepare %s: %v", sql, err)
+		}
+		packets := readWrittenPacketsForTest(t, conn.writeBuf.Bytes())
+		var defs []parsedColumnDefinition
+		for _, p := range packets[1:] {
+			if len(p) > 0 && p[0] == 0x03 { // a column definition starts with the catalog "def"
+				defs = append(defs, parseColumnDefinitionForTest(t, p))
+			}
+		}
+		return defs
+	}
+	defs := prepare("SELECT MAX(t) m, DATE(MAX(t)) d, COUNT(*) c FROM pmb GROUP BY id")
+	if len(defs) != 3 {
+		t.Fatalf("%d column definitions", len(defs))
+	}
+	if m := defs[0]; m.charset == mysqlCharsetBinary || m.length != 76 || m.flags&mysqlColumnFlagBinary != 0 {
+		t.Errorf("MAX(t): charset %d length %d flags %#x, want text, 76, not BINARY", m.charset, m.length, m.flags)
+	}
+	if d := defs[1]; d.charset != mysqlCharsetBinary || d.length != 10 {
+		t.Errorf("DATE(MAX(t)): charset %d length %d, want binary, 10", d.charset, d.length)
+	}
+	if c := defs[2]; c.flags&mysqlColumnFlagBinary == 0 {
+		t.Errorf("COUNT(*): flags %#x, want BINARY", c.flags)
+	}
+	defs = prepare("SELECT 0x41 h, b'1' b, PERCENT_RANK() OVER () p, COUNT(*) OVER () n FROM pmb")
+	if len(defs) != 4 {
+		t.Fatalf("%d column definitions", len(defs))
+	}
+	if h := defs[0]; h.decimals != 0 || h.flags&mysqlColumnFlagUnsigned == 0 {
+		t.Errorf("0x41: decimals %d flags %#x, want 0, UNSIGNED", h.decimals, h.flags)
+	}
+	if b := defs[1]; b.decimals != 0 || b.flags&mysqlColumnFlagUnsigned != 0 {
+		t.Errorf("b'1': decimals %d flags %#x, want 0, signed", b.decimals, b.flags)
+	}
+	if p := defs[2]; p.typ != MySQLTypeDouble {
+		t.Errorf("PERCENT_RANK(): type %d, want DOUBLE", p.typ)
+	}
+	if n := defs[3]; n.flags&mysqlColumnFlagBinary == 0 {
+		t.Errorf("COUNT(*) OVER (): flags %#x, want BINARY", n.flags)
+	}
+	// A set operation's columns are MySQL's type holders there.
+	defs = prepare("SELECT t, id FROM pmb UNION SELECT t, id FROM pmb")
+	if len(defs) != 2 {
+		t.Fatalf("%d column definitions", len(defs))
+	}
+	if u := defs[0]; u.charset == mysqlCharsetBinary || u.length != 76 {
+		t.Errorf("UNION of DATETIME: charset %d length %d, want text, 76", u.charset, u.length)
+	}
+	if u := defs[1]; u.flags&mysqlColumnFlagBinary == 0 {
+		t.Errorf("UNION of INT: flags %#x, want BINARY", u.flags)
 	}
 }

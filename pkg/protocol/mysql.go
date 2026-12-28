@@ -2239,8 +2239,22 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 		case mysqlNumericType(def.typ) && o.Computed && def.flags&mysqlColumnFlagZerofill == 0, mysqlTemporalType(def.typ) && !o.Hybrid:
 			def.flags |= mysqlColumnFlagBinary // as MySQL flags binary-collated results
 		}
-		if o.ExprItem && (def.typ == MySQLTypeVarString || def.typ == MySQLTypeJSON) {
-			def.decimals = 31 // a computed string's NOT_FIXED_DEC, as MySQL sends it
+		if o.ExprItem && (def.typ == MySQLTypeVarString || def.typ == MySQLTypeString || def.typ == MySQLTypeJSON || def.typ == MySQLTypeBlob) {
+			def.decimals = 31 // a computed string's NOT_FIXED_DEC, as MySQL sends it (GROUP_CONCAT too)
+			if o.HexLiteral != 0 {
+				def.decimals = 0 // 0x41, b'1': MySQL's hex/bit literal items
+				if o.HexLiteral == 1 {
+					def.flags |= mysqlColumnFlagUnsigned
+				}
+			}
+		}
+		if o.Hybrid && mysqlTemporalType(def.typ) && def.charset == mysqlCharsetBinary {
+			// MIN/MAX, IFNULL, GREATEST, ANY_VALUE or a scalar subquery of
+			// a temporal value is MySQL's hybrid string item: sent with the
+			// result character set and its length in bytes of it
+			// (MAX(date_col) is utf8mb4, 40), where DATE(t) is binary, 10.
+			def.charset = mysqlCharsetUTF8GeneralCI
+			def.length *= 4
 		}
 		if o.OrgTable == "" {
 			if o.NotNull {

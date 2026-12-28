@@ -573,6 +573,11 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				// typed it VARCHAR (#70).
 				out = append(out, integerFunctionTypes["COUNT"])
 				continue
+			case "PERCENT_RANK", "CUME_DIST", "STD", "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "VARIANCE", "VAR_POP", "VAR_SAMP":
+				// DOUBLE in MySQL, also without rows (a COM_STMT_PREPARE
+				// probe typed them VARCHAR).
+				out = append(out, "DOUBLE")
+				continue
 			}
 			if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
@@ -1182,8 +1187,12 @@ func (db *DB) PrepareColumns(ctx context.Context, sql string, numParams int) (ro
 			zeros[i] = int64(0)
 		}
 		if retry, retryErr := db.query(runCtx, sql, stmt, zeros); retryErr == nil {
+			retry.prepareProbe = true
 			return retry, nil
 		}
+	}
+	if rows != nil {
+		rows.prepareProbe = true
 	}
 	return rows, err
 }

@@ -98,9 +98,13 @@ type Rows struct {
 	// MySQL protocol and CREATE TABLE ... SELECT read them, and working
 	// them out was 7% of a point SELECT.
 	originsFn func() []ColumnOrigin
-	rows      [][]interface{}
-	pos       int
-	closed    bool
+	// prepareProbe marks the Rows of a PrepareColumns probe: MySQL's
+	// prepare metadata is the statement's before it plans a temporary
+	// table (MAX(date_col) of a grouped query is a utf8mb4 string item).
+	prepareProbe bool
+	rows         [][]interface{}
+	pos          int
+	closed       bool
 	// call marks the result of a CALL; more holds the result sets of its
 	// procedure's later SELECTs (NextResultSet).
 	call bool

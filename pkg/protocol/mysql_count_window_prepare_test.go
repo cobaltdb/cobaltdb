@@ -87,9 +87,11 @@ func TestCountWindowPrepareMetadata(t *testing.T) {
 				continue
 			}
 			// COUNT, as a window or an aggregate: NOT NULL, signed, a
-			// number (binary charset, no BINARY flag), as on both pins.
-			if def.flags&mysqlColumnFlagNotNull == 0 || def.flags&(mysqlColumnFlagUnsigned|mysqlColumnFlagBinary) != 0 || def.charset != mysqlCharsetBinary {
-				t.Errorf("prepare %s: column %q flags %#x charset %d, want NOT NULL signed non-binary, charset 63", tc.sql, def.name, def.flags, def.charset)
+			// number (binary charset). MySQL 8.4's prepare response flags
+			// it BINARY (0x81) before planning the temporary table that
+			// drops the flag from the executed result's metadata.
+			if def.flags&mysqlColumnFlagNotNull == 0 || def.flags&mysqlColumnFlagUnsigned != 0 || def.flags&mysqlColumnFlagBinary == 0 || def.charset != mysqlCharsetBinary {
+				t.Errorf("prepare %s: column %q flags %#x charset %d, want NOT NULL signed BINARY, charset 63", tc.sql, def.name, def.flags, def.charset)
 			}
 		}
 	}

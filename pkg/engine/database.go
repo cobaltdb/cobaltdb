@@ -1894,15 +1894,16 @@ func (db *DB) selectResult(stmt *query.SelectStmt, columns []string, rows [][]in
 	// (FROM (SELECT d UNION SELECT dt) x) widens its DATE values; stored
 	// DATETIME values are full date-times already.
 	widenSetOpDates(rows, decl.types)
-	return &Rows{
+	r := &Rows{
 		columns:   resultColumnNames(stmt, columns, decl.slots),
 		declTypes: decl.types,
 		nullItems: decl.nulls,
 		lengths:   predicateLengths(stmt, len(columns)),
-		originsFn: func() []ColumnOrigin { return db.resultColumnOrigins(stmt, columns) },
 		rows:      rows,
 		pos:       0,
 	}
+	r.originsFn = func() []ColumnOrigin { return db.resultColumnOriginsPlanned(stmt, columns, !r.prepareProbe) }
+	return r
 }
 
 // resultColumnNames names each unaliased expression column after its text
@@ -1965,6 +1966,9 @@ func (db *DB) executeUnion(ctx context.Context, stmt *query.UnionStmt, args []in
 		rows, e = db.executeUnionOnce(ctx, stmt, args)
 		return e
 	})
+	if rows != nil && isPrepareProbe(ctx) {
+		rows.prepareProbe = true
+	}
 	db.withSetOpOrigins(rows, stmt)
 	return rows, err
 }
@@ -1977,10 +1981,22 @@ func (db *DB) withSetOpOrigins(rows *Rows, stmt *query.UnionStmt) {
 	}
 	n := len(rows.columns)
 	rows.originsFn = func() []ColumnOrigin {
-		if cols := db.setOpColumnOrigins(stmt, true); len(cols) == n {
-			return cols
+		cols := db.setOpColumnOrigins(stmt, true)
+		if len(cols) != n && rows.prepareProbe {
+			cols = make([]ColumnOrigin, n)
 		}
-		return nil
+		if len(cols) != n {
+			return nil
+		}
+		if rows.prepareProbe {
+			// MySQL's prepare response describes the columns by its
+			// type holders: hybrid items (a temporal column is a string
+			// of the result character set, a string has decimals 31).
+			for i := range cols {
+				cols[i].ExprItem, cols[i].Hybrid, cols[i].Computed = true, true, true
+			}
+		}
+		return cols
 	}
 }
 

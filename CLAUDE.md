@@ -4631,7 +4631,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   binary. Outer-joined tables' columns lose NOT NULL. The BINARY flag
   follows MySQL: computed numbers and non-hybrid temporal results
   (`ColumnOrigin.Computed`, `Hybrid`), none for numbers read back from a
-  temporary table (`storesInTemporaryTable`). A WITH query
+  temporary table (`storesInTemporaryTable`); hybrid temporal results
+  (MIN/MAX, IFNULL, ANY_VALUE, scalar subqueries) go out with the result
+  character set and four bytes a character. A COM_STMT_PREPARE probe's
+  Rows (`Rows.prepareProbe`) compute origins before the temporary table
+  (`resultColumnOriginsPlanned(..., false)`), as MySQL's prepare
+  metadata does: windows and grouped items stay computed or hybrid. A WITH query
   reads a plain CTE (not recursive, one SELECT) as a derived table of
   its query (`cteOriginStatement`; a set operation body as SELECT * of
   it), and a derived query's one star takes the inner query's column

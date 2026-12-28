@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Column metadata follows MySQL's for hybrid temporal results and
+  prepared statements: MIN/MAX, IFNULL, GREATEST, ANY_VALUE and scalar
+  subqueries of a DATE/DATETIME/TIME value are sent with the result
+  character set and its byte length (MAX(date_col) is utf8mb4, 40), and
+  a COM_STMT_PREPARE response describes the statement before MySQL plans
+  a temporary table (a grouped MAX(datetime_col) is such a string item,
+  a grouped or window COUNT(*) is flagged BINARY), with the result
+  collation and lengths of character_set_results. Hexadecimal literals
+  are UNSIGNED with 0 decimals, computed CHAR/ENUM, BLOB and GROUP_CONCAT
+  results and rolled-up string columns have decimals 31, and
+  PERCENT_RANK, CUME_DIST and STD/VARIANCE windows are DOUBLE in prepare
+  responses (they were VARCHAR).
+
 ## [0.20.1] - 2026-12-28
 
 ### Security, Durability & Tooling
