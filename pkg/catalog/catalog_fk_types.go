@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // fkColumnType is a column's type as InnoDB compares the two sides of a
@@ -190,34 +192,31 @@ func (c *Catalog) foreignKeyParentLocked(child *TableDef, fk ForeignKeyDef) *Tab
 // definition (MODIFY/CHANGE), as MySQL refuses a type the other side
 // cannot be compared with (3780).
 func (c *Catalog) foreignKeyTypesAfterChangeLocked(table *TableDef, column string) error {
-	for i, fk := range table.ForeignKeys {
+	for _, nfk := range foreignKeysByName(table) {
+		fk := nfk.fk
 		if !containsFold(fk.Columns, column) && !(strings.EqualFold(fk.ReferencedTable, table.Name) && containsFold(fk.ReferencedColumns, column)) {
 			continue
 		}
 		if containsFold(fk.Columns, column) {
-			if err := foreignKeySetNullError(table, fk, foreignKeyName(table, fk, i)); err != nil {
+			if err := foreignKeySetNullError(table, fk, nfk.name); err != nil {
 				return err
 			}
 		}
-		if err := foreignKeyTypesError(table, fk, foreignKeyName(table, fk, i), c.foreignKeyParentLocked(table, fk)); err != nil {
+		if err := foreignKeyTypesError(table, fk, nfk.name, c.foreignKeyParentLocked(table, fk)); err != nil {
 			return err
 		}
 	}
-	names := make([]string, 0, len(c.tables))
-	for name := range c.tables {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range c.tableNamesInKeyOrderLocked() {
 		child := c.tables[name]
 		if strings.EqualFold(child.Name, table.Name) {
 			continue
 		}
-		for i, fk := range child.ForeignKeys {
+		for _, nfk := range foreignKeysByName(child) {
+			fk := nfk.fk
 			if !strings.EqualFold(fk.ReferencedTable, table.Name) || !containsFold(fk.ReferencedColumns, column) {
 				continue
 			}
-			if err := foreignKeyTypesError(child, fk, foreignKeyName(child, fk, i), table); err != nil {
+			if err := foreignKeyTypesError(child, fk, nfk.name, table); err != nil {
 				return err
 			}
 		}
@@ -257,6 +256,116 @@ func (c *Catalog) createdTableForeignKeyTypesLocked(table *TableDef) error {
 				if err := foreignKeyTypesError(child, fk, foreignKeyName(child, fk, i), table); err != nil {
 					return err
 				}
+			}
+		}
+	}
+	return nil
+}
+
+// ForeignKeyTypesAfterModify returns MySQL's 1830 or 3780 for the column
+// definitions the MODIFY/CHANGE actions of one ALTER TABLE give table
+// (changes[i] replacing the column named oldNames[i]), checked together
+// before any action runs: the table's foreign keys and then those the
+// statement adds (added; unnamed ones as they will be named), or with
+// existing the foreign keys referencing the table. MySQL prepares the
+// table's own keys before it refuses a copy renaming a key's column
+// (1846), and the referencing ones after it, both before it checks
+// defaults or copies a row. Keys are met in MySQL's order; nil when nothing applies.
+func (c *Catalog) ForeignKeyTypesAfterModify(table string, changes []query.ColumnDef, oldNames []string, added []query.ForeignKeyDef, existing bool) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, ok := c.tables[table]
+	if !ok || len(changes)+len(added) == 0 {
+		return nil
+	}
+	cols := append([]ColumnDef(nil), t.Columns...)
+	changed := map[string]bool{}
+	for i := range changes {
+		ch := &changes[i]
+		if ch.SQLType == "" {
+			continue
+		}
+		for j := range cols {
+			if !strings.EqualFold(cols[j].Name, oldNames[i]) {
+				continue
+			}
+			col := cols[j]
+			col.Type = tokenTypeToColumnType(ch.Type)
+			col.SQLType = ch.SQLType
+			col.NotNull = ch.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, col.Name)
+			col.Collation = normalizeCollation(ch.Collation)
+			if col.Collation == "" && t.Collation != "" && columnTakesCollation(&col) {
+				col.Collation = t.Collation
+			}
+			cols[j] = col // the name is kept: keys still name the old one
+			changed[strings.ToLower(col.Name)] = true
+		}
+	}
+	anyChanged := func(names []string) bool {
+		for _, n := range names {
+			if changed[strings.ToLower(n)] {
+				return true
+			}
+		}
+		return false
+	}
+	newTable := *t
+	newTable.Columns = cols
+	newTable.columnIndices = nil
+	for _, nfk := range foreignKeysByName(&newTable) {
+		if existing {
+			break
+		}
+		fk := nfk.fk
+		own := anyChanged(fk.Columns)
+		if !own && !(strings.EqualFold(fk.ReferencedTable, t.Name) && anyChanged(fk.ReferencedColumns)) {
+			continue
+		}
+		if own {
+			if err := foreignKeySetNullError(&newTable, fk, nfk.name); err != nil {
+				return err
+			}
+		}
+		parent := c.foreignKeyParentLocked(&newTable, fk)
+		if strings.EqualFold(fk.ReferencedTable, t.Name) {
+			parent = &newTable
+		}
+		if err := foreignKeyTypesError(&newTable, fk, nfk.name, parent); err != nil {
+			return err
+		}
+	}
+	if !existing {
+		generated := largestForeignKeyNumber(t) // unnamed keys are numbered past it
+		for _, a := range added {
+			if a.Name == "" {
+				generated++
+				a.Name = fmt.Sprintf("%s_ibfk_%d", t.Name, generated)
+			}
+			fk := ForeignKeyDef{Name: a.Name, Columns: a.Columns, ReferencedTable: a.ReferencedTable, ReferencedColumns: a.ReferencedColumns}
+			parent := c.tables[a.ReferencedTable]
+			if strings.EqualFold(a.ReferencedTable, t.Name) {
+				parent = &newTable
+			}
+			if parent == nil {
+				continue
+			}
+			if err := foreignKeyTypesError(&newTable, fk, a.Name, parent); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, name := range c.tableNamesInKeyOrderLocked() {
+		child := c.tables[name]
+		if strings.EqualFold(child.Name, t.Name) {
+			continue
+		}
+		for _, nfk := range foreignKeysByName(child) {
+			if !strings.EqualFold(nfk.fk.ReferencedTable, t.Name) || !anyChanged(nfk.fk.ReferencedColumns) {
+				continue
+			}
+			if err := foreignKeyTypesError(child, nfk.fk, nfk.name, &newTable); err != nil {
+				return err
 			}
 		}
 	}

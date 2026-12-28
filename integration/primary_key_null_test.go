@@ -23,13 +23,17 @@ func TestPrimaryKeyColumnDeclaredNull(t *testing.T) {
 		"CREATE TABLE n2 (id INT NULL, PRIMARY KEY (id))",
 		"ALTER TABLE pk2 MODIFY c INT NULL",
 		"ALTER TABLE pk1 CHANGE id id2 INT NULL",
-		"ALTER TABLE pk1 ADD COLUMN k INT NULL PRIMARY KEY",
+		"ALTER TABLE pk1 DROP PRIMARY KEY, ADD COLUMN k INT NULL PRIMARY KEY",
 		"ALTER TABLE pk1 DROP PRIMARY KEY, MODIFY c INT NULL, ADD PRIMARY KEY (c)",
 	} {
 		_, err := db.Exec(ctx, q)
 		if err == nil || !strings.Contains(err.Error(), "All parts of a PRIMARY KEY must be NOT NULL") {
 			t.Errorf("%s: err = %v, want 1171", q, err)
 		}
+	}
+	// A second primary key is 1068 before its NULL column, as in MySQL.
+	if _, err := db.Exec(ctx, "ALTER TABLE pk1 ADD COLUMN k INT NULL PRIMARY KEY"); err == nil || !strings.Contains(err.Error(), "ultiple primary key defined") {
+		t.Errorf("ADD COLUMN k INT NULL PRIMARY KEY: err = %v, want 1068", err)
 	}
 	// Columns outside the key may be declared NULL, and a key the
 	// statement drops no longer counts.

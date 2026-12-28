@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A multi-action ALTER TABLE reports the error MySQL 8.4 reports when several actions fail, in MySQL's phase order: a dropped column a foreign key of the table needs (1828, also next to a DROP FOREIGN KEY of another or a missing key), missing drop targets (1091), the new keys in statement order (a second primary key 1068, also before an added column's 1171; a missing key column 1072; a whole TEXT/BLOB column 1170), a dropped index a foreign key needs that no other action replaces (1553), the column types of the table's foreign keys, existing and added, over every MODIFY/CHANGE (3780), a copy renaming a foreign key's column (1846), the types of foreign keys referencing the table (3780), defaults (1067), row conversions (1366) and CHECK expressions (1054). Each used to come out in action order, so a later DEFAULT, CHECK or row error hid the one MySQL gives
+- An ALTER TABLE that drops a column and adds one of the same name keeps the indexes over it whole, over the new column, as MySQL does; they lost the column (a multi-column index) or were dropped
+- 1828, 1829, 3730 and 3780 name the foreign key MySQL names: a table's keys in name order, keys referencing a table child table by child table in creation order (they came in map order, so the named key changed between runs)
+
 ## [0.18.0] - 2026-12-28
 
 ### Added

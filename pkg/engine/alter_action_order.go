@@ -340,6 +340,151 @@ func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableS
 // MODIFY whose conversion would fail does not report first. Unnamed
 // checks are named as MySQL names them: past the highest <t>_chk_N the
 // statement keeps, in statement order.
+// alterCopyPhaseError reports whether an ALTER TABLE action's error is
+// one MySQL meets only while copying the rows (a value the new
+// definition refuses, a duplicate key, a NULL for a NOT NULL column, a
+// violated CHECK), after it resolved added CHECKs and refused a copy
+// renaming a foreign key's column; with copy, also a foreign key's
+// incompatible column types (3780), which come after that refusal.
+func alterCopyPhaseError(err error, copy bool) bool {
+	var dup *catalog.DuplicateKeyError
+	var chk *catalog.CheckError
+	if errors.As(err, &dup) || errors.As(err, &chk) {
+		return true
+	}
+	msg := err.Error()
+	if strings.Contains(msg, " at row ") || strings.Contains(msg, "Duplicate entry") || strings.Contains(msg, "cannot be null") || strings.Contains(msg, "is violated") {
+		return true
+	}
+	return copy && strings.Contains(msg, "are incompatible")
+}
+
+// droppedForeignKeyColumn returns MySQL's 1828 for a column the actions
+// drop that a foreign key of the table needs, other than the keys the
+// statement drops, before the actions run (MySQL reports it ahead of
+// missing drop targets, key columns and defaults). A key referencing the
+// table (1829) is met as the column is dropped.
+func (db *DB) droppedForeignKeyColumn(table string, actions []*query.AlterTableStmt) error {
+	var except map[string]bool
+	for _, a := range actions {
+		if a.Action == "DROP_CONSTRAINT" && a.ConstraintName != "" {
+			if except == nil {
+				except = map[string]bool{}
+			}
+			except[strings.ToLower(a.ConstraintName)] = true
+		}
+	}
+	for _, a := range actions {
+		if a.Action != "DROP" {
+			continue
+		}
+		name := a.Column.Name
+		if name == "" {
+			name = a.NewName
+		}
+		if err := db.catalog.OwnColumnForeignKeyError(table, name, except); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// alterReaddedKey binds, for an ALTER TABLE that drops a column and adds
+// one of the same name, the indexes over the dropped column (by lower
+// name; nil until the drop runs), made again over the added one.
+type alterReaddedKey struct{}
+
+// readdedColumns lists the columns the actions drop and add again, nil
+// when there are none.
+func readdedColumns(actions []*query.AlterTableStmt) map[string][]*query.CreateIndexStmt {
+	added := map[string]bool{}
+	for _, a := range actions {
+		if a.Action == "ADD" && a.Column.Name != "" {
+			added[strings.ToLower(a.Column.Name)] = true
+		}
+	}
+	var out map[string][]*query.CreateIndexStmt
+	for _, a := range actions {
+		if a.Action != "DROP" {
+			continue
+		}
+		name := a.Column.Name
+		if name == "" {
+			name = a.NewName
+		}
+		if added[strings.ToLower(name)] {
+			if out == nil {
+				out = map[string][]*query.CreateIndexStmt{}
+			}
+			out[strings.ToLower(name)] = nil
+		}
+	}
+	return out
+}
+
+// droppedIndexUnserved returns MySQL's 1553 for a DROP INDEX of an index
+// a foreign key needs when no other action of the statement can give the
+// key an index (adding one its columns lead, or dropping the key): MySQL
+// refuses it before types, defaults and CHECK expressions. Drops another
+// action may serve are judged once every action ran
+// (alterForeignKeyCheck.finish).
+func (db *DB) droppedIndexUnserved(table string, actions []*query.AlterTableStmt) error {
+	droppedFKs := map[string]bool{}
+	for _, a := range actions {
+		if a.Action == "DROP_CONSTRAINT" && a.ConstraintName != "" {
+			droppedFKs[strings.ToLower(a.ConstraintName)] = true
+		}
+	}
+	serves := func(fkCols []string) bool {
+		for _, a := range actions {
+			var key []string
+			switch a.Action {
+			case "ADD_INDEX", "ADD_PRIMARY_KEY":
+				key = a.ConstraintColumns
+			case "ADD_CONSTRAINT":
+				if a.ForeignKey != nil {
+					key = a.ForeignKey.Columns
+				} else if a.ConstraintCheck == nil {
+					key = a.ConstraintColumns
+				}
+			case "ADD", "MODIFY", "CHANGE":
+				if a.Column.Unique || a.Column.PrimaryKey {
+					key = []string{a.Column.Name}
+				}
+			}
+			if len(key) >= len(fkCols) {
+				lead := true
+				for i, col := range fkCols {
+					if !strings.EqualFold(key[i], col) {
+						lead = false
+						break
+					}
+				}
+				if lead {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, a := range actions {
+		if a.Action != "DROP_INDEX" || db.fullTextIndexOnTable(table, a.ConstraintName) != "" {
+			continue
+		}
+		name, ok := db.indexToDrop(table, a.ConstraintName)
+		if !ok {
+			continue
+		}
+		names, columns := db.catalog.ForeignKeysNeedingIndex(name)
+		for i, fkName := range names {
+			if !droppedFKs[strings.ToLower(fkName)] && !serves(columns[i]) {
+				return foreignKeyIndexDropError(a.ConstraintName)
+			}
+		}
+	}
+	return nil
+}
+
 func (db *DB) checkAddedCheckColumns(table string, actions []*query.AlterTableStmt) error {
 	def, err := db.catalog.GetTable(table)
 	if err != nil {
@@ -503,6 +648,12 @@ func (db *DB) checkAlterAddedNames(table string, actions []*query.AlterTableStmt
 		}
 		taken[lower] = true
 	}
+	hasPK := len(def.PrimaryKey) > 0
+	for _, a := range actions {
+		if a.Action == "DROP_PRIMARY_KEY" {
+			hasPK = false
+		}
+	}
 	for _, a := range actions {
 		if a.Action == "ADD_CONSTRAINT" && a.ForeignKey != nil {
 			// A foreign key's columns are a key's in MySQL's key list:
@@ -511,6 +662,24 @@ func (db *DB) checkAlterAddedNames(table string, actions []*query.AlterTableStmt
 				if !cols[strings.ToLower(col)] {
 					return fmt.Errorf("Key column '%s' doesn't exist in table", col) //nolint:staticcheck // MySQL's message (1072)
 				}
+			}
+			continue
+		}
+		if a.Action == "ADD_PRIMARY_KEY" || (a.Action == "ADD" && a.Column.PrimaryKey) {
+			// A second primary key is 1068 where MySQL's key loop meets it.
+			if hasPK {
+				return query.ErrMultiplePrimaryKey
+			}
+			hasPK = true
+		}
+		if a.Action == "ADD_PRIMARY_KEY" {
+			for _, col := range a.ConstraintColumns {
+				if !query.IsFunctionalKeyPart(col) && !cols[strings.ToLower(col)] {
+					return fmt.Errorf("Key column '%s' doesn't exist in table", col) //nolint:staticcheck // MySQL's message (1072)
+				}
+			}
+			if err := db.catalog.LOBKeyPartError(table, a.ConstraintColumns, a.ConstraintColumnOptions); err != nil {
+				return err
 			}
 			continue
 		}
@@ -530,6 +699,12 @@ func (db *DB) checkAlterAddedNames(table string, actions []*query.AlterTableStmt
 			}
 			if !cols[strings.ToLower(col)] {
 				return fmt.Errorf("Key column '%s' doesn't exist in table", col) //nolint:staticcheck // MySQL's message (1072)
+			}
+		}
+		if a.Action == "ADD_INDEX" && !a.Spatial {
+			// A whole TEXT/BLOB column (1170) in the same loop.
+			if err := db.catalog.LOBKeyPartError(table, a.ConstraintColumns, a.ConstraintColumnOptions); err != nil {
+				return err
 			}
 		}
 	}
@@ -883,6 +1058,23 @@ type alterForeignKeyCheck struct {
 	// added holds the columns of the foreign keys the statement adds:
 	// their generated indexes may serve the keys whose index it dropped.
 	added [][]string
+	// mayServe: the statement adds a key or drops a constraint, so a
+	// dropped key a foreign key needs is judged once every action ran;
+	// otherwise it is refused at once (MySQL's 1553 comes before a
+	// MODIFY's 1067).
+	mayServe bool
+}
+
+// alterMayServeForeignKey reports whether an action can give a foreign
+// key another index or remove its need for one.
+func alterMayServeForeignKey(a *query.AlterTableStmt) bool {
+	switch a.Action {
+	case "ADD_INDEX", "ADD_CONSTRAINT", "ADD_PRIMARY_KEY", "DROP_CONSTRAINT", "DROP", "ADD_FULLTEXT", "RENAME_INDEX":
+		return true
+	case "ADD", "MODIFY", "CHANGE":
+		return a.Column.Unique || a.Column.PrimaryKey
+	}
+	return false
 }
 
 type alterForeignKeyCheckKey struct{}
@@ -901,7 +1093,7 @@ func (db *DB) newAlterForeignKeyCheck(table string) *alterForeignKeyCheck {
 // key needs runs inside a multi-action ALTER TABLE, noting it for finish.
 func deferredForeignKeyDrop(ctx context.Context, shown string) bool {
 	check, _ := ctx.Value(alterForeignKeyCheckKey{}).(*alterForeignKeyCheck)
-	if check == nil {
+	if check == nil || !check.mayServe {
 		return false
 	}
 	check.dropped = append(check.dropped, shown)

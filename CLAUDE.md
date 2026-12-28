@@ -1356,7 +1356,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   for column actions (ALTER COLUMN included) naming no column of the
   table before the statement or one another action changes; a dropped
   index a foreign key needs is checked after every action,
-  `deferredForeignKeyDrop`). A statement MySQL runs as ALGORITHM=COPY
+  `deferredForeignKeyDrop`, used only when another action may give the
+  key an index; otherwise `droppedIndexUnserved` refuses it first). A
+  multi-action statement's errors follow MySQL's phases
+  (`executeAlterTable`): 1828 (`droppedForeignKeyColumn`), 1091, the key loop's 1068, 1072
+  and 1170 (`checkAlterAddedNames`), 1553, 3780 of the table's own and added
+  foreign keys over every MODIFY/CHANGE
+  (`Catalog.ForeignKeyTypesAfterModify`), 1846, 3780 of the keys
+  referencing the table, and an added
+  CHECK's 1054 or a deferred 1846 only after the actions ran, unless an
+  action fails otherwise (row errors yield to them,
+  `alterCopyPhaseError`). Foreign key errors name keys in MySQL's order
+  (`foreignKeysByName`; other tables' keys by table creation,
+  `tableNamesInKeyOrderLocked`). A statement MySQL runs as ALGORITHM=COPY
   (named, ADD FOREIGN KEY with checks on, an enforced ADD CHECK or a
   type change, `checkCopyAlgorithm`, `ColumnTypeRebuilds`) may not
   rename a foreign key's column unless it drops that key (1846,
@@ -1468,6 +1480,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   sort the entries and merge them with the index while scanning it,
   deleting and writing only what differs in sorted batches
   (`TestReplaceTreeContentsMerges`).
+  DROP COLUMN of a column the statement also adds keeps its indexes
+  whole over the new column (`readdedColumns`, `IndexesOverColumn`).
   DROP COLUMN keeps a multi-column index over the other columns
   (`Catalog.IndexesNarrowedByDrop`, recreated by the engine after
   `AlterTableDropColumn` with the index's name, options and `Seq`,

@@ -853,6 +853,16 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		actions := append([]*query.AlterTableStmt{&head}, stmt.More...)
 		actions = db.dropRepeatedCheckDrops(stmt.Table, actions)
 		if err := db.checkAlterColumnActions(stmt.Table, actions); err != nil {
+			if strings.HasPrefix(err.Error(), "Can't DROP") {
+				// MySQL refuses a dropped column a foreign key needs
+				// (1828/1829) before it looks for missing drop targets.
+				if fkErr := db.droppedForeignKeyColumn(stmt.Table, actions); fkErr != nil {
+					return Result{}, fkErr
+				}
+			}
+			return Result{}, err
+		}
+		if err := db.droppedForeignKeyColumn(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}
 		if err := db.checkAlterKeyNames(stmt.Table, actions); err != nil {
@@ -861,26 +871,79 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		if err := db.checkAlterAddedNames(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}
-		if err := db.checkAddedCheckColumns(stmt.Table, actions); err != nil {
+		if err := db.droppedIndexUnserved(stmt.Table, actions); err != nil {
 			return Result{}, err
+		}
+		// MySQL prepares the foreign keys over every new column
+		// definition before defaults and rows (3780 first): the keys
+		// the statement adds before a copy's 1846, its existing ones
+		// after.
+		var changes []query.ColumnDef
+		var oldNames []string
+		var added []query.ForeignKeyDef
+		for _, a := range actions {
+			if a.Action == "ADD_CONSTRAINT" && a.ForeignKey != nil {
+				fk := *a.ForeignKey
+				if fk.Name == "" {
+					fk.Name = a.ConstraintName
+				}
+				added = append(added, fk)
+			}
+			if a.Action == "MODIFY" || a.Action == "CHANGE" {
+				old := a.OldName
+				if a.Action == "MODIFY" || old == "" {
+					old = a.Column.Name
+				}
+				changes = append(changes, a.Column)
+				oldNames = append(oldNames, old)
+			}
+		}
+		if err := db.catalog.ForeignKeyTypesAfterModify(stmt.Table, changes, oldNames, added, false); err != nil {
+			return Result{}, err
+		}
+		// MySQL resolves added CHECK expressions after everything else
+		// and refuses a copy that renames a foreign key's column (1846)
+		// once the new definition is prepared: both are worked out on
+		// the table as it is, and reported after the actions ran (the
+		// statement's implicit transaction undoes them).
+		checkErr := db.checkAddedCheckColumns(stmt.Table, actions)
+		copyErr := db.checkCopyAlgorithm(stmt.Table, actions)
+		if checkErr != nil {
+			kept := actions[:0:0]
+			for _, a := range actions {
+				if a.Action != "ADD_CONSTRAINT" || a.ConstraintCheck == nil {
+					kept = append(kept, a)
+				}
+			}
+			actions = kept
 		}
 		if err := db.checkOnlineDDL(stmt.Table, actions); err != nil {
-			return Result{}, err
-		}
-		if err := db.checkCopyAlgorithm(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}
 		if err := db.missingReferencedTable(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}
+		if copyErr == nil {
+			if err := db.catalog.ForeignKeyTypesAfterModify(stmt.Table, changes, oldNames, nil, true); err != nil {
+				return Result{}, err
+			}
+		}
+		deferredErr := copyErr
+		if deferredErr == nil {
+			deferredErr = checkErr
+		}
 		actions = dropPrimaryKeyFirst(orderAlterActions(actions))
 		fkCheck := db.newAlterForeignKeyCheck(stmt.Table)
 		for _, a := range actions {
+			fkCheck.mayServe = fkCheck.mayServe || alterMayServeForeignKey(a)
 			if a.Action == "ADD_CONSTRAINT" && a.ForeignKey != nil {
 				fkCheck.added = append(fkCheck.added, a.ForeignKey.Columns)
 			}
 		}
 		ctx = context.WithValue(ctx, alterForeignKeyCheckKey{}, fkCheck)
+		if readd := readdedColumns(actions); readd != nil {
+			ctx = context.WithValue(ctx, alterReaddedKey{}, readd)
+		}
 		ctx = catalog.WithForeignKeyNameFloor(ctx, db.catalog.ForeignKeyNameFloor(stmt.Table))
 		var converted []string // MySQL's copy converts these columns together
 		for _, a := range actions {
@@ -905,10 +968,16 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 				}
 			}
 			if _, err := db.executeAlterTable(ctx, action); err != nil {
+				if deferredErr != nil && alterCopyPhaseError(err, copyErr != nil) {
+					return Result{}, deferredErr
+				}
 				return Result{}, err
 			}
 		}
-		return Result{}, fkCheck.finish(db)
+		if err := fkCheck.finish(db); err != nil {
+			return Result{}, err
+		}
+		return Result{}, deferredErr
 	}
 	switch stmt.Action {
 	case "ADD_INDEX":
@@ -1056,6 +1125,14 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		} else if err := db.catalog.AlterTableAddColumn(stmt); err != nil {
 			return Result{}, err
 		}
+		if readd, _ := ctx.Value(alterReaddedKey{}).(map[string][]*query.CreateIndexStmt); readd != nil {
+			for _, idx := range readd[strings.ToLower(stmt.Column.Name)] {
+				if err := db.catalog.CreateIndex(idx); err != nil {
+					return Result{}, err
+				}
+			}
+			delete(readd, strings.ToLower(stmt.Column.Name))
+		}
 		if stmt.Column.UniqueName != "" {
 			idx := &query.CreateIndexStmt{
 				Index:   stmt.Column.UniqueName,
@@ -1100,6 +1177,13 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 			return Result{}, err
 		}
 		narrowed := db.catalog.IndexesNarrowedByDrop(stmt.Table, dropped)
+		readd, _ := ctx.Value(alterReaddedKey{}).(map[string][]*query.CreateIndexStmt)
+		if kept, ok := readd[strings.ToLower(dropped)]; ok && kept == nil {
+			// The statement adds a column of this name: its indexes stay
+			// whole over the new column (restoreReaddedIndexes).
+			readd[strings.ToLower(dropped)] = db.catalog.IndexesOverColumn(stmt.Table, dropped)
+			narrowed = nil
+		}
 		if err := db.catalog.AlterTableDropColumn(stmt); err != nil {
 			return Result{}, err
 		}

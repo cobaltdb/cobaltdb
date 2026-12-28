@@ -36,6 +36,10 @@ func (db *DB) alterTableNullKeyError(actions []*query.AlterTableStmt) error {
 			dropsPK = true
 		case "ADD_PRIMARY_KEY":
 			keep = append(keep, a.ConstraintColumns...)
+		case "ADD":
+			if a.Column.PrimaryKey {
+				keep = append(keep, a.Column.Name)
+			}
 		}
 	}
 	var table []string

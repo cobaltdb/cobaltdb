@@ -1193,18 +1193,64 @@ func (c *Catalog) ensureTableNotReferencedByForeignKeyLocked(tableName string) e
 		// (mysqldump drops and recreates parents after their children).
 		return nil
 	}
-	for refTableName, table := range c.tables {
+	for _, refTableName := range c.tableNamesInKeyOrderLocked() {
 		if strings.EqualFold(refTableName, tableName) {
 			continue
 		}
-		for i, fk := range table.ForeignKeys {
-			if strings.EqualFold(fk.ReferencedTable, tableName) {
-				constraint := foreignKeyName(table, fk, i)
-				return fmt.Errorf("cannot drop table %s: referenced by foreign key %s on table %s", tableName, constraint, refTableName)
+		table := c.tables[refTableName]
+		for _, nfk := range foreignKeysByName(table) {
+			if strings.EqualFold(nfk.fk.ReferencedTable, tableName) {
+				return fmt.Errorf("cannot drop table %s: referenced by foreign key %s on table %s", tableName, nfk.name, refTableName)
 			}
 		}
 	}
 	return nil
+}
+
+// namedForeignKey is a foreign key with the name MySQL shows for it.
+type namedForeignKey struct {
+	fk   ForeignKeyDef
+	name string
+}
+
+// foreignKeysByName lists t's foreign keys in MySQL's order, by name with
+// case ignored, as the data dictionary keeps them: the key MySQL's
+// 1828/1829/3730/3780 errors name is the first that applies.
+func foreignKeysByName(t *TableDef) []namedForeignKey {
+	out := make([]namedForeignKey, len(t.ForeignKeys))
+	for i, fk := range t.ForeignKeys {
+		out[i] = namedForeignKey{fk: fk, name: foreignKeyName(t, fk, i)}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := strings.ToLower(out[i].name), strings.ToLower(out[j].name)
+		if a != b {
+			return a < b
+		}
+		return out[i].name < out[j].name
+	})
+	return out
+}
+
+// tableNamesInKeyOrderLocked lists the catalog's tables in creation
+// order (then by name, case ignored): MySQL meets the foreign keys
+// referencing a table in the order they were made, child table by child
+// table.
+func (c *Catalog) tableNamesInKeyOrderLocked() []string {
+	names := make([]string, 0, len(c.tables))
+	for name := range c.tables {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if ci, cj := c.tables[names[i]].CreatedAt, c.tables[names[j]].CreatedAt; ci != cj {
+			return ci < cj
+		}
+		a, b := strings.ToLower(names[i]), strings.ToLower(names[j])
+		if a != b {
+			return a < b
+		}
+		return names[i] < names[j]
+	})
+	return names
 }
 
 // ensureTruncatableLocked refuses TRUNCATE of a table another table's
@@ -1229,32 +1275,79 @@ func (c *Catalog) ensureTruncatableLocked(tableName string) error {
 }
 
 func (c *Catalog) ensureColumnNotUsedByForeignKeyLocked(tableName, colName string) error {
+	return c.columnForeignKeyErrorLocked(tableName, colName, nil, true)
+}
+
+// columnForeignKeyErrorLocked returns MySQL's 1828 (a foreign key of the
+// table uses colName) or, with others, 1829 (one referencing the table
+// does), naming the first such key in MySQL's order; keys named in except
+// (lower case) are being dropped and do not count.
+func (c *Catalog) columnForeignKeyErrorLocked(tableName, colName string, except map[string]bool, others bool) error {
 	table, exists := c.tables[tableName]
 	if !exists {
 		return ErrTableNotFound
 	}
 	// MySQL's 1828 and 1829 messages, with the constraint's name (MySQL's
 	// generated t_ibfk_N for an unnamed one, foreignKeyName).
-	for i, fk := range table.ForeignKeys {
-		for _, fkCol := range fk.Columns {
+	for _, nfk := range foreignKeysByName(table) {
+		if except[strings.ToLower(nfk.name)] {
+			continue
+		}
+		for _, fkCol := range nfk.fk.Columns {
 			if strings.EqualFold(fkCol, colName) {
-				return fmt.Errorf("Cannot drop column '%s': needed in a foreign key constraint '%s'", colName, foreignKeyName(table, fk, i)) //nolint:staticcheck // MySQL's message (1828)
+				return fmt.Errorf("Cannot drop column '%s': needed in a foreign key constraint '%s'", colName, nfk.name) //nolint:staticcheck // MySQL's message (1828)
 			}
 		}
 	}
-	for refTableName, refTable := range c.tables {
-		for i, fk := range refTable.ForeignKeys {
-			if !strings.EqualFold(fk.ReferencedTable, tableName) {
+	if !others {
+		return nil
+	}
+	for _, refTableName := range c.tableNamesInKeyOrderLocked() {
+		refTable := c.tables[refTableName]
+		for _, nfk := range foreignKeysByName(refTable) {
+			if !strings.EqualFold(nfk.fk.ReferencedTable, tableName) {
 				continue
 			}
-			for _, refCol := range fk.ReferencedColumns {
+			if strings.EqualFold(refTableName, tableName) && except[strings.ToLower(nfk.name)] {
+				continue
+			}
+			for _, refCol := range nfk.fk.ReferencedColumns {
 				if strings.EqualFold(refCol, colName) {
-					return fmt.Errorf("Cannot drop column '%s': needed in a foreign key constraint '%s' of table '%s'", colName, foreignKeyName(refTable, fk, i), refTableName) //nolint:staticcheck // MySQL's message (1829)
+					return fmt.Errorf("Cannot drop column '%s': needed in a foreign key constraint '%s' of table '%s'", colName, nfk.name, refTableName) //nolint:staticcheck // MySQL's message (1829)
 				}
 			}
 		}
 	}
 	return nil
+}
+
+// OwnColumnForeignKeyError returns MySQL's 1828 when a foreign key of
+// table other than the ones named in except (lower case, dropped by the
+// same statement) uses column: MySQL reports it before missing drop
+// targets and key columns.
+func (c *Catalog) OwnColumnForeignKeyError(table, column string, except map[string]bool) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if _, ok := c.tables[table]; !ok {
+		return nil
+	}
+	return c.columnForeignKeyErrorLocked(table, column, except, false)
+}
+
+// ForeignKeyNames lists the names of table's foreign keys, as MySQL
+// shows them.
+func (c *Catalog) ForeignKeyNames(table string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, ok := c.tables[table]
+	if !ok {
+		return nil
+	}
+	var names []string
+	for _, nfk := range foreignKeysByName(t) {
+		names = append(names, nfk.name)
+	}
+	return names
 }
 
 // ColumnUsedByForeignKey returns MySQL's 1828/1829 error when a foreign

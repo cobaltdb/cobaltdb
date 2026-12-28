@@ -102,6 +102,18 @@ func lobKeyPartError(table *TableDef, cols, options []string) error {
 	return nil
 }
 
+// LOBKeyPartError is lobKeyPartError for a key a statement adds to
+// table: nil for an unknown table.
+func (c *Catalog) LOBKeyPartError(table string, cols, options []string) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, ok := c.tables[table]
+	if !ok {
+		return nil
+	}
+	return lobKeyPartError(t, cols, options)
+}
+
 // KeyDefinitionError is a key MySQL refuses for its columns' types (1170,
 // 3152); callers that add context to index errors return it as is, so the
 // MySQL protocol sends MySQL's text.

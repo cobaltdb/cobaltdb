@@ -1791,11 +1791,23 @@ func (c *Catalog) SetIndexInvisible(name string, invisible bool) error {
 // Indexes of the engine's own (hidden, implicit) and those with
 // functional key parts are left out.
 func (c *Catalog) IndexesNarrowedByDrop(table, column string) []*query.CreateIndexStmt {
+	return c.indexesOverColumn(table, column, true)
+}
+
+// IndexesOverColumn returns the definitions of table's indexes over
+// column, whole: an ALTER TABLE that drops the column and adds one of the
+// same name keeps them over the new column, as MySQL finds key parts by
+// name in the new definition.
+func (c *Catalog) IndexesOverColumn(table, column string) []*query.CreateIndexStmt {
+	return c.indexesOverColumn(table, column, false)
+}
+
+func (c *Catalog) indexesOverColumn(table, column string, narrow bool) []*query.CreateIndexStmt {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	var out []*query.CreateIndexStmt
 	for _, idx := range c.indexes {
-		if idx.TableName != table || idx.Hidden || idx.Implicit || idx.Temporary || len(idx.Columns) < 2 {
+		if idx.TableName != table || idx.Hidden || idx.Implicit || idx.Temporary || (narrow && len(idx.Columns) < 2) {
 			continue
 		}
 		pos := -1
@@ -1822,7 +1834,7 @@ func (c *Catalog) IndexesNarrowedByDrop(table, column string) []*query.CreateInd
 			Seq:       idx.Seq,
 		}
 		for i, col := range idx.Columns {
-			if i == pos {
+			if narrow && i == pos {
 				continue
 			}
 			stmt.Columns = append(stmt.Columns, col)
