@@ -548,6 +548,12 @@ func ctasYearFunctionType(declTypes []string, sel query.Statement, i int) []stri
 // ctasNullType makes a bare NULL item a VARBINARY(0) column, as MySQL's
 // CREATE TABLE ... SELECT NULL AS z does (it was TEXT).
 func ctasNullType(declTypes []string, sel query.Statement, i int) []string {
+	if i < len(declTypes) && isSetOpOperand(sel) && setOpColumnAllNull(sel, i) {
+		// A set operation of NULLs only is VARBINARY(0) too.
+		out := append([]string(nil), declTypes...)
+		out[i] = "VARBINARY(0)"
+		return out
+	}
 	s, ok := sel.(*query.SelectStmt)
 	if !ok || i >= len(declTypes) || len(s.Columns) != len(declTypes) {
 		return declTypes
@@ -2731,4 +2737,27 @@ func renumberCopiedChecks(create *query.CreateTableStmt, _ string) {
 	for k, name := range names {
 		*name = fmt.Sprintf("%s_chk_%d", catalog.GivenTableName(create.Table), k+1)
 	}
+}
+
+// setOpColumnAllNull reports a set operation whose every branch's i-th
+// item is a bare NULL.
+func setOpColumnAllNull(st query.Statement, i int) bool {
+	switch x := st.(type) {
+	case *query.UnionStmt:
+		return setOpColumnAllNull(x.Left, i) && setOpColumnAllNull(x.Right, i)
+	case *query.SelectStmt:
+		if inner := parenthesizedBranch(x); inner != nil {
+			return setOpColumnAllNull(inner, i)
+		}
+		if i >= len(x.Columns) {
+			return false
+		}
+		item := x.Columns[i]
+		if a, isAlias := item.(*query.AliasExpr); isAlias {
+			item = a.Expr
+		}
+		_, isNull := item.(*query.NullLiteral)
+		return isNull
+	}
+	return false
 }

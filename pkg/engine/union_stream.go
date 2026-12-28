@@ -172,6 +172,9 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 	flatten = func(s query.Statement, path []unionStep) (query.Statement, error) {
 		switch x := s.(type) {
 		case *query.SelectStmt:
+			if inner := inlinedSetOpBranch(x); inner != nil {
+				return flatten(inner, path) // as unionOfIn combines it
+			}
 			resolved, err := db.resolveSelectDefaults(x)
 			if err != nil {
 				return nil, err
@@ -540,6 +543,9 @@ func (db *DB) unionStreamMeta(stmt *query.UnionStmt, samples map[*query.SelectSt
 		case *query.SelectStmt:
 			r := samples[x]
 			copied := &Rows{columns: r.columns, declTypes: r.declTypes, rows: make([][]interface{}, len(r.rows))}
+			if inner := parenthesizedBranch(x); inner != nil && isSetOpOperand(inner) {
+				copied.setOpLeaves = db.staticSetOpLeaves(inner)
+			}
 			for i, row := range r.rows {
 				copied.rows[i] = append([]interface{}(nil), row...)
 			}
@@ -573,7 +579,7 @@ func (db *DB) unionStreamMeta(stmt *query.UnionStmt, samples map[*query.SelectSt
 			rows := append(append([][]interface{}(nil), left.rows...), right.rows...)
 			node.widen = withoutTextColumns(node.declTypes, noWiden)
 			widenSetOpDates(rows, node.widen)
-			return &Rows{columns: left.columns, declTypes: node.declTypes, rows: rows}, true, nil
+			return &Rows{columns: left.columns, declTypes: node.declTypes, setOpLeaves: setOpLeavesOf(left, right), rows: rows}, true, nil
 		}
 		return nil, false, nil
 	}

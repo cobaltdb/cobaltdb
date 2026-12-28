@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scalar subquery of a TEXT column the type of four times its length
   (TEXT is mediumtext, TINYTEXT varchar(255)) and GROUP_CONCAT in a
   scalar subquery text.
+- A set operation's column types join its branches' types left to right
+  whatever the parentheses, as MySQL does (DATE UNION (TIME(2) UNION 'ab')
+  is varchar(22), it was varchar(13)); a parenthesized set operation
+  branch is combined inside the enclosing one, so its TIME values are not
+  widened to date-times when another branch makes the column text; and a
+  CREATE TABLE ... SELECT of a set operation column of NULLs only is
+  varbinary(0) (it was text).
 - A GROUP BY or ORDER BY whose WHERE gives no key range (an OR with a
   side naming no key column, a LIKE starting with a wildcard) leaves ties
   as MySQL's table scan and filesort do, which picks MIN's spelling under

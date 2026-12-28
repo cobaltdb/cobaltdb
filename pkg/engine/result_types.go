@@ -1944,8 +1944,18 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 		}
 		types := make([]string, len(left.types))
 		nulls := make([]bool, len(left.types))
+		var rightLeaves [][]string
+		if isSetOpOperand(s.Right) {
+			rightLeaves = db.staticSetOpLeaves(s.Right)
+		}
 		for i := range types {
 			lt, rt := mergedSetOpSide(left.types[i], s.Left), mergedSetOpSide(right.types[i], s.Right)
+			if !leftNulls[i] && !rightNulls[i] {
+				if f, ok := foldedRightSetOpType(left.types[i], rightLeaves, i); ok {
+					types[i] = f // branches joined left to right, as MySQL does
+					continue
+				}
+			}
 			switch {
 			case leftNulls[i] && rightNulls[i]:
 				nulls[i] = true

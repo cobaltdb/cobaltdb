@@ -2027,7 +2027,20 @@ func (db *DB) unionOfIn(stmt *query.UnionStmt, args []interface{}, branch func(*
 	side := func(s query.Statement, which string) (*Rows, error) {
 		switch x := s.(type) {
 		case *query.SelectStmt:
-			return branch(x)
+			if inner := inlinedSetOpBranch(x); inner != nil {
+				// (A UNION B) as a side: combined inside this tree, whose
+				// branches all type its columns (a TIME is not widened
+				// beside a DATETIME when a string branch elsewhere makes
+				// the column text).
+				return db.unionOfIn(inner, args, branch, tree)
+			}
+			r, err := branch(x)
+			if err == nil && r != nil && r.setOpLeaves == nil {
+				if inner := parenthesizedBranch(x); inner != nil && isSetOpOperand(inner) {
+					r.setOpLeaves = db.staticSetOpLeaves(inner) // (A UNION B) run as a derived table
+				}
+			}
+			return r, err
 		case *query.UnionStmt:
 			return db.unionOfIn(x, args, branch, tree)
 		}
@@ -2155,11 +2168,24 @@ func (db *DB) unionOfIn(stmt *query.UnionStmt, args []interface{}, branch func(*
 	}
 
 	return &Rows{
-		columns:   columns,
-		declTypes: declTypes,
-		rows:      combined,
-		pos:       0,
+		columns:     columns,
+		declTypes:   declTypes,
+		setOpLeaves: setOpLeavesOf(leftRows, rightRows),
+		rows:        combined,
+		pos:         0,
 	}, nil
+}
+
+// setOpLeavesOf is the branches' column types of a set operation of
+// left and right, in statement order.
+func setOpLeavesOf(left, right *Rows) [][]string {
+	leaves := func(r *Rows) [][]string {
+		if r.setOpLeaves != nil {
+			return r.setOpLeaves
+		}
+		return [][]string{r.declTypes}
+	}
+	return append(append([][]string(nil), leaves(left)...), leaves(right)...)
 }
 
 // setOpDeclTypes is a set operation's column types from its sides'.
@@ -2198,6 +2224,9 @@ func setOpDeclTypes(stmt *query.UnionStmt, columns []string, leftRows, rightRows
 			}
 			l, r = literalDigitsBesideDecimal(stmt.Left, i, l, r), literalDigitsBesideDecimal(stmt.Right, i, r, l)
 			t = commonSetOpType(l, r) // DATE UNION DATETIME is DATETIME
+			if f, ok := foldedRightSetOpType(l, rightRows.setOpLeaves, i); ok {
+				t = f
+			}
 		}
 		if t != "" {
 			if declTypes == nil {
@@ -3373,4 +3402,86 @@ func (db *DB) waitDeadTupleCount() {
 	if ch := db.deadTuplesCounted; ch != nil {
 		<-ch
 	}
+}
+
+// foldedRightSetOpType is the type of column i of a set operation whose
+// right side is itself one, of branch types leaves: MySQL joins the
+// types of every branch left to right, whatever the nesting, so DATE
+// UNION (TIME(2) UNION 'ab') is varchar(22) (DATE and TIME(2) make
+// DATETIME(2)), not the varchar(13) of the nested operation beside a
+// DATE. ok is false when a branch's type is unknown or a text or binary
+// type (merged by their own rules, mergedSetOpSide).
+func foldedRightSetOpType(left string, leaves [][]string, i int) (string, bool) {
+	if len(leaves) < 2 || left == "" {
+		return "", false
+	}
+	lob := func(t string) bool {
+		k, _, _ := setOpTypeParts(t)
+		if k == "TEXT" {
+			return true
+		}
+		_, n := binarySetOpParts(t)
+		return n > 0
+	}
+	if lob(left) {
+		return "", false
+	}
+	f := left
+	for _, leaf := range leaves {
+		if i < len(leaf) && leaf[i] == setOpNullLeaf {
+			continue
+		}
+		if i >= len(leaf) || leaf[i] == "" || lob(leaf[i]) {
+			return "", false
+		}
+		if leaf[i] != f {
+			f = commonSetOpType(f, leaf[i])
+		}
+	}
+	return f, true
+}
+
+// setOpNullLeaf marks a branch's column that is a bare NULL in
+// setOpLeaves: it takes any type.
+const setOpNullLeaf = "\x00NULL"
+
+// staticSetOpLeaves is the column types of a set operation's branches in
+// statement order, from the statement (setOpBranchTypes), or nil.
+func (db *DB) staticSetOpLeaves(st query.Statement) [][]string {
+	switch x := st.(type) {
+	case *query.UnionStmt:
+		l, r := db.staticSetOpLeaves(x.Left), db.staticSetOpLeaves(x.Right)
+		if l == nil || r == nil {
+			return nil
+		}
+		return append(append([][]string(nil), l...), r...)
+	case *query.SelectStmt:
+		if inner := parenthesizedBranch(x); inner != nil {
+			return db.staticSetOpLeaves(inner)
+		}
+		src, nulls, ok := db.setOpBranchTypes(x, nil)
+		if !ok {
+			return nil
+		}
+		types := append([]string(nil), src.types...)
+		for i := range types {
+			if i < len(nulls) && nulls[i] {
+				types[i] = setOpNullLeaf
+			}
+		}
+		return [][]string{types}
+	}
+	return nil
+}
+
+// inlinedSetOpBranch is the set operation of a parenthesized set
+// operation branch without its own ORDER BY, LIMIT or OFFSET, which the
+// enclosing set operation combines as its own nodes (unionOfIn, and the
+// streamed chain's branches), or nil.
+func inlinedSetOpBranch(s *query.SelectStmt) *query.UnionStmt {
+	inner, ok := parenthesizedBranch(s).(*query.UnionStmt)
+	if !ok || inner == nil || len(inner.OrderBy) > 0 || inner.Limit != nil || inner.Offset != nil {
+		return nil
+	}
+	return inner
 }

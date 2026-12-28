@@ -2104,7 +2104,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     the columns over all branches at once (a side that is itself a set
     operation enters `commonSetOpType` with its TEXT type's length in
     characters, `mergedSetOpSide`, and binary types merge by bytes,
-    `binarySetOpType`; `setOpTreeColumns`,
+    `binarySetOpType`; a right side that is a set operation joins its
+    branches' types left to right, `foldedRightSetOpType` over
+    `Rows.setOpLeaves`/`staticSetOpLeaves`, and a parenthesized set
+    operation without ORDER BY/LIMIT is combined as the enclosing one's
+    nodes, `inlinedSetOpBranch`; `setOpTreeColumns`,
     `catalog_set_op_text_dates.go`: `noWiden`, and `str` for a column
     that is a string over the whole tree, whose numbers every node turns
     into text with their own branch's digits, `branchStoredText`;
