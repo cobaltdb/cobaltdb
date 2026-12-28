@@ -337,3 +337,43 @@ func TestSetOpTreeStringColumnKeepsBranchDigits(t *testing.T) {
 		}
 	}
 }
+
+// A set operation's column is typed once over all its branches, as
+// MySQL does: a TEXT branch counts 65,535 characters however many
+// operators follow (TEXT UNION CHAR(3) UNION NULL is mediumtext, not the
+// longtext of MEDIUMTEXT UNION CHAR), a binary branch makes the column
+// binary of the longest side in bytes (four a character), a BLOB beside a
+// BLOB or TEXT type, and a CTAS of a set operation makes a VARCHAR or
+// VARBINARY over 512 TEXT or BLOB, while a derived table's column reading
+// one keeps its type. MySQL 8.4's types.
+func TestSetOpTextAndBinaryColumns(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx, "CREATE TABLE stb (v VARCHAR(9), v3 VARCHAR(300), w VARCHAR(600), t TEXT, c CHAR(3), tt TINYTEXT, b BLOB, tb TINYBLOB, vb VARBINARY(10), wb VARBINARY(600), bn BINARY(4), i INT, d DATE)")
+	for i, c := range []struct{ q, want string }{
+		{"SELECT v FROM stb UNION SELECT t FROM stb EXCEPT SELECT c FROM stb", "mediumtext"},
+		{"SELECT t FROM stb UNION SELECT c FROM stb UNION SELECT NULL", "mediumtext"},
+		{"SELECT t FROM stb UNION SELECT t FROM stb UNION SELECT t FROM stb", "mediumtext"},
+		{"SELECT tt FROM stb UNION SELECT v3 FROM stb UNION SELECT c FROM stb", "text"},
+		{"SELECT v FROM stb UNION (SELECT t FROM stb UNION SELECT c FROM stb)", "mediumtext"},
+		{"SELECT b FROM stb UNION SELECT c FROM stb", "blob"},
+		{"SELECT tb FROM stb UNION SELECT v FROM stb", "tinyblob"},
+		{"SELECT tb FROM stb UNION SELECT tt FROM stb", "blob"},
+		{"SELECT b FROM stb UNION SELECT t FROM stb", "mediumblob"},
+		{"SELECT vb FROM stb UNION SELECT v FROM stb", "varbinary(36)"},
+		{"SELECT bn FROM stb UNION SELECT c FROM stb", "binary(12)"},
+		{"SELECT vb FROM stb UNION SELECT i FROM stb", "varbinary(11)"},
+		{"SELECT vb FROM stb UNION SELECT d FROM stb", "varbinary(10)"},
+		{"SELECT vb FROM stb UNION SELECT v3 FROM stb", "blob"},
+		{"SELECT t FROM stb UNION SELECT v FROM stb UNION SELECT vb FROM stb", "mediumblob"},
+		{"SELECT w FROM stb UNION SELECT v FROM stb", "text"},
+		{"SELECT wb FROM stb UNION ALL SELECT v FROM stb", "blob"},
+		{"SELECT * FROM (SELECT DISTINCT w FROM stb) d", "varchar(600)"},
+		{"WITH c AS (SELECT w FROM stb) SELECT * FROM c", "varchar(600)"},
+	} {
+		table := fmt.Sprintf("stb%d", i)
+		execAll(t, db, ctx, "CREATE TABLE "+table+" AS "+c.q)
+		if got := queryRowsText(t, db, ctx, "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = '"+table+"'"); got != c.want {
+			t.Errorf("%s: %q, want %q", c.q, got, c.want)
+		}
+	}
+}

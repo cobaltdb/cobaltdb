@@ -1861,17 +1861,18 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 		types := make([]string, len(left.types))
 		nulls := make([]bool, len(left.types))
 		for i := range types {
+			lt, rt := mergedSetOpSide(left.types[i], s.Left), mergedSetOpSide(right.types[i], s.Right)
 			switch {
 			case leftNulls[i] && rightNulls[i]:
 				nulls[i] = true
 			case leftNulls[i]:
-				types[i] = setOpBesideNull(right.types[i])
+				types[i] = setOpBesideNull(rt)
 			case rightNulls[i]:
-				types[i] = setOpBesideNull(left.types[i])
-			case left.types[i] == right.types[i]:
-				types[i] = setOpSameType(left.types[i])
+				types[i] = setOpBesideNull(lt)
+			case lt == rt:
+				types[i] = setOpSameType(lt)
 			default:
-				l, r := literalDigitsBesideDecimal(s.Left, i, left.types[i], right.types[i]), literalDigitsBesideDecimal(s.Right, i, right.types[i], left.types[i])
+				l, r := literalDigitsBesideDecimal(s.Left, i, lt, rt), literalDigitsBesideDecimal(s.Right, i, rt, lt)
 				types[i] = commonSetOpType(l, r)
 			}
 		}
@@ -2700,6 +2701,9 @@ func commonSetOpType(a, b string) string {
 	if st := temporalDeclStatic(b); st != "" {
 		b = st
 	}
+	if t, ok := binarySetOpType(a, b); ok {
+		return t
+	}
 	ka, pa, sa := setOpTypeParts(a)
 	kb, pb, sb := setOpTypeParts(b)
 	// A temporal type beside a character type is a string of its display
@@ -2989,6 +2993,10 @@ func boolInt(b bool) int {
 // types, precision = their digits) or DECIMAL (precision, scale); "" for
 // any other type.
 func setOpTypeParts(t string) (kind string, precision, scale int) {
+	if strings.HasPrefix(t, setOpTextMarker) {
+		n, _ := strconv.Atoi(t[len(setOpTextMarker):])
+		return "TEXT", n, 0
+	}
 	if t == intDecl || t == intUnsignedDecl || t == yearAggDecl || t == yearColumnAggDecl {
 		// An integer literal or function (SELECT 1 UNION SELECT 2.5 is
 		// DECIMAL: 1.0 and 2.5).
@@ -3799,4 +3807,122 @@ func mixedTemporalExtremeDecl(fc *query.FunctionCall, lookup func(qualifier, col
 		}
 	}
 	return date && other
+}
+
+// setOpTextMarker starts the type commonSetOpType is given for a side
+// that is itself a set operation whose column is a TEXT type: the text
+// type of that length in characters (setOpTypeParts). MySQL types a set
+// operation's column once over all its branches, from their longest
+// length in characters, so (TEXT UNION VARCHAR) UNION CHAR is MEDIUMTEXT
+// (65,535 characters) where MEDIUMTEXT UNION CHAR is LONGTEXT.
+const setOpTextMarker = "\x00set-op-text:"
+
+// mergedSetOpSide is t, the type of a column of set operation operand
+// side, or for a side that is a set operation of a TEXT-type column the
+// marker of its length in characters: up to 16,383 for TEXT (its
+// branches' longest character type), 65,535 for MEDIUMTEXT (a TEXT
+// branch's) and 16,777,215 for LONGTEXT.
+func mergedSetOpSide(t string, side query.Statement) string {
+	if !isSetOpOperand(side) {
+		return t
+	}
+	chars := map[string]int{"TEXT": 16383, "MEDIUMTEXT": 65535, "LONGTEXT": 16777215}[strings.ToUpper(strings.TrimSpace(t))]
+	if chars == 0 {
+		return t
+	}
+	return setOpTextMarker + strconv.Itoa(chars)
+}
+
+// isSetOpOperand reports a set operation, parenthesized or not.
+func isSetOpOperand(s query.Statement) bool {
+	switch x := s.(type) {
+	case *query.UnionStmt:
+		return true
+	case *query.SelectStmt:
+		if inner := parenthesizedBranch(x); inner != nil {
+			return isSetOpOperand(inner)
+		}
+	}
+	return false
+}
+
+// binarySetOpParts reads a binary string type: BINARY or VARBINARY of
+// its length, or BLOB of its type's length, in bytes.
+func binarySetOpParts(t string) (string, int) {
+	u := strings.ToUpper(strings.TrimSpace(t))
+	switch u {
+	case "TINYBLOB":
+		return "BLOB", 255
+	case "BLOB":
+		return "BLOB", 65535
+	case "MEDIUMBLOB":
+		return "BLOB", 16777215
+	case "LONGBLOB":
+		return "BLOB", 1<<31 - 1
+	}
+	for _, k := range []string{"VARBINARY", "BINARY"} {
+		if strings.HasPrefix(u, k+"(") && strings.HasSuffix(u, ")") {
+			if n, err := strconv.Atoi(u[len(k)+1 : len(u)-1]); err == nil {
+				return k, n
+			}
+		}
+	}
+	return "", 0
+}
+
+// binarySetOpType is the type of a set operation column with a binary
+// string type on side a or b (ok false without one), as MySQL makes it:
+// binary, as long in bytes as the longest side, a character or TEXT
+// side counting four bytes a character and a number or temporal side its
+// display length; a BLOB of that length beside a BLOB or TEXT type,
+// BINARY when both are fixed (BINARY, CHAR), else VARBINARY (VARBINARY(10)
+// UNION VARCHAR(9) is varbinary(36), TINYBLOB UNION TINYTEXT blob).
+func binarySetOpType(a, b string) (string, bool) {
+	ka, la := binarySetOpParts(a)
+	kb, lb := binarySetOpParts(b)
+	if ka == "" && kb == "" {
+		return "", false
+	}
+	side := func(t, k string, l int) (string, int, bool) {
+		if k != "" {
+			return k, l, true
+		}
+		kind, p, s := setOpTypeParts(t)
+		switch {
+		case kind == "CHAR" || kind == "VARCHAR" || kind == "ENUM" || kind == "TEXT":
+			return kind, p * 4, true
+		case kind == "YEAR":
+			return "VARCHAR", 4, true
+		case isNumberSetOpKind(kind):
+			_, n, _ := numberAsCharacter(t, kind, p, s)
+			return "VARCHAR", n, true
+		case isTemporalSetOpKind(kind):
+			_, n, _ := temporalAsCharacter(kind, p, s)
+			return "VARCHAR", n, true
+		}
+		return "", 0, false
+	}
+	ka, la, okA := side(a, ka, la)
+	kb, lb, okB := side(b, kb, lb)
+	if !okA || !okB {
+		return "", true
+	}
+	n := maxInt(la, lb)
+	blob := func(k string) bool { return k == "BLOB" || k == "TEXT" }
+	fixed := func(k string) bool { return k == "BINARY" || k == "CHAR" }
+	switch {
+	case blob(ka) || blob(kb):
+		switch {
+		case n <= 255:
+			return "TINYBLOB", true
+		case n <= 65535:
+			return "BLOB", true
+		case n <= 16777215:
+			return "MEDIUMBLOB", true
+		}
+		return "LONGBLOB", true
+	case fixed(ka) && fixed(kb):
+		return fmt.Sprintf("BINARY(%d)", n), true
+	}
+	return fmt.Sprintf("VARBINARY(%d)", n), true
 }

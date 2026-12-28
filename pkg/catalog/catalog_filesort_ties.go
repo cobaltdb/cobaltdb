@@ -76,7 +76,7 @@ const filesortMaxSortLength = 1024
 func (c *Catalog) mysqlFilesortPlan(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs, useCovering, isMV bool) *filesortPlan {
 	if filesortTiesOff || table == nil || stmt == nil || stmt.From == nil || len(stmt.OrderBy) == 0 ||
 		len(stmt.Joins) > 0 || len(stmt.GroupBy) > 0 || stmt.Distinct || stmt.Having != nil ||
-		hasWindowFuncs || useCovering || isMV || (table.Partition != nil && (table.Type == "foreign" || stmt.Where != nil)) ||
+		(hasWindowFuncs && !windowsLeaveOrderBySort(stmt, selectCols)) || useCovering || isMV || (table.Partition != nil && (table.Type == "foreign" || stmt.Where != nil)) ||
 		(c.enableRLS && c.rlsManager != nil) || !updateSetSequential() {
 		// A partitioned table's scan reads its partitions one after the
 		// other, as MySQL's does; lookups come in another order.
@@ -104,6 +104,10 @@ func (c *Catalog) mysqlFilesortPlan(table *TableDef, stmt *query.SelectStmt, arg
 	maxRows, ok := c.filesortMaxRows(stmt, args)
 	if !ok {
 		return nil
+	}
+	if hasWindowFuncs {
+		// The windowed rows are sorted whole, then cut: no bounded queue.
+		maxRows = -1
 	}
 	if plan.maxRows = maxRows; maxRows >= 0 {
 		if pkWhere {

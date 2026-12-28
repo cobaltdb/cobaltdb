@@ -2095,7 +2095,9 @@ func setOpDeclTypes(stmt *query.UnionStmt, columns []string, leftRows, rightRows
 		return ""
 	}
 	for i := range columns {
-		l, r := typeAt(leftRows, i), typeAt(rightRows, i)
+		// A side that is itself a set operation of a TEXT-type column
+		// counts with its length in characters (mergedSetOpSide).
+		l, r := mergedSetOpSide(typeAt(leftRows, i), stmt.Left), mergedSetOpSide(typeAt(rightRows, i), stmt.Right)
 		t := ""
 		switch {
 		case l == r:

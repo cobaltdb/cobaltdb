@@ -30,12 +30,23 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 	// window's order: SELECT id, ROW_NUMBER() OVER (ORDER BY v DESC)
 	// lists the highest v first. order is that sequence of row indexes.
 	order := c.emptyWindowsPreSort(rows, selectCols, table, stmt, args, fullRows)
-	for colIdx, ci := range selectCols {
-		if !ci.isWindow || ci.windowExpr == nil {
-			continue
-		}
+	var sortedBefore *query.WindowExpr // the last window with keys
+	evalOrder, _ := windowEvalOrder(selectCols)
+	for _, colIdx := range evalOrder {
+		ci := selectCols[colIdx]
 
 		we := ci.windowExpr
+		if len(we.PartitionBy) > 0 || len(we.OrderBy) > 0 {
+			// The rows in the order MySQL's filesort leaves them, ties
+			// included (catalog_window_filesort.go); a window ordered as
+			// the one before is not sorted again, as in MySQL.
+			if !sameWindowOrdering(we, sortedBefore) {
+				if o := c.windowFilesortOrder(we, rows, fullRows, selectCols, table, stmt, args, order); o != nil {
+					order = o
+				}
+			}
+			sortedBefore = we
+		}
 
 		// Build partition groups
 		partitions := make(map[string][]windowPartEntry)
@@ -90,6 +101,14 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 		}
 		perRow := make(map[*query.WindowExpr][]interface{}, len(ci.embeddedWindows))
 		for _, we := range ci.embeddedWindows {
+			if (len(we.PartitionBy) > 0 || len(we.OrderBy) > 0) && !sameWindowOrdering(we, sortedBefore) {
+				if o := c.windowFilesortOrder(we, rows, fullRows, selectCols, table, stmt, args, order); o != nil {
+					order = o
+				}
+			}
+			if len(we.PartitionBy) > 0 || len(we.OrderBy) > 0 {
+				sortedBefore = we
+			}
 			perRow[we], order = c.computeWindowExprColumn(we, rows, fullRows, selectCols, table, args, order)
 		}
 		// Aggregates outside the windows (SUM(v) / SUM(SUM(v)) OVER ()) read

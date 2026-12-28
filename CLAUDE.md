@@ -946,7 +946,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   64-bit, empty input: all ones / 0). STD/VARIANCE results are DOUBLE
   (`doubleFunctions`; window functions through the `*WindowExpr` case of
   `approximateExpr`), so ROUND of them rounds half to even.
-- **Window result order** — `evaluateWindowFunctions` leaves the rows in
+- **Window result order** — windows are evaluated in MySQL's order
+  (`windowEvalOrder`, Window::reorder_and_eliminate_sorts: a later window
+  sorting like the current one is swapped next to it; the streamed stages
+  too), and `evaluateWindowFunctions` leaves the rows in
   the last sorted window's order (each window partitions the rows in the
   previous window's order; partitions by key, `windowRowOrder`,
   `permuteRows`, which also permutes fullRows in place so callers stay
@@ -957,7 +960,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   first table only; the streamed path declines them); an ORDER BY's stable
   sort then leaves tied rows in that order, as MySQL's
   (`TestWindowOrderByTiesKeepWindowOrder`); windows with an empty OVER ()
-  do not reorder.
+  do not reorder. In MySQL sessions a single-table statement MySQL reads
+  by a table scan (`filesortTablePlan`) sorts each window's rows as
+  filesort does, ties included (`windowFilesortOrder`,
+  `catalog_window_filesort.go`; a window ordered like the previous one,
+  `sameWindowOrdering`: PARTITION BY then ORDER BY keys, is not sorted
+  again), and its ORDER BY is a
+  filesort of the windowed rows without a bounded queue
+  (`windowsLeaveOrderBySort` in `mysqlFilesortPlan`), as MySQL's
+  (`TestMySQLWindowFilesortTies`); tables whose rows fit the sort buffer
+  are not streamed (`windowStreamFor`).
 - **Group order** — without ORDER BY, single-table GROUP BY groups come
   in first-appearance order (the parallel path too,
   `parallel.ParallelGroupByOrdered`), or sorted by key when MySQL's plan
@@ -1997,7 +2009,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     top level `commonSetOpType` reads a `temporalDecl`'s static type;
     `TestSetOpDatesCompareAsDatetime`); not when a branch anywhere in the
     operation makes the column a string or a number, since MySQL types
-    the columns over all branches at once (`setOpTreeColumns`,
+    the columns over all branches at once (a side that is itself a set
+    operation enters `commonSetOpType` with its TEXT type's length in
+    characters, `mergedSetOpSide`, and binary types merge by bytes,
+    `binarySetOpType`; `setOpTreeColumns`,
     `catalog_set_op_text_dates.go`: `noWiden`, and `str` for a column
     that is a string over the whole tree, whose numbers every node turns
     into text with their own branch's digits, `branchStoredText`;
@@ -3256,7 +3271,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `>`/`>=`/wide `BETWEEN` with a lower bound >= 0 read the table tree's
   sorted keys (`pkRangeKeys`; zero-padded integer keys sort numerically
   only when non-negative) unless the range holds over a quarter of the
-  table. Other ranges scan: secondary index keys of integers ("I:10") are
+  table (a partitioned table read in order, `BindOrderedPartitionReads`:
+  unless it holds every row). Other ranges scan: secondary index keys of integers ("I:10") are
   not order-preserving.
   While a transaction has buffered writes to the table, index trees do
   not hold its rows (they learn them at COMMIT): a primary-key point

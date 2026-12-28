@@ -973,9 +973,17 @@ func (c *Catalog) pkRangeKeys(tableName, colName string, from, to int64) ([]stri
 	if to < from {
 		return []string{}, true, nil
 	}
+	// A partitioned table read in index order (INSERT ... SELECT,
+	// BindOrderedPartitionReads) takes the range unless it holds every
+	// row, as MySQL reads a primary key range then (a scan reads the
+	// partitions one after the other).
+	most := size / 4
+	if _, ordered := orderedPartitionReads.Load(goroutineID()); ordered && table.Partition != nil {
+		most = size - 1
+	}
 	var keys []string
 	for _, tree := range trees {
-		limit := size/4 - len(keys)
+		limit := most - len(keys)
 		if limit < 0 {
 			limit = 0 // a negative limit is none
 		}

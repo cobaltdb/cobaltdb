@@ -69,7 +69,7 @@ func (cat *Catalog) applySelectPostProcess(p applySelectPostProcessParams) ([]st
 				rows[i], rows[j] = rows[j], rows[i]
 			}
 		}
-		if sorted, ok := cat.filesortRows(rows, p.selectCols, p.stmt.OrderBy, p.filesort); ok && !p.backwardTies && !p.hasWindowFuncs {
+		if sorted, ok := cat.filesortRows(rows, p.selectCols, p.stmt.OrderBy, p.filesort); ok && !p.backwardTies {
 			rows = sorted
 		} else {
 			rows = cat.applyOrderBy(rows, p.selectCols, p.stmt.OrderBy)

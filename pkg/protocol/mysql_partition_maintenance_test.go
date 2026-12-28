@@ -632,4 +632,20 @@ func TestMySQLPartitionedInsertSelectOrder(t *testing.T) {
 			t.Errorf("%s = %q, want %q", c.q, got, c.want)
 		}
 	}
+	// A range is read even over most of a small table, but not over all
+	// of it (MySQL then scans the partitions one after the other).
+	exec("CREATE TABLE ma7 (id INT NOT NULL, g INT, PRIMARY KEY (id)) PARTITION BY LIST (id) (PARTITION p0 VALUES IN (9,14,19,5,26,15,13,3,23,4,7,8,18,22,24), PARTITION p1 VALUES IN (25,1,12,29,16,2,6,10,11,17,20,21,27,28,0))")
+	exec("INSERT INTO ma7 WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 8) SELECT n, n % 4 FROM r")
+	for _, c := range []struct{ where, want string }{
+		{"id < 5", "1,2,3,4"},
+		{"id > 1", "2,3,4,5,6,7,8"},
+		{"id > 0", "3,4,5,7,8,1,2,6"},
+		{"id < 5 AND g > 0", "1,2,3"},
+	} {
+		exec("DELETE FROM zv")
+		exec("INSERT INTO zv (a) SELECT id FROM ma7 WHERE " + c.where)
+		if got := rowsOf("SELECT GROUP_CONCAT(a ORDER BY n) FROM zv"); got != c.want {
+			t.Errorf("INSERT ... SELECT WHERE %s inserted %q, want %q", c.where, got, c.want)
+		}
+	}
 }

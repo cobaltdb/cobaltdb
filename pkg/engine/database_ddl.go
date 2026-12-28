@@ -444,7 +444,12 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 			if c, ok := declared[strings.ToLower(name)]; ok {
 				create.Columns = append(create.Columns, c)
 			} else {
-				if i < len(origins) && origins[i].OrgTable == "" {
+				// An expression's wide string is TEXT/BLOB, and so is a set
+				// operation's, which goes through a temporary table even
+				// when it reads a column (MySQL: VARCHAR(600) UNION
+				// VARCHAR(9) is text), while a derived table's column
+				// reading a column keeps its type.
+				if i < len(origins) && origins[i].OrgTable == "" && !origins[i].readsColumn || isSetOpOperand(stmt.AsSelect) {
 					declTypes = ctasWideStringType(declTypes, i)
 				}
 				declTypes = ctasYearFunctionType(declTypes, stmt.AsSelect, i)
