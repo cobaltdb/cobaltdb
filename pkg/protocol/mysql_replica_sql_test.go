@@ -384,9 +384,11 @@ func TestMySQLReplicaSQLReconnectsAfterPrimaryOutage(t *testing.T) {
 	_ = primarySrv1.Close()
 
 	// Wait for replica to observe the outage and report Replica_IO_Running = "Connecting".
+	// A sync step in flight when the primary closes may take its whole
+	// 5 s timeout to fail (a loaded machine, -race): wait past it.
 	var srcHost, srcUser, ioRun, sqlRun, execGTID, lastErr string
 	var srcPort, autoPos int
-	outageDeadline := time.Now().Add(3 * time.Second)
+	outageDeadline := time.Now().Add(8 * time.Second)
 	for {
 		if err := db.QueryRowContext(ctx, "SHOW REPLICA STATUS").Scan(
 			&srcHost, &srcUser, &srcPort, &ioRun, &sqlRun, &execGTID, &autoPos, &lastErr,
