@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A SELECT whose client closed the connection (a client timeout, a pod
+  that died) ran to its end: the server noticed only when it wrote the
+  result. A client retrying a heavy query left every attempt running, and
+  a connection churn drill (16 workers abandoning joins) drove the server
+  out of memory in 24 seconds. A read-only statement (SELECT, SHOW,
+  DESCRIBE, EXPLAIN, TABLE, VALUES) now stops within about 100 ms of its
+  client closing the connection; statements that change data still run to
+  their end, as in MySQL.
+
 ## [0.21.2] - 2026-12-29
 
 ### Added

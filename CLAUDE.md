@@ -3035,7 +3035,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (3106, `virtualPrimaryKeyColumn`); a generated INTEGER key never takes
   an embedded row id (`rowidPrimaryKey`).
 - **Statement timeouts** — MySQL protocol statements have no deadline
-  (`queryContext` is cancellable only: KILL QUERY, a closed connection),
+  (`queryContext` is cancellable only: KILL QUERY, a closed connection;
+  a read-only statement whose client closes the connection is cancelled
+  by `watchClientClose`, `mysql_client_close.go`: from 100 ms on a timer
+  peeks at the socket, `MSG_PEEK`, through `rawConn`'s layers; writes run
+  to their end, as in MySQL),
   and the server's `ConnectionPool.QueryTimeout` is negative (none)
   unless `-query-timeout` sets one (`serverEngineOptions`); the embedded
   engine applies its 60 s default only to calls without a deadline

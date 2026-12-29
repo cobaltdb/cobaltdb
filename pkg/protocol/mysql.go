@@ -1827,6 +1827,7 @@ func (c *MySQLClient) handleQuery(sql string) error {
 
 	ctx, cancel := c.queryContext()
 	defer cancel()
+	defer c.watchClientClose(sql, cancel)()
 
 	// Fast-path write/DDL/control statements directly to Exec without a wasted
 	// Query() probe (which previously acquired a slot, parsed, failed with
@@ -3585,6 +3586,7 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 
 	ctx, cancel := c.queryContext()
 	defer cancel()
+	defer c.watchClientClose(stmt.sql, cancel)()
 
 	if !isExecOnlyStatement(stmt.sql) {
 		// A large SELECT result without a cursor is sent while it is read
