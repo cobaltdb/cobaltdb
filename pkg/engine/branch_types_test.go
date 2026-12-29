@@ -11,6 +11,8 @@ func TestNullifDatesAndStringTypedBranches(t *testing.T) {
 		{"SELECT CAST(NULLIF('2024-02-29', 'a') AS DATE), CAST(NULLIF('20240229', 'a') AS DATE), YEAR(NULLIF('2024-02-29', 'a'))", "<nil>,2024-02-29,<nil>"},
 		{"SELECT TIME(NULLIF('10:30:00', 'a')), CAST(NULLIF('123.5', 'a') AS TIME), CAST(IF(1, NULLIF('2024-02-29', 1), -0.75) AS DATE)", "00:00:10,00:01:23,<nil>"},
 		{"SELECT NULLIF('2024-02-29', 'a'), CAST(NULLIF(DATE('2024-02-29'), '1999-01-01') AS DATE)", "2024-02-29,2024-02-29"},
+		{"SELECT IFNULL(LOG(0, POW(-35, -0.75)), 'n'), IFNULL(LOG('', POW(-35, 0.5)), 'n')", "n,n"},
+		{"SELECT TIME(UNIX_TIMESTAMP('abc')), CONCAT(UNIX_TIMESTAMP('1')), JSON_ARRAY(UNIX_TIMESTAMP('abc'))", "00:00:00.000000,0.000000,[0]"},
 		{"SELECT TIME_TO_SEC(NULLIF('Ab', NULL)), TIME_TO_SEC(NULLIF('10:30:00', 'x'))", "0,10"},
 		{"SELECT ROUND(1.23456, IF(0, 'x', 2.5)), TRUNCATE(1.23456, IF(NULL, 1, 3))", "1.235,1.234"},
 		{"SELECT HEX(CHAR(IF(NULL, '', 2.5))), LEFT('abcdef', IF(0, 'x', 2.5)), ELT(IF(0, 'x', 1.5), 'a', 'b')", "03,abc,b"},

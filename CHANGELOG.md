@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- LOG(b, x) with a base b <= 0 does not evaluate x, as MySQL's
+  Item_func_log: LOG(0, POW(-35, -0.75)) is NULL with warning 3020
+  instead of failing with POW's 1690.
+- UNIX_TIMESTAMP of a string constant naming no date-time has six
+  decimals in string and time contexts, as in MySQL:
+  CONCAT(UNIX_TIMESTAMP('abc')) is '0.000000' and
+  TIME(UNIX_TIMESTAMP('abc')) '00:00:00.000000' (JSON keeps [0]).
 - A TIME value of a hybrid item (MIN/MAX, ANY_VALUE, IFNULL, COALESCE,
   IF, CASE, GREATEST/LEAST, a scalar subquery) in a set operation column
   typed DATETIME is the zero date-time with warning 1292, and a strict

@@ -82,8 +82,9 @@ func TestMySQLShowGrants(t *testing.T) {
 		t.Errorf("unknown account: %v", err)
 	}
 	// SHOW CREATE USER has MySQL's statement shape without the password
-	// hash (it was a parse error), under SHOW GRANTS' rules.
-	const tail = " IDENTIFIED WITH 'mysql_native_password' REQUIRE NONE PASSWORD EXPIRE DEFAULT ACCOUNT UNLOCK PASSWORD HISTORY DEFAULT PASSWORD REUSE INTERVAL DEFAULT PASSWORD REQUIRE CURRENT DEFAULT"
+	// hash (it was a parse error), under SHOW GRANTS' rules; accounts use
+	// the default plugin, caching_sha2_password.
+	const tail = " IDENTIFIED WITH 'caching_sha2_password' REQUIRE NONE PASSWORD EXPIRE DEFAULT ACCOUNT UNLOCK PASSWORD HISTORY DEFAULT PASSWORD REUSE INTERVAL DEFAULT PASSWORD REQUIRE CURRENT DEFAULT"
 	for _, tc := range []struct{ user, q, want string }{
 		{"reader", "SHOW CREATE USER reader", "CREATE USER `reader`@`%`" + tail},
 		{"boss", "SHOW CREATE USER CURRENT_USER()", "CREATE USER `boss`@`%`" + tail},

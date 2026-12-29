@@ -146,6 +146,16 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 				if sc := widestBranchScale(x.Args[0], ev); sc > 0 {
 					return min(sc, 6), true // UNIX_TIMESTAMP(IF(c, 1, 2.5)) is 0.0
 				}
+				if sl, isText := x.Args[0].(*StringLiteral); isText && !sl.Hex {
+					// A string constant's digits, six when it names no
+					// date-time: CONCAT(UNIX_TIMESTAMP('abc')) is
+					// '0.000000'.
+					if us, isScaler := ev.(UnixTimestampScaler); isScaler {
+						if sc := us.UnixTimestampScale(sl.Value); sc > 0 {
+							return sc, true
+						}
+					}
+				}
 			}
 		case "ROUND", "TRUNCATE":
 			if len(x.Args) == 2 {
@@ -923,4 +933,11 @@ func NumberResultExpr(e Expression, ev Evaluator) bool {
 // scale of an IF or CASE as a whole.
 func WidestBranchScale(e Expression, ev Evaluator) int {
 	return widestBranchScale(e, ev)
+}
+
+// UnixTimestampScaler is implemented by evaluators that know the
+// fractional digits MySQL gives UNIX_TIMESTAMP of a string constant (six
+// for one naming no date-time).
+type UnixTimestampScaler interface {
+	UnixTimestampScale(text string) int
 }

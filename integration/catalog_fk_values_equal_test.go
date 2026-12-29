@@ -20,7 +20,7 @@ func TestFKValuesEqualCascade(t *testing.T) {
 	// Create parent table
 	_, err = db.Exec(ctx, `CREATE TABLE fk_parent (
 		id INTEGER PRIMARY KEY,
-		name TEXT
+		name VARCHAR(20) UNIQUE
 	)`)
 	if err != nil {
 		t.Fatalf("Failed to create parent: %v", err)

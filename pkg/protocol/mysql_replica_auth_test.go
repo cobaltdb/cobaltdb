@@ -58,7 +58,7 @@ func TestBinlogAndReplicaRequireAdminPrivilege(t *testing.T) {
 	ctx := context.Background()
 
 	// Unprivileged user must be refused with MySQL error 1227 on all replication/binlog ops.
-	readerDB, err := sql.Open("mysql", fmt.Sprintf("reader:ReaderPass!1@tcp(%s)/app?tls=false&allowNativePasswords=true", srv.Addr().String()))
+	readerDB, err := sql.Open("mysql", fmt.Sprintf("reader:ReaderPass!1@tcp(%s)/?tls=false&allowNativePasswords=true", srv.Addr().String()))
 	if err != nil {
 		t.Fatalf("sql.Open reader: %v", err)
 	}

@@ -522,6 +522,9 @@ func decimalJSONValue(e Expression, v interface{}, ev Evaluator) interface{} {
 	default:
 		return v
 	}
+	if fc, ok := e.(*FunctionCall); ok && strings.EqualFold(fc.Name, "UNIX_TIMESTAMP") && v == int64(0) {
+		return v // of a text naming no date-time: JSON_ARRAY(UNIX_TIMESTAMP('abc')) is [0]
+	}
 	if zeroDecimalResult(e, v) && !ApproximateExpr(e, ev) {
 		if _, ok := decimalScaleOf(e, ev); ok {
 			return int64(0)

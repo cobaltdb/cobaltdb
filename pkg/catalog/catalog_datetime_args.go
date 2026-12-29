@@ -153,3 +153,7 @@ func datetimeJunk(s string) (truncated, hasTime bool) {
 
 // timeZoneOffsetRe is the offset a date-time literal may end with.
 var timeZoneOffsetRe = regexp.MustCompile(`^[+-]\d{2}:\d{2}$`)
+
+// UnixTimestampScale is the package function for the query package
+// (query.UnixTimestampScaler).
+func (ctx *EvalContext) UnixTimestampScale(text string) int { return UnixTimestampScale(text) }
