@@ -139,7 +139,7 @@ func TestConfigEngineOptionsAreApplied(t *testing.T) {
 
 func TestConfigLocalInfileAndIndexAdvisor(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "cobaltdb.conf")
-	body := "[server]\nindex_advisor = false\n[mysql]\nlocal_infile = false\nmax_local_infile_bytes = 1048576\n"
+	body := "[server]\nindex_advisor = false\n[mysql]\nlocal_infile = false\nmax_local_infile_bytes = 1048576\n[monitoring]\nhealth_tls = true\n"
 	if err := os.WriteFile(cfgPath, []byte(body), 0600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
@@ -160,13 +160,15 @@ func TestConfigLocalInfileAndIndexAdvisor(t *testing.T) {
 	localInfile := true
 	maxBytes := int64(0)
 	indexAdvisor := true
+	healthTLS := false
 	applyConfigDefaults(cv, map[string]bool{}, serverFlagValues{
 		localInfile:         &localInfile,
 		maxLocalInfileBytes: &maxBytes,
 		indexAdvisor:        &indexAdvisor,
+		healthTLS:           &healthTLS,
 	})
-	if localInfile || maxBytes != 1048576 || indexAdvisor {
-		t.Fatalf("applyConfigDefaults did not apply values: localInfile=%v maxBytes=%d indexAdvisor=%v", localInfile, maxBytes, indexAdvisor)
+	if localInfile || maxBytes != 1048576 || indexAdvisor || !healthTLS {
+		t.Fatalf("applyConfigDefaults did not apply values: localInfile=%v maxBytes=%d indexAdvisor=%v healthTLS=%v", localInfile, maxBytes, indexAdvisor, healthTLS)
 	}
 }
 

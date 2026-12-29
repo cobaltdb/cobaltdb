@@ -57,6 +57,7 @@ type configFileValues struct {
 	ReadTimeout  int // seconds
 	WriteTimeout int // seconds
 	HealthAddr   string
+	HealthTLS    *bool
 	LogFormat    string
 
 	// Engine settings applied by applyConfigEngineOptions.
@@ -86,7 +87,7 @@ var knownConfigKeys = map[string]map[string]bool{
 	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true, "wait_timeout": true, "auto_tls": true, "local_infile": true, "max_local_infile_bytes": true, "multi_database": true, "sql_mode": true, "transaction_isolation": true},
 	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "default_collation": true, "default_time_zone": true, "checkpoint_interval": true},
 	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
-	"monitoring": {"metrics_port": true, "slow_query_enabled": true, "slow_query_threshold": true},
+	"monitoring": {"metrics_port": true, "health_tls": true, "slow_query_enabled": true, "slow_query_threshold": true},
 	"logging":    {"log_format": true},
 	"replication": {"role": true, "listen": true, "master": true, "mode": true, "token_file": true,
 		"tls_cert_file": true, "tls_key_file": true, "tls_ca_file": true, "tls_server_name": true, "sync_timeout": true},
@@ -320,6 +321,7 @@ func loadConfigFile(path string) (*configFileValues, error) {
 			cv.HealthAddr = "127.0.0.1:" + v
 		}
 	}
+	cv.HealthTLS = parseBool("monitoring", "health_tls")
 	cv.SlowQueryEnabled = parseBool("monitoring", "slow_query_enabled")
 	if d, ok := parseDuration("monitoring", "slow_query_threshold"); ok {
 		cv.SlowQueryThreshold = d

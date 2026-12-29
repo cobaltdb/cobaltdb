@@ -169,7 +169,7 @@ func main() {
 			connectionTimeout: connectionTimeout, queryTimeout: queryTimeout,
 			authEnabled: authEnabled, tlsEnabled: tlsEnabled,
 			tlsCert: tlsCert, tlsKey: tlsKey, enableMySQL: enableMySQL,
-			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, mysqlAutoTLS: mysqlAutoTLS, localInfile: localInfile, maxLocalInfileBytes: maxLocalInfileBytes, indexAdvisor: indexAdvisor, healthAddr: healthAddr, multiDatabase: multiDatabase,
+			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, mysqlAutoTLS: mysqlAutoTLS, localInfile: localInfile, maxLocalInfileBytes: maxLocalInfileBytes, indexAdvisor: indexAdvisor, healthAddr: healthAddr, healthTLS: healthTLS, multiDatabase: multiDatabase,
 		})
 	}
 
@@ -618,6 +618,7 @@ type serverFlagValues struct {
 	maxLocalInfileBytes             *int64
 	indexAdvisor                    *bool
 	healthAddr                      *string
+	healthTLS                       *bool
 	multiDatabase                   *bool
 }
 
@@ -687,6 +688,9 @@ func applyConfigDefaults(cv *configFileValues, explicit map[string]bool, values 
 	}
 	if !explicit["health-addr"] && cv.HealthAddr != "" {
 		*values.healthAddr = cv.HealthAddr
+	}
+	if !explicit["health-tls"] && cv.HealthTLS != nil && values.healthTLS != nil {
+		*values.healthTLS = *cv.HealthTLS
 	}
 }
 
