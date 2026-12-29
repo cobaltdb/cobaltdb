@@ -13,7 +13,7 @@ func TestForeignKeySetNullNeedsNullableColumns(t *testing.T) {
 	db, _ := p2db(t)
 	defer func() { _ = db.Close() }()
 	ctx := context.Background()
-	mustExec(t, db, ctx, "CREATE TABLE fp (id INT PRIMARY KEY, u INT UNIQUE)")
+	mustExec(t, db, ctx, "CREATE TABLE fp (id INT PRIMARY KEY, u INT UNIQUE, UNIQUE (id, u))")
 	mustExec(t, db, ctx, "CREATE TABLE f4 (id INT PRIMARY KEY, c INT NOT NULL)")
 	mustExec(t, db, ctx, "CREATE TABLE f5 (id INT PRIMARY KEY, c INT, CONSTRAINT fz FOREIGN KEY (c) REFERENCES fp (id) ON DELETE SET NULL)")
 	cases := []struct{ q, want string }{

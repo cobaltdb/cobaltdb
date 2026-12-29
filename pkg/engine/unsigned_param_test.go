@@ -17,7 +17,7 @@ func TestUnsignedParametersAreNotWrapped(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE u (id INT PRIMARY KEY, n INTEGER)"); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE u (id INT PRIMARY KEY, n BIGINT)"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO u VALUES (1, ?)", uint64(math.MaxInt64)); err != nil {
@@ -26,7 +26,7 @@ func TestUnsignedParametersAreNotWrapped(t *testing.T) {
 	assertScalar(t, db, "SELECT n FROM u WHERE id = 1", int64(math.MaxInt64))
 	for _, v := range []uint64{1 << 63, math.MaxUint64} {
 		if _, err := db.Exec(ctx, "INSERT INTO u VALUES (2, ?)", v); err == nil {
-			t.Errorf("uint64 %d was stored; it does not fit a signed 64-bit INTEGER", v)
+			t.Errorf("uint64 %d was stored; it does not fit a signed 64-bit BIGINT", v)
 		}
 	}
 	assertScalar(t, db, "SELECT COUNT(*) FROM u", int64(1))

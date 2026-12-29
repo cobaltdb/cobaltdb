@@ -751,7 +751,7 @@ func TestBufferedCascadeUpdateUpdatesCommittedChild(t *testing.T) {
 func TestBufferedCascadeUpdatePropagatesThroughChain(t *testing.T) {
 	c, _ := createCatalogWithTxnManager(t)
 	bcExec(t, c, "CREATE TABLE fk_buf_chain_p (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
-	bcExec(t, c, "CREATE TABLE fk_buf_chain_c (id INTEGER PRIMARY KEY, pcode TEXT, FOREIGN KEY (pcode) REFERENCES fk_buf_chain_p(code) ON UPDATE CASCADE)")
+	bcExec(t, c, "CREATE TABLE fk_buf_chain_c (id INTEGER PRIMARY KEY, pcode TEXT UNIQUE, FOREIGN KEY (pcode) REFERENCES fk_buf_chain_p(code) ON UPDATE CASCADE)")
 	bcExec(t, c, "CREATE TABLE fk_buf_chain_g (id INTEGER PRIMARY KEY, ccode TEXT, FOREIGN KEY (ccode) REFERENCES fk_buf_chain_c(pcode) ON UPDATE CASCADE)")
 	bcExec(t, c, "INSERT INTO fk_buf_chain_p VALUES (1, 'A')")
 	bcExec(t, c, "INSERT INTO fk_buf_chain_c VALUES (10, 'A')")
@@ -778,7 +778,7 @@ func TestBufferedCascadeUpdatePropagatesThroughChain(t *testing.T) {
 func TestBufferedSetNullUpdatePropagatesThroughChain(t *testing.T) {
 	c, _ := createCatalogWithTxnManager(t)
 	bcExec(t, c, "CREATE TABLE fk_buf_setnull_chain_p (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
-	bcExec(t, c, "CREATE TABLE fk_buf_setnull_chain_c (id INTEGER PRIMARY KEY, pcode TEXT, FOREIGN KEY (pcode) REFERENCES fk_buf_setnull_chain_p(code) ON UPDATE SET NULL)")
+	bcExec(t, c, "CREATE TABLE fk_buf_setnull_chain_c (id INTEGER PRIMARY KEY, pcode TEXT UNIQUE, FOREIGN KEY (pcode) REFERENCES fk_buf_setnull_chain_p(code) ON UPDATE SET NULL)")
 	bcExec(t, c, "CREATE TABLE fk_buf_setnull_chain_g (id INTEGER PRIMARY KEY, ccode TEXT, FOREIGN KEY (ccode) REFERENCES fk_buf_setnull_chain_c(pcode) ON UPDATE SET NULL)")
 	bcExec(t, c, "INSERT INTO fk_buf_setnull_chain_p VALUES (1, 'A')")
 	bcExec(t, c, "INSERT INTO fk_buf_setnull_chain_c VALUES (10, 'A')")
@@ -805,7 +805,7 @@ func TestBufferedSetNullUpdatePropagatesThroughChain(t *testing.T) {
 func TestBufferedSetNullDeletePropagatesThroughChain(t *testing.T) {
 	c, _ := createCatalogWithTxnManager(t)
 	bcExec(t, c, "CREATE TABLE fk_buf_setnull_del_chain_p (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
-	bcExec(t, c, "CREATE TABLE fk_buf_setnull_del_chain_c (id INTEGER PRIMARY KEY, pcode TEXT, FOREIGN KEY (pcode) REFERENCES fk_buf_setnull_del_chain_p(code) ON DELETE SET NULL)")
+	bcExec(t, c, "CREATE TABLE fk_buf_setnull_del_chain_c (id INTEGER PRIMARY KEY, pcode TEXT UNIQUE, FOREIGN KEY (pcode) REFERENCES fk_buf_setnull_del_chain_p(code) ON DELETE SET NULL)")
 	bcExec(t, c, "CREATE TABLE fk_buf_setnull_del_chain_g (id INTEGER PRIMARY KEY, ccode TEXT, FOREIGN KEY (ccode) REFERENCES fk_buf_setnull_del_chain_c(pcode) ON UPDATE SET NULL)")
 	bcExec(t, c, "INSERT INTO fk_buf_setnull_del_chain_p VALUES (1, 'A')")
 	bcExec(t, c, "INSERT INTO fk_buf_setnull_del_chain_c VALUES (10, 'A')")
@@ -832,7 +832,7 @@ func TestBufferedSetNullDeletePropagatesThroughChain(t *testing.T) {
 func TestBufferedCascadeUpdateChainRestrictRollsBackStatement(t *testing.T) {
 	c, _ := createCatalogWithTxnManager(t)
 	bcExec(t, c, "CREATE TABLE fk_buf_restrict_chain_p (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
-	bcExec(t, c, "CREATE TABLE fk_buf_restrict_chain_c (id INTEGER PRIMARY KEY, pcode TEXT, FOREIGN KEY (pcode) REFERENCES fk_buf_restrict_chain_p(code) ON UPDATE CASCADE)")
+	bcExec(t, c, "CREATE TABLE fk_buf_restrict_chain_c (id INTEGER PRIMARY KEY, pcode TEXT UNIQUE, FOREIGN KEY (pcode) REFERENCES fk_buf_restrict_chain_p(code) ON UPDATE CASCADE)")
 	bcExec(t, c, "CREATE TABLE fk_buf_restrict_chain_g (id INTEGER PRIMARY KEY, ccode TEXT, FOREIGN KEY (ccode) REFERENCES fk_buf_restrict_chain_c(pcode) ON UPDATE RESTRICT)")
 	bcExec(t, c, "INSERT INTO fk_buf_restrict_chain_p VALUES (1, 'A')")
 	bcExec(t, c, "INSERT INTO fk_buf_restrict_chain_c VALUES (10, 'A')")
@@ -863,7 +863,7 @@ func TestBufferedCascadeUpdateChainRestrictRollsBackStatement(t *testing.T) {
 func TestBufferedSetNullDeleteChainRestrictRollsBackStatement(t *testing.T) {
 	c, _ := createCatalogWithTxnManager(t)
 	bcExec(t, c, "CREATE TABLE fk_buf_setnull_del_restrict_p (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
-	bcExec(t, c, "CREATE TABLE fk_buf_setnull_del_restrict_c (id INTEGER PRIMARY KEY, pcode TEXT, FOREIGN KEY (pcode) REFERENCES fk_buf_setnull_del_restrict_p(code) ON DELETE SET NULL)")
+	bcExec(t, c, "CREATE TABLE fk_buf_setnull_del_restrict_c (id INTEGER PRIMARY KEY, pcode TEXT UNIQUE, FOREIGN KEY (pcode) REFERENCES fk_buf_setnull_del_restrict_p(code) ON DELETE SET NULL)")
 	bcExec(t, c, "CREATE TABLE fk_buf_setnull_del_restrict_g (id INTEGER PRIMARY KEY, ccode TEXT, FOREIGN KEY (ccode) REFERENCES fk_buf_setnull_del_restrict_c(pcode) ON UPDATE RESTRICT)")
 	bcExec(t, c, "INSERT INTO fk_buf_setnull_del_restrict_p VALUES (1, 'A')")
 	bcExec(t, c, "INSERT INTO fk_buf_setnull_del_restrict_c VALUES (10, 'A')")
@@ -941,7 +941,9 @@ func TestBufferedSetDefaultActionsUpdateCommittedChild(t *testing.T) {
 
 func TestBufferedCompositeSetDefaultActionsUpdateCommittedChild(t *testing.T) {
 	c, _ := createCatalogWithTxnManager(t)
-	bcExec(t, c, "CREATE TABLE fk_buf_comp_setdefault_p (id INTEGER PRIMARY KEY, tenant_id INTEGER, code INTEGER, UNIQUE (tenant_id, code))")
+	bcExec(t, c, "CREATE TABLE fk_buf_comp_setdefault_p (id INTEGER PRIMARY KEY, tenant_id INTEGER, code INTEGER)")
+	// Direct catalog tests bypass the engine that builds table-level unique indexes.
+	bcExec(t, c, "CREATE UNIQUE INDEX fk_buf_comp_setdefault_p_key ON fk_buf_comp_setdefault_p (tenant_id, code)")
 	bcExec(t, c, "CREATE TABLE fk_buf_comp_setdefault_c (id INTEGER PRIMARY KEY, tenant_id INTEGER DEFAULT 0, code INTEGER DEFAULT 0, FOREIGN KEY (tenant_id, code) REFERENCES fk_buf_comp_setdefault_p(tenant_id, code) ON DELETE SET DEFAULT ON UPDATE SET DEFAULT)")
 	bcExec(t, c, "INSERT INTO fk_buf_comp_setdefault_p VALUES (1, 0, 0)")
 	bcExec(t, c, "INSERT INTO fk_buf_comp_setdefault_p VALUES (2, 1, 10)")
@@ -995,7 +997,9 @@ func TestBufferedSetDefaultInvalidDefaultRollsBackStatement(t *testing.T) {
 
 func TestBufferedCompositeSetDefaultRejectsDanglingDefaults(t *testing.T) {
 	c, _ := createCatalogWithTxnManager(t)
-	bcExec(t, c, "CREATE TABLE fk_buf_comp_setdefault_bad_p (id INTEGER PRIMARY KEY, tenant_id INTEGER, code INTEGER, UNIQUE (tenant_id, code))")
+	bcExec(t, c, "CREATE TABLE fk_buf_comp_setdefault_bad_p (id INTEGER PRIMARY KEY, tenant_id INTEGER, code INTEGER)")
+	// Direct catalog tests bypass the engine that builds table-level unique indexes.
+	bcExec(t, c, "CREATE UNIQUE INDEX fk_buf_comp_setdefault_bad_p_key ON fk_buf_comp_setdefault_bad_p (tenant_id, code)")
 	bcExec(t, c, "CREATE TABLE fk_buf_comp_setdefault_bad_c (id INTEGER PRIMARY KEY, tenant_id INTEGER DEFAULT 9, code INTEGER DEFAULT 9, FOREIGN KEY (tenant_id, code) REFERENCES fk_buf_comp_setdefault_bad_p(tenant_id, code) ON DELETE SET DEFAULT)")
 	bcExec(t, c, "INSERT INTO fk_buf_comp_setdefault_bad_p VALUES (1, 1, 10)")
 	bcExec(t, c, "INSERT INTO fk_buf_comp_setdefault_bad_c VALUES (10, 1, 10)")
@@ -1013,6 +1017,7 @@ func TestBufferedCompositeSetDefaultRejectsDanglingDefaults(t *testing.T) {
 	}
 
 	bcExec(t, c, "CREATE TABLE fk_buf_comp_setdefault_multi_p (id INTEGER PRIMARY KEY, tenant_id INTEGER, code INTEGER)")
+	bcExec(t, c, "CREATE UNIQUE INDEX fk_buf_comp_setdefault_multi_p_key ON fk_buf_comp_setdefault_multi_p (tenant_id, code)")
 	bcExec(t, c, "CREATE TABLE fk_buf_comp_setdefault_multi_c (id INTEGER PRIMARY KEY, tenant_id INTEGER DEFAULT 0, code INTEGER DEFAULT 0, FOREIGN KEY (tenant_id, code) REFERENCES fk_buf_comp_setdefault_multi_p(tenant_id, code) ON DELETE SET DEFAULT)")
 	bcExec(t, c, "INSERT INTO fk_buf_comp_setdefault_multi_p VALUES (1, 0, 0)")
 	bcExec(t, c, "INSERT INTO fk_buf_comp_setdefault_multi_p VALUES (2, 1, 10)")

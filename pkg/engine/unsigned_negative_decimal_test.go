@@ -16,7 +16,7 @@ func TestNegativeDecimalIntoUnsigned(t *testing.T) {
 		}
 	}
 	for _, q := range []string{"UPDATE un SET u = -0.3", "UPDATE un SET b = -2.25 / 7", "INSERT INTO un (u) VALUES (-0.001)", "INSERT INTO un (u) SELECT -0.3"} {
-		if _, err := db.Exec(ctx, q); err == nil || !strings.Contains(err.Error(), "out of range") {
+		if _, err := db.Exec(ctx, q); err == nil || !strings.Contains(strings.ToLower(err.Error()), "out of range") {
 			t.Errorf("%s: got %v, want out of range", q, err)
 		}
 	}
