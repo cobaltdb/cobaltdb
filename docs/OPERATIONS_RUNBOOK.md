@@ -279,5 +279,15 @@ SHOW REPLICA STATUS;
 - Catalog-level locking means DDL can block DML.
 - Replication (native WAL and MySQL v4 ROW binlog/GTID) does not provide
   automated failover consensus.
+- Native replication's `-replication-mode` decides what a master crash can
+  lose. `async` (the default) acknowledges a commit before any slave has it:
+  promoting the slave after a master crash loses the last acknowledged
+  transactions (in drills that killed the master under eight writers, up to
+  eight rows). `sync` acknowledges a commit only after a slave applied it
+  durably, so a promoted slave holds every acknowledged write; it may also
+  hold writes whose acknowledgement never reached the client. When no slave
+  acknowledges within `-replication-sync-timeout` (5s), `sync` logs a warning
+  and continues as `async`, while `full_sync` fails the write instead. In
+  `sync` mode each commit also waits a slave round trip.
 - Parser compatibility is broad but not strict SQL-standard validation; keep the
   SQL compatibility corpus updated when adding syntax.
