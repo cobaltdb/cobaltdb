@@ -229,13 +229,55 @@ Alert thresholds should be tuned per workload, but start with:
 4. Restore the latest verified backup if checks fail.
 5. Keep the corrupted copy for root-cause analysis.
 
+## Production Hardening Flags & MySQL Binlog/GTID Replication
+
+### Server Hardening Controls (`cobaltdb-server` & `config/cobaltdb.conf`)
+
+- `-local-infile=false` (`[mysql] local_infile = false`): Disables
+  `LOAD DATA LOCAL INFILE` server-wide (returns MySQL error `3948`).
+- `-max-local-infile-bytes <n>` (`[mysql] max_local_infile_bytes`): Bounds the
+  total payload bytes accepted in a single `LOAD DATA LOCAL INFILE` stream
+  (`0` = unlimited).
+- `-health-tls`: Serves `/health`, `/ready`, `/healthz`, `/metrics`,
+  `/metrics/prometheus`, and `/stats` over HTTPS using the server's `-tls`
+  certificate (recommended whenever `-remote-metrics` is enabled).
+- `-index-advisor=false` (`[server] index_advisor = false`): Disables
+  synchronous per-query index advisor analysis on latency-sensitive workloads.
+- `-server-id <n>` (`COBALTDB_SERVER_ID`): Sets a unique MySQL replication
+  server ID (`>= 1`) for outbound MySQL v4 ROW binlog streaming (`-binlog-dir`).
+
+### Inbound MySQL v4 GTID Replication
+
+An admin account (`1227` required for all replication statements) can configure
+inbound GTID replication from a MySQL 8.4 or CobaltDB primary:
+
+```sql
+CHANGE REPLICATION SOURCE TO
+  SOURCE_HOST='10.0.0.10',
+  SOURCE_PORT=3306,
+  SOURCE_USER='repl',
+  SOURCE_PASSWORD='...',
+  SOURCE_CONNECT_RETRY=5;
+START REPLICA;
+SHOW REPLICA STATUS;
+```
+
+- Configuration and applied GTID progress persist atomically to `replica.json`
+  (`0600`) in the data directory and auto-resume on server restart.
+- `SOURCE_SSL=1` is rejected explicitly (`1210`) rather than silently
+  downgrading to cleartext; tunnel over a private network or TLS proxy until
+  native inbound TLS is enabled.
+- For offline/one-shot replay or CLI sync, use `cobaltdb-cli binlog-apply` or
+  `cobaltdb-cli binlog-sync`.
+
 ## Known Operational Constraints
 
-- Isolation is read committed (InnoDB-style row locks for writes in explicit
-  transactions); there is no repeatable read except `START TRANSACTION WITH
-  CONSISTENT SNAPSHOT`.
+- Default transaction isolation is `REPEATABLE-READ` (first consistent read
+  establishes a snapshot view, matching MySQL 8.4) with InnoDB-style row locks
+  for writes; `READ-COMMITTED` is also supported via `SET TRANSACTION` or
+  `[mysql] transaction_isolation`.
 - Catalog-level locking means DDL can block DML.
-- Replication is master-slave (row-based from a master with a WAL), not
+- Replication (native WAL and MySQL v4 ROW binlog/GTID) does not provide
   automated failover consensus.
 - Parser compatibility is broad but not strict SQL-standard validation; keep the
   SQL compatibility corpus updated when adding syntax.
