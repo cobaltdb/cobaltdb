@@ -172,6 +172,13 @@ Minimum signals:
 
 - `/ready` status for load balancer routing.
 - `/health` status for liveness.
+- `/healthz` for the reason: all three answer 503 with an `error` field once
+  the database's write-ahead log has failed (a flush or fsync failed, e.g.
+  on a full disk); every commit then fails until the server restarts, so a
+  failing liveness probe asks the orchestrator for that restart. While
+  checkpoints fail but commits still succeed, `/healthz` stays 200 and adds
+  a `warning` (how many failed since when, and the error): the WAL is not
+  cut meanwhile and grows until a checkpoint succeeds.
 - `/metrics/prometheus` for query, storage, transaction, slow query, and runtime
   metrics.
 - `/transaction-metrics` for transaction counts, timeouts, and long-running
@@ -210,6 +217,22 @@ Alert thresholds should be tuned per workload, but start with:
 3. Check `Innodb_row_lock_current_waits` and `Innodb_deadlocks` (SHOW GLOBAL
    STATUS) and `SHOW FULL PROCESSLIST` for lock waits or deadlocks.
 4. Drain traffic and restart only after preserving logs and WAL files.
+
+### Disk Full
+
+Drill (a file size limit on the server process, eight writers): while the
+WAL could still grow, commits kept succeeding and only checkpoints failed
+(`/healthz` warning). When the WAL write failed, every later statement
+failed and the probes answered 503. After a restart no acknowledged row
+was missing and `CHECK TABLE` reported OK.
+
+1. Free space on the volume of the database file and its WAL (or grow it).
+   A server whose WAL failed does not resume by itself when space returns.
+2. Restart the server. The open replays the WAL; check `/ready`, then run
+   `CHECK TABLE` on the busiest tables.
+3. Clients saw errors for the statements that failed. A commit answered
+   with "commit applied but not durable" may or may not be in the restarted
+   database: check before retrying it.
 
 ### High Write Latency
 

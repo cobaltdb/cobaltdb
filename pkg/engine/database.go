@@ -74,6 +74,9 @@ type DB struct {
 	rootTree      *btree.BTree
 	registry      *btree.BTree // paged-tree registry (btree/registry.go), nil without one
 	metaFreeList  uint32       // meta page's FreeListID at open
+	// checkpointFail is the run of failed checkpoints since the last one
+	// that succeeded (nil: none), for CheckpointWarning.
+	checkpointFail atomic.Pointer[checkpointFailure]
 	// deadTuplesCounted closes when the background tombstone count of an
 	// open finishes (nil: none runs).
 	deadTuplesCounted chan struct{}

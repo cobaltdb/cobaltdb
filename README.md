@@ -306,7 +306,9 @@ the move to paged storage:
 ## Operations
 
 - **Health and metrics** on `-health-addr`: `/health` (liveness), `/ready`
-  (readiness), `/healthz`, `/metrics/prometheus`; `/stats`,
+  (readiness), `/healthz` (all 503 once the write-ahead log failed, e.g. on
+  a full disk; `/healthz` warns while checkpoints fail),
+  `/metrics/prometheus`; `/stats`,
   `/transaction-metrics`, `/circuit-breakers` and `/rate-limits` need the
   admin token.
 - **Status variables.** `SHOW STATUS` and `information_schema.GLOBAL_STATUS`

@@ -139,6 +139,12 @@ type ProductionServer struct {
 	mu               sync.RWMutex
 	running          bool
 	wg               sync.WaitGroup
+	// dbHealth reports the database's health (DB.HealthCheck); nil when
+	// the server has no database. Tests replace it.
+	dbHealth func() error
+	// dbWarning describes a degraded but serving database
+	// (DB.CheckpointWarning), "" when there is none. Tests replace it.
+	dbWarning func() string
 }
 
 // NewProductionServer creates a new production server
@@ -162,6 +168,10 @@ func NewProductionServer(db *engine.DB, config *ProductionConfig) *ProductionSer
 		Config:    config,
 		Lifecycle: NewLifecycle(config.Lifecycle),
 		logger:    config.Logger,
+	}
+	if db != nil {
+		ps.dbHealth = db.HealthCheck
+		ps.dbWarning = db.CheckpointWarning
 	}
 	ps.SetAdminToken(adminToken)
 
@@ -450,7 +460,40 @@ func (ps *ProductionServer) stopRateLimiter() {
 
 // IsHealthy returns true if the server is healthy
 func (ps *ProductionServer) IsHealthy() bool {
-	return ps.Lifecycle.IsRunning()
+	return ps.healthError() == nil
+}
+
+// healthError says why the server cannot serve: it is not running, or its
+// database failed (DB.HealthCheck: a failed write-ahead log refuses every
+// commit until a restart). The probes used to report a running server
+// healthy whatever its database answered.
+func (ps *ProductionServer) healthError() error {
+	if !ps.Lifecycle.IsRunning() {
+		return fmt.Errorf("server is %s", ps.Lifecycle.State())
+	}
+	if ps.dbHealth != nil {
+		if err := ps.dbHealth(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeHealthJSON writes a probe's JSON answer: 200 when healthy, else 503
+// with the reason.
+func (ps *ProductionServer) writeHealthJSON(w http.ResponseWriter, healthy, unhealthy map[string]interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	body := healthy
+	if err := ps.healthError(); err != nil {
+		body = unhealthy
+		body["error"] = err.Error()
+		w.WriteHeader(http.StatusServiceUnavailable)
+	} else {
+		w.WriteHeader(http.StatusOK)
+	}
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		ps.logErrorf("failed to write health response: %v", err)
+	}
 }
 
 // IsRunning returns true if the server is running
@@ -790,7 +833,19 @@ func (ps *ProductionServer) healthHandler() http.HandlerFunc {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		// Liveness: a database whose write-ahead log failed recovers only
+		// by a restart, which a failing liveness probe asks for. A server
+		// still starting or draining is alive.
 		w.Header().Set("Content-Type", "application/json")
+		if ps.dbHealth != nil {
+			if err := ps.dbHealth(); err != nil && !errors.Is(err, engine.ErrDatabaseClosed) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				if err := json.NewEncoder(w).Encode(map[string]interface{}{"status": "unhealthy", "error": err.Error()}); err != nil {
+					ps.logErrorf("failed to write health response: %v", err)
+				}
+				return
+			}
+		}
 		w.WriteHeader(http.StatusOK)
 		if _, err := w.Write([]byte(`{"status":"healthy"}`)); err != nil {
 			ps.logErrorf("failed to write health response: %v", err)
@@ -804,18 +859,7 @@ func (ps *ProductionServer) readyHandler() http.HandlerFunc {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		if ps.IsHealthy() {
-			w.WriteHeader(http.StatusOK)
-			if _, err := w.Write([]byte(`{"ready":true}`)); err != nil {
-				ps.logErrorf("failed to write ready response: %v", err)
-			}
-		} else {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			if _, err := w.Write([]byte(`{"ready":false}`)); err != nil {
-				ps.logErrorf("failed to write ready response: %v", err)
-			}
-		}
+		ps.writeHealthJSON(w, map[string]interface{}{"ready": true}, map[string]interface{}{"ready": false})
 	}
 }
 
@@ -825,9 +869,14 @@ func (ps *ProductionServer) healthzHandler() http.HandlerFunc {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		state := ps.Lifecycle.State()
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"state":"%s","healthy":%t}`, state.String(), ps.IsHealthy())
+		state := ps.Lifecycle.State().String()
+		healthy := map[string]interface{}{"state": state, "healthy": true}
+		if ps.dbWarning != nil {
+			if warning := ps.dbWarning(); warning != "" {
+				healthy["warning"] = warning
+			}
+		}
+		ps.writeHealthJSON(w, healthy, map[string]interface{}{"state": state, "healthy": false})
 	}
 }
 

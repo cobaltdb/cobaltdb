@@ -98,6 +98,16 @@ func (db *DB) HealthCheck() error {
 		return fmt.Errorf("backend not initialized")
 	}
 
+	// A failed write-ahead log (a flush or fsync failed, e.g. on a full
+	// disk, or a commit could not apply what it had logged) refuses every
+	// later commit until the database is reopened, and the trees it left
+	// may refuse reads too: the server serves nothing until it restarts.
+	if db.wal != nil {
+		if err := db.wal.Failure(); err != nil {
+			return fmt.Errorf("the write-ahead log failed, restart the server: %w", err)
+		}
+	}
+
 	return nil
 }
 
@@ -141,6 +151,12 @@ func (db *DB) Checkpoint() error {
 	if db.closed.Load() {
 		return ErrDatabaseClosed
 	}
+	err := db.checkpoint()
+	db.noteCheckpoint(err)
+	return err
+}
+
+func (db *DB) checkpoint() error {
 	// A slave applying a snapshot swaps db.wal, db.pool and db.catalog
 	// under db.mu: read them under it. Checkpoint read db.wal twice
 	// unlocked and could see it set, then nil (a panic), or flush a pool

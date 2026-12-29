@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The health endpoints (`/health`, `/ready`, `/healthz`) reported a
+  running server healthy whatever its database answered. Once the
+  write-ahead log failed (a disk-full drill: a WAL write past the file
+  size limit), every statement failed while load balancers kept routing
+  to the server. They now answer 503 with the reason, and `/healthz`
+  adds a warning while checkpoints fail (the WAL is not cut and grows):
+  `DB.HealthCheck` reports a failed WAL and `DB.CheckpointWarning` the
+  failing checkpoints.
 - A replication slave stopped right after applying a DDL (its schema
   saved, its applied position not yet) received the DDL again on restart
   and failed on it forever ("Duplicate key name", "Table already exists"),
