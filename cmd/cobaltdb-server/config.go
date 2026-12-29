@@ -34,6 +34,12 @@ type configFileValues struct {
 	MySQLWaitTimeout int
 	// MySQLAutoTLS is [mysql] auto_tls.
 	MySQLAutoTLS *bool
+	// LocalInfile is [mysql] local_infile.
+	LocalInfile *bool
+	// MaxLocalInfileBytes is [mysql] max_local_infile_bytes.
+	MaxLocalInfileBytes int64
+	// IndexAdvisor is [server] index_advisor.
+	IndexAdvisor *bool
 	// MultiDatabase is [mysql] multi_database.
 	MultiDatabase *bool
 	// SQLMode is [mysql] sql_mode, the server's sql_mode.
@@ -76,8 +82,8 @@ type configFileValues struct {
 // or auditing while looking configured.
 var knownConfigKeys = map[string]map[string]bool{
 	"server": {"host": true, "port": true, "max_connections": true, "connection_timeout": true,
-		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true, "memory_limit": true, "memory_return": true},
-	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true, "wait_timeout": true, "auto_tls": true, "multi_database": true, "sql_mode": true, "transaction_isolation": true},
+		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true, "memory_limit": true, "memory_return": true, "index_advisor": true},
+	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true, "wait_timeout": true, "auto_tls": true, "local_infile": true, "max_local_infile_bytes": true, "multi_database": true, "sql_mode": true, "transaction_isolation": true},
 	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "default_collation": true, "default_time_zone": true, "checkpoint_interval": true},
 	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
 	"monitoring": {"metrics_port": true, "slow_query_enabled": true, "slow_query_threshold": true},
@@ -238,6 +244,16 @@ func loadConfigFile(path string) (*configFileValues, error) {
 	cv.MySQLMaxAllowedPacket = parsePositiveInt("mysql", "max_allowed_packet")
 	cv.MySQLWaitTimeout = parsePositiveInt("mysql", "wait_timeout")
 	cv.MySQLAutoTLS = parseBool("mysql", "auto_tls")
+	cv.LocalInfile = parseBool("mysql", "local_infile")
+	if v, ok := vals[entry{"mysql", "max_local_infile_bytes"}]; ok {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			badValue("mysql", "max_local_infile_bytes", v, fmt.Errorf("must be a non-negative integer"))
+		} else {
+			cv.MaxLocalInfileBytes = n
+		}
+	}
+	cv.IndexAdvisor = parseBool("server", "index_advisor")
 	cv.MultiDatabase = parseBool("mysql", "multi_database")
 	if v, ok := vals[entry{"mysql", "sql_mode"}]; ok {
 		if err := engine.ValidateSQLMode(v); err != nil {

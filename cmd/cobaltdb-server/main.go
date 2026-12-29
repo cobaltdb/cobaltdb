@@ -115,6 +115,7 @@ func main() {
 		// Production features
 		healthAddr           = flag.String("health-addr", "127.0.0.1:8420", "health check HTTP address")
 		enableHealthServer   = flag.Bool("health-server", true, "enable health check HTTP server")
+		healthTLS            = flag.Bool("health-tls", false, "serve health/metrics HTTP endpoints over TLS using the server's -tls certificate")
 		enableCircuitBreaker = flag.Bool("circuit-breaker", true, "enable circuit breaker")
 		enableRetry          = flag.Bool("retry", true, "enable retry logic")
 		allowRemoteMetrics   = flag.Bool("remote-metrics", false, "allow Prometheus metrics endpoint from non-loopback clients")
@@ -168,7 +169,7 @@ func main() {
 			connectionTimeout: connectionTimeout, queryTimeout: queryTimeout,
 			authEnabled: authEnabled, tlsEnabled: tlsEnabled,
 			tlsCert: tlsCert, tlsKey: tlsKey, enableMySQL: enableMySQL,
-			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, mysqlAutoTLS: mysqlAutoTLS, healthAddr: healthAddr, multiDatabase: multiDatabase,
+			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, mysqlAutoTLS: mysqlAutoTLS, localInfile: localInfile, maxLocalInfileBytes: maxLocalInfileBytes, indexAdvisor: indexAdvisor, healthAddr: healthAddr, multiDatabase: multiDatabase,
 		})
 	}
 
@@ -362,6 +363,18 @@ func main() {
 	}
 
 	// Create production server
+	var healthTLSConfig *tls.Config
+	if *healthTLS {
+		if !*tlsEnabled || tlsConfig == nil {
+			log.Fatalf("-health-tls requires -tls to be enabled")
+		}
+		var err error
+		healthTLSConfig, err = server.LoadTLSConfig(tlsConfig)
+		if err != nil {
+			log.Fatalf("Failed to load TLS config for health server: %v", err)
+		}
+	}
+
 	prodConfig := &server.ProductionConfig{
 		Lifecycle: &server.LifecycleConfig{
 			ShutdownTimeout:      *shutdownTimeout,
@@ -379,6 +392,7 @@ func main() {
 		EnableRetry:          *enableRetry,
 		EnableHealthServer:   *enableHealthServer,
 		AllowRemoteMetrics:   *allowRemoteMetrics,
+		HealthTLSConfig:      healthTLSConfig,
 		AdminToken:           *adminToken,
 		Logger:               serverLogger,
 	}
@@ -597,6 +611,9 @@ type serverFlagValues struct {
 	mysqlMaxPacket                  *int
 	mysqlWaitTimeout                *int
 	mysqlAutoTLS                    *bool
+	localInfile                     *bool
+	maxLocalInfileBytes             *int64
+	indexAdvisor                    *bool
 	healthAddr                      *string
 	multiDatabase                   *bool
 }
@@ -655,6 +672,15 @@ func applyConfigDefaults(cv *configFileValues, explicit map[string]bool, values 
 	}
 	if !explicit["mysql-auto-tls"] && cv.MySQLAutoTLS != nil && values.mysqlAutoTLS != nil {
 		*values.mysqlAutoTLS = *cv.MySQLAutoTLS
+	}
+	if !explicit["local-infile"] && cv.LocalInfile != nil && values.localInfile != nil {
+		*values.localInfile = *cv.LocalInfile
+	}
+	if !explicit["max-local-infile-bytes"] && cv.MaxLocalInfileBytes > 0 && values.maxLocalInfileBytes != nil {
+		*values.maxLocalInfileBytes = cv.MaxLocalInfileBytes
+	}
+	if !explicit["index-advisor"] && cv.IndexAdvisor != nil && values.indexAdvisor != nil {
+		*values.indexAdvisor = *cv.IndexAdvisor
 	}
 	if !explicit["health-addr"] && cv.HealthAddr != "" {
 		*values.healthAddr = cv.HealthAddr
