@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-29
+
+### Added
+
+- **`cmd/cobaltdb-server` & Configuration:** Added `[monitoring] health_tls`,
+  `[replication] binlog_dir`, `[replication] server_id`, and `[storage]
+  wal_archive_dir` INI keys to `cmd/cobaltdb-server/config.go` and
+  `config/cobaltdb.conf` with strict validation and tests.
+- **Integration Testing:** Added `integration/hardening_e2e_test.go` covering
+  multi-database `1044` privilege enforcement, `SET PASSWORD ... REPLACE`
+  verification, `LOAD DATA LOCAL INFILE` server disable (`3948`) & byte cap,
+  and `SOURCE_SSL=1` explicit refusal (`1210`) over real MySQL TCP wire.
+
 ### Fixed
 
 - A server whose write-ahead log failed kept running and answered every
