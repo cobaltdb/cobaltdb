@@ -1159,6 +1159,13 @@ func (c *Catalog) DropTable(stmt *query.DropTableStmt) (err error) {
 		c.appendUndoEntry(entry)
 	}
 
+	// A temporary table's pages go back to the free list at once
+	// (discardTemporaryTreesLocked); other dropped trees are reclaimed
+	// at the next open.
+	if tableDef != nil && tableDef.Temporary {
+		defer c.discardTemporaryTreesLocked(tableDef, c.tableTrees[stmt.Table], tableIdxTrees)
+	}
+
 	// Clean up table data B-tree
 	delete(c.tableTrees, stmt.Table)
 

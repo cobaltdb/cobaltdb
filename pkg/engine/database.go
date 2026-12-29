@@ -627,7 +627,11 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		changed := new(bool)
 		ctx = context.WithValue(ctx, schemaChangeKey{}, changed)
 		defer func() {
-			if err == nil && (*changed || isSchemaDDL(stmt)) {
+			// A temporary table's DDL persists nothing: its definition
+			// is never saved and a crash rolls its pages back with the
+			// journal, so it does not flush the whole pool and truncate
+			// the WAL (about 75 ms a statement on a 20 ms-fsync disk).
+			if err == nil && (*changed || (isSchemaDDL(stmt) && !onTemporaryTable(stmt))) {
 				if explicitTxn {
 					if tid := db.catalog.CurrentTransactionID(); tid != 0 {
 						db.txnSchemaDDL.Store(tid, true)

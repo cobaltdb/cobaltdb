@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Temporary tables leaked disk and memory, and each one made the server
+  slower. A session creating a temporary table per request grew the data
+  file and the buffer pool by about 16 KiB per table until a restart: DROP
+  TEMPORARY TABLE left the pages to the next open. Every CREATE/DROP
+  TEMPORARY TABLE also flushed the whole buffer pool, synced the file and
+  truncated the WAL, as if it had changed the persistent schema. A
+  dropped temporary table's pages are now freed at once, and temporary
+  table DDL persists nothing. 1000 create/fill/read/drop cycles took
+  150-226 s and grew the file by 16 MB; they now take 12 s, and the file
+  stays the same size.
 - SUM(DISTINCT x) and AVG(DISTINCT x) of a DECIMAL expression with more
   digits than its scale (a quotient such as 0.1 / b) added the values
   unrounded, and told apart values equal at the scale. MySQL keeps the

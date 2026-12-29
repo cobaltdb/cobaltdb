@@ -3767,7 +3767,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (aliased by their old name), DML/DDL/SHOW targets (`visitTableNames`;
   add new statement kinds there), CTE names shadowing. DROP TEMPORARY TABLE
   drops temporary tables only (`DropTableStmt.Temporary`);
-  `ReleaseSessionLocks` drops the session's temporary tables. SHOW
+  `ReleaseSessionLocks` drops the session's temporary tables. A
+  temporary table's DDL skips `persistSchema` (`onTemporaryTable` in
+  `execute`: nothing of it is persisted, and the journal rolls its pages
+  back after a crash), and DROP frees its trees' pages at once
+  (`discardTemporaryTreesLocked`, `catalog_temp_table_pages.go`) unless
+  the session's transaction holds buffered writes or undo entries. SHOW
   CREATE and error messages show the given name, and so do generated CHECK names
   (`catalog.GivenTableName`, `checkTableName`). `query.CloneStatement`
   keeps shared nodes shared (`astCloner`): a multi-table DELETE pairs its
@@ -4029,7 +4034,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   successful flush stopped referencing (`releaseUnusedPagesLocked`), and on
   open `DB.reclaimUnreferencedPages` frees every page no loaded tree
   references (`Catalog.ReferencedPages`). Pages of tables/indexes dropped in
-  a running database are only reclaimed on the next open: the DROP may still
+  a running database (temporary tables aside) are only reclaimed on the next open: the DROP may still
   be rolled back and other transactions may hold the tree. The file never
   shrinks. Reusing a page before the next checkpoint is crash-safe because
   the rollback journal restores the last consistent image.
