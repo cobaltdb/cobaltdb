@@ -521,7 +521,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3572
 	case errors.Is(err, catalog.ErrAutoIncrementExhausted):
 		return 1467
-	case errors.Is(err, engine.ErrTableLockWaitTimeout), errors.Is(err, catalog.ErrLockWaitTimeout):
+	case errors.Is(err, engine.ErrTableLockWaitTimeout), errors.Is(err, catalog.ErrLockWaitTimeout),
+		errors.Is(err, engine.ErrHotBackupInProgress):
 		return 1205
 	case errors.As(err, new(*engine.ErrTableReadLocked)):
 		return 1099

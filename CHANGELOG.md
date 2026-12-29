@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CHECK TABLE` saw an empty table. Scans now read past it. The rows were
   never lost on disk: databases written by 0.21.0 and earlier read
   correctly again without a migration.
+- Schema DDL issued while a hot backup copies the database file now waits
+  for the copy to end, as MySQL's DDL waits for its backup lock, instead
+  of failing at once ("schema changes are not allowed while a hot backup
+  is in progress", now only after five minutes, as error 1205). A DDL that
+  began just before a backup no longer fails after its change went live
+  with "persist schema: ... page flushing is suspended", which left the
+  catalog unwritten until the next checkpoint.
 
 ## [0.21.0] - 2026-12-29
 

@@ -35,9 +35,10 @@ func toUpperFast(s string) string { return util.ToUpperFast(s) }
 var (
 	ErrDatabaseClosed = errors.New("database is closed")
 	ErrInvalidPath    = errors.New("invalid database path")
-	// ErrHotBackupInProgress is returned for schema DDL issued while a hot
-	// backup is copying the database file: persisting the schema would write
-	// pages into the file mid-copy and leave an unrestorable backup.
+	// ErrHotBackupInProgress is returned for schema DDL that waited
+	// hotBackupDDLWait for a hot backup to finish copying the database file:
+	// persisting the schema would write pages into the file mid-copy and
+	// leave an unrestorable backup, so DDL waits for the copy to end.
 	ErrHotBackupInProgress = errors.New("schema changes are not allowed while a hot backup is in progress")
 	// ErrIsolationNotSupported is returned when a transaction requests an
 	// isolation level the engine cannot provide. Serializable used to be
@@ -411,6 +412,14 @@ func (db *DB) persistSchema() error {
 	if db.path == ":memory:" || db.catalog == nil || db.pool == nil {
 		return nil
 	}
+	// A hot backup holds backupMu while it copies the file with flushing
+	// suspended: wait for it rather than fail. A DDL that began before the
+	// backup did ran, committed and then failed here ("page flushing is
+	// suspended"), leaving the change live but its catalog unwritten, so a
+	// crash before the next checkpoint replayed WAL records the DDL had
+	// rewritten against the old schema.
+	db.backupMu.Lock()
+	defer db.backupMu.Unlock()
 	db.flushMu.Lock()
 	defer db.flushMu.Unlock()
 	if err := db.catalog.Save(); err != nil {
@@ -566,8 +575,10 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 	// Flush the catalog schema to disk after a successful DDL so it survives an
 	// unclean shutdown before the first checkpoint. Registered before the
 	// autocommit defer below so it runs *after* the commit (defers are LIFO).
-	if isSchemaDDL(stmt) && db.hotBackupActive.Load() {
-		return Result{}, ErrHotBackupInProgress
+	if isSchemaDDL(stmt) {
+		if err := db.waitForHotBackup(ctx); err != nil {
+			return Result{}, err
+		}
 	}
 	if _, rollback := stmt.(*query.RollbackStmt); rollback || isSchemaDDL(stmt) {
 		// Whatever the outcome (a ROLLBACK may undo DDL): SchemaVersion

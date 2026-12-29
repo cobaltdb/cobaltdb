@@ -4265,10 +4265,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   bytes take ~500 MB of heap, 2M insert in 40 s, a checkpoint rewrites
   each tree (~5 s at 2M rows, without stopping writes). A flush
   serializes shard by shard under each shard's read lock (`flushLocked`).
-- **Hot backup refuses schema DDL** — while a hot backup copies the file, DDL
-  returns `ErrHotBackupInProgress` and explicit pool flushes return
-  `storage.ErrFlushSuspended`, because persisting the schema mid-copy produced
-  backups that verified but could not be opened. Encrypted backups carry the
+- **Hot backup defers schema DDL** — while a hot backup copies the file,
+  schema DDL waits for the copy to end (`waitForHotBackup`,
+  `hot_backup_wait.go`; up to `hotBackupDDLWait`, then
+  `ErrHotBackupInProgress`, sent as 1205, or the statement's context ends
+  it), as MySQL's DDL waits for its backup lock, and `persistSchema` takes
+  `backupMu`, so a DDL that began before the backup waits there instead of
+  failing with "page flushing is suspended" after its change went live.
+  Explicit pool flushes return `storage.ErrFlushSuspended` meanwhile,
+  because persisting the schema mid-copy produced backups that verified but
+  could not be opened. Encrypted backups carry the
   KDF salt in their metadata and restore it alongside the data file.
 
 ## Security Features
