@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while the checkpoint, vacuum and analyze jobs and the event scheduler
   read them unlocked (data races; a checkpoint could read the WAL as set
   and then as nil). They now read them under the database lock.
+- Opening an encrypted database with the wrong key now says that the key
+  is wrong (it said "decryption failed: cipher: message authentication
+  failed"), and opening it without a key says that the file is encrypted
+  (it said "page is corrupted", which sends an operator to restore a
+  backup of a database that is fine).
 
 ## [0.21.1] - 2026-12-29
 

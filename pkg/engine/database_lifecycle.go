@@ -1105,11 +1105,23 @@ func (db *DB) loadExisting() error {
 	// Read meta page
 	metaPage := storage.NewPage(0, storage.PageTypeMeta)
 	if _, err := storage.ReadFullAt(db.backend, metaPage.Data, 0); err != nil {
+		if errors.Is(err, storage.ErrDecryptionFailed) {
+			// "cipher: message authentication failed" alone did not say
+			// that a wrong key is the likely cause.
+			return fmt.Errorf("cannot decrypt the database file: the encryption key is wrong, or the file is damaged: %w", err)
+		}
 		return fmt.Errorf("failed to read meta page: %w", err)
 	}
 
 	var meta storage.MetaPage
 	if err := meta.Deserialize(metaPage.Data); err != nil {
+		if len(db.options.Security.EncryptionKey) == 0 && db.path != ":memory:" {
+			// An encrypted file opened without its key read as "page is
+			// corrupted", which sends an operator to restore a backup.
+			if salt := filepath.Clean(db.path) + ".salt"; fileExists(salt) {
+				return fmt.Errorf("the database file is encrypted (%s exists): open it with its encryption key (encryption_key_file): %w", salt, err)
+			}
+		}
 		return fmt.Errorf("failed to deserialize meta page: %w", err)
 	}
 
@@ -1916,4 +1928,10 @@ func (db *DB) ServerUUID() string {
 		return ""
 	}
 	return db.catalog.ServerUUID()
+}
+
+// fileExists reports whether path names an existing file.
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
