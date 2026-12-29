@@ -1289,7 +1289,9 @@ func (m *Manager) connectToMaster() (*bufio.Reader, error) {
 func (m *Manager) runSlaveLoop(reader *bufio.Reader) {
 	defer m.wg.Done()
 
+	backoff := slaveReconnectBaseDelay
 	for {
+		before := atomic.LoadUint64(&m.lastApplied)
 		err := m.streamFromMaster(reader)
 		m.closeMasterConn()
 		if m.stopped() {
@@ -1297,7 +1299,13 @@ func (m *Manager) runSlaveLoop(reader *bufio.Reader) {
 		}
 		m.callOnDisconnect("master", err)
 
-		backoff := slaveReconnectBaseDelay
+		// A stream that applied nothing (an entry failing to apply on
+		// every delivery) backs off like a failed connection; resetting
+		// the delay after each successful connect reconnected about twenty
+		// times a second.
+		if atomic.LoadUint64(&m.lastApplied) > before {
+			backoff = slaveReconnectBaseDelay
+		}
 		for {
 			select {
 			case <-m.stopCh:
@@ -1306,15 +1314,15 @@ func (m *Manager) runSlaveLoop(reader *bufio.Reader) {
 			}
 
 			newReader, connErr := m.connectToMaster()
+			backoff *= 2
+			if backoff > slaveReconnectMaxDelay {
+				backoff = slaveReconnectMaxDelay
+			}
 			if connErr == nil {
 				reader = newReader
 				break
 			}
 			m.callOnDisconnect("master", connErr)
-			backoff *= 2
-			if backoff > slaveReconnectMaxDelay {
-				backoff = slaveReconnectMaxDelay
-			}
 		}
 	}
 }

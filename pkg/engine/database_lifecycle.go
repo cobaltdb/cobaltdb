@@ -1024,6 +1024,14 @@ func (db *DB) initializeCommonComponents() error {
 		if role == replication.RoleSlave {
 			db.catalog.SetServerReadOnly(true) // @@read_only = 1
 		}
+		if role == replication.RoleMaster {
+			// Its own entries are numbered afresh: a position kept from
+			// when it was a slave must not reach its slaves' snapshots
+			// (a snapshot saves the catalog first).
+			if err := db.catalog.ClearReplicationPosition(); err != nil {
+				return err
+			}
+		}
 		if role == replication.RoleMaster && db.wal != nil {
 			// Row-based: a transaction's committed writes, not its text.
 			db.replRowMode = true
@@ -1792,6 +1800,8 @@ func (db *DB) startScheduler() {
 
 func (db *DB) runAutoVacuumJob(threshold float64) error {
 	db.waitDeadTupleCount()
+	db.mu.RLock() // a replication snapshot replaces db.catalog under db.mu
+	defer db.mu.RUnlock()
 	tables := db.catalog.ListTablesNeedingVacuum(threshold)
 	for _, tableName := range tables {
 		if err := db.catalog.VacuumTable(tableName, db.options.Maintenance.AutoVacuumRetention); err != nil {
@@ -1810,6 +1820,8 @@ func (db *DB) runAutoVacuumJob(threshold float64) error {
 // runAnalyzeJob runs ANALYZE on all tables to update query planner statistics.
 
 func (db *DB) runAnalyzeJob() error {
+	db.mu.RLock() // a replication snapshot replaces db.catalog under db.mu
+	defer db.mu.RUnlock()
 	tables := db.catalog.ListTables()
 	for _, tableName := range tables {
 		if err := db.catalog.Analyze(tableName); err != nil {
@@ -1860,7 +1872,10 @@ func (db *DB) walCheckpointBytes() int64 {
 
 // checkpointIfWALLarger checkpoints when the WAL file is larger than limit.
 func (db *DB) checkpointIfWALLarger(limit int64) error {
-	if db.path == ":memory:" || db.wal == nil {
+	db.mu.RLock() // a replication snapshot replaces db.wal under db.mu
+	noWAL := db.wal == nil
+	db.mu.RUnlock()
+	if db.path == ":memory:" || noWAL {
 		return nil
 	}
 	info, err := os.Stat(db.path + ".wal")

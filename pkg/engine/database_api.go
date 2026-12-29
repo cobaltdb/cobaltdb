@@ -141,6 +141,12 @@ func (db *DB) Checkpoint() error {
 	if db.closed.Load() {
 		return ErrDatabaseClosed
 	}
+	// A slave applying a snapshot swaps db.wal, db.pool and db.catalog
+	// under db.mu: read them under it. Checkpoint read db.wal twice
+	// unlocked and could see it set, then nil (a panic), or flush a pool
+	// the snapshot had discarded.
+	db.mu.RLock()
+	defer db.mu.RUnlock()
 
 	// Skip checkpoint if a hot backup is active — backup holds backupMu exclusively
 	// to ensure the file copy is point-in-time consistent. backupMu also

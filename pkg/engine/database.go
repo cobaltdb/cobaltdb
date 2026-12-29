@@ -408,7 +408,17 @@ func (db *DB) SchemaVersion() uint64 {
 // DDL is not logged in the WAL, so the schema must also survive a rollback of
 // the storage journal: every tree is flushed under flushMu (no commit window
 // can be mid-flush) and the journal epoch ends on that consistent image.
-func (db *DB) persistSchema() error {
+func (db *DB) persistSchema() error { return db.persistSchemaAt(0) }
+
+// replAppliedKey marks the context of a statement a slave applies from its
+// master, holding the entry's replication position, which persistSchemaAt
+// saves with the schema.
+type replAppliedKey struct{}
+
+// persistSchemaAt is persistSchema saving pos (when not 0) as the catalog's
+// replication position in the same image: a slave applying a replicated
+// DDL then knows after a restart that every entry up to it is applied.
+func (db *DB) persistSchemaAt(pos uint64) error {
 	if db.path == ":memory:" || db.catalog == nil || db.pool == nil {
 		return nil
 	}
@@ -422,6 +432,11 @@ func (db *DB) persistSchema() error {
 	defer db.backupMu.Unlock()
 	db.flushMu.Lock()
 	defer db.flushMu.Unlock()
+	if pos != 0 {
+		if err := db.catalog.SetReplicationPosition(pos); err != nil {
+			return err
+		}
+	}
 	if err := db.catalog.Save(); err != nil {
 		return err
 	}
@@ -616,7 +631,8 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 					}
 					return
 				}
-				if ferr := db.persistSchema(); ferr != nil {
+				pos, _ := ctx.Value(replAppliedKey{}).(uint64)
+				if ferr := db.persistSchemaAt(pos); ferr != nil {
 					err = fmt.Errorf("persist schema: %w", ferr)
 				}
 			}

@@ -52,6 +52,9 @@ func (db *DB) applyReplicatedStatement(entry *replication.WALEntry) error {
 	if replication.IsRowsPayload(entry.Data) {
 		return db.applyReplicatedRows(entry)
 	}
+	if db.replicatedAlready(entry) {
+		return nil
+	}
 	payload, err := replication.DecodeStatementPayload(entry.Data)
 	if err != nil {
 		return fmt.Errorf("replication: cannot decode entry LSN %d: %w", entry.LSN, err)
@@ -62,13 +65,33 @@ func (db *DB) applyReplicatedStatement(entry *replication.WALEntry) error {
 	// 1824 otherwise), so the slave applies it without checks, as MySQL
 	// replicas do.
 	defer db.catalog.DisableForeignKeyChecks()()
-	if _, err := db.Exec(context.Background(), payload.SQL, payload.Args...); err != nil {
+	ctx := context.WithValue(context.Background(), replAppliedKey{}, entry.LSN)
+	if _, err := db.Exec(ctx, payload.SQL, payload.Args...); err != nil {
 		if log := db.options.CoreStorage.Logger; log != nil {
 			log.Errorf("replication: failed to apply LSN %d (%q): %v", entry.LSN, payload.SQL, err)
 		}
 		return fmt.Errorf("replication: failed to apply LSN %d: %w", entry.LSN, err)
 	}
 	return nil
+}
+
+// replicatedAlready reports an entry at or before the replication position
+// saved with the last replicated DDL (persistSchemaAt): the slave applied it
+// and it is durable, but stopped before its state file said so. Applying it
+// again failed for DDL (1061 for CREATE INDEX, on every reconnect) and would
+// write rows of an earlier entry over a table the DDL changed.
+func (db *DB) replicatedAlready(entry *replication.WALEntry) bool {
+	if db.catalog == nil {
+		return false
+	}
+	pos := db.catalog.ReplicationPosition()
+	if pos == 0 || entry.LSN > pos {
+		return false
+	}
+	if log := db.options.CoreStorage.Logger; log != nil {
+		log.Infof("replication: entry LSN %d is already applied (saved position %d)", entry.LSN, pos)
+	}
+	return true
 }
 
 // replChunkBuffer collects the chunks of one replicated transaction.
@@ -92,6 +115,9 @@ func (b *replChunkBuffer) reset() {
 // them and a reconnect resends them). Applied chunk by chunk, readers saw
 // part of the transaction, and a slave stopping between chunks kept it.
 func (db *DB) applyReplicatedRows(entry *replication.WALEntry) error {
+	if db.replicatedAlready(entry) {
+		return nil
+	}
 	payload, err := replication.DecodeRowsPayload(entry.Data)
 	if err != nil {
 		return fmt.Errorf("replication: cannot decode entry LSN %d: %w", entry.LSN, err)
@@ -287,6 +313,11 @@ func (db *DB) applyReplicationSnapshot(data []byte, lsn uint64) error {
 	}
 
 	if err := db.reloadSnapshotStateLocked(); err != nil {
+		return err
+	}
+	// The snapshot holds every entry up to lsn; a position the master's
+	// file may carry belongs to another numbering.
+	if err := db.catalog.SetReplicationPosition(lsn); err != nil {
 		return err
 	}
 	if err := db.appendSnapshotCheckpointLocked(lsn); err != nil {

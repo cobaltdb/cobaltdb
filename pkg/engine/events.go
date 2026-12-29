@@ -65,11 +65,14 @@ func (db *DB) stopEventScheduler() {
 
 // runDueEvents runs every enabled event due at now.
 func (db *DB) runDueEvents(now time.Time) {
-	if !db.catalog.HasEvents() {
+	// A replica first: it gets the master's event writes, as MySQL's
+	// SLAVESIDE_DISABLED events, and a snapshot it applies replaces
+	// db.catalog under db.mu, which this goroutine does not hold.
+	if mgr := db.replicationMgr; mgr != nil && mgr.Role() == replication.RoleSlave {
 		return
 	}
-	if mgr := db.replicationMgr; mgr != nil && mgr.Role() == replication.RoleSlave {
-		return // a replica gets the master's event writes, as MySQL's SLAVESIDE_DISABLED events
+	if !db.catalog.HasEvents() {
+		return
 	}
 	for _, ev := range db.catalog.Events() {
 		if ev.Disabled {

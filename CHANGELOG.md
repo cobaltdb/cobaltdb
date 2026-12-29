@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A replication slave stopped right after applying a DDL (its schema
+  saved, its applied position not yet) received the DDL again on restart
+  and failed on it forever ("Duplicate key name", "Table already exists"),
+  reconnecting about twenty times a second, until the master restarted
+  and sent a snapshot; row entries before an ALTER TABLE in the resent
+  window would have been written again over the new column layout. A
+  replicated DDL now saves its position with the schema and the slave
+  skips entries up to it, and a connection that applies nothing backs off
+  as a failed one does.
+- A slave applying a snapshot replaced its WAL, buffer pool and catalog
+  while the checkpoint, vacuum and analyze jobs and the event scheduler
+  read them unlocked (data races; a checkpoint could read the WAL as set
+  and then as nil). They now read them under the database lock.
+
 ## [0.21.1] - 2026-12-29
 
 ### Added
