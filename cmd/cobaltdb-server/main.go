@@ -86,28 +86,31 @@ func main() {
 	serverLogger := configureServerLogging(logFormat, os.Stderr)
 
 	var (
-		showVersion       = flag.Bool("version", false, "print version and exit")
-		dataDir           = flag.String("data", "./data", "data directory")
-		address           = flag.String("addr", "127.0.0.1:4200", "wire protocol address")
-		mysqlAddr         = flag.String("mysql-addr", "127.0.0.1:3307", "MySQL protocol address")
-		enableMySQL       = flag.Bool("mysql", true, "enable MySQL protocol")
-		mysqlWaitTimeout  = flag.Int("mysql-wait-timeout", 28800, "seconds a MySQL connection may stay idle before the server closes it (MySQL's wait_timeout)")
-		mysqlMaxPacket    = flag.Int("mysql-max-allowed-packet", 64<<20, "largest statement a MySQL client may send, in bytes (MySQL's max_allowed_packet; 1 KiB to 1 GiB)")
-		multiDatabase     = flag.Bool("multi-database", false, "keep each MySQL database (CREATE DATABASE, USE) as its own engine database under <data>/databases/<name>; without it every database name refers to the one database. Names the default database already knows stay with it")
-		mysqlAutoTLS      = flag.Bool("mysql-auto-tls", true, "without -tls, offer optional TLS on the MySQL protocol with a self-signed certificate kept in the data directory (MySQL's auto_generate_certs; clients that require TLS, such as MariaDB 11.4+ tools, need it)")
-		mysqlAuthPlugin   = flag.String("mysql-auth-plugin", "caching_sha2_password", "authentication plugin the MySQL handshake announces: caching_sha2_password or mysql_native_password (clients may answer with either)")
-		inMemory          = flag.Bool("memory", false, "use in-memory storage")
-		cacheSize         = flag.Int("cache", 32768, "buffer pool size in 4 KiB pages (32768 = 128 MiB)")
-		maxConnections    = flag.Int("max-connections", 0, "maximum concurrent connections (0 = default)")
-		connectionTimeout = flag.Duration("connection-timeout", 0, "connection acquisition/read timeout (0 = default)")
-		queryTimeout      = flag.Duration("query-timeout", 0, "statement timeout (0 = none, as in MySQL)")
-		authEnabled       = flag.Bool("auth", true, "enable authentication")
-		adminUser         = flag.String("admin-user", "admin", "default admin username")
-		adminPass         = flag.String("admin-pass", "", "admin password (generated securely if not set)")
-		tlsEnabled        = flag.Bool("tls", false, "enable TLS")
-		tlsCert           = flag.String("tls-cert", "", "TLS certificate file")
-		tlsKey            = flag.String("tls-key", "", "TLS key file")
-		tlsGenCert        = flag.Bool("tls-gen-cert", false, "auto-generate self-signed TLS certificate")
+		showVersion         = flag.Bool("version", false, "print version and exit")
+		dataDir             = flag.String("data", "./data", "data directory")
+		address             = flag.String("addr", "127.0.0.1:4200", "wire protocol address")
+		mysqlAddr           = flag.String("mysql-addr", "127.0.0.1:3307", "MySQL protocol address")
+		enableMySQL         = flag.Bool("mysql", true, "enable MySQL protocol")
+		mysqlWaitTimeout    = flag.Int("mysql-wait-timeout", 28800, "seconds a MySQL connection may stay idle before the server closes it (MySQL's wait_timeout)")
+		mysqlMaxPacket      = flag.Int("mysql-max-allowed-packet", 64<<20, "largest statement a MySQL client may send, in bytes (MySQL's max_allowed_packet; 1 KiB to 1 GiB)")
+		localInfile         = flag.Bool("local-infile", true, "allow MySQL LOAD DATA LOCAL INFILE transfers (set false to refuse with error 3948)")
+		maxLocalInfileBytes = flag.Int64("max-local-infile-bytes", 0, "maximum bytes accepted in a single LOAD DATA LOCAL INFILE stream (0 = unlimited)")
+		indexAdvisor        = flag.Bool("index-advisor", true, "enable per-query index advisor pattern analysis on the hot query path")
+		multiDatabase       = flag.Bool("multi-database", false, "keep each MySQL database (CREATE DATABASE, USE) as its own engine database under <data>/databases/<name>; without it every database name refers to the one database. Names the default database already knows stay with it")
+		mysqlAutoTLS        = flag.Bool("mysql-auto-tls", true, "without -tls, offer optional TLS on the MySQL protocol with a self-signed certificate kept in the data directory (MySQL's auto_generate_certs; clients that require TLS, such as MariaDB 11.4+ tools, need it)")
+		mysqlAuthPlugin     = flag.String("mysql-auth-plugin", "caching_sha2_password", "authentication plugin the MySQL handshake announces: caching_sha2_password or mysql_native_password (clients may answer with either)")
+		inMemory            = flag.Bool("memory", false, "use in-memory storage")
+		cacheSize           = flag.Int("cache", 32768, "buffer pool size in 4 KiB pages (32768 = 128 MiB)")
+		maxConnections      = flag.Int("max-connections", 0, "maximum concurrent connections (0 = default)")
+		connectionTimeout   = flag.Duration("connection-timeout", 0, "connection acquisition/read timeout (0 = default)")
+		queryTimeout        = flag.Duration("query-timeout", 0, "statement timeout (0 = none, as in MySQL)")
+		authEnabled         = flag.Bool("auth", true, "enable authentication")
+		adminUser           = flag.String("admin-user", "admin", "default admin username")
+		adminPass           = flag.String("admin-pass", "", "admin password (generated securely if not set)")
+		tlsEnabled          = flag.Bool("tls", false, "enable TLS")
+		tlsCert             = flag.String("tls-cert", "", "TLS certificate file")
+		tlsKey              = flag.String("tls-key", "", "TLS key file")
+		tlsGenCert          = flag.Bool("tls-gen-cert", false, "auto-generate self-signed TLS certificate")
 
 		// Production features
 		healthAddr           = flag.String("health-addr", "127.0.0.1:8420", "health check HTTP address")
@@ -335,6 +338,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to open database: %v", err)
 	}
+	db.SetIndexAdvisorEnabled(*indexAdvisor)
 
 	log.Printf("CobaltDB %s Production Server starting...", version)
 	if !*inMemory {
@@ -462,6 +466,11 @@ func main() {
 		if err := mysqlSrv.SetWaitTimeout(time.Duration(*mysqlWaitTimeout) * time.Second); err != nil {
 			log.Fatalf("Invalid -mysql-wait-timeout: %v", err)
 		}
+		mysqlSrv.SetLocalInfileEnabled(*localInfile)
+		if *maxLocalInfileBytes < 0 {
+			log.Fatalf("Invalid -max-local-infile-bytes: must be >= 0 (got %d)", *maxLocalInfileBytes)
+		}
+		mysqlSrv.SetMaxLocalInfileBytes(*maxLocalInfileBytes)
 		// Share the wire server's authenticator so both protocols use the same user store
 		if *authEnabled {
 			mysqlSrv.SetAuthenticator(srv.GetAuthenticator())
