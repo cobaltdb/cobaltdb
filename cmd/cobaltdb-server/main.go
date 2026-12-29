@@ -169,7 +169,7 @@ func main() {
 			connectionTimeout: connectionTimeout, queryTimeout: queryTimeout,
 			authEnabled: authEnabled, tlsEnabled: tlsEnabled,
 			tlsCert: tlsCert, tlsKey: tlsKey, enableMySQL: enableMySQL,
-			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, mysqlAutoTLS: mysqlAutoTLS, localInfile: localInfile, maxLocalInfileBytes: maxLocalInfileBytes, indexAdvisor: indexAdvisor, healthAddr: healthAddr, healthTLS: healthTLS, multiDatabase: multiDatabase,
+			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, mysqlAutoTLS: mysqlAutoTLS, localInfile: localInfile, maxLocalInfileBytes: maxLocalInfileBytes, indexAdvisor: indexAdvisor, healthAddr: healthAddr, healthTLS: healthTLS, multiDatabase: multiDatabase, binlogDir: binlogDir, serverID: serverID,
 		})
 	}
 
@@ -620,6 +620,8 @@ type serverFlagValues struct {
 	healthAddr                      *string
 	healthTLS                       *bool
 	multiDatabase                   *bool
+	binlogDir                       *string
+	serverID                        *uint
 }
 
 func applyConfigDefaults(cv *configFileValues, explicit map[string]bool, values serverFlagValues) {
@@ -691,6 +693,12 @@ func applyConfigDefaults(cv *configFileValues, explicit map[string]bool, values 
 	}
 	if !explicit["health-tls"] && cv.HealthTLS != nil && values.healthTLS != nil {
 		*values.healthTLS = *cv.HealthTLS
+	}
+	if !explicit["binlog-dir"] && cv.BinlogDir != "" && values.binlogDir != nil {
+		*values.binlogDir = cv.BinlogDir
+	}
+	if !explicit["server-id"] && cv.ServerID >= 1 && values.serverID != nil {
+		*values.serverID = cv.ServerID
 	}
 }
 

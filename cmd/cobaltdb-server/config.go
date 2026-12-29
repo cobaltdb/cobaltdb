@@ -75,6 +75,10 @@ type configFileValues struct {
 	SlowQueryThreshold time.Duration
 	// Replication is the [replication] section (applyReplicationOptions).
 	Replication replicationConfigValues
+	// BinlogDir is [replication] binlog_dir.
+	BinlogDir string
+	// ServerID is [replication] server_id (>= 1).
+	ServerID uint
 }
 
 // knownConfigKeys lists every key the server honors, per section. Any other
@@ -90,7 +94,8 @@ var knownConfigKeys = map[string]map[string]bool{
 	"monitoring": {"metrics_port": true, "health_tls": true, "slow_query_enabled": true, "slow_query_threshold": true},
 	"logging":    {"log_format": true},
 	"replication": {"role": true, "listen": true, "master": true, "mode": true, "token_file": true,
-		"tls_cert_file": true, "tls_key_file": true, "tls_ca_file": true, "tls_server_name": true, "sync_timeout": true},
+		"tls_cert_file": true, "tls_key_file": true, "tls_ca_file": true, "tls_server_name": true, "sync_timeout": true,
+		"binlog_dir": true, "server_id": true},
 }
 
 // loadConfigFile parses a CobaltDB configuration file (INI-style) and returns
@@ -214,6 +219,15 @@ func loadConfigFile(path string) (*configFileValues, error) {
 	}
 	if d, ok := parseDuration("replication", "sync_timeout"); ok {
 		cv.Replication.SyncTimeout = d
+	}
+	cv.BinlogDir = vals[entry{"replication", "binlog_dir"}]
+	if v, ok := vals[entry{"replication", "server_id"}]; ok {
+		n, err := strconv.ParseUint(v, 10, 32)
+		if err != nil || n < 1 {
+			badValue("replication", "server_id", v, fmt.Errorf("must be an integer between 1 and 4294967295"))
+		} else {
+			cv.ServerID = uint(n)
+		}
 	}
 	cv.MaxConns = parsePositiveInt("server", "max_connections")
 	if v, ok := vals[entry{"server", "memory_limit"}]; ok {
