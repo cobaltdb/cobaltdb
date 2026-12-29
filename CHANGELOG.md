@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Full scans of a paged table could return no rows while point lookups
+  still found them. Deletes that remove a table's oldest rows first, with
+  newer rows deleted here and there, can leave the leftmost (or rightmost)
+  internal node of the tree with no separators over an empty leaf, when
+  its merge with a full sibling does not fit. Scans from the first or last
+  key stopped at that leaf, so `COUNT(*)`, `MIN`, `SELECT *` and
+  `CHECK TABLE` saw an empty table. Scans now read past it. The rows were
+  never lost on disk: databases written by 0.21.0 and earlier read
+  correctly again without a migration.
+
 ## [0.21.0] - 2026-12-29
 
 ### Security & Tooling

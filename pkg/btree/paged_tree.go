@@ -1007,22 +1007,31 @@ func (cu *cursor) descendEdge(id uint32, levels int, last bool) error {
 	} else {
 		cu.idx = 0
 	}
+	// An empty leaf leaves the cursor invalid; nextLeaf and prevLeaf go on
+	// to the next one, and first and last too.
 	cu.valid = n > 0
-	if !cu.valid {
-		// An empty leaf (only an empty root): nothing to visit.
-		return nil
-	}
 	return nil
 }
 
+// first and last position a cursor at the tree's first or last entry. The
+// edge leaf may be empty in a tree of any height, not only as an empty
+// root: deletes leave an internal node that cannot merge with a full
+// sibling with no separators over an empty leaf. Stopping there made a full
+// scan of a table with rows read nothing.
 func (t *pagedTree) first() (*cursor, error) {
 	cu := &cursor{t: t}
-	return cu, cu.descendEdge(t.root, t.height, false)
+	if err := cu.descendEdge(t.root, t.height, false); err != nil || cu.valid {
+		return cu, err
+	}
+	return cu, cu.nextLeaf()
 }
 
 func (t *pagedTree) last() (*cursor, error) {
 	cu := &cursor{t: t}
-	return cu, cu.descendEdge(t.root, t.height, true)
+	if err := cu.descendEdge(t.root, t.height, true); err != nil || cu.valid {
+		return cu, err
+	}
+	return cu, cu.prevLeaf()
 }
 
 // seek positions a cursor at the first key >= key (after: > key).
