@@ -169,7 +169,7 @@ func main() {
 			connectionTimeout: connectionTimeout, queryTimeout: queryTimeout,
 			authEnabled: authEnabled, tlsEnabled: tlsEnabled,
 			tlsCert: tlsCert, tlsKey: tlsKey, enableMySQL: enableMySQL,
-			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, mysqlAutoTLS: mysqlAutoTLS, localInfile: localInfile, maxLocalInfileBytes: maxLocalInfileBytes, indexAdvisor: indexAdvisor, healthAddr: healthAddr, healthTLS: healthTLS, multiDatabase: multiDatabase, binlogDir: binlogDir, serverID: serverID,
+			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, mysqlAutoTLS: mysqlAutoTLS, localInfile: localInfile, maxLocalInfileBytes: maxLocalInfileBytes, indexAdvisor: indexAdvisor, healthAddr: healthAddr, healthTLS: healthTLS, multiDatabase: multiDatabase, binlogDir: binlogDir, serverID: serverID, walArchiveDir: walArchiveDir,
 		})
 	}
 
@@ -622,6 +622,7 @@ type serverFlagValues struct {
 	multiDatabase                   *bool
 	binlogDir                       *string
 	serverID                        *uint
+	walArchiveDir                   *string
 }
 
 func applyConfigDefaults(cv *configFileValues, explicit map[string]bool, values serverFlagValues) {
@@ -699,6 +700,9 @@ func applyConfigDefaults(cv *configFileValues, explicit map[string]bool, values 
 	}
 	if !explicit["server-id"] && cv.ServerID >= 1 && values.serverID != nil {
 		*values.serverID = cv.ServerID
+	}
+	if !explicit["wal-archive-dir"] && cv.WALArchiveDir != "" && values.walArchiveDir != nil {
+		*values.walArchiveDir = cv.WALArchiveDir
 	}
 }
 

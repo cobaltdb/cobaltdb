@@ -67,6 +67,7 @@ type configFileValues struct {
 	CheckpointInterval time.Duration
 	SyncMode           string
 	EncryptionKeyFile  string
+	WALArchiveDir      string
 	RLSEnabled         *bool
 	AuditEnabled       *bool
 	AuditLogFile       string
@@ -89,7 +90,7 @@ var knownConfigKeys = map[string]map[string]bool{
 	"server": {"host": true, "port": true, "max_connections": true, "connection_timeout": true,
 		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true, "memory_limit": true, "memory_return": true, "index_advisor": true},
 	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true, "wait_timeout": true, "auto_tls": true, "local_infile": true, "max_local_infile_bytes": true, "multi_database": true, "sql_mode": true, "transaction_isolation": true},
-	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "default_collation": true, "default_time_zone": true, "checkpoint_interval": true},
+	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "wal_archive_dir": true, "default_collation": true, "default_time_zone": true, "checkpoint_interval": true},
 	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
 	"monitoring": {"metrics_port": true, "health_tls": true, "slow_query_enabled": true, "slow_query_threshold": true},
 	"logging":    {"log_format": true},
@@ -287,6 +288,7 @@ func loadConfigFile(path string) (*configFileValues, error) {
 	cv.DataDir = vals[entry{"storage", "data_dir"}]
 	cv.CacheSize = parsePositiveInt("storage", "cache_size")
 	cv.EncryptionKeyFile = vals[entry{"storage", "encryption_key_file"}]
+	cv.WALArchiveDir = vals[entry{"storage", "wal_archive_dir"}]
 	if d, ok := parseDuration("storage", "checkpoint_interval"); ok {
 		if d <= 0 {
 			badValue("storage", "checkpoint_interval", vals[entry{"storage", "checkpoint_interval"}], fmt.Errorf("must be positive"))
