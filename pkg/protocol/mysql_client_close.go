@@ -21,38 +21,55 @@ var clientCloseDelay = 100 * time.Millisecond
 // abandoned joins drove the server out of memory. Statements that change
 // data still run to their end, as MySQL runs them: a client may send a
 // write and close without waiting. stop ends the watch; it is cheap for
-// statements shorter than clientCloseDelay (a timer, no goroutine).
+// statements shorter than clientCloseDelay (a timer, no goroutine or probe).
 func (c *MySQLClient) watchClientClose(sql string, cancel context.CancelFunc) (stop func()) {
-	if !closeCancelsStatement(sql) {
-		return func() {}
+	if c.conn == nil || !closeCancelsStatement(sql) {
+		return noWatch
 	}
-	probe := peerCloseProbe(c.conn)
-	if probe == nil {
-		return func() {}
+	w := &closeWatch{conn: c.conn, cancel: cancel}
+	// check reads w.timer: set it under the lock check takes.
+	w.mu.Lock()
+	w.timer = time.AfterFunc(clientCloseDelay, w.check)
+	w.mu.Unlock()
+	return w.stop
+}
+
+func noWatch() {}
+
+// closeWatch is one statement's watch (watchClientClose). Its probe is
+// made at the first check, so a short statement pays only the timer.
+type closeWatch struct {
+	conn    net.Conn
+	cancel  context.CancelFunc
+	timer   *time.Timer
+	mu      sync.Mutex
+	stopped bool
+	probe   func() bool
+}
+
+func (w *closeWatch) check() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return
 	}
-	var (
-		mu      sync.Mutex
-		stopped bool
-		timer   *time.Timer
-	)
-	timer = time.AfterFunc(clientCloseDelay, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if stopped {
+	if w.probe == nil {
+		if w.probe = peerCloseProbe(w.conn); w.probe == nil {
 			return
 		}
-		if probe() {
-			cancel()
-			return
-		}
-		timer.Reset(clientCloseDelay)
-	})
-	return func() {
-		mu.Lock()
-		stopped = true
-		mu.Unlock()
-		timer.Stop()
 	}
+	if w.probe() {
+		w.cancel()
+		return
+	}
+	w.timer.Reset(clientCloseDelay)
+}
+
+func (w *closeWatch) stop() {
+	w.mu.Lock()
+	w.stopped = true
+	w.timer.Stop()
+	w.mu.Unlock()
 }
 
 // closeCancelsStatement reports whether sql only reads, so that cancelling
