@@ -4303,3 +4303,26 @@ func derivedColumnLength(e query.Expression, sources []resultSource, matches fun
 	}
 	return n, found == 1 && n > 0
 }
+
+// zeroHybridTimes gives the TIME values of a branch's hybrid items in a
+// column typed DATETIME the zero date-time, as MySQL stores them
+// (catalog.HybridTimeAsDatetime); base is the rows of the combination
+// before the branch's.
+func zeroHybridTimes(rows [][]interface{}, hybrid []bool, declTypes, columns []string, base int) {
+	for i, h := range hybrid {
+		if !h || i >= len(declTypes) || i >= len(columns) {
+			continue
+		}
+		kind, _, fsp := setOpTypeParts(declTypes[i])
+		if kind != "DATETIME" {
+			continue
+		}
+		for r, row := range rows {
+			if i < len(row) {
+				if out, ok := catalog.HybridTimeAsDatetime(row[i], columns[i], base+r+1, fsp); ok {
+					row[i] = out
+				}
+			}
+		}
+	}
+}

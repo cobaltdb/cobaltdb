@@ -2118,7 +2118,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     recorded for each inner node in the call's subquery cache by
     `noteSetOpRoot`; the engine passes them down, `unionOfIn`,
     `unionNode.widen`; a parenthesized branch run on its own still
-    widens). Sides of DATETIME/TIME types of
+    widens; a hybrid item's TIME value there is the zero date-time with
+  1292, `HybridSetOpItems`/`HybridTimeAsDatetime`, as MySQL stores it
+  through its text). Sides of DATETIME/TIME types of
     different fractional digits are padded to the wider type's
     (`PadTemporalDigits`): DATETIME UNION DATETIME(3) keeps
     '... 00:00:00.000' once. The engine's set operation sort orders TIME

@@ -70,6 +70,13 @@ func binarySubstringError(name string, exprs []Expression, args []interface{}, e
 			return concatLiteralConversionError(ev, exprs[1:n], args[1:n])
 		}
 		return nil
+	case "MAKE_SET", "ELT":
+		// The strings aggregate like CONCAT's: MAKE_SET(5, 0x61FF62,
+		// CAST(-2 AS CHAR(2))) converts the binary string (3854).
+		if len(exprs) >= 2 && len(exprs) == len(args) {
+			return concatLiteralConversionError(ev, exprs[1:], args[1:])
+		}
+		return nil
 	case "QUOTE":
 		// QUOTE converts a binary argument to the connection's character
 		// set: QUOTE(0xFF) is 3854.

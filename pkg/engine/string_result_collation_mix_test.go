@@ -23,6 +23,8 @@ func TestStringResultCollationMix(t *testing.T) {
 		"SELECT CHAR_LENGTH(CONCAT(CONVERT('a' USING ascii), 'é'))":      "(ascii_general_ci,IMPLICIT)",
 		"SELECT REPLACE(CONVERT('abc' USING latin1), 'b', '💡')":          `Cannot convert string '\xF0\x9F\x92\xA1' from utf8mb4 to latin1`,
 		"SELECT HEX(EXPORT_SET(1, CAST('a' AS CHAR), 0xFF, ',', 2))":     `Cannot convert string '\xFF' from binary to utf8mb4`,
+		"SELECT MAKE_SET(5, 0x61FF62, CAST(-2 AS CHAR(2)))":              `Cannot convert string 'a\xFFb' from binary to utf8mb4`,
+		"SELECT ELT(1, 0x61FF62, CAST('a' AS CHAR))":                     `Cannot convert string 'a\xFFb' from binary to utf8mb4`,
 		"SELECT LPAD(CONVERT('abc' USING latin1), 5, '💡')":               "from utf8mb4 to latin1",
 	})
 	for q, want := range map[string]string{
@@ -30,6 +32,7 @@ func TestStringResultCollationMix(t *testing.T) {
 		"SELECT CONCAT(CONVERT('a' USING latin1), 1, 'x')":      "a1x",
 		"SELECT IF(1, CONVERT('a' USING latin1), 'b')":          "a",
 		"SELECT REPLACE(CONVERT('abc' USING latin1), 'b', 'é')": "aéc",
+		"SELECT ELT(2, 0x61FF62, CAST('a' AS CHAR))":            "a",
 		"SELECT CONCAT(1, '💡')":                                 "1💡",
 	} {
 		if got := queryRowsText(t, db, ctx, q); got != want {

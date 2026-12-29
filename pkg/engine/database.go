@@ -2077,6 +2077,10 @@ func (db *DB) unionOfIn(stmt *query.UnionStmt, args []interface{}, branch func(*
 	// before rows are compared, as in MySQL: '2024-01-05' and
 	// '2024-01-05 00:00:00' are one row of a UNION.
 	declTypes := setOpDeclTypes(stmt, columns, leftRows, rightRows)
+	if widen := withoutTextColumns(declTypes, tree.noWiden); len(widen) > 0 {
+		zeroHybridTimes(leftRows.rows, catalog.HybridSetOpItems(stmt.Left), widen, columns, 0)
+		zeroHybridTimes(rightRows.rows, catalog.HybridSetOpItems(stmt.Right), widen, columns, len(leftRows.rows))
+	}
 	widenSetOpDates(leftRows.rows, withoutTextColumns(declTypes, tree.noWiden))
 	widenSetOpDates(rightRows.rows, withoutTextColumns(declTypes, tree.noWiden))
 

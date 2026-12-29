@@ -533,8 +533,16 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 	leftRows, rightRows = c.textSetOpSides(stmt, len(leftCols), leftRows, rightRows)
 	if widen := c.setOpDateWidening(stmt); widen != nil {
 		// DATE values of a DATETIME column (catalog_set_op_dates.go).
-		for _, side := range [][][]interface{}{leftRows, rightRows} {
+		hybridLeft, hybridRight := HybridSetOpItems(stmt.Left), HybridSetOpItems(stmt.Right)
+		for s, side := range [][][]interface{}{leftRows, rightRows} {
+			hybrid, base := hybridLeft, 0
+			if s == 1 {
+				hybrid, base = hybridRight, len(leftRows)
+			}
 			for i, row := range side {
+				if hybrid != nil {
+					row = zeroHybridDates(row, widen, hybrid, stmt, base+i+1)
+				}
 				side[i] = widenDates(row, widen)
 			}
 		}

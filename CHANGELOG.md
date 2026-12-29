@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A TIME value of a hybrid item (MIN/MAX, ANY_VALUE, IFNULL, COALESCE,
+  IF, CASE, GREATEST/LEAST, a scalar subquery) in a set operation column
+  typed DATETIME is the zero date-time with warning 1292, and a strict
+  CREATE TABLE ... SELECT of it fails, as MySQL 8.4 stores such an item
+  through its text; it read as a date-time on the statement's day.
+- MAKE_SET and ELT convert a binary string argument beside a stronger
+  text one, as CONCAT and EXPORT_SET do: MAKE_SET(5, 0x61FF62, CAST(-2
+  AS CHAR(2))) is 3854, as in MySQL.
+- TIME_TO_SEC reads a NULLIF argument as its integer and an IF/CASE
+  through its chosen branch, as the other time functions do:
+  TIME_TO_SEC(NULLIF('Ab', NULL)) is 0, as in MySQL (it was NULL).
 - A window function returning its integer or YEAR column argument's value
   (MIN/MAX, FIRST_VALUE, LAST_VALUE, NTH_VALUE, LAG/LEAD) is prepared
   with the column's own type (TINY, SHORT, INT24, LONG, YEAR), as MySQL's

@@ -86,12 +86,15 @@ type unionMerge struct {
 	convertLeft  []setOpTextConv // columns whose left values become text
 	convertRight []setOpTextConv // columns whose right values become text
 	widen        []int           // DATE columns read as DATETIME (setOpDateWidening)
+	hybridLeft   []bool          // HybridSetOpItems of each side
+	hybridRight  []bool
+	rowsMet      int // rows converted, numbering hybrid TIME warnings
 	put          func(row []interface{}) error
 	putRight     func(row []interface{}) error // set: right rows go here, left rows wait for eachLeft
 }
 
 func newUnionMerge(c *Catalog, stmt *query.UnionStmt, n int, hold *unionHold, put func([]interface{}) error) *unionMerge {
-	m := &unionMerge{c: c, stmt: stmt, n: n, leftKind: make([]int, n), rightKind: make([]int, n), hold: hold, put: put, widen: c.setOpDateWidening(stmt)}
+	m := &unionMerge{c: c, stmt: stmt, n: n, leftKind: make([]int, n), rightKind: make([]int, n), hold: hold, put: put, widen: c.setOpDateWidening(stmt), hybridLeft: HybridSetOpItems(stmt.Left), hybridRight: HybridSetOpItems(stmt.Right)}
 	for i := range m.leftKind {
 		m.leftKind[i] = -1
 	}
@@ -217,6 +220,7 @@ func (m *unionMerge) start() error {
 }
 
 func (m *unionMerge) enter(row []interface{}) error {
+	row = m.zeroHybrid(row, m.hybridRight)
 	if m.putRight != nil {
 		return m.putRight(m.convert(row, m.convertRight))
 	}
@@ -226,10 +230,20 @@ func (m *unionMerge) enter(row []interface{}) error {
 // eachLeft passes the held left rows, converted, to fn and drops them.
 func (m *unionMerge) eachLeft(fn func([]interface{}) error) error {
 	err := m.hold.each(func(row []interface{}) error {
-		return fn(m.convert(row, m.convertLeft))
+		return fn(m.convert(m.zeroHybrid(row, m.hybridLeft), m.convertLeft))
 	})
 	m.hold.close()
 	return err
+}
+
+// zeroHybrid numbers row and gives the TIME values of its side's hybrid
+// items in DATETIME columns the zero date-time (zeroHybridDates).
+func (m *unionMerge) zeroHybrid(row []interface{}, hybrid []bool) []interface{} {
+	m.rowsMet++
+	if hybrid == nil || m.widen == nil {
+		return row
+	}
+	return zeroHybridDates(row, m.widen, hybrid, m.stmt, m.rowsMet)
 }
 
 // convert returns row with the values of cols as text and its DATE

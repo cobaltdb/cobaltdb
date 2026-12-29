@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -408,4 +409,115 @@ func timeText(s string) bool {
 		}
 	}
 	return true
+}
+
+// HybridTimeAsDatetime is the value a TIME text of a hybrid item (MIN,
+// MAX, ANY_VALUE, IFNULL, COALESCE, IF, CASE, GREATEST, LEAST, a scalar
+// subquery) takes in a set operation column typed DATETIME(fsp): MySQL
+// stores such an item through its string, which names no date-time, so
+// the column gets the zero date-time with warning 1292 (an error in a
+// strict CREATE TABLE ... SELECT); row counts the rows met so far.
+func HybridTimeAsDatetime(v interface{}, column string, row, fsp int) (string, bool) {
+	text, ok := v.(string)
+	if !ok {
+		if s, isStringer := v.(fmt.Stringer); isStringer {
+			text, ok = s.String(), true
+		}
+	}
+	if !ok || !timeText(text) {
+		return "", false
+	}
+	noteConversion(fmt.Errorf("Incorrect datetime value: '%s' for column '%s' at row %d", text, column, row)) //nolint:staticcheck // MySQL's message (1292)
+	out := "0000-00-00 00:00:00"
+	if fsp > 0 {
+		out += "." + strings.Repeat("0", fsp)
+	}
+	return out, true
+}
+
+// HybridSetOpItems marks the select items of s, a set operation branch,
+// that MySQL evaluates as hybrid items (MIN, MAX, ANY_VALUE, IFNULL,
+// COALESCE, IF, CASE, GREATEST, LEAST, scalar subqueries), whose TIME
+// values reach a DATETIME column through their text
+// (HybridTimeAsDatetime); nil for other sides.
+func HybridSetOpItems(s query.Statement) []bool {
+	sel, ok := s.(*query.SelectStmt)
+	if !ok {
+		return nil
+	}
+	var out []bool
+	for i, c := range sel.Columns {
+		e := c
+		if a, isAlias := e.(*query.AliasExpr); isAlias {
+			e = a.Expr
+		}
+		hybrid := false
+		switch x := e.(type) {
+		case *query.StarExpr:
+			return nil
+		case *query.SubqueryExpr, *query.CaseExpr:
+			hybrid = true
+		case *query.FunctionCall:
+			switch strings.ToUpper(x.Name) {
+			case "MIN", "MAX", "ANY_VALUE", "IFNULL", "COALESCE", "IF", "GREATEST", "LEAST":
+				hybrid = true
+			}
+		}
+		if hybrid {
+			if out == nil {
+				out = make([]bool, len(sel.Columns))
+			}
+			out[i] = true
+		}
+	}
+	return out
+}
+
+// setOpItemName is the name of column i of a set operation: its first
+// branch's item's, for warnings.
+func setOpItemName(s query.Statement, i int) string {
+	for depth := 0; depth < maxTemporalTypeDepth; depth++ {
+		switch x := s.(type) {
+		case *query.UnionStmt:
+			s = x.Left
+			continue
+		case *query.SelectStmt:
+			if i >= len(x.Columns) {
+				return ""
+			}
+			switch e := x.Columns[i].(type) {
+			case *query.AliasExpr:
+				return e.Alias
+			case *query.Identifier:
+				return e.Name
+			case *query.QualifiedIdentifier:
+				return e.Column
+			}
+			if i < len(x.ColumnText) {
+				return x.ColumnText[i]
+			}
+		}
+		return ""
+	}
+	return ""
+}
+
+// zeroHybridDates is row with the TIME values of hybrid items in
+// DATETIME columns of widen (setOpDateWidening) the zero date-time
+// (HybridTimeAsDatetime; a copy when one changes); n numbers the row.
+func zeroHybridDates(row []interface{}, widen []int, hybrid []bool, stmt query.Statement, n int) []interface{} {
+	copied := false
+	for i, h := range hybrid {
+		if !h || i >= len(widen) || widen[i] <= 0 || i >= len(row) {
+			continue
+		}
+		if out, ok := HybridTimeAsDatetime(row[i], setOpItemName(stmt, i), n, widen[i]-1); ok {
+			if !copied {
+				row = append([]interface{}(nil), row...)
+				copied = true
+			}
+			row[i] = out
+		}
+	}
+	return row
 }
