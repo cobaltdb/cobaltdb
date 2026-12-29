@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-29
+
+### Added
+
+- **`cmd/cobaltdb-server` & Configuration:** Exposed `-local-infile`,
+  `-max-local-infile-bytes`, `-index-advisor`, and `-health-tls` CLI flags,
+  matching `[mysql]`/`[server]` INI keys in `config/cobaltdb.conf`
+  (`local_infile`, `max_local_infile_bytes`, `index_advisor`), and
+  `COBALTDB_LOCAL_INFILE`, `COBALTDB_MAX_LOCAL_INFILE_BYTES`,
+  `COBALTDB_INDEX_ADVISOR`, `COBALTDB_HEALTH_TLS` environment overrides;
+  synced `config/cobaltdb.conf` and `docs/OPERATIONS_RUNBOOK.md` with v0.21
+  defaults (`caching_sha2_password`, `REPEATABLE-READ`, hardening flags, and
+  inbound MySQL GTID replication).
+
 ### Fixed
 
 - Full scans of a paged table could return no rows while point lookups
