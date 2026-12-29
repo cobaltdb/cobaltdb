@@ -4047,7 +4047,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   docs/PAGED_STORAGE_PLAN.md): every `BTree` method dispatches to it when
   `BTree.paged` is set (`btree_paged.go`, which also holds its snapshot
   history `phist` and the batch iterator of `ScanUnordered`), and a tree
-  whose header page has the paged magic opens as one. Snapshot reads of a paged tree (Scan, ScanUnordered,
+  whose header page has the paged magic opens as one. A delete rebalances
+  an underfull node by merging it with a sibling or, when the two do not
+  fit one page, by sharing their cells (`mergeStep`, `redistribute`);
+  first() and last() still step over empty leaves
+  (`TestPagedTreeScansSkipEmptyEdgeLeaves`). Snapshot reads of a paged tree (Scan, ScanUnordered,
   CopyUnordered, ForEachLocked) go through `pagedSnapshotIterator`, a batch
   at a time with `phist` overrides and the snapshot's deleted keys; never
   copy a whole range for a snapshot. Its pages set

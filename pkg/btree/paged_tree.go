@@ -933,8 +933,13 @@ func (t *pagedTree) mergeStep(path []pathFrame, id uint32) (merged bool, err err
 		all = append(append(lcells, down), rcells...)
 	}
 	if cellsSize(all) > pnUsable {
+		// No merge: share the cells with the sibling instead. Without it an
+		// internal node next to a full sibling (sequential inserts leave
+		// them full) drained to no separators, and the leaf below it, with
+		// no sibling to merge with, stayed empty.
+		err := t.redistribute(parent, sepIdx, sep, leftID, rightID, all, leaf, rright)
 		t.pool.Unpin(parent)
-		return false, nil
+		return false, err
 	}
 	lp, err := t.node(leftID)
 	if err != nil {
@@ -960,6 +965,100 @@ func (t *pagedTree) mergeStep(path []pathFrame, id uint32) (merged bool, err err
 		}
 	}
 	return true, t.freePage(rightID)
+}
+
+// redistribute shares all, the cells of siblings leftID and rightID (with
+// the separator between them moved down for internal nodes), between the
+// two when they do not fit one page, and puts the new separator in the
+// parent at sepIdx. Leaves split by bytes under a shortest separator;
+// internal nodes send their middle cell up. Nothing changes when the parent
+// would not fit the new separator.
+func (t *pagedTree) redistribute(parent *storage.CachedPage, sepIdx int, sep cellRef, leftID, rightID uint32, all [][]byte, leaf bool, rright uint32) error {
+	if len(all) < 3 {
+		return nil
+	}
+	m := splitPoint(all)
+	var left, right [][]byte
+	var leftRight uint32
+	var sepCell []byte
+	if leaf {
+		if m < 1 || m > len(all)-1 {
+			return nil
+		}
+		left, right = all[:m], all[m:]
+		lo, err := t.rawCellKey(left[len(left)-1], true)
+		if err != nil {
+			return err
+		}
+		hi, err := t.rawCellKey(right[0], true)
+		if err != nil {
+			return err
+		}
+		leftRight = rightID
+		if sepCell, err = t.makeInternalCell(leftID, shortestSeparator(lo, hi)); err != nil {
+			return err
+		}
+	} else {
+		if m < 1 {
+			m = 1
+		}
+		if m > len(all)-2 {
+			m = len(all) - 2
+		}
+		mid := all[m]
+		left, right = all[:m], all[m+1:]
+		leftRight = binary.LittleEndian.Uint32(mid[1:])
+		sepCell = append([]byte(nil), mid...)
+		binary.LittleEndian.PutUint32(sepCell[1:], leftID)
+	}
+	dropSep := func() error {
+		if leaf {
+			var page [storage.PageSize]byte
+			off := pnEnd - len(sepCell)
+			copy(page[off:], sepCell)
+			if c, err := decodeCell(page[:], off, false); err == nil && c.overflow != 0 {
+				return t.freeOverflow(c.overflow)
+			}
+		}
+		return nil
+	}
+	if cellsSize(left) > pnUsable || cellsSize(right) > pnUsable {
+		return dropSep()
+	}
+	pcells, err := nodeCells(parent.Data())
+	if err != nil {
+		return err
+	}
+	pcells[sepIdx] = sepCell
+	if cellsSize(pcells) > pnUsable {
+		return dropSep()
+	}
+	lp, err := t.node(leftID)
+	if err != nil {
+		return err
+	}
+	err = t.mutate(lp, func(d []byte) error { return writeNodeCells(d, left, leftRight) })
+	t.pool.Unpin(lp)
+	if err != nil {
+		return err
+	}
+	rp, err := t.node(rightID)
+	if err != nil {
+		return err
+	}
+	err = t.mutate(rp, func(d []byte) error { return writeNodeCells(d, right, rright) })
+	t.pool.Unpin(rp)
+	if err != nil {
+		return err
+	}
+	if err := t.mutate(parent, func(d []byte) error { return writeNodeCells(d, pcells, nodeRight(d)) }); err != nil {
+		return err
+	}
+	if leaf && sep.overflow != 0 {
+		// The old separator was only a separator: its key is gone.
+		return t.freeOverflow(sep.overflow)
+	}
+	return nil
 }
 
 // ---- iteration ----

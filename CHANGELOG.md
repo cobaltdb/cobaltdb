@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   began just before a backup no longer fails after its change went live
   with "persist schema: ... page flushing is suspended", which left the
   catalog unwritten until the next checkpoint.
+- A paged tree node whose merge with its sibling does not fit now takes
+  cells from that sibling instead. Deleting a table's oldest rows first
+  could otherwise drain the leftmost internal node to no separators over
+  an empty leaf (the shape behind the empty-scan fix above), leaving
+  pages that held nothing.
 
 ## [0.21.0] - 2026-12-29
 
