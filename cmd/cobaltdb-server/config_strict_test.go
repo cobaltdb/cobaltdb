@@ -169,3 +169,28 @@ func TestConfigLocalInfileAndIndexAdvisor(t *testing.T) {
 		t.Fatalf("applyConfigDefaults did not apply values: localInfile=%v maxBytes=%d indexAdvisor=%v", localInfile, maxBytes, indexAdvisor)
 	}
 }
+
+func TestApplyHardeningEnv(t *testing.T) {
+	t.Setenv("COBALTDB_LOCAL_INFILE", "false")
+	t.Setenv("COBALTDB_MAX_LOCAL_INFILE_BYTES", "2097152")
+	t.Setenv("COBALTDB_INDEX_ADVISOR", "false")
+	t.Setenv("COBALTDB_HEALTH_TLS", "true")
+
+	localInfile := true
+	maxBytes := int64(0)
+	indexAdvisor := true
+	healthTLS := false
+
+	if err := applyHardeningEnv(&localInfile, &maxBytes, &indexAdvisor, &healthTLS); err != nil {
+		t.Fatalf("applyHardeningEnv: %v", err)
+	}
+	if localInfile || maxBytes != 2097152 || indexAdvisor || !healthTLS {
+		t.Fatalf("unexpected env values: localInfile=%v maxBytes=%d indexAdvisor=%v healthTLS=%v",
+			localInfile, maxBytes, indexAdvisor, healthTLS)
+	}
+
+	t.Setenv("COBALTDB_MAX_LOCAL_INFILE_BYTES", "-5")
+	if err := applyHardeningEnv(&localInfile, &maxBytes, &indexAdvisor, &healthTLS); err == nil {
+		t.Fatal("expected negative COBALTDB_MAX_LOCAL_INFILE_BYTES to fail")
+	}
+}

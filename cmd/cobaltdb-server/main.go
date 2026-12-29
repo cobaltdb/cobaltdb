@@ -211,6 +211,9 @@ func main() {
 	if err := applyBackupEncryptionEnv(backupEncrypt, backupKeyFile); err != nil {
 		log.Fatalf("Invalid environment configuration: %v", err)
 	}
+	if err := applyHardeningEnv(localInfile, maxLocalInfileBytes, indexAdvisor, healthTLS); err != nil {
+		log.Fatalf("Invalid environment configuration: %v", err)
+	}
 
 	// Override admin credentials from environment variables if set.
 	if envUser := os.Getenv("COBALTDB_ADMIN_USER"); envUser != "" {
@@ -696,6 +699,26 @@ func durationSeconds(value time.Duration) int {
 		seconds++
 	}
 	return int(seconds)
+}
+
+func applyHardeningEnv(localInfile *bool, maxLocalInfileBytes *int64, indexAdvisor *bool, healthTLS *bool) error {
+	if err := envBool("COBALTDB_LOCAL_INFILE", localInfile); err != nil {
+		return err
+	}
+	if raw, ok := os.LookupEnv("COBALTDB_MAX_LOCAL_INFILE_BYTES"); ok && strings.TrimSpace(raw) != "" {
+		n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil || n < 0 {
+			return fmt.Errorf("COBALTDB_MAX_LOCAL_INFILE_BYTES=%q: must be a non-negative integer", raw)
+		}
+		*maxLocalInfileBytes = n
+	}
+	if err := envBool("COBALTDB_INDEX_ADVISOR", indexAdvisor); err != nil {
+		return err
+	}
+	if err := envBool("COBALTDB_HEALTH_TLS", healthTLS); err != nil {
+		return err
+	}
+	return nil
 }
 
 func applyEnvOverrides(
