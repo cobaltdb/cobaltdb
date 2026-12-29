@@ -739,7 +739,7 @@ func (bp *BufferPool) PauseBackgroundFlusher() {
 	// Wait for any in-flight flushDirtyPages pass to finish before returning so
 	// hot backups never race with background page writes.
 	bp.flushPassMu.Lock()
-	bp.flushPassMu.Unlock()
+	bp.flushPassMu.Unlock() //nolint:staticcheck // SA2001: a barrier, it waits out the pass holding the lock
 }
 
 // ResumeBackgroundFlusher re-enables dirty-page writes suspended by

@@ -10,7 +10,8 @@ import (
 
 func TestPprofServerLoopbackOnly(t *testing.T) {
 	for _, addr := range []string{"0.0.0.0:0", ":0", "10.1.2.3:0", "nonsense"} {
-		if err := startPprofServer(addr); err == nil {
+		if srv, err := startManagedPprofServer(addr); err == nil {
+			_ = srv.Close()
 			t.Errorf("%s accepted", addr)
 		}
 	}
@@ -20,9 +21,11 @@ func TestPprofServerLoopbackOnly(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	ln.Close()
-	if err := startPprofServer(addr); err != nil {
+	srv, err := startManagedPprofServer(addr)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = srv.Close() }()
 	resp, err := http.Get("http://" + addr + "/debug/pprof/heap?debug=1")
 	if err != nil {
 		t.Fatal(err)

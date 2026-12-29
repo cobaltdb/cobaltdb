@@ -78,7 +78,7 @@ func (s *ScratchFile) xorAt(dst, src []byte, offset int64) {
 	binary.BigEndian.PutUint64(ctr[0:8], hi)
 	binary.BigEndian.PutUint64(ctr[8:16], newLo)
 
-	stream := cipher.NewCTR(s.block, ctr[:])
+	stream := cipher.NewCTR(s.block, ctr[:]) // #nosec G407 -- the counter is derived from the block offset; the zeroed array below only skips keystream
 	if blockOff > 0 {
 		var skip [aes.BlockSize]byte
 		stream.XORKeyStream(skip[:blockOff], skip[:blockOff])

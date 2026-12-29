@@ -51,7 +51,7 @@ func loadTable(name string) *table {
 		if err != nil {
 			panic("charset: tables.bin: " + err.Error())
 		}
-		if rawData, err = io.ReadAll(r); err != nil {
+		if rawData, err = io.ReadAll(r); err != nil { // #nosec G110 -- embedded table data
 			panic("charset: tables.bin: " + err.Error())
 		}
 	})

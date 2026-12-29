@@ -5,20 +5,14 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/http/pprof"
+	"net/http/pprof" // #nosec G108 -- handlers are registered on a private mux served on loopback only
 	"time"
 )
 
-// startPprofServer serves Go's runtime profiles (/debug/pprof/) on addr,
-// for diagnosing memory growth or stalls in a running server. Profiles
-// expose internals, so only a loopback address is accepted.
-func startPprofServer(addr string) error {
-	_, err := startManagedPprofServer(addr)
-	return err
-}
-
-// startManagedPprofServer starts the loopback-only pprof HTTP server and
+// startManagedPprofServer serves Go's runtime profiles (/debug/pprof/) on
+// addr, for diagnosing memory growth or stalls in a running server, and
 // returns the *http.Server so callers can shut it down cleanly on exit.
+// Profiles expose internals, so only a loopback address is accepted.
 func startManagedPprofServer(addr string) (*http.Server, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {

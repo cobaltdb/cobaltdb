@@ -168,7 +168,7 @@ func (r *replicaSQLState) saveLocked() error {
 		ExecutedGTID: r.executed.String(),
 		Running:      r.running,
 	}
-	raw, err := json.MarshalIndent(ps, "", "  ")
+	raw, err := json.MarshalIndent(ps, "", "  ") // #nosec G117 -- the replica state file keeps the source password, as MySQL's connection metadata repository does
 	if err != nil {
 		return err
 	}

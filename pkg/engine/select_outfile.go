@@ -50,7 +50,7 @@ func (db *DB) selectIntoOutfile(ctx context.Context, s *query.SelectStmt, args [
 		return t
 	}
 	// O_EXCL: an existing file is refused, as MySQL never overwrites one.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640) //nolint:gosec // path checked against the allowed directories
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640) // #nosec G304 G302 -- path checked against the allowed directories; group-readable like MySQL's outfiles
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return Result{}, fmt.Errorf("File '%s' already exists", out.File) //nolint:staticcheck // MySQL's message (1086)

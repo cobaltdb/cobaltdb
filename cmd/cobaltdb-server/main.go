@@ -442,7 +442,7 @@ func main() {
 				ServerVersion: catalog.MySQLServerVersion,
 			})
 			if err != nil {
-				log.Fatalf("Invalid -binlog-dir %q: %v", dir, err)
+				log.Fatalf("Invalid -binlog-dir %q: %v", dir, err) // #nosec G706 -- operator-supplied flag, quoted
 			}
 			defer func() { _ = bw.Close() }()
 			mysqlSrv.SetBinlogDir(dir)

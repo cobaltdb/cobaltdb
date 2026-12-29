@@ -614,26 +614,6 @@ func parseMigrationTime(value interface{}) (time.Time, error) {
 	}
 }
 
-func getNextVersion(dir string) (int64, error) {
-	migrations, err := loadMigrations(dir)
-	if err != nil {
-		return 1, err
-	}
-
-	if len(migrations) == 0 {
-		return 1, nil
-	}
-
-	maxVersion := int64(0)
-	for _, m := range migrations {
-		if m.Version > maxVersion {
-			maxVersion = m.Version
-		}
-	}
-
-	return maxVersion + 1, nil
-}
-
 func parseTimestamp(ts string) time.Time {
 	t, _ := time.Parse("20060102150405", ts)
 	return t

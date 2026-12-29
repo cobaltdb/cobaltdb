@@ -27,7 +27,7 @@ const cgroupLimitShare = 0.9
 func cgroupMemoryLimit(root, procCgroup string) int64 {
 	var limit int64
 	note := func(path string) {
-		data, err := os.ReadFile(path) // #nosec G304 -- cgroup file system paths
+		data, err := os.ReadFile(path) // #nosec G304 G703 -- cgroup file system paths
 		if err != nil {
 			return
 		}
