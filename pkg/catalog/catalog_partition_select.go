@@ -38,21 +38,39 @@ func (c *Catalog) PartitionSelection(table, qualifier string, names []string) (q
 	if err != nil {
 		return nil, err
 	}
-	value, err := partitionValueExpr(def)
-	if err != nil {
-		return nil, err
+	var values []query.Expression
+	if cols := def.partitionTupleColumns(); cols != nil {
+		for _, col := range cols {
+			values = append(values, &query.Identifier{Name: col}) // routed by the tuple
+		}
+	} else {
+		value, err := partitionValueExpr(def)
+		if err != nil {
+			return nil, err
+		}
+		values = []query.Expression{value}
 	}
 	if qualifier != "" {
 		cols := make(map[string]query.Expression, len(def.Columns))
 		for _, col := range def.Columns {
 			cols[strings.ToLower(col.Name)] = &query.QualifiedIdentifier{Table: qualifier, Column: col.Name}
 		}
-		value, _ = SubstituteIdentifiers(value, cols)
+		for i := range values {
+			values[i], _ = SubstituteIdentifiers(values[i], cols)
+		}
 	}
 	return &query.PredicateFunc{Fn: func(ev query.Evaluator) (interface{}, error) {
-		v, err := value.Evaluate(ev)
-		if err != nil {
-			return nil, err
+		vals := make([]interface{}, len(values))
+		for i, e := range values {
+			v, err := e.Evaluate(ev)
+			if err != nil {
+				return nil, err
+			}
+			vals[i] = v
+		}
+		var v interface{} = vals
+		if len(vals) == 1 {
+			v = vals[0]
 		}
 		name, err := def.partitionForValue(v)
 		if err != nil {
@@ -87,8 +105,9 @@ func selectedPartitions(def *TableDef, names []string) (map[string]bool, error) 
 }
 
 // partitionValueExpr is the expression a row's partitioning value is
-// computed by (partitionValue): the partitioning expression, the
-// partitioning column, or for KEY () the first primary key column.
+// computed by (partitionValue) when it is no tuple: the partitioning
+// expression, the partitioning column, or for KEY () the primary key
+// column (the first one of tables partitioned before keyHashVersion).
 func partitionValueExpr(def *TableDef) (query.Expression, error) {
 	if def.Partition.Expr != "" {
 		e, err := query.ParseExpression(def.Partition.Expr)

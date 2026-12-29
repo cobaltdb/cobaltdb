@@ -419,6 +419,9 @@ func jsonTableDocRows(jt *query.JSONTable, doc interface{}) ([][]interface{}, er
 	}
 	var v interface{}
 	if err := unmarshalJSONInput(text, &v); err != nil {
+		if reason, pos, ok := jsonSyntaxError(text); ok {
+			return nil, fmt.Errorf("Invalid JSON text in argument 1 to function json_table: \"%s\" at position %d.", reason, pos) //nolint:staticcheck // MySQL's message (3141)
+		}
 		return nil, fmt.Errorf("JSON_TABLE: invalid JSON text in argument 1: %w", err)
 	}
 	return jsonTableRows(jt, v)
@@ -557,10 +560,11 @@ func jsonTableColumnValue(col *query.JSONTableColumn, v interface{}, ordinal int
 	if col.Exists {
 		return boolInt(len(ms) > 0), nil
 	}
-	onClause := func(cl query.JSONTableOnClause, what string) (interface{}, error) {
+	// MySQL's errors of ERROR ON EMPTY / ERROR ON ERROR.
+	onClause := func(cl query.JSONTableOnClause, what error) (interface{}, error) {
 		switch cl.Kind {
 		case "ERROR":
-			return nil, fmt.Errorf("JSON_TABLE: %s for column '%s'", what, col.Name)
+			return nil, what
 		case "DEFAULT":
 			var d interface{}
 			if err := json.Unmarshal([]byte(cl.Default), &d); err != nil {
@@ -574,17 +578,64 @@ func jsonTableColumnValue(col *query.JSONTableColumn, v interface{}, ordinal int
 		}
 		return nil, nil
 	}
+	scalarErr := fmt.Errorf("Can't store an array or an object in the scalar JSON_TABLE column '%s'", col.Name) //nolint:staticcheck // MySQL's message (3666)
 	switch {
 	case len(ms) == 0:
-		return onClause(col.OnEmpty, "missing value")
+		return onClause(col.OnEmpty, fmt.Errorf("Missing value for JSON_TABLE column '%s'", col.Name)) //nolint:staticcheck // MySQL's message (3665)
 	case len(ms) > 1:
-		return onClause(col.OnError, "more than one value")
+		return onClause(col.OnError, scalarErr)
+	}
+	switch ms[0].(type) {
+	case map[string]interface{}, []interface{}:
+		if !strings.EqualFold(jsonTableBaseType(col.Type), "JSON") {
+			return onClause(col.OnError, scalarErr)
+		}
+	}
+	if target := jsonTableCastTarget(col.Type, ms[0]); target != "" {
+		return onClause(col.OnError, fmt.Errorf("Invalid JSON value for CAST to %s from column %s at row %d", target, col.Name, ordinal)) //nolint:staticcheck // MySQL's message (3156)
 	}
 	val, err := jsonTableConvert(ms[0], col.Type)
 	if err != nil {
-		return onClause(col.OnError, err.Error())
+		return onClause(col.OnError, fmt.Errorf("Value is out of range for JSON_TABLE's column '%s'", col.Name)) //nolint:staticcheck // MySQL's message (3669)
 	}
 	return val, nil
+}
+
+// jsonTableBaseType is a JSON_TABLE column type's name without its
+// length and attributes.
+func jsonTableBaseType(sqlType string) string {
+	base := strings.ToUpper(strings.TrimSpace(sqlType))
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	return base
+}
+
+// jsonTableCastTarget is MySQL's CAST type name (INTEGER, DECIMAL, DOUBLE)
+// when a JSON string is no number of a numeric column's kind (3156,
+// '12abc' or '1e2' for an INT), else "".
+func jsonTableCastTarget(sqlType string, v interface{}) string {
+	str, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	text := strings.TrimSpace(str)
+	switch jsonTableBaseType(sqlType) {
+	case "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT", "BOOL", "BOOLEAN", "SERIAL":
+		digits := strings.TrimLeft(text, "+-")
+		if digits == "" || strings.Trim(digits, "0123456789") != "" || len(text)-len(digits) > 1 {
+			return "INTEGER"
+		}
+	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+		if _, err := strconv.ParseFloat(text, 64); err != nil {
+			return "DECIMAL"
+		}
+	case "FLOAT", "DOUBLE", "REAL":
+		if _, err := strconv.ParseFloat(text, 64); err != nil {
+			return "DOUBLE"
+		}
+	}
+	return ""
 }
 
 // jsonTableConvert converts a JSON value to a column of the declared type.

@@ -64,6 +64,12 @@ func TestMySQLAuthSwitchForUnknownClientPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := NewMySQLServer(edb, "8.0.0-test")
+	if got := srv.announcedAuthPlugin(); got != mysqlCachingSHA2Password {
+		t.Fatalf("default announcedAuthPlugin = %q, want %q", got, mysqlCachingSHA2Password)
+	}
+	if err := srv.SetAuthPlugin(mysqlNativePassword); err != nil {
+		t.Fatal(err)
+	}
 	srv.SetAuthenticator(a)
 	if err := srv.Listen("127.0.0.1:0"); err != nil {
 		t.Fatal(err)

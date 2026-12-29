@@ -135,7 +135,7 @@ func (c *Catalog) executeTriggersList(ctx context.Context, triggers []*query.Cre
 				continue
 			}
 		}
-		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.SQLMode, trigger.Body, newRow, oldRow, columns); err != nil {
+		if err := c.executeTriggerBody(withTriggerTable(ctx, trigger.Table), trigger.Name, trigger.SQLMode, trigger.Body, newRow, oldRow, columns); err != nil {
 			return fmt.Errorf("trigger %s execution failed: %w", trigger.Name, err)
 		}
 	}
@@ -576,7 +576,7 @@ func (c *Catalog) validateInsertRowSnapshot(table *TableDef, tree btree.TreeStor
 		return key, false, err
 	}
 	for i, col := range table.Columns {
-		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
+		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil && !insertNullToImplicitDefault(table, rowValues, i) {
 			return key, false, fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}
@@ -614,6 +614,23 @@ func (c *Catalog) validateInsertRowSnapshot(table *TableDef, tree btree.TreeStor
 // a warning) as it skips one with a duplicate key.
 func ignoresViolations(stmt *query.InsertStmt) bool {
 	return stmt.ConflictAction == query.ConflictIgnore
+}
+
+// ignoredPartitionMiss reports whether INSERT IGNORE skips a row that no
+// partition takes (1526) or that leaves the PARTITION (...) set it names
+// (1748), noting the error as a warning, as MySQL does.
+func ignoredPartitionMiss(stmt *query.InsertStmt, err error) bool {
+	if !ignoresViolations(stmt) || !IsPartitionMiss(err) {
+		return false
+	}
+	noteWarning(err)
+	return true
+}
+
+// IsPartitionMiss reports whether err is 1526 (no partition takes a row)
+// or 1748 (a row outside the statement's PARTITION (...) set).
+func IsPartitionMiss(err error) bool {
+	return err != nil && (strings.HasPrefix(err.Error(), "Table has no partition for value") || errors.Is(err, errRowNotInPartitionSet))
 }
 
 // ignorableViolation is err, or nil under INSERT IGNORE.
@@ -687,6 +704,12 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	// such as GORM and Sequelize number the rows from it).
 	firstAutoInc := int64(0)
 	valueRows := insertValueSource{values: stmt.Values}
+	if stmt.Select != nil {
+		c.mu.RLock()
+		copies := c.insertSelectFieldCopies(stmt)
+		c.mu.RUnlock()
+		defer bindFieldCopies(table.Name, copies)()
+	}
 	streamed := stmt.Select != nil && c.insertSelectStreams(stmt, table, snap)
 	if stmt.Select != nil && !streamed {
 		// This path runs without c.mu; the query reads the catalog's maps
@@ -741,6 +764,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	compositePK := len(table.PrimaryKey) > 1
 
 	defer setWarningRow(0)
+	records := claimInsertRecords(ctx, stmt)
 	ignored := newAutoIncrementReservation(stmt, table)
 	defer func() { ignored.finish(retErr) }()
 	var raise explicitAutoRaise
@@ -754,7 +778,11 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	runRows := func(valueRows insertValueSource, base int) {
 		for rowIdx := 0; rowIdx < valueRows.len(); rowIdx++ {
 			valueRow := valueRows.row(rowIdx)
+			setWarningColumns(stmt, table, stmt.Columns) // a trigger's statement may have changed it
 			setWarningRow(base + rowIdx + 1)
+			if records != nil {
+				records.N++
+			}
 			raise.keep() // the previous row was stored
 			autoIncValue = 0
 			valueRow = c.pinPrimaryKeyValue(table, insertColIndices, numInsertCols, valueRow, args)
@@ -842,6 +870,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			}
 
 			var rowValues []interface{}
+			triggerKeyed := false
 			if n := len(table.Columns); n <= 8 && ts != nil {
 				rowValues = ts.rowBuf[:n]
 			} else {
@@ -857,13 +886,24 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			if len(snap.triggers) > 0 {
 				// A trigger body's own INSERT reuses ts.rowBuf.
 				rowValues = append([]interface{}(nil), rowValues...)
+				keyBefore := singlePrimaryKeyValue(table, rowValues)
+				slot := autoIncrementTriggerSlot(table, rowValues, autoIncValue)
 				if trigErr := c.executeTriggersListLocking(ctx, snap.triggers, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
 					// The row was never written: InnoDB has not used its value.
 					c.releaseAutoIncrement(table, autoIncValue)
 					insertErr = fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
 					break
 				}
+				if v := c.autoIncrementAfterTriggers(table, rowValues, slot, autoIncValue, &raise); v != autoIncValue {
+					ignored.ungenerated(autoIncValue)
+					autoIncValue = v
+				}
+				triggerKeyed = singlePrimaryKeyChanged(table, rowValues, keyBefore)
 				if repErr := replaceConflictsAfterTriggers(ctx, table.Name, rowValues); repErr != nil {
+					// REPLACE met its conflict: InnoDB raised the counter
+					// to the explicit key before deleting the rows in the
+					// way, and keeps it when the delete fails.
+					raise.keep()
 					insertErr = repErr
 					break
 				}
@@ -884,18 +924,26 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			rowTree, rowTreeName := tree, snap.treeName
 			if table.Partition != nil {
 				var routeErr error
-				if rowTree, rowTreeName, routeErr = c.partitionTreeForRow(table, rowValues); routeErr != nil {
-					insertErr = routeErr
-					break
+				if rowTree, rowTreeName, routeErr = c.partitionTreeForRow(table, rowValues); routeErr == nil {
+					routeErr = checkInsertPartitions(table, stmt, rowTreeName)
 				}
-				if routeErr = checkInsertPartitions(table, stmt, rowTreeName); routeErr != nil {
+				if routeErr != nil {
+					if ignoredPartitionMiss(stmt, routeErr) {
+						ignored.skip(c, autoIncValue)
+						raise.undo()
+						continue
+					}
 					insertErr = routeErr
 					break
 				}
 			}
-			key, skipRow, insertErr = c.validateInsertRowSnapshot(table, rowTree, stmt, rowValues, args, compositePK, key, ts, snap.indexes, snap.fkRefs)
+			// A key a BEFORE INSERT trigger set is built from the stored row.
+			key, skipRow, insertErr = c.validateInsertRowSnapshot(table, rowTree, stmt, rowValues, args, compositePK || triggerKeyed, key, ts, snap.indexes, snap.fkRefs)
 			if insertErr != nil {
 				c.releaseAutoIncrementOnCheck(table, autoIncValue, insertErr)
+				if refusedBeforeWrite(insertErr) {
+					ignored.ungenerated(autoIncValue) // no value allocated
+				}
 				break
 			}
 			if k, ok := c.defaultPrimaryKeyKey(table, rowValues, hasPrimaryKey, compositePK, autoIncValue); ok {
@@ -1486,10 +1534,22 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 				}
 			}
 		}
+		var pending map[string]*pendingTreeWrites
+		if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
+			pending = ts.getPendingWriteMap()
+		}
 		for _, partitionTree := range partitionTrees {
 			candidate := partitionTree.tree
 			if candidate == nil {
 				continue
+			}
+			if pw, exists := pending[partitionTree.name].get(key); exists {
+				// The transaction wrote the key in this partition: a
+				// delete frees it (REPLACE's DELETE of its holder), a
+				// live write was refused above.
+				if vrow, decErr := decodeVersionedRow(pw.Value, len(table.Columns)); decErr == nil && vrow.Version.DeletedAt > 0 {
+					continue
+				}
 			}
 			var data []byte
 			var err error
@@ -1640,7 +1700,8 @@ func (c *Catalog) defaultPrimaryKeyKey(table *TableDef, row []interface{}, hasPr
 }
 
 func (c *Catalog) releaseAutoIncrement(table *TableDef, v int64) bool {
-	return v > 0 && atomic.CompareAndSwapInt64(&table.AutoIncSeq, v, v-1)
+	inc, _ := autoIncrementStep()
+	return v > 0 && atomic.CompareAndSwapInt64(&table.AutoIncSeq, autoIncrementCounterAfter(v, inc), v-1)
 }
 
 // ignoredAutoIncrements counts the AUTO_INCREMENT values an INSERT IGNORE
@@ -1664,6 +1725,7 @@ type ignoredAutoIncrements struct {
 	bulk     bool  // reserved in doubling batches (INSERT ... SELECT)
 	first    int64 // the statement's first generated value
 	count    int64 // values generated
+	maxGen   int64 // the largest value generated
 }
 
 // newAutoIncrementReservation tracks an INSERT's AUTO_INCREMENT values;
@@ -1697,6 +1759,97 @@ func (g *ignoredAutoIncrements) generated(v int64) {
 		g.first = v
 	}
 	g.count++
+	if v > g.maxGen {
+		g.maxGen = v
+	}
+}
+
+// ungenerated takes back a value generated tells of: a BEFORE INSERT
+// trigger gave the row its own key (autoIncrementAfterTriggers).
+func (g *ignoredAutoIncrements) ungenerated(v int64) {
+	if v <= 0 || g.count == 0 {
+		return
+	}
+	g.count--
+	if g.first == v {
+		g.first = 0
+	}
+	if g.maxGen == v {
+		g.maxGen = v - 1
+	}
+}
+
+// singlePrimaryKeyValue is the value of a single-column primary key in
+// row (nil without one).
+func singlePrimaryKeyValue(table *TableDef, row []interface{}) interface{} {
+	if len(table.PrimaryKey) != 1 {
+		return nil
+	}
+	if i := table.GetColumnIndex(table.PrimaryKey[0]); i >= 0 && i < len(row) {
+		return row[i]
+	}
+	return nil
+}
+
+// singlePrimaryKeyChanged reports a BEFORE INSERT trigger's change of a
+// single-column primary key: the row is then keyed by its stored value
+// (it was stored under the key computed before the trigger ran, where
+// lookups by its key never found it).
+func singlePrimaryKeyChanged(table *TableDef, row []interface{}, before interface{}) bool {
+	if len(table.PrimaryKey) != 1 {
+		return false
+	}
+	after := singlePrimaryKeyValue(table, row)
+	return after != nil && (before == nil || compareValues(before, after) != 0)
+}
+
+// autoIncrementTriggerSlot is the position of the single AUTO_INCREMENT
+// primary key column when its value in row is the generated one (else
+// -1), which it sets to 0: MySQL generates the value after the BEFORE
+// INSERT triggers ran, so they read NEW.id as 0.
+func autoIncrementTriggerSlot(table *TableDef, row []interface{}, generated int64) int {
+	if generated <= 0 || len(table.PrimaryKey) != 1 || nonKeyAutoIncrement(table) {
+		return -1
+	}
+	i := table.GetColumnIndex(table.PrimaryKey[0])
+	if i < 0 || i >= len(row) || !table.Columns[i].AutoIncrement {
+		return -1
+	}
+	if n, ok := toInt64(row[i]); !ok || n != generated {
+		return -1
+	}
+	row[i] = int64(0)
+	return i
+}
+
+// autoIncrementAfterTriggers puts the generated value back in the slot
+// autoIncrementTriggerSlot hid when the triggers left it 0 or NULL, and
+// returns it; a value of the triggers' own is the row's key, as an
+// explicit one: the generated value is given back, the key raises the
+// counter, and 0 is returned (the statement generated nothing for it).
+func (c *Catalog) autoIncrementAfterTriggers(table *TableDef, row []interface{}, slot int, generated int64, raise *explicitAutoRaise) int64 {
+	if slot < 0 {
+		return generated
+	}
+	if row[slot] == nil {
+		row[slot] = generated
+		return generated
+	}
+	n, ok := toInt64(row[slot])
+	if !ok {
+		if f, isFloat := row[slot].(float64); isFloat && f == math.Trunc(f) && math.Abs(f) < 1<<62 {
+			n, ok = int64(f), true
+		}
+	}
+	if ok && n == 0 {
+		row[slot] = generated
+		return generated
+	}
+	c.releaseAutoIncrement(table, generated)
+	if ok && n > 0 {
+		raise.raise(table, n)
+	}
+	return 0
 }
 
 // bulkReserved is how many values InnoDB's doubling batches reserve for n.
@@ -1721,25 +1874,41 @@ func (g *ignoredAutoIncrements) skip(c *Catalog, v int64) {
 // finish uses up the values given back and not taken again, and the
 // values a failed statement reserved (err is the statement's error).
 func (g *ignoredAutoIncrements) finish(err error) {
-	if g.released > 0 {
-		atomic.AddInt64(&g.table.AutoIncSeq, g.released)
+	if g.table.Partition != nil {
+		// A partitioned table gives unused values back at the statement's
+		// end (ha_partition::release_auto_increment).
+		return
+	}
+	inc, _ := autoIncrementStep()
+	if g.released > 0 && !g.bulk {
+		atomic.AddInt64(&g.table.AutoIncSeq, g.released*inc)
 	}
 	var reserved int64
 	switch {
 	case g.first == 0:
 		return
 	case g.bulk:
-		reserved = bulkReserved(g.count)
+		// The batches cover the values the rows used: a skipped row's
+		// value went to the next row (InnoDB's restore_auto_increment),
+		// so INSERT IGNORE ... SELECT of two duplicates and three new
+		// rows reserves three values, not seven.
+		used := g.count
+		if g.maxGen >= g.first {
+			used = (g.maxGen-g.first)/inc + 1 // values of the series, not their span
+		}
+		reserved = bulkReserved(used)
 	case err != nil && g.rows > 1:
 		reserved = g.rows
 	default:
 		return
 	}
-	last := g.first + reserved - 1
+	last := g.first + reserved*inc - 1 // the counter after the last reserved value
 	for {
 		cur := atomic.LoadInt64(&g.table.AutoIncSeq)
-		if cur < g.first || cur >= last {
-			return // the first value was given back: nothing was reserved
+		if cur < g.first && !g.bulk || cur >= last {
+			// The first value was given back: nothing was reserved (a
+			// bulk insert's batch stays used even then).
+			return
 		}
 		if atomic.CompareAndSwapInt64(&g.table.AutoIncSeq, cur, last) {
 			return
@@ -1760,6 +1929,7 @@ type explicitAutoRaise struct {
 
 // raise lifts table's counter to v when it is below v.
 func (r *explicitAutoRaise) raise(table *TableDef, v int64) {
+	v = autoIncrementRaiseTarget(v)
 	for {
 		cur := atomic.LoadInt64(&table.AutoIncSeq)
 		if v <= cur {
@@ -1797,12 +1967,19 @@ func (r *explicitAutoRaise) keep() {
 // foreign key violations keep the value, as InnoDB consumes it when the
 // write itself fails.
 func (c *Catalog) releaseAutoIncrementOnCheck(table *TableDef, v int64, err error) {
-	var dup *DuplicateKeyError
-	var fk *ForeignKeyError
-	if errors.As(err, &dup) || errors.As(err, &fk) {
+	if !refusedBeforeWrite(err) {
 		return
 	}
 	c.releaseAutoIncrement(table, v)
+}
+
+// refusedBeforeWrite reports a row error MySQL raises while it fills the
+// row, before the handler allocates an AUTO_INCREMENT value: anything but
+// a duplicate key or a foreign key violation.
+func refusedBeforeWrite(err error) bool {
+	var dup *DuplicateKeyError
+	var fk *ForeignKeyError
+	return err != nil && !errors.As(err, &dup) && !errors.As(err, &fk)
 }
 
 func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insertColumns []string, valueRow []query.Expression, args []interface{}, autoIncValue int64, rowValues []interface{}, checkDefaults bool) error {
@@ -1995,7 +2172,7 @@ func (c *Catalog) validateInsertRow(table *TableDef, tree btree.TreeStore, stmt 
 	}
 	// Check NOT NULL constraints
 	for i, col := range table.Columns {
-		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
+		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil && !insertNullToImplicitDefault(table, rowValues, i) {
 			return key, false, fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}
@@ -2126,6 +2303,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	// Handle INSERT...SELECT: execute SELECT and convert to value rows
 	valueRows := insertValueSource{values: stmt.Values}
 	if stmt.Select != nil {
+		defer bindFieldCopies(table.Name, c.insertSelectFieldCopies(stmt))()
 		var err error
 		valueRows.sel, err = c.selectInsertRows(stmt, numInsertCols, args)
 		if err != nil {
@@ -2206,6 +2384,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	compositePK := len(table.PrimaryKey) > 1
 
 	defer setWarningRow(0)
+	records := claimInsertRecords(ctx, stmt)
 	ignored := newAutoIncrementReservation(stmt, table)
 	defer func() { ignored.finish(retErr) }()
 	var raise explicitAutoRaise
@@ -2216,13 +2395,19 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	}()
 	for rowIdx := 0; rowIdx < valueRows.len(); rowIdx++ {
 		valueRow := valueRows.row(rowIdx)
+		setWarningColumns(stmt, table, stmt.Columns)
 		setWarningRow(rowIdx + 1)
+		if records != nil {
+			records.N++
+		}
 		raise.keep() // the previous row was stored
 		rowValues, key, autoIncValue, skipRow, rowErr := c.prepareInsertRow(
 			ctx, table, stmt, args, valueRow, numInsertCols,
 			insertColIndices, insertColumns, compositePK, ts, tree, &raise,
 		)
-		ignored.generated(autoIncValue)
+		if !refusedBeforeWrite(rowErr) {
+			ignored.generated(autoIncValue) // a row refused while filled allocates none
+		}
 		if rowErr != nil {
 			insertErr = rowErr
 			break
@@ -2237,6 +2422,8 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 		// Each row goes to its own partition (see the buffered path).
 		rowTree, rowTreeName := tree, treeName
 		if table.Partition != nil {
+			// prepareInsertRow routed the row already (skipping it under
+			// IGNORE when no partition takes it).
 			if rowTree, rowTreeName, rowErr = c.partitionTreeForRow(table, rowValues); rowErr != nil {
 				insertErr = rowErr
 				break
@@ -2502,15 +2689,21 @@ func (c *Catalog) prepareInsertRow(
 	}
 	// BEFORE INSERT triggers run before the row is checked and encoded, as
 	// in MySQL, so SET NEW.col changes what is validated and stored.
+	triggerKeyed := false
 	if len(c.getTriggersForTableLocked(stmt.Table, "INSERT")) > 0 {
 		// A trigger body's own INSERT reuses ts.rowBuf.
 		rowValues = append([]interface{}(nil), rowValues...)
+		keyBefore := singlePrimaryKeyValue(table, rowValues)
+		slot := autoIncrementTriggerSlot(table, rowValues, autoIncValue)
 		if trigErr := c.executeTriggers(ctx, stmt.Table, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
 			// The row was never written: InnoDB has not used its value.
 			c.releaseAutoIncrement(table, autoIncValue)
 			return nil, "", 0, false, fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
 		}
+		autoIncValue = c.autoIncrementAfterTriggers(table, rowValues, slot, autoIncValue, raise)
+		triggerKeyed = singlePrimaryKeyChanged(table, rowValues, keyBefore)
 		if repErr := replaceConflictsAfterTriggers(ctx, table.Name, rowValues); repErr != nil {
+			raise.keep() // REPLACE met its conflict: InnoDB keeps the raise
 			return nil, "", 0, false, repErr
 		}
 	}
@@ -2525,14 +2718,18 @@ func (c *Catalog) prepareInsertRow(
 	// Validate row constraints and resolve key (in the row's own partition)
 	if table.Partition != nil {
 		var rowTreeName string
-		if tree, rowTreeName, err = c.partitionTreeForRow(table, rowValues); err != nil {
-			return nil, "", 0, false, err
+		if tree, rowTreeName, err = c.partitionTreeForRow(table, rowValues); err == nil {
+			err = checkInsertPartitions(table, stmt, rowTreeName)
 		}
-		if err = checkInsertPartitions(table, stmt, rowTreeName); err != nil {
+		if err != nil {
+			if ignoredPartitionMiss(stmt, err) {
+				return rowValues, key, autoIncValue, true, nil
+			}
 			return nil, "", 0, false, err
 		}
 	}
-	key, skipRow, err = c.validateInsertRow(table, tree, stmt, rowValues, args, compositePK, key, ts)
+	// A key a BEFORE INSERT trigger set is built from the stored row.
+	key, skipRow, err = c.validateInsertRow(table, tree, stmt, rowValues, args, compositePK || triggerKeyed, key, ts)
 	if err != nil {
 		c.releaseAutoIncrementOnCheck(table, autoIncValue, err)
 	} else if k, ok := c.defaultPrimaryKeyKey(table, rowValues, hasPrimaryKey, compositePK, autoIncValue); ok {
@@ -2832,7 +3029,13 @@ func (c *Catalog) applyInsertRowDirect(
 // selectInsertRows executes the SELECT part of INSERT...SELECT; its rows
 // become the expression rows the insert loop processes (insertSelectRows).
 func (c *Catalog) selectInsertRows(stmt *query.InsertStmt, numCols int, args []interface{}) (*insertSelectRows, error) {
+	// The source is a whole statement: its rows come in a covering
+	// index's order, as MySQL inserts them (catalog_covering_order.go).
+	unmark := markWholeStatement(stmt.Select)
+	unbind := BindOrderedPartitionReads()
 	selectCols, selectRows, err := c.selectLocked(stmt.Select, args)
+	unbind()
+	unmark()
 	if err != nil {
 		return nil, fmt.Errorf("INSERT...SELECT failed: %w", err)
 	}
@@ -2856,6 +3059,7 @@ func (c *Catalog) newInsertSelectRows(stmt *query.InsertStmt, numCols int, args 
 	// JSON, not the Go form).
 	r := &insertSelectRows{c: c, stmt: stmt}
 	r.textFromJSON, r.jsonTargets = c.insertSelectJSONTextColumns(stmt, numCols)
+	r.jsonExtracted = c.insertSelectJSONExtractions(stmt, numCols)
 	r.doubles = c.insertSelectDoubleColumns(stmt, numCols, args)
 	r.temporalTo, r.textTo, r.temporalCtx = c.insertSelectTemporalTargets(stmt, numCols, args)
 	return r
@@ -2886,10 +3090,13 @@ type insertSelectRows struct {
 	base         int // rows of the query before rows (a streamed batch)
 	textFromJSON []query.Expression
 	jsonTargets  []*ColumnDef
-	doubles      []bool
-	temporalTo   []*ColumnDef
-	textTo       []*ColumnDef
-	temporalCtx  *EvalContext
+	// jsonExtracted marks the JSON columns given JSON extractions
+	// (insertSelectJSONExtractions).
+	jsonExtracted []bool
+	doubles       []bool
+	temporalTo    []*ColumnDef
+	textTo        []*ColumnDef
+	temporalCtx   *EvalContext
 }
 
 func (r *insertSelectRows) len() int { return len(r.rows) }
@@ -2901,6 +3108,9 @@ func (r *insertSelectRows) row(i int) []query.Expression {
 	r.rows[i] = nil
 	exprRow := make([]query.Expression, len(row))
 	for j, val := range row {
+		if r.jsonExtracted != nil && r.jsonExtracted[j] {
+			val = jsonStringForJSONColumn(val)
+		}
 		if r.textFromJSON != nil && r.textFromJSON[j] != nil {
 			if v, ok := jsonTemporalColumnValue(r.textFromJSON[j], r.jsonTargets[j], val, r.base+i+1); ok {
 				val = v // a JSON string's text into a DATE/TIME column
@@ -3140,6 +3350,59 @@ func (c *Catalog) insertSelectJSONTextColumns(stmt *query.InsertStmt, n int) ([]
 		return nil, nil
 	}
 	return out, targets
+}
+
+// insertSelectJSONExtractions marks the JSON columns an INSERT ...
+// SELECT gives JSON extractions (j->'$.k', JSON_EXTRACT; through a scalar
+// subquery, a derived table or a set operation too), whose string values
+// are JSON strings: the column stores "v", where the bare text v was
+// refused as JSON text (3140). Nil when there are none.
+func (c *Catalog) insertSelectJSONExtractions(stmt *query.InsertStmt, n int) []bool {
+	sel := stmt.Select
+	if sel == nil {
+		return nil
+	}
+	table, err := c.getTableLocked(stmt.Table)
+	if err != nil {
+		return nil
+	}
+	targets := make([]*ColumnDef, n)
+	anyJSON := false
+	for j := range targets {
+		if len(stmt.Columns) > 0 {
+			if j < len(stmt.Columns) {
+				if idx := table.GetColumnIndex(stmt.Columns[j]); idx >= 0 {
+					targets[j] = &table.Columns[idx]
+				}
+			}
+		} else if j < len(table.Columns) {
+			targets[j] = &table.Columns[j]
+		}
+		if targets[j] != nil && targets[j].Type == "JSON" {
+			anyJSON = true
+		}
+	}
+	if !anyJSON {
+		return nil
+	}
+	colls := c.resultCollations(sel)
+	var out []bool
+	for j, col := range targets {
+		if col == nil || col.Type != "JSON" {
+			continue
+		}
+		extracted := j < len(colls) && len(colls) == n && colls[j] == jsonExtractMarker
+		if !extracted && len(sel.Columns) == n {
+			extracted = query.JSONOperandKind(scalarSubqueryItem(unaliased(sel.Columns[j]))) == 2
+		}
+		if extracted {
+			if out == nil {
+				out = make([]bool, n)
+			}
+			out[j] = true
+		}
+	}
+	return out
 }
 
 // checkUniqueConstraints verifies UNIQUE constraints for a single row.
@@ -3628,7 +3891,10 @@ func (c *Catalog) checkRowConstraintsFrom(table *TableDef, rowValues, oldRow []i
 			return fmt.Errorf("CHECK constraint failed: %w", err)
 		}
 		if result != nil && !toBool(result) {
-			if lenientImpliedCheck(table, rowValues, col) {
+			if takeEnumZero(&rowValues[i]) && c.onlyImpliedCheckFails(table, rowValues, col, args) {
+				continue // '0' stores the error value '' (catalog_enum_zero.go)
+			}
+			if lenientImpliedCheck(table, rowValues, col, oldRow == nil || !unchangedColumnValue(oldRow, rowValues, i)) {
 				continue
 			}
 			if unchangedColumnValue(oldRow, rowValues, i) && c.onlyImpliedCheckFails(table, rowValues, col, args) {
@@ -3683,7 +3949,7 @@ func checkConstraintName(t *TableDef, column string, i int) string {
 			if col.CheckName != "" {
 				return col.CheckName
 			}
-			return fmt.Sprintf("%s_chk_%d", t.Name, n)
+			return fmt.Sprintf("%s_chk_%d", checkTableName(t), n)
 		}
 	}
 	for j, chk := range t.Checks {
@@ -3692,7 +3958,7 @@ func checkConstraintName(t *TableDef, column string, i int) string {
 			if chk.Name != "" {
 				return chk.Name
 			}
-			return fmt.Sprintf("%s_chk_%d", t.Name, n)
+			return fmt.Sprintf("%s_chk_%d", checkTableName(t), n)
 		}
 	}
 	return ""
@@ -3889,7 +4155,7 @@ func (c *Catalog) compositeAutoIncrement(table *TableDef, insertColIndices []int
 				if n, ok := exactIntegerValue(val); ok {
 					for {
 						cur := atomic.LoadInt64(&table.AutoIncSeq)
-						if n <= cur || atomic.CompareAndSwapInt64(&table.AutoIncSeq, cur, n) {
+						if n = autoIncrementRaiseTarget(n); n <= cur || atomic.CompareAndSwapInt64(&table.AutoIncSeq, cur, n) {
 							break
 						}
 					}
@@ -3898,7 +4164,10 @@ func (c *Catalog) compositeAutoIncrement(table *TableDef, insertColIndices []int
 			}
 		}
 	}
-	return atomic.AddInt64(&table.AutoIncSeq, 1)
+	if v, err := nextAutoIncrement(table); err == nil {
+		return v
+	}
+	return atomic.LoadInt64(&table.AutoIncSeq)
 }
 
 // autoIncrementPlaceholder reports whether v given for an AUTO_INCREMENT

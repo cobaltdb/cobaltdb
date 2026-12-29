@@ -100,7 +100,8 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		}
 		n, err := boundedStringSizeArg(args[0], "SPACE", maxStringResultLen)
 		if err != nil {
-			return nil, nil // past the size limit: NULL, as MySQL past max_allowed_packet
+			packetOverflow("space")
+			return nil, nil // past max_allowed_packet: NULL, as in MySQL
 		}
 		if n <= 0 {
 			return "", nil
@@ -325,10 +326,8 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if args[0] == nil || args[1] == nil {
 			return nil, nil
 		}
-		if toBool(args[0]) != toBool(args[1]) {
-			return int64(1), nil
-		}
-		return int64(0), nil
+		// A truth value, like AND/OR: JSON_ARRAY(1 XOR 0) is [true].
+		return toBool(args[0]) != toBool(args[1]), nil
 	},
 	"ISNULL": func(args []interface{}) (interface{}, error) {
 		if len(args) < 1 {
@@ -683,13 +682,13 @@ func applyMySQLDateFormat(format string, t time.Time) string {
 		case 'p':
 			b.WriteString(t.Format("PM"))
 		case 'M':
-			b.WriteString(t.Month().String())
+			b.WriteString(localeMonth(t.Month()))
 		case 'b':
-			b.WriteString(t.Format("Jan"))
+			b.WriteString(boundLocale().monthsShort[t.Month()-1])
 		case 'W':
-			b.WriteString(mysqlWeekdayOf(t).String())
+			b.WriteString(localeWeekday(mysqlWeekdayOf(t)))
 		case 'a':
-			b.WriteString(mysqlWeekdayOf(t).String()[:3])
+			b.WriteString(boundLocale().daysShort[(int(mysqlWeekdayOf(t))+6)%7])
 		case 'j':
 			fmt.Fprintf(&b, "%03d", mysqlYearDay(t))
 		case 'T':
@@ -1010,9 +1009,14 @@ var mysqlIntervalUnits = map[string]bool{
 
 // mysqlTimestampDiff returns b - a in unit, truncated toward zero.
 func mysqlTimestampDiff(unit string, a, b time.Time) (interface{}, error) {
-	// Microseconds from Unix seconds, not b.Sub(a): a time.Duration
-	// saturates past 292 years, and MySQL's dates span 10,000.
-	micros := (b.Unix()-a.Unix())*1_000_000 + int64(b.Nanosecond()/1000-a.Nanosecond()/1000)
+	// Microseconds from MySQL's day numbers, not b.Sub(a): a
+	// time.Duration saturates past 292 years, and MySQL's dates span
+	// 10,000; its year 0 has 365 days, Go's 366.
+	secondsOf := func(t time.Time) int64 {
+		h, m, sec := t.Clock()
+		return int64(mysqlDayNumber(t.Year(), int(t.Month()), t.Day()))*86400 + int64(h*3600+m*60+sec)
+	}
+	micros := (secondsOf(b)-secondsOf(a))*1_000_000 + int64(b.Nanosecond()/1000-a.Nanosecond()/1000)
 	switch unit {
 	case "MICROSECOND":
 		return micros, nil

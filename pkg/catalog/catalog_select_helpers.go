@@ -69,7 +69,7 @@ func (cat *Catalog) applySelectPostProcess(p applySelectPostProcessParams) ([]st
 				rows[i], rows[j] = rows[j], rows[i]
 			}
 		}
-		if sorted, ok := cat.filesortRows(rows, p.selectCols, p.stmt.OrderBy, p.filesort); ok && !p.backwardTies && !p.hasWindowFuncs {
+		if sorted, ok := cat.filesortRows(rows, p.selectCols, p.stmt.OrderBy, p.filesort); ok && !p.backwardTies {
 			rows = sorted
 		} else {
 			rows = cat.applyOrderBy(rows, p.selectCols, p.stmt.OrderBy)
@@ -542,6 +542,18 @@ func (cat *Catalog) checkAmbiguousColumns(stmt *query.SelectStmt, table *TableDe
 		table = dt
 	}
 	sources := map[string]int{}
+	type qualSource struct {
+		qual string
+		def  *TableDef
+	}
+	var quals []qualSource
+	refQual := func(ref *query.TableRef) string {
+		if ref.Alias != "" {
+			return toLowerFast(ref.Alias)
+		}
+		return toLowerFast(ref.Name)
+	}
+	quals = append(quals, qualSource{refQual(stmt.From), table})
 	addSource := func(t *TableDef) {
 		seen := map[string]bool{}
 		for _, c := range t.Columns {
@@ -563,14 +575,39 @@ func (cat *Catalog) checkAmbiguousColumns(stmt *query.SelectStmt, table *TableDe
 			return nil
 		}
 		addSource(jt)
+		quals = append(quals, qualSource{refQual(j.Table), jt})
 		for _, u := range j.Using {
 			merged[toLowerFast(u)] = true
 		}
 	}
 	aliases := map[string]bool{}
+	// selected: the tables whose column a select item is, by column name
+	// (t.a, or under t.*): HAVING's bare a reads that item, as MySQL
+	// resolves HAVING names in the select list first.
+	selected := map[string]map[string]bool{}
+	selectColumn := func(qual, name string) {
+		name = toLowerFast(name)
+		if selected[name] == nil {
+			selected[name] = map[string]bool{}
+		}
+		selected[name][toLowerFast(qual)] = true
+	}
 	for _, col := range stmt.Columns {
 		if ae, ok := col.(*query.AliasExpr); ok && ae.Alias != "" {
 			aliases[toLowerFast(ae.Alias)] = true
+			col = ae.Expr
+		}
+		switch x := col.(type) {
+		case *query.QualifiedIdentifier:
+			selectColumn(x.Table, x.Column)
+		case *query.StarExpr:
+			for _, q := range quals {
+				if x.Table != "" && strings.EqualFold(x.Table, q.qual) {
+					for _, c := range q.def.Columns {
+						selectColumn(q.qual, c.Name)
+					}
+				}
+			}
 		}
 	}
 	// The error names the clause as MySQL's 1052 does ("Column 'b' in
@@ -578,7 +615,8 @@ func (cat *Catalog) checkAmbiguousColumns(stmt *query.SelectStmt, table *TableDe
 	check := func(expr query.Expression, allowAlias bool, clause string) error {
 		for _, name := range unqualifiedColumnNames(expr) {
 			lower := toLowerFast(name)
-			if sources[lower] > 1 && !merged[lower] && !(allowAlias && aliases[lower]) {
+			if sources[lower] > 1 && !merged[lower] && !(allowAlias && aliases[lower]) &&
+				!(clause == "having clause" && len(selected[lower]) == 1) {
 				return fmt.Errorf("ambiguous column name: %s in %s", name, clause)
 			}
 		}
@@ -1280,6 +1318,8 @@ func (cat *Catalog) resolveExpressionColumn(
 	exprName := "expr"
 	if aliasName != "" {
 		exprName = aliasName
+	} else if emptyStringItem(actualCol) {
+		exprName = "" // SELECT '' FROM t names its column '', as MySQL does
 	}
 	return append(selectCols, selectColInfo{
 		name:            exprName,

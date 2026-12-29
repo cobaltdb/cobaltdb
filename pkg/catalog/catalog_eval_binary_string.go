@@ -91,6 +91,7 @@ func binaryStringFunction(funcName string, args []interface{}) (funcResult, bool
 		}
 		n := clampLength(f, len(b)+maxStringResultLen)
 		if n > maxStringResultLen {
+			packetOverflow(funcName)
 			return funcResult{nil, nil}, true
 		}
 		if n <= len(b) {

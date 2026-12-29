@@ -321,17 +321,13 @@ func (s *Scheduler) worker(ch <-chan *Job) {
 		if j == nil {
 			return
 		}
-		s.mu.RLock()
-		enabled := j.Enabled
-		s.mu.RUnlock()
-		if !enabled {
-			s.mu.Lock()
-			if !j.Enabled {
-				j.Status = JobStatusDisabled
-			}
+		s.mu.Lock()
+		if !j.Enabled {
+			j.Status = JobStatusDisabled
 			s.mu.Unlock()
 			continue
 		}
+		s.mu.Unlock()
 		if err := s.runJob(j); err != nil {
 			s.logger.Errorf("Job %s failed: %v", j.ID, err)
 		}
@@ -412,9 +408,11 @@ func (s *Scheduler) runJob(j *Job) (err error) {
 		}
 		if attempt < maxRetries {
 			s.logger.Warnf("Job %s attempt %d failed, retrying in %v: %v", j.ID, attempt+1, j.RetryDelay, err)
+			timer := time.NewTimer(j.RetryDelay)
 			select {
-			case <-time.After(j.RetryDelay):
+			case <-timer.C:
 			case <-ctx.Done():
+				timer.Stop()
 				return err // shutdown or timeout: stop retrying
 			}
 		}

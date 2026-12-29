@@ -16,7 +16,15 @@ import (
 // Columns are named through ev when it is an ErrorColumnNamer.
 func errorExprText(ev Evaluator, e Expression) (string, bool) {
 	switch x := e.(type) {
+	case *BooleanLiteral:
+		if x.Value {
+			return "true", true // conv(true,10,2), as MySQL writes TRUE
+		}
+		return "false", true
 	case *NumberLiteral:
+		if x.Session != "" {
+			return sessionFunctionText(x.Session), true
+		}
 		if x.Source != nil {
 			return errorExprText(ev, x.Source) // min(`u`), not its value
 		}
@@ -25,6 +33,9 @@ func errorExprText(ev Evaluator, e Expression) (string, bool) {
 		}
 		return x.Raw, x.Raw != ""
 	case *StringLiteral:
+		if x.Session != "" {
+			return sessionFunctionText(x.Session), true // database(), not its value
+		}
 		if x.Hex && !x.Bit && x.Value != "" {
 			return "0x" + hex.EncodeToString([]byte(x.Value)), true // (0x41 - 66)
 		}
@@ -53,12 +64,75 @@ func errorExprText(ev Evaluator, e Expression) (string, bool) {
 			inner, ok := errorExprText(ev, x.Expr)
 			return "~(" + inner + ")", ok
 		}
+		if x.Operator == TokenNot && !predicateSyntax(x.Expr) {
+			inner, ok := errorExprText(ev, x.Expr)
+			return "(0 = " + inner + ")", ok // NOT x is MySQL's (0 = x)
+		}
 		if x.Operator != TokenMinus {
 			return "", false
 		}
 		inner, ok := errorExprText(ev, x.Expr)
 		return "-(" + inner + ")", ok
+	case *NullLiteral:
+		if x.Session != "" {
+			return sessionFunctionText(x.Session), true
+		}
+		return "NULL", true
+	case *IsNullExpr:
+		inner, ok := errorExprText(ev, x.Expr)
+		if x.Not {
+			return "(" + inner + " is not null)", ok
+		}
+		return "(" + inner + " is null)", ok
+	case *BetweenExpr:
+		v, vok := errorExprText(ev, x.Expr)
+		lo, lok := errorExprText(ev, x.Lower)
+		hi, hok := errorExprText(ev, x.Upper)
+		not := ""
+		if x.Not {
+			not = "not "
+		}
+		return "(" + v + " " + not + "between " + lo + " and " + hi + ")", vok && lok && hok
+	case *InExpr:
+		if x.Subquery != nil || x.Compare != 0 || len(x.List) == 0 {
+			return "", false
+		}
+		v, ok := errorExprText(ev, x.Expr)
+		items := make([]string, len(x.List))
+		for i, it := range x.List {
+			t, iok := errorExprText(ev, it)
+			ok = ok && iok
+			items[i] = t
+		}
+		not := ""
+		if x.Not {
+			not = "not "
+		}
+		return "(" + v + " " + not + "in (" + strings.Join(items, ",") + "))", ok
+	case *LikeExpr:
+		if x.Escape != nil {
+			return "", false
+		}
+		v, vok := errorExprText(ev, x.Expr)
+		p, pok := errorExprText(ev, x.Pattern)
+		not := ""
+		if x.Not {
+			not = "not "
+		}
+		return "(" + v + " " + not + "like " + p + ")", vok && pok
+	case *IntervalExpr:
+		v, ok := errorExprText(ev, x.Value)
+		return "interval " + v + " " + strings.ToLower(x.Unit), ok && x.Unit != ""
 	case *BinaryExpr:
+		if x.Operator == TokenAnd || x.Operator == TokenOr {
+			op := " and "
+			if x.Operator == TokenOr {
+				op = " or "
+			}
+			l, lok := logicalOperandText(ev, x.Left)
+			r, rok := logicalOperandText(ev, x.Right)
+			return "(" + l + op + r + ")", lok && rok
+		}
 		op, known := map[TokenType]string{TokenPlus: "+", TokenMinus: "-", TokenStar: "*", TokenSlash: "/", TokenPercent: "%",
 			TokenBitAnd: "&", TokenBitOr: "|", TokenBitXor: "^", TokenShiftLeft: "<<", TokenShiftRight: ">>",
 			TokenEq: "=", TokenNeq: "<>", TokenLt: "<", TokenGt: ">", TokenLte: "<=", TokenGte: ">=", TokenNullSafeEq: "<=>"}[x.Operator]
@@ -90,7 +164,44 @@ func errorExprText(ev Evaluator, e Expression) (string, bool) {
 		if strings.EqualFold(x.Name, "ISNULL") && len(parts) == 1 {
 			return "(" + parts[0] + " is null)", true // MySQL rewrites ISNULL(x)
 		}
-		return strings.ToLower(x.Name) + "(" + strings.Join(parts, ",") + ")", true
+		name := strings.ToUpper(x.Name)
+		switch {
+		case (name == "BIN" || name == "OCT") && len(parts) == 1:
+			base := "2"
+			if name == "OCT" {
+				base = "8"
+			}
+			return "conv(" + parts[0] + ",10," + base + ")", true // MySQL's parser makes them CONV
+		case name == "INSTR" && len(parts) == 2:
+			return "locate(" + parts[1] + "," + parts[0] + ")", true
+		case name == "INTDIV" && len(parts) == 2:
+			return "(" + parts[0] + " DIV " + parts[1] + ")", true
+		case name == "MOD" && len(parts) == 2:
+			return "(" + parts[0] + " % " + parts[1] + ")", true
+		case name == "XOR" && len(parts) == 2:
+			l, lok := logicalOperandText(ev, x.Args[0])
+			r, rok := logicalOperandText(ev, x.Args[1])
+			return "(" + l + " xor " + r + ")", lok && rok
+		case (name == "ADDDATE" || name == "SUBDATE") && len(parts) == 2:
+			op := " + "
+			if name == "SUBDATE" {
+				op = " - "
+			}
+			if _, isInterval := x.Args[1].(*IntervalExpr); isInterval {
+				return "(" + parts[0] + op + parts[1] + ")", true
+			}
+			return "(" + parts[0] + op + "interval " + parts[1] + " day)", true
+		case (name == "DATE_ADD" || name == "DATE_SUB") && len(parts) == 2:
+			op := " + "
+			if name == "DATE_SUB" {
+				op = " - "
+			}
+			return "(" + parts[0] + op + parts[1] + ")", true
+		}
+		if canonical, ok := errorFunctionNames[name]; ok {
+			name = canonical
+		}
+		return strings.ToLower(name) + "(" + strings.Join(parts, ",") + ")", true
 	}
 	return "", false
 }
@@ -124,7 +235,7 @@ func absOverflow(ev Evaluator, fc *FunctionCall, args []interface{}) error {
 // the expression as written, as MySQL does: '(`db`.`t`.`a` + 1)'.
 func namedRangeError(ev Evaluator, e *BinaryExpr, err error) error {
 	msg := err.Error()
-	for _, prefix := range []string{"BIGINT value is out of range in '(", "DOUBLE value is out of range in '("} {
+	for _, prefix := range []string{"BIGINT value is out of range in '(", "BIGINT UNSIGNED value is out of range in '(", "DOUBLE value is out of range in '("} {
 		if strings.HasPrefix(msg, prefix) {
 			if text, ok := errorExprText(ev, e); ok {
 				return fmt.Errorf("%s%s'", prefix[:len(prefix)-1], text)
@@ -132,4 +243,56 @@ func namedRangeError(ev Evaluator, e *BinaryExpr, err error) error {
 		}
 	}
 	return err
+}
+
+// errorFunctionNames are the names MySQL prints for synonyms in
+// expression texts (Item::print: POWER is pow, LCASE lower, ...).
+var errorFunctionNames = map[string]string{
+	"POWER": "pow", "LCASE": "lower", "UCASE": "upper", "SUBSTRING": "substr", "MID": "substr",
+	"CHARACTER_LENGTH": "char_length", "OCTET_LENGTH": "length", "STDDEV": "std",
+	"STDDEV_POP": "std", "VAR_POP": "variance", "CEIL": "ceiling", "CURRENT_DATE": "curdate",
+	"CURRENT_TIMESTAMP": "now", "LOCALTIME": "now", "LOCALTIMESTAMP": "now", "DAY": "dayofmonth",
+	"CURRENT_TIME": "curtime", "SCHEMA": "database",
+}
+
+// predicateSyntax reports an expression MySQL treats as a truth value
+// (comparisons, IS, IN, BETWEEN, LIKE, logical operators), which logical
+// operators print as is; other operands are printed as (0 <> x).
+func predicateSyntax(e Expression) bool {
+	switch x := e.(type) {
+	case *BinaryExpr:
+		switch x.Operator {
+		case TokenEq, TokenNeq, TokenLt, TokenGt, TokenLte, TokenGte, TokenNullSafeEq, TokenAnd, TokenOr:
+			return true
+		}
+	case *UnaryExpr:
+		return x.Operator == TokenNot
+	case *IsNullExpr, *InExpr, *BetweenExpr, *LikeExpr, *ExistsExpr:
+		return true
+	case *FunctionCall:
+		return strings.EqualFold(x.Name, "XOR")
+	}
+	return false
+}
+
+// logicalOperandText is an AND/OR/XOR operand's text: (0 <> x) for an
+// operand that is no truth value, as MySQL prints it.
+func logicalOperandText(ev Evaluator, e Expression) (string, bool) {
+	t, ok := errorExprText(ev, e)
+	if !predicateSyntax(e) {
+		t = "(0 <> " + t + ")"
+	}
+	return t, ok
+}
+
+// sessionFunctionText is how MySQL prints the session function fn, whose
+// value the parser substituted.
+func sessionFunctionText(fn string) string {
+	switch strings.ToUpper(fn) {
+	case "SCHEMA":
+		return "database()"
+	case "SESSION_USER", "SYSTEM_USER":
+		return "user()"
+	}
+	return strings.ToLower(fn) + "()"
 }

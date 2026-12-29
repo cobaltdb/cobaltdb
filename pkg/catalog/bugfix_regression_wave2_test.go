@@ -182,7 +182,7 @@ func TestPKLookupStringCoercion(t *testing.T) {
 
 func TestPKLookupLargeIntegerExactness(t *testing.T) {
 	c := newTestCatalog(t)
-	mustExec(t, c, "CREATE TABLE bigpk (id INTEGER PRIMARY KEY, v TEXT)")
+	mustExec(t, c, "CREATE TABLE bigpk (id BIGINT PRIMARY KEY, v TEXT)")
 	// 2^53+1 and 2^53+3 are indistinguishable in float64.
 	mustExec(t, c, "INSERT INTO bigpk VALUES (9007199254740993, 'x')")
 	mustExec(t, c, "INSERT INTO bigpk VALUES (9007199254740995, 'y')")

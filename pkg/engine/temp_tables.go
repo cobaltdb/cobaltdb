@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
+	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
 // Temporary tables belong to the session that creates them, as in MySQL:
@@ -174,6 +175,10 @@ func (db *DB) bindTemporaryTables(ctx context.Context, stmt query.Statement) (qu
 // the session's temporary tables (MySQL's 1051 otherwise, unless IF
 // EXISTS, which skips it).
 func (db *DB) bindDropTemporary(sess *Session, drop *query.DropTableStmt) (query.Statement, error) {
+	if mt, ok := db.catalog.ManagerTransaction().(*txn.Transaction); (ok && mt != nil && mt.ReadOnly) || (!db.catalog.IsTransactionActive() && sess.readOnlyNow()) {
+		// Read-only mode refuses the DDL before it looks the names up.
+		return nil, fmt.Errorf("%w: %T", txn.ErrReadOnlyTxn, drop)
+	}
 	live := db.liveTempTables(sess)
 	var tables []string
 	for _, name := range append([]string{drop.Table}, drop.More...) {
@@ -257,8 +262,15 @@ func visitTableNames(v reflect.Value, f func(name *string, alias *string)) {
 			}
 		case *query.CreateIndexStmt:
 			f(&s.Table, nil)
+		case *query.DropIndexStmt:
+			if s.Table != "" {
+				f(&s.Table, nil) // DROP INDEX k ON tmp
+			}
 		case *query.AlterTableStmt:
 			f(&s.Table, nil)
+			if s.ExchangeTable != "" {
+				f(&s.ExchangeTable, nil)
+			}
 		case *query.DropTableStmt:
 			f(&s.Table, nil)
 			for i := range s.More {

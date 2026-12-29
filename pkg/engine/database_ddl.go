@@ -17,6 +17,9 @@ import (
 
 // executeCreateTable executes CREATE TABLE
 func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStmt) (Result, error) {
+	if err := checkStorageEngine(ctx, stmt.Engine, stmt.Table, true); err != nil {
+		return Result{}, err
+	}
 	if stmt.AsSelect != nil {
 		return db.executeCreateTableAsSelect(ctx, stmt)
 	}
@@ -29,10 +32,19 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			return Result{RowsAffected: 0}, nil
 		}
 	}
+	if stmt.MultiplePrimaryKey {
+		// The keys come before the AUTO_INCREMENT check (1068, not 1075).
+		if err := createTableKeyError(stmt); err != nil {
+			return Result{}, err
+		}
+	}
+	if stmt.Temporary && stmt.Partition != nil {
+		return Result{}, errTemporaryPartitions
+	}
 	if err := createTableAutoKeyError(stmt); err != nil {
 		return Result{}, err
 	}
-	if _, _, err := createTableKeyNames(stmt); err != nil {
+	if err := createTableKeyError(stmt); err != nil {
 		return Result{}, err
 	}
 	if err := createTableNullKeyError(stmt); err != nil {
@@ -61,7 +73,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	// names them (createTableKeyNames), so their order (IndexDef.Seq) and
 	// names match MySQL's. Column-level and table-level UNIQUE constraints
 	// are unique indexes, so DROP INDEX / DROP CONSTRAINT removes them.
-	keyNames, keyOrder, _ := createTableKeyNames(stmt) // dup refused before the table was made
+	keyNames, keyOrder, _, _ := createTableKeyNames(stmt) // dup refused before the table was made
 	pendingUnique := map[string]bool{}
 	for _, col := range db.catalog.UniqueColumnsWithoutIndex(stmt.Table) {
 		pendingUnique[strings.ToLower(col)] = true
@@ -113,11 +125,12 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 		}
 		if fullText {
 			if err := db.createKeyedFullTextIndex(stmt.Table, keyNames[ref], cols, parser, comment); err != nil {
-				if errors.Is(err, catalog.ErrFullTextPartitioned) {
-					return Result{}, cleanupOnError(err) // MySQL's 1214 text
+				if kd := (*catalog.KeyDefinitionError)(nil); errors.Is(err, catalog.ErrFullTextPartitioned) || errors.As(err, &kd) {
+					return Result{}, cleanupOnError(err) // MySQL's 1214, 1283 or 3152 text
 				}
 				return Result{}, cleanupOnError(fmt.Errorf("creating full-text index %s: %w", keyNames[ref], err))
 			}
+			db.catalog.NoteDuplicateFullTextIndex(stmt.Table, keyNames[ref]) // MySQL's 1831
 			continue
 		}
 		name, key, err := db.newIndex(stmt.Table, keyNames[ref], cols)
@@ -134,6 +147,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			}
 			return Result{}, cleanupOnError(fmt.Errorf("creating index %s: %w", key, err))
 		}
+		db.catalog.NoteDuplicateIndex(stmt.Table, name) // MySQL's 1831
 	}
 	// Column-level UNIQUE columns not met above.
 	if _, err := db.indexUniqueColumns(stmt.Table); err != nil {
@@ -154,6 +168,10 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			return Result{}, cleanupOnError(err)
 		}
 	}
+	// MySQL's limits: 1017 columns, 64 keys, 16 key parts, comments.
+	if err := db.catalog.TableDefinitionLimitError(stmt.Table); err != nil {
+		return Result{}, cleanupOnError(err)
+	}
 	return Result{RowsAffected: 0}, nil
 }
 
@@ -170,6 +188,14 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 		return Result{}, err
 	}
 	body := schema[strings.IndexByte(schema, '('):]
+	// MySQL copies the partitioning too; the engine schema text has none.
+	if src, err := db.catalog.GetTable(stmt.LikeTable); err == nil && src.Partition != nil {
+		if text, err := db.catalog.MySQLCreateTable(stmt.LikeTable); err == nil {
+			if loc := partitionClauseStart.FindStringIndex(text); loc != nil {
+				body = strings.TrimSuffix(strings.TrimSpace(body), ";") + " " + query.StripExecutableComments(text[loc[0]+1:])
+			}
+		}
+	}
 	parsed, err := query.Parse("CREATE TABLE " + schemaIdentifier(stmt.Table, true) + " " + body)
 	if err != nil {
 		return Result{}, fmt.Errorf("CREATE TABLE LIKE %s: %w", stmt.LikeTable, err)
@@ -177,6 +203,9 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 	create := parsed.(*query.CreateTableStmt)
 	create.Temporary = stmt.Temporary
 	renumberCopiedChecks(create, stmt.LikeTable)
+	if createTableAutoKeyError(create) != nil {
+		db.carryAutoIncrementKey(create, stmt.LikeTable)
+	}
 	// The schema text names every text column's collation; a column that
 	// only inherited the table's keeps inheriting it, or SHOW CREATE TABLE
 	// of the copy printed CHARACTER SET/COLLATE MySQL leaves out.
@@ -250,11 +279,76 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 	return Result{}, nil
 }
 
+// errTemporaryPartitions is MySQL's 1562: a temporary table cannot be
+// partitioned.
+var errTemporaryPartitions = errors.New("Cannot create temporary table with partitions") //nolint:staticcheck // MySQL's message (1562)
+
+// partitionClauseStart finds SHOW CREATE TABLE's partition clause
+// (/*!50100 PARTITION BY ..., /*!50500 for COLUMNS).
+var partitionClauseStart = regexp.MustCompile(`\n/\*!5\d{4} PARTITION BY`)
+
+// carryAutoIncrementKey adds to a CREATE TABLE LIKE's statement the
+// source's secondary key that leads with its AUTO_INCREMENT column. The
+// schema text holds no secondary keys (they are copied after the table
+// is created), so a copy of `c INT AUTO_INCREMENT, PRIMARY KEY (id),
+// KEY (c)` failed the AUTO_INCREMENT key check (1075).
+func (db *DB) carryAutoIncrementKey(create *query.CreateTableStmt, source string) {
+	var auto string
+	for _, col := range create.Columns {
+		if col != nil && col.AutoIncrement {
+			auto = col.Name
+		}
+	}
+	if auto == "" {
+		return
+	}
+	for _, idx := range db.catalog.GetTableIndexes(source) {
+		if len(idx.Columns) == 0 || !strings.EqualFold(idx.Columns[0], auto) || query.IsFunctionalKeyPart(idx.Columns[0]) {
+			continue
+		}
+		cols := append([]string(nil), idx.Columns...)
+		opts := append([]string(nil), idx.ColumnOptions...)
+		if idx.Unique {
+			create.NamedUniqueConstraints = append(create.NamedUniqueConstraints, query.UniqueConstraintDef{
+				Name: idx.DisplayName(), Columns: cols, ColumnOptions: opts, Comment: idx.Comment, Invisible: idx.Invisible})
+			create.KeyOrder = append(create.KeyOrder, "n:"+strconv.Itoa(len(create.NamedUniqueConstraints)-1))
+		} else {
+			create.Indexes = append(create.Indexes, query.TableIndexDef{
+				Name: idx.DisplayName(), Columns: cols, ColumnOptions: opts, Comment: idx.Comment, Invisible: idx.Invisible, Spatial: idx.Spatial})
+			create.KeyOrder = append(create.KeyOrder, "k:"+strconv.Itoa(len(create.Indexes)-1))
+		}
+		return
+	}
+}
+
 func (db *DB) executeCreateCollection(ctx context.Context, stmt *query.CreateCollectionStmt) (Result, error) {
 	if err := db.catalog.CreateCollection(stmt); err != nil {
 		return Result{}, err
 	}
 	return Result{RowsAffected: 0}, nil
+}
+
+// jsonExtractionLiteral is a CTAS value of a JSON extraction (j->'$.k')
+// as the JSON text its JSON column stores: a string is a JSON string
+// ("v"), not JSON text to parse, and a number stays JSON (a number
+// literal would be refused, 3140).
+func jsonExtractionLiteral(v interface{}) query.Expression {
+	switch x := v.(type) {
+	case int64:
+		return &query.StringLiteral{Value: strconv.FormatInt(x, 10)}
+	case uint64:
+		return &query.StringLiteral{Value: strconv.FormatUint(x, 10)}
+	case float64:
+		return &query.StringLiteral{Value: query.MySQLJSONDoubleText(x)}
+	case bool:
+		return &query.StringLiteral{Value: strconv.FormatBool(x)}
+	case query.JSONText:
+		return &query.StringLiteral{Value: string(x)}
+	}
+	if text, ok := query.MySQLJSONText(v); ok {
+		return &query.StringLiteral{Value: text}
+	}
+	return valueToLiteralExpr(v)
 }
 
 // executeCreateTableAsSelect implements CREATE TABLE ... AS SELECT (CTAS):
@@ -273,13 +367,24 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 	}
 	// MySQL reads the source rows as current (locking) reads, not
 	// from a REPEATABLE READ transaction's read view.
-	rows, err := db.query(withCurrentRead(ctx), "", stmt.AsSelect, nil)
+	// Partitioned tables are read in index order, as MySQL's CTAS reads
+	// them (catalog.BindOrderedPartitionReads).
+	unbind := catalog.BindOrderedPartitionReads()
+	rows, err := db.query(withinDataChange(withCurrentRead(ctx)), "", stmt.AsSelect, nil)
+	unbind()
 	if err != nil {
 		return Result{}, err
 	}
 	cols := rows.Columns()
 	declTypes := rows.declTypes
 	origins := rows.ColumnOrigins()
+	if u, isSetOp := stmt.AsSelect.(*query.UnionStmt); isSetOp {
+		// The table's columns follow the operator (an INTERSECT column is
+		// NOT NULL where either side's is), unlike the result's metadata.
+		if cols := db.setOpColumnOrigins(u, false); len(cols) == len(origins) || origins == nil && len(cols) == len(rows.Columns()) {
+			origins = cols
+		}
+	}
 	var data [][]interface{}
 	for rows.Next() {
 		vals := make([]interface{}, len(cols))
@@ -296,9 +401,15 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 	if err := rows.Close(); err != nil {
 		return Result{}, err
 	}
+	if err := catalog.StrictConversionError(); err != nil {
+		// A conversion a strict session refuses fails the statement
+		// before the table is created, as in MySQL.
+		return Result{}, err
+	}
 
 	collations := db.catalog.ResultCollations(stmt.AsSelect)
 	var insertColumns []string
+	var declared map[string]*query.ColumnDef
 	{
 		// As in MySQL, declared columns the query does not return come
 		// first, then the query's columns in its order: declared ones with
@@ -308,7 +419,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		// (PRIMARY KEY (id)) CHARSET=utf8 AS SELECT ...` (osTicket's
 		// custom-data tables) lost its key, so ON DUPLICATE KEY UPDATE
 		// into it failed.
-		declared := make(map[string]*query.ColumnDef, len(stmt.Columns))
+		declared = make(map[string]*query.ColumnDef, len(stmt.Columns))
 		for _, c := range stmt.Columns {
 			if _, dup := declared[strings.ToLower(c.Name)]; dup {
 				// (a INT, a FLOAT) SELECT ...: MySQL's 1060; the map kept
@@ -333,10 +444,19 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 			if c, ok := declared[strings.ToLower(name)]; ok {
 				create.Columns = append(create.Columns, c)
 			} else {
-				if i < len(origins) && origins[i].OrgTable == "" {
+				// An expression's wide string is TEXT/BLOB, and so is a set
+				// operation's, which goes through a temporary table even
+				// when it reads a column (MySQL: VARCHAR(600) UNION
+				// VARCHAR(9) is text), while a derived table's column
+				// reading a column keeps its type.
+				if i < len(origins) && origins[i].OrgTable == "" && !origins[i].readsColumn || isSetOpOperand(stmt.AsSelect) {
 					declTypes = ctasWideStringType(declTypes, i)
 				}
 				declTypes = ctasYearFunctionType(declTypes, stmt.AsSelect, i)
+				declTypes = ctasGroupConcatType(declTypes, stmt.AsSelect, i)
+				declTypes = ctasHybridTextType(declTypes, stmt.AsSelect, i)
+				declTypes = ctasCastTextType(declTypes, stmt.AsSelect, i)
+				declTypes = ctasNullType(declTypes, stmt.AsSelect, i)
 				def := ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i)
 				db.ctasColumnDefault(def, origins, i, selected)
 				db.ctasSourceCollation(def, stmt, collations, i)
@@ -354,6 +474,9 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		valExprs := make([]query.Expression, len(row))
 		for j, v := range row {
 			valExprs[j] = valueToLiteralExpr(v)
+			if v != nil && j < len(declTypes) && declTypes[j] == jsonExtractDecl && declared[strings.ToLower(cols[j])] == nil {
+				valExprs[j] = jsonExtractionLiteral(v)
+			}
 		}
 		ins := &query.InsertStmt{Table: stmt.Table, Columns: insertColumns, Values: [][]query.Expression{valExprs}}
 		if _, n, err := db.catalog.Insert(ctx, ins, nil); err != nil {
@@ -414,11 +537,178 @@ func ctasYearFunctionType(declTypes []string, sel query.Statement, i int) []stri
 	if a, isAlias := item.(*query.AliasExpr); isAlias {
 		item = a.Expr
 	}
-	if fc, isCall := item.(*query.FunctionCall); !isCall || !strings.EqualFold(fc.Name, "YEAR") || len(fc.Args) != 1 {
+	if fc, isCall := item.(*query.FunctionCall); !isCall || !strings.EqualFold(fc.Name, "YEAR") || len(fc.Args) != 1 || fc.Extract {
 		return declTypes
 	}
 	out := append([]string(nil), declTypes...)
 	out[i] = "YEAR"
+	return out
+}
+
+// ctasNullType makes a bare NULL item a VARBINARY(0) column, as MySQL's
+// CREATE TABLE ... SELECT NULL AS z does (it was TEXT).
+func ctasNullType(declTypes []string, sel query.Statement, i int) []string {
+	if i < len(declTypes) && isSetOpOperand(sel) && setOpColumnAllNull(sel, i) {
+		// A set operation of NULLs only is VARBINARY(0) too.
+		out := append([]string(nil), declTypes...)
+		out[i] = "VARBINARY(0)"
+		return out
+	}
+	s, ok := sel.(*query.SelectStmt)
+	if !ok || i >= len(declTypes) || len(s.Columns) != len(declTypes) {
+		return declTypes
+	}
+	item := s.Columns[i]
+	if a, isAlias := item.(*query.AliasExpr); isAlias {
+		item = a.Expr
+	}
+	if _, isNull := item.(*query.NullLiteral); !isNull {
+		return declTypes
+	}
+	out := append([]string(nil), declTypes...)
+	out[i] = "VARBINARY(0)"
+	return out
+}
+
+// ctasCastTextType sizes the CTAS column of a CAST(x AS CHAR) or
+// CONVERT(x USING cs) item past VARCHAR's (LONGTEXT(n), longTextDecl) by
+// n bytes, as MySQL creates it: CAST(text_col AS CHAR) is text, where
+// UPPER(text_col) is longtext.
+func ctasCastTextType(declTypes []string, sel query.Statement, i int) []string {
+	s, ok := sel.(*query.SelectStmt)
+	if !ok || i >= len(declTypes) || len(s.Columns) != len(declTypes) || plainLongText(declTypes[i]) == declTypes[i] {
+		return declTypes
+	}
+	item := s.Columns[i]
+	if a, isAlias := item.(*query.AliasExpr); isAlias {
+		item = a.Expr
+	}
+	c, isCast := item.(*query.CastExpr)
+	if !isCast || c.Length > 0 {
+		return declTypes
+	}
+	switch strings.ToUpper(c.TypeName) {
+	case "CHAR", "NCHAR", "VARCHAR":
+	default:
+		return declTypes
+	}
+	n, ok := typeLength(strings.ToUpper(declTypes[i]))
+	if !ok {
+		return declTypes
+	}
+	out := append([]string(nil), declTypes...)
+	switch {
+	case n <= 65535:
+		out[i] = "TEXT"
+	case n <= 16777215:
+		out[i] = "MEDIUMTEXT"
+	default:
+		out[i] = "LONGTEXT"
+	}
+	return out
+}
+
+// ctasGroupConcatType sizes a GROUP_CONCAT item's CTAS column by
+// group_concat_max_len characters of four bytes, as MySQL creates it
+// (text, or mediumtext past 65,535 bytes; blobs alike), where its wire
+// type is a LONG_BLOB.
+func ctasGroupConcatType(declTypes []string, sel query.Statement, i int) []string {
+	s, ok := sel.(*query.SelectStmt)
+	if !ok || i >= len(declTypes) || len(s.Columns) != len(declTypes) {
+		return declTypes
+	}
+	item := s.Columns[i]
+	if a, isAlias := item.(*query.AliasExpr); isAlias {
+		item = a.Expr
+	}
+	if sq, isSub := item.(*query.SubqueryExpr); isSub {
+		item = scalarSubqueryItem(sq) // a scalar subquery takes its item's type
+	}
+	if fc, isCall := item.(*query.FunctionCall); !isCall || !strings.EqualFold(fc.Name, "GROUP_CONCAT") {
+		return declTypes
+	}
+	decl := plainLongText(declTypes[i])
+	bin := strings.EqualFold(decl, "LONGBLOB")
+	if !bin && !strings.EqualFold(decl, "LONGTEXT") {
+		return declTypes
+	}
+	n := catalog.BoundGroupConcatMaxLen()
+	typ := ""
+	switch bytes := 4 * n; {
+	case n < 0 || bytes > 16777215:
+		typ = "LONG"
+	case bytes > 65535:
+		typ = "MEDIUM"
+	}
+	out := append([]string(nil), declTypes...)
+	if bin {
+		out[i] = typ + "BLOB"
+	} else {
+		out[i] = typ + "TEXT"
+	}
+	return out
+}
+
+// scalarSubqueryItem is the one select item of sq without its alias, or
+// nil.
+func scalarSubqueryItem(sq *query.SubqueryExpr) query.Expression {
+	if sq == nil || sq.Query == nil || len(sq.Query.Columns) != 1 {
+		return nil
+	}
+	item := sq.Query.Columns[0]
+	if a, ok := item.(*query.AliasExpr); ok {
+		item = a.Expr
+	}
+	return item
+}
+
+// ctasHybridTextType gives the CTAS column of ANY_VALUE of a TEXT column,
+// or of a scalar subquery of one (or of MIN/MAX/ANY_VALUE of one), the
+// type of four times its length, as MySQL's hybrid item creates it
+// (TINYTEXT is varchar(255), TEXT mediumtext, MEDIUMTEXT longtext);
+// MIN/MAX of the column keep its type.
+func ctasHybridTextType(declTypes []string, sel query.Statement, i int) []string {
+	s, ok := sel.(*query.SelectStmt)
+	if !ok || i >= len(declTypes) || len(s.Columns) != len(declTypes) {
+		return declTypes
+	}
+	item := s.Columns[i]
+	if a, isAlias := item.(*query.AliasExpr); isAlias {
+		item = a.Expr
+	}
+	isColumn := func(e query.Expression) bool {
+		switch e.(type) {
+		case *query.Identifier, *query.QualifiedIdentifier:
+			return true
+		}
+		return false
+	}
+	columnCall := func(e query.Expression, names ...string) bool {
+		fc, isCall := e.(*query.FunctionCall)
+		if !isCall || len(fc.Args) != 1 || !isColumn(fc.Args[0]) {
+			return false
+		}
+		for _, n := range names {
+			if strings.EqualFold(fc.Name, n) {
+				return true
+			}
+		}
+		return false
+	}
+	hybrid := columnCall(item, "ANY_VALUE")
+	if sq, isSub := item.(*query.SubqueryExpr); isSub {
+		in := scalarSubqueryItem(sq)
+		hybrid = isColumn(in) || columnCall(in, "MIN", "MAX", "ANY_VALUE")
+	}
+	if !hybrid {
+		return declTypes
+	}
+	wider := map[string]string{"TINYTEXT": "VARCHAR(255)", "TEXT": "MEDIUMTEXT", "MEDIUMTEXT": "LONGTEXT"}[strings.ToUpper(declTypes[i])]
+	if wider == "" {
+		return declTypes
+	}
+	out := append([]string(nil), declTypes...)
+	out[i] = wider
 	return out
 }
 
@@ -471,7 +761,7 @@ func ctasNullability(def *query.ColumnDef, sel query.Statement, origins []Column
 	}
 	def.NotNull = true
 	if _, ok := sel.(*query.SelectStmt); ok {
-		if def.Default == nil && origins[i].OrgTable == "" {
+		if def.Default == nil && origins[i].OrgTable == "" && !origins[i].readsColumn {
 			// A NOT NULL expression column defaults to 0 or '' (COUNT(*)
 			// is `bigint NOT NULL DEFAULT '0'`, 'abc' `varchar(3) NOT
 			// NULL DEFAULT ''`), as MySQL creates it.
@@ -554,9 +844,17 @@ func ctasDefaultColumnsSelected(e query.Expression, selected map[string]bool) bo
 // otherwise with a type inferred from the values (VARCHAR columns became
 // TEXT and DECIMAL ones REAL).
 func ctasColumnDef(name string, declTypes []string, data [][]interface{}, i int) *query.ColumnDef {
+	if i < len(declTypes) && plainLongText(declTypes[i]) != declTypes[i] {
+		declTypes = append([]string(nil), declTypes...)
+		declTypes[i] = plainLongText(declTypes[i]) // UPPER(text_col): a longtext column, as MySQL makes it
+	}
 	if i < len(declTypes) && declTypes[i] == jsonExtractDecl {
 		declTypes = append([]string(nil), declTypes...)
 		declTypes[i] = "JSON"
+	}
+	if i < len(declTypes) && declTypes[i] == temporalStringDecl {
+		declTypes = append([]string(nil), declTypes...)
+		declTypes[i] = columnDeclType(declTypes[i])
 	}
 	if i < len(declTypes) {
 		if t, ok := integerDeclColumnType(declTypes[i]); ok {
@@ -628,8 +926,15 @@ func (db *DB) executeCreateForeignTable(ctx context.Context, stmt *query.CreateF
 
 // executeAlterTable executes ALTER TABLE
 func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt) (Result, error) {
+	if err := checkStorageEngine(ctx, stmt.Engine, stmt.Table, false); err != nil {
+		return Result{}, err
+	}
 	nullable := db.catalog.NullableUniqueKeyColumns(stmt.Table)
 	res, err := db.executeAlterTableActions(ctx, stmt)
+	if err == nil && stmt.Action != "RENAME_TABLE" {
+		// The statement's implicit transaction undoes the actions.
+		err = db.catalog.TableDefinitionLimitError(stmt.Table)
+	}
 	if err == nil && stmt.Action != "RENAME_TABLE" {
 		primaryAdded, notNull := alterPrimaryKeyAdded(stmt)
 		db.catalog.ResetNullPartKeys(stmt.Table, nullable, primaryAdded, notNull)
@@ -641,26 +946,132 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 	// ALTER TABLE t a, b, ...: the actions in order, stopping at the first
 	// failure; the statement's implicit transaction (execute) then undoes
 	// the ones before it, as MySQL's atomic DDL leaves the table unchanged.
+	if err := db.alterTargetError(stmt.Table); err != nil {
+		return Result{}, err
+	}
+	if err := db.renamedColumnCheckError(stmt); err != nil {
+		return Result{}, err
+	}
+	if len(stmt.More) == 0 {
+		// MODIFY a ... AFTER a is 1054, and RENAME INDEX z TO c of a
+		// missing z is 1176, before c's 1061.
+		if err := db.checkAlterColumnActions(stmt.Table, []*query.AlterTableStmt{stmt}); err != nil {
+			return Result{}, err
+		}
+		if stmt.Action == "RENAME_INDEX" {
+			if err := db.checkAlterKeyNames(stmt.Table, []*query.AlterTableStmt{stmt}); err != nil {
+				return Result{}, err
+			}
+		}
+	}
 	if len(stmt.More) > 0 {
 		head := *stmt
 		head.More = nil
 		actions := append([]*query.AlterTableStmt{&head}, stmt.More...)
 		actions = db.dropRepeatedCheckDrops(stmt.Table, actions)
+		if err := catalog.AlterGeneratedDefaultError(actions); err != nil {
+			return Result{}, err
+		}
 		if err := db.checkAlterColumnActions(stmt.Table, actions); err != nil {
+			if strings.HasPrefix(err.Error(), "Can't DROP") {
+				// MySQL refuses a dropped column a foreign key needs
+				// (1828/1829) before it looks for missing drop targets.
+				if fkErr := db.droppedForeignKeyColumn(stmt.Table, actions); fkErr != nil {
+					return Result{}, fkErr
+				}
+			}
 			return Result{}, err
 		}
-		if err := db.checkCopyAlgorithm(stmt.Table, actions); err != nil {
+		if err := db.droppedForeignKeyColumn(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}
-		actions = dropPrimaryKeyFirst(orderAlterActions(actions))
+		if err := db.checkAlterKeyNames(stmt.Table, actions); err != nil {
+			return Result{}, err
+		}
+		if err := db.checkAlterAddedNames(stmt.Table, actions); err != nil {
+			return Result{}, err
+		}
+		if err := db.droppedIndexUnserved(stmt.Table, actions); err != nil {
+			return Result{}, err
+		}
+		// MySQL prepares the foreign keys over every new column
+		// definition before defaults and rows (3780 first): the keys
+		// the statement adds before a copy's 1846, its existing ones
+		// after.
+		var changes []query.ColumnDef
+		var oldNames []string
+		var added []query.ForeignKeyDef
+		for _, a := range actions {
+			if a.Action == "ADD_CONSTRAINT" && a.ForeignKey != nil {
+				fk := *a.ForeignKey
+				if fk.Name == "" {
+					fk.Name = a.ConstraintName
+				}
+				added = append(added, fk)
+			}
+			if a.Action == "MODIFY" || a.Action == "CHANGE" {
+				old := a.OldName
+				if a.Action == "MODIFY" || old == "" {
+					old = a.Column.Name
+				}
+				changes = append(changes, a.Column)
+				oldNames = append(oldNames, old)
+			}
+		}
+		if err := db.catalog.ForeignKeyTypesAfterModify(stmt.Table, changes, oldNames, added, false); err != nil {
+			return Result{}, err
+		}
+		// MySQL resolves added CHECK expressions after everything else
+		// and refuses a copy that renames a foreign key's column (1846)
+		// once the new definition is prepared: both are worked out on
+		// the table as it is, and reported after the actions ran (the
+		// statement's implicit transaction undoes them).
+		checkErr := db.checkAddedCheckColumns(stmt.Table, actions)
+		copyErr := db.checkCopyAlgorithm(stmt.Table, actions)
+		if checkErr != nil {
+			kept := actions[:0:0]
+			for _, a := range actions {
+				if a.Action != "ADD_CONSTRAINT" || a.ConstraintCheck == nil {
+					kept = append(kept, a)
+				}
+			}
+			actions = kept
+		}
+		if err := db.checkOnlineDDL(stmt.Table, actions); err != nil {
+			return Result{}, err
+		}
+		if err := db.missingReferencedTable(stmt.Table, actions); err != nil {
+			return Result{}, err
+		}
+		if copyErr == nil {
+			if err := db.catalog.ForeignKeyTypesAfterModify(stmt.Table, changes, oldNames, nil, true); err != nil {
+				return Result{}, err
+			}
+		}
+		deferredErr := copyErr
+		if deferredErr == nil {
+			deferredErr = checkErr
+		}
+		actions = db.dropGeneratedFirst(stmt.Table, dropPrimaryKeyFirst(orderAlterActions(actions)))
 		fkCheck := db.newAlterForeignKeyCheck(stmt.Table)
 		for _, a := range actions {
+			fkCheck.mayServe = fkCheck.mayServe || alterMayServeForeignKey(a)
 			if a.Action == "ADD_CONSTRAINT" && a.ForeignKey != nil {
 				fkCheck.added = append(fkCheck.added, a.ForeignKey.Columns)
 			}
 		}
 		ctx = context.WithValue(ctx, alterForeignKeyCheckKey{}, fkCheck)
+		if readd := readdedColumns(actions); readd != nil {
+			ctx = context.WithValue(ctx, alterReaddedKey{}, readd)
+		}
 		ctx = catalog.WithForeignKeyNameFloor(ctx, db.catalog.ForeignKeyNameFloor(stmt.Table))
+		var converted []string // MySQL's copy converts these columns together
+		for _, a := range actions {
+			if a.Action == "MODIFY" || a.Action == "CHANGE" {
+				converted = append(converted, a.Column.Name, a.OldName)
+			}
+		}
+		defer catalog.BindAlterConvertedColumns(converted)()
 		replaced := -1 // the ADD PRIMARY KEY a DROP PRIMARY KEY took over
 		for i, action := range actions {
 			if i == replaced {
@@ -677,10 +1088,16 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 				}
 			}
 			if _, err := db.executeAlterTable(ctx, action); err != nil {
+				if deferredErr != nil && alterCopyPhaseError(err, copyErr != nil) {
+					return Result{}, deferredErr
+				}
 				return Result{}, err
 			}
 		}
-		return Result{}, fkCheck.finish(db)
+		if err := fkCheck.finish(db); err != nil {
+			return Result{}, err
+		}
+		return Result{}, deferredErr
 	}
 	switch stmt.Action {
 	case "ADD_INDEX":
@@ -704,9 +1121,12 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		}
 		return Result{}, nil
 	case "ADD_FULLTEXT":
-		if err := db.createKeyedFullTextIndex(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns, stmt.ConstraintParser, stmt.ConstraintComment); err != nil {
+		first := !db.catalog.HasFullTextIndex(stmt.Table)
+		name, err := db.createNamedFullTextIndex(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns, stmt.ConstraintParser, stmt.ConstraintComment)
+		if err != nil {
 			return Result{}, err
 		}
+		db.noteFullTextAdded(stmt.Table, name, first)
 		return Result{}, nil
 	case "DROP_INDEX":
 		if name := db.fullTextIndexOnTable(stmt.Table, stmt.ConstraintName); name != "" {
@@ -825,6 +1245,14 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		} else if err := db.catalog.AlterTableAddColumn(stmt); err != nil {
 			return Result{}, err
 		}
+		if readd, _ := ctx.Value(alterReaddedKey{}).(map[string][]*query.CreateIndexStmt); readd != nil {
+			for _, idx := range readd[strings.ToLower(stmt.Column.Name)] {
+				if err := db.catalog.CreateIndex(idx); err != nil {
+					return Result{}, err
+				}
+			}
+			delete(readd, strings.ToLower(stmt.Column.Name))
+		}
 		if stmt.Column.UniqueName != "" {
 			idx := &query.CreateIndexStmt{
 				Index:   stmt.Column.UniqueName,
@@ -869,6 +1297,13 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 			return Result{}, err
 		}
 		narrowed := db.catalog.IndexesNarrowedByDrop(stmt.Table, dropped)
+		readd, _ := ctx.Value(alterReaddedKey{}).(map[string][]*query.CreateIndexStmt)
+		if kept, ok := readd[strings.ToLower(dropped)]; ok && kept == nil {
+			// The statement adds a column of this name: its indexes stay
+			// whole over the new column (restoreReaddedIndexes).
+			readd[strings.ToLower(dropped)] = db.catalog.IndexesOverColumn(stmt.Table, dropped)
+			narrowed = nil
+		}
 		if err := db.catalog.AlterTableDropColumn(stmt); err != nil {
 			return Result{}, err
 		}
@@ -888,7 +1323,13 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 			}
 		}
 	case "RENAME_TABLE":
+		if stmt.NewName == stmt.Table && !stmt.RenameStatement {
+			break // ALTER TABLE t RENAME TO t changes nothing, as in MySQL
+		}
 		if err := db.catalog.AlterTableRename(stmt); err != nil {
+			if strings.HasSuffix(err.Error(), "' already exists") {
+				return Result{}, &tableExistsError{name: stmt.NewName} // MySQL's 1050
+			}
 			return Result{}, err
 		}
 	case "RENAME_COLUMN":
@@ -990,8 +1431,13 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 			return Result{}, err
 		}
 	case "KEYS_HINT":
-		if _, err := db.catalog.GetTable(stmt.Table); err != nil {
+		t, err := db.catalog.GetTable(stmt.Table)
+		if err != nil {
 			return Result{}, err
+		}
+		if stmt.KeysToggle && !t.Temporary {
+			// InnoDB has no DISABLE/ENABLE KEYS (indexes are always kept).
+			catalog.NoteNote(fmt.Errorf("Table storage engine for '%s' doesn't have this option", stmt.Table)) //nolint:staticcheck // MySQL's message (1031)
 		}
 	case "ADD_PARTITION":
 		if err := db.catalog.AddPartitions(stmt.Table, stmt.NewPartitions); err != nil {
@@ -1016,6 +1462,27 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 	case "TRUNCATE_PARTITION":
 		if err := db.catalog.TruncatePartitions(stmt.Table, stmt.PartitionNames); err != nil {
 			return Result{}, err
+		}
+	case "COALESCE_PARTITION":
+		if err := db.catalog.CoalescePartitions(stmt.Table, stmt.PartitionCount); err != nil {
+			return Result{}, err
+		}
+	case "ADD_PARTITION_COUNT":
+		if err := db.catalog.AddPartitionCount(stmt.Table, stmt.PartitionCount); err != nil {
+			return Result{}, err
+		}
+	case "EXCHANGE_PARTITION":
+		if err := db.catalog.ExchangePartition(stmt.Table, stmt.PartitionNames[0], stmt.ExchangeTable, stmt.WithoutValidation); err != nil {
+			return Result{}, err
+		}
+	case "REBUILD_PARTITION":
+		// InnoDB rebuilds the partitions; the trees here need nothing.
+		unknown, err := db.catalog.PartitionsUnknown(stmt.Table, stmt.PartitionNames)
+		if err != nil {
+			return Result{}, err
+		}
+		if unknown {
+			return Result{}, fmt.Errorf("Error in list of partitions to REBUILD") //nolint:staticcheck // MySQL's message (1507)
 		}
 	default:
 		return Result{}, fmt.Errorf("unsupported ALTER TABLE action: %s", stmt.Action)
@@ -1053,6 +1520,107 @@ func (db *DB) executeDropCollection(ctx context.Context, stmt *query.DropCollect
 	return Result{RowsAffected: 0}, nil
 }
 
+// renamedColumnCheckError is MySQL's 3959 for an ALTER TABLE renaming a
+// column a CHECK it keeps reads, found before the other actions' errors
+// (a MODIFY of the old name's 1054, a missing index's 1091, a taken
+// name's 1060).
+func (db *DB) renamedColumnCheckError(stmt *query.AlterTableStmt) error {
+	actions := append([]*query.AlterTableStmt{stmt}, stmt.More...)
+	var renamed []string
+	dropped, droppedCols := map[string]bool{}, map[string]bool{}
+	for _, a := range actions {
+		switch a.Action {
+		case "RENAME_COLUMN":
+			if !strings.EqualFold(a.OldName, a.NewName) {
+				renamed = append(renamed, a.OldName)
+			}
+		case "CHANGE":
+			if a.OldName != "" && a.Column.Name != "" && !strings.EqualFold(a.OldName, a.Column.Name) {
+				renamed = append(renamed, a.OldName)
+			}
+		case "DROP_CONSTRAINT":
+			if a.ConstraintType == "CHECK" || a.ConstraintType == "" {
+				dropped[strings.ToLower(a.ConstraintName)] = true
+			}
+		case "DROP":
+			droppedCols[strings.ToLower(a.NewName)] = true
+		}
+	}
+	// A column the statement drops is never renamed: the rename's 1054
+	// comes instead.
+	kept := renamed[:0]
+	for _, col := range renamed {
+		if !droppedCols[strings.ToLower(col)] {
+			kept = append(kept, col)
+		}
+	}
+	renamed = kept
+	if len(renamed) == 0 {
+		return nil
+	}
+	if len(dropped) > 0 {
+		// A DROP CONSTRAINT naming a foreign key or index is no CHECK.
+		def, err := db.catalog.GetTable(stmt.Table)
+		if err != nil {
+			return nil
+		}
+		for _, fk := range def.ForeignKeys {
+			delete(dropped, strings.ToLower(fk.Name))
+		}
+		for n := range dropped {
+			if db.tableHasIndexNamed(stmt.Table, n) {
+				delete(dropped, n)
+			}
+		}
+	}
+	for _, col := range renamed {
+		if err := db.catalog.RenamedColumnCheckError(stmt.Table, col, dropped); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// missingReferencedTable is MySQL's 1824 for an ALTER TABLE adding a
+// foreign key to a table that does not exist while foreign key checks are
+// on, found after the statement's other definition errors and before it
+// copies a row (a MODIFY's 1366).
+func (db *DB) missingReferencedTable(table string, actions []*query.AlterTableStmt) error {
+	if db.catalog.ForeignKeyChecksOff() {
+		return nil
+	}
+	for _, a := range actions {
+		if a.Action != "ADD_CONSTRAINT" || a.ForeignKey == nil {
+			continue
+		}
+		ref := a.ForeignKey.ReferencedTable
+		if ref == "" || strings.EqualFold(ref, table) {
+			continue
+		}
+		if _, isTable := db.catalog.ColumnExists(ref, ""); !isTable {
+			return fmt.Errorf("Failed to open the referenced table '%s'", ref) //nolint:staticcheck // MySQL's message (1824)
+		}
+	}
+	return nil
+}
+
+// alterTargetError is MySQL's error for ALTER TABLE or DROP INDEX ... ON
+// a name that is no base table, checked before the actions: 1347 for a
+// view, 1146 when nothing has the name (DROP INDEX gave 1091 and RENAME
+// INDEX 1176).
+func (db *DB) alterTargetError(table string) error {
+	if table == "" {
+		return nil
+	}
+	if _, isTable := db.catalog.ColumnExists(table, ""); isTable {
+		return nil
+	}
+	if v, err := db.catalog.GetView(table); err == nil && v != nil {
+		return fmt.Errorf("'%s' is not BASE TABLE", table) //nolint:staticcheck // MySQL's message (1347)
+	}
+	return catalog.ErrTableNotFound
+}
+
 // executeCreateIndex executes CREATE INDEX
 func (db *DB) executeCreateIndex(ctx context.Context, stmt *query.CreateIndexStmt) (Result, error) {
 	res, err := db.executeCreateIndexOnly(ctx, stmt)
@@ -1082,10 +1650,31 @@ func (db *DB) executeCreateIndexOnly(ctx context.Context, stmt *query.CreateInde
 		named.Index, named.KeyName = name, key
 		stmt = &named
 	}
+	if stmt.Table != "" && !stmt.Hidden {
+		functional := 0
+		for _, col := range stmt.Columns {
+			if query.IsFunctionalKeyPart(col) {
+				functional++
+			}
+		}
+		limited := *stmt // the comment may be cut
+		if err := db.catalog.NewIndexLimitError(stmt.Table, indexDisplayName(stmt), len(stmt.Columns), functional, &limited.Comment); err != nil {
+			return Result{}, err
+		}
+		stmt = &limited
+	}
 	if err := db.createUserIndex(stmt); err != nil {
 		return Result{}, err
 	}
 	return Result{RowsAffected: 0}, nil
+}
+
+// indexDisplayName is the name an index statement gives in the table.
+func indexDisplayName(stmt *query.CreateIndexStmt) string {
+	if stmt.KeyName != "" {
+		return stmt.KeyName
+	}
+	return stmt.Index
 }
 
 // executeCreateView executes CREATE VIEW
@@ -1170,6 +1759,9 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 	} else {
 		_ = rows.Close()
 	}
+	if err := db.checkOptionTarget(ctx, stmt, viewQuery); err != nil {
+		return Result{}, err
+	}
 	// `*` is expanded now, as MySQL does (view_star_freeze.go).
 	if frozen, text, ok, err := db.freezeViewStars(stmt, viewQuery); err != nil {
 		return Result{}, err
@@ -1186,6 +1778,7 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 		if err != nil {
 			return Result{}, err
 		}
+		db.noteCreationCharset(ctx, "view:"+stmt.Name)
 		return Result{RowsAffected: 0}, nil
 	}
 	if stmt.Temporary {
@@ -1199,7 +1792,56 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 		}
 		return Result{}, err
 	}
+	db.noteCreationCharset(ctx, "view:"+stmt.Name)
 	return Result{RowsAffected: 0}, nil
+}
+
+// noteCreationCharset records the session's character_set_client and
+// collation_connection for the view, trigger or routine of key just
+// created (catalog.SetCreationCharset); without a session it forgets
+// any the name had, so the object reports the server's defaults.
+func (db *DB) noteCreationCharset(ctx context.Context, key string) {
+	client, connection := "", ""
+	if sess := sessionFrom(ctx); sess != nil {
+		if v, ok := sess.variable("@@character_set_client"); ok && v != nil {
+			client = fmt.Sprint(v)
+		}
+		if v, ok := sess.variable("@@collation_connection"); ok && v != nil {
+			connection = fmt.Sprint(v)
+		}
+	}
+	db.catalog.SetCreationCharset(key, client, connection)
+}
+
+// viewCheckOptionText finds WITH [CASCADED | LOCAL] CHECK OPTION at the
+// end of a CREATE VIEW statement.
+var viewCheckOptionText = regexp.MustCompile(`(?is)\bWITH\s+((CASCADED|LOCAL)\s+)?CHECK\s+OPTION\s*;?\s*$`)
+
+// viewTemptableText finds ALGORITHM = TEMPTABLE in a CREATE VIEW head.
+var viewTemptableText = regexp.MustCompile(`(?i)^[^(]*?\bALGORITHM\s*=\s*TEMPTABLE\b`)
+
+// checkOptionTarget refuses WITH CHECK OPTION on a view that is not
+// updatable (1368), as MySQL does. Views over derived tables, which MySQL
+// may merge, are left alone.
+func (db *DB) checkOptionTarget(ctx context.Context, stmt *query.CreateViewStmt, viewQuery *query.SelectStmt) error {
+	if !viewCheckOptionText.MatchString(stmt.RawSQL) || viewQuery == nil {
+		return nil
+	}
+	refs := []*query.TableRef{viewQuery.From}
+	for _, j := range viewQuery.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	for _, ref := range refs {
+		if ref != nil && ref.Subquery != nil {
+			return nil
+		}
+	}
+	if db.catalog.QueryUpdatable(viewQuery, viewTemptableText.MatchString(stmt.RawSQL)) {
+		return nil
+	}
+	return fmt.Errorf("CHECK OPTION on non-updatable view '%s.%s'", schemaName(ctx), stmt.Name) //nolint:staticcheck // MySQL's message (1368)
 }
 
 // alterViewLead matches the ALTER keyword that starts an ALTER VIEW
@@ -1253,7 +1895,7 @@ func applyCreateViewColumnList(stmt *query.CreateViewStmt) (*query.SelectStmt, e
 		}
 	}
 	if len(stmt.Columns) != len(stmt.Query.Columns) {
-		return nil, fmt.Errorf("view column list has %d columns but query returns %d columns", len(stmt.Columns), len(stmt.Query.Columns))
+		return nil, fmt.Errorf("In definition of view, derived table or common table expression, SELECT list and column names list have different column counts") //nolint:staticcheck // MySQL's message (1353)
 	}
 	viewQuery := *stmt.Query
 	viewQuery.Columns = make([]query.Expression, len(stmt.Query.Columns))
@@ -1271,14 +1913,21 @@ func applyCreateViewColumnList(stmt *query.CreateViewStmt) (*query.SelectStmt, e
 func (db *DB) executeDropView(ctx context.Context, stmt *query.DropViewStmt) (Result, error) {
 	names := append([]string{stmt.Name}, stmt.More...)
 	// DROP VIEW v1, v2 drops nothing when one is missing (MySQL 8's
-	// atomic DDL); a base table named is 1347 even with IF EXISTS.
-	var missing []string
+	// atomic DDL); a base table named is 1347, a note with IF EXISTS
+	// (the views named are still dropped).
+	var missing, views []string
 	for _, n := range names {
 		if _, err := db.catalog.GetView(n); err == nil {
+			views = append(views, n)
 			continue
 		}
 		if _, err := db.catalog.GetTable(n); err == nil {
-			return Result{}, fmt.Errorf("'%s' is not VIEW", n) //nolint:staticcheck // MySQL's message (1347)
+			notView := fmt.Errorf("'%s' is not VIEW", n) //nolint:staticcheck // MySQL's message (1347)
+			if !stmt.IfExists {
+				return Result{}, notView
+			}
+			catalog.NoteNote(notView)
+			continue
 		}
 		missing = append(missing, n)
 	}
@@ -1288,7 +1937,7 @@ func (db *DB) executeDropView(ctx context.Context, stmt *query.DropViewStmt) (Re
 	for _, n := range missing {
 		catalog.NoteNote(fmt.Errorf("Unknown table '%s'", n)) //nolint:staticcheck // MySQL's note 1051
 	}
-	for _, n := range names {
+	for _, n := range views {
 		if err := db.catalog.DropView(n); err != nil && !stmt.IfExists {
 			return Result{}, err
 		}
@@ -1306,9 +1955,44 @@ func (db *DB) executeCreateTrigger(ctx context.Context, stmt *query.CreateTrigge
 		cp.SQLMode = &mode
 		stmt = &cp
 	}
+	// MySQL protocol sessions also refuse a body returning a result set
+	// (1415); the embedded API keeps SQLite's SELECT in trigger bodies.
+	kind := "PROCEDURE"
+	if sess := sessionFrom(ctx); sess != nil && sess.updateSetIsSequential() {
+		kind = "TRIGGER"
+	}
+	if err := query.RoutineDefinitionError(stmt.Body, kind, schemaName(ctx), stmt.Name); err != nil {
+		return Result{}, err
+	}
+	// A temporary table takes no trigger (1361), and a missing table is
+	// MySQL's 1146.
+	if stmt.Table != "" {
+		if sess := sessionFrom(ctx); sess != nil {
+			for given, internal := range sess.tempTableNames() {
+				if strings.EqualFold(internal, stmt.Table) || strings.EqualFold(given, stmt.Table) {
+					return Result{}, fmt.Errorf("Trigger's '%s' is view or temporary table", given) //nolint:staticcheck // MySQL's message (1361)
+				}
+			}
+		}
+		if _, isTable := db.catalog.ColumnExists(stmt.Table, ""); !isTable {
+			if v, err := db.catalog.GetView(stmt.Table); err != nil || v == nil {
+				return Result{}, fmt.Errorf("table '%s' not found: %w", stmt.Table, catalog.ErrTableNotFound)
+			}
+		}
+	}
+	// A BEFORE/AFTER trigger needs a base table (1347 for a view, as in
+	// MySQL); INSTEAD OF triggers are for views.
+	if t := strings.ToUpper(stmt.Time); (t == "BEFORE" || t == "AFTER") && stmt.Table != "" {
+		if _, isTable := db.catalog.ColumnExists(stmt.Table, ""); !isTable {
+			if v, err := db.catalog.GetView(stmt.Table); err == nil && v != nil {
+				return Result{}, fmt.Errorf("'%s.%s' is not BASE TABLE", schemaName(ctx), stmt.Table) //nolint:staticcheck // MySQL's message (1347)
+			}
+		}
+	}
 	if err := db.catalog.CreateTriggerSQL(stmt, stmt.RawSQL); err != nil {
 		return Result{}, err
 	}
+	db.noteCreationCharset(ctx, "trg:"+stmt.Name)
 	return Result{RowsAffected: 0}, nil
 }
 
@@ -1326,6 +2010,11 @@ func (db *DB) executeDropTrigger(ctx context.Context, stmt *query.DropTriggerStm
 
 // executeCreateProcedure executes CREATE PROCEDURE
 func (db *DB) executeCreateProcedure(ctx context.Context, stmt *query.CreateProcedureStmt) (Result, error) {
+	if stmt.Return == nil {
+		if err := query.RoutineDefinitionError(stmt.Body, routineKind(stmt), schemaName(ctx), stmt.Name); err != nil {
+			return Result{}, err
+		}
+	}
 	if sess := sessionFrom(ctx); sess != nil {
 		// The routine keeps the session's sql_mode (a copy: stmt may be a
 		// cached AST).
@@ -1335,12 +2024,24 @@ func (db *DB) executeCreateProcedure(ctx context.Context, stmt *query.CreateProc
 		stmt = &cp
 	}
 	if err := db.catalog.CreateProcedureSQL(stmt, stmt.RawSQL); err != nil {
-		if stmt.IfNotExists {
-			return Result{}, nil // Silently succeed
+		if stmt.IfNotExists && strings.HasSuffix(err.Error(), " already exists") {
+			catalog.NoteNote(err) // MySQL's note 1304
+			return Result{}, nil
 		}
 		return Result{}, err
 	}
+	db.noteCreationCharset(ctx, "proc:"+catalog.RoutineKey(stmt.Name, stmt.IsFunction))
+	if stmt.IsFunction && query.IsNativeFunction(stmt.Name) {
+		catalog.NoteNote(fmt.Errorf("This function '%s' has the same name as a native function", stmt.Name)) //nolint:staticcheck // MySQL's note 1585
+	}
 	return Result{RowsAffected: 0}, nil
+}
+
+func routineKind(stmt *query.CreateProcedureStmt) string {
+	if stmt.IsFunction {
+		return "FUNCTION"
+	}
+	return "PROCEDURE"
 }
 
 // executeDropProcedure executes DROP PROCEDURE
@@ -1762,11 +2463,26 @@ func (db *DB) executeRefreshMaterializedView(ctx context.Context, stmt *query.Re
 	return Result{RowsAffected: 0}, nil
 }
 
+// noteFullTextAdded records MySQL's warnings for a FULLTEXT key added to
+// an existing table: InnoDB's 124 for its first, 1831 for one repeating
+// another's columns.
+func (db *DB) noteFullTextAdded(table, name string, first bool) {
+	if t, err := db.catalog.GetTable(table); err != nil || t == nil || t.Temporary {
+		return
+	}
+	if first {
+		catalog.NoteWarning(catalog.ErrFTSDocIDRebuild)
+	}
+	db.catalog.NoteDuplicateFullTextIndex(table, name)
+}
+
 // executeCreateFTSIndex executes CREATE FULLTEXT INDEX
 func (db *DB) executeCreateFTSIndex(ctx context.Context, stmt *query.CreateFTSIndexStmt) (Result, error) {
+	first := !db.catalog.HasFullTextIndex(stmt.Table)
 	if err := db.catalog.CreateFTSIndex(stmt.Index, stmt.Table, stmt.Columns); err != nil {
 		return Result{}, err
 	}
+	db.noteFullTextAdded(stmt.Table, stmt.Index, first)
 	if stmt.Parser != "" {
 		if err := db.catalog.SetFullTextOptions(stmt.Index, stmt.Parser, ""); err != nil {
 			return Result{}, err
@@ -1835,20 +2551,10 @@ func (db *DB) replacePrimaryKey(tableName string, columns, options []string) err
 }
 
 // addPrimaryKey gives a table a primary key (ALTER TABLE ADD PRIMARY KEY,
-// or a column added or modified with PRIMARY KEY); the key it already has
-// is accepted again.
+// or a column added or modified with PRIMARY KEY).
 func (db *DB) addPrimaryKey(tableName string, columns, options []string) error {
-	table, err := db.catalog.GetTable(tableName)
-	if err != nil {
-		return err
-	}
-	same := len(table.PrimaryKey) == len(columns)
-	for i := 0; same && i < len(table.PrimaryKey); i++ {
-		same = strings.EqualFold(table.PrimaryKey[i], columns[i])
-	}
-	if same {
-		return nil
-	}
+	// A table that has a key refuses another, the same one too (1068, as
+	// MySQL; ADD PRIMARY KEY of the existing key was a silent no-op).
 	if err := db.catalog.AlterTablePrimaryKeyOptions(tableName, columns, options); err != nil {
 		return err
 	}
@@ -1886,6 +2592,9 @@ func (db *DB) dropPrimaryKeyColumn(stmt *query.AlterTableStmt) error {
 	table, err := db.catalog.GetTable(stmt.Table)
 	if err != nil || name == "" {
 		return nil
+	}
+	if err := catalog.PartitionColumnInUse(table, name); err != nil {
+		return err // 3855 before the key change (MySQL's order)
 	}
 	var remaining []string
 	inKey := false
@@ -1929,9 +2638,8 @@ func (db *DB) columnJoinsPrimaryKey(tableName string, col *query.ColumnDef) (boo
 	if len(table.PrimaryKey) == 0 {
 		return true, nil
 	}
-	if len(table.PrimaryKey) == 1 && strings.EqualFold(table.PrimaryKey[0], col.Name) {
-		return false, nil
-	}
+	// The key's own column too: MODIFY id INT PRIMARY KEY of a table keyed
+	// by id is 1068 in MySQL.
 	return false, fmt.Errorf("multiple primary key defined")
 }
 
@@ -2027,6 +2735,29 @@ func renumberCopiedChecks(create *query.CreateTableStmt, _ string) {
 		return strings.ToLower(*names[i]) < strings.ToLower(*names[j])
 	})
 	for k, name := range names {
-		*name = fmt.Sprintf("%s_chk_%d", create.Table, k+1)
+		*name = fmt.Sprintf("%s_chk_%d", catalog.GivenTableName(create.Table), k+1)
 	}
+}
+
+// setOpColumnAllNull reports a set operation whose every branch's i-th
+// item is a bare NULL.
+func setOpColumnAllNull(st query.Statement, i int) bool {
+	switch x := st.(type) {
+	case *query.UnionStmt:
+		return setOpColumnAllNull(x.Left, i) && setOpColumnAllNull(x.Right, i)
+	case *query.SelectStmt:
+		if inner := parenthesizedBranch(x); inner != nil {
+			return setOpColumnAllNull(inner, i)
+		}
+		if i >= len(x.Columns) {
+			return false
+		}
+		item := x.Columns[i]
+		if a, isAlias := item.(*query.AliasExpr); isAlias {
+			item = a.Expr
+		}
+		_, isNull := item.(*query.NullLiteral)
+		return isNull
+	}
+	return false
 }

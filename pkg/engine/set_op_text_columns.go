@@ -26,6 +26,10 @@ func setOpSideKind(r *Rows, i int) int {
 	if i < len(r.declTypes) && r.declTypes[i] != "" {
 		t := strings.ToUpper(r.declTypes[i])
 		switch {
+		case isTemporalDecl(r.declTypes[i]) || strings.HasPrefix(t, "DATE") || strings.HasPrefix(t, "TIME"):
+			// A date or time beside a number makes the column a string
+			// too (DATE UNION INT is VARCHAR).
+			return setOpText
 		case strings.Contains(t, "CHAR"), strings.Contains(t, "TEXT"),
 			strings.HasPrefix(t, "ENUM"), strings.HasPrefix(t, "SET"):
 			return setOpText
@@ -84,42 +88,124 @@ type setOpConv struct {
 	col   int
 	scale int  // the number side's DECIMAL scale (-1: none)
 	right bool // the right side is the number side
+	// stored is the text MySQL stores for a value of the number side's
+	// item (catalog.SetOpStoredText: SUM(d) keeps d's scale, AVG and
+	// quotients nine digits), nil when none.
+	stored func(interface{}) (string, bool)
+	// unscale takes the values of a catalog.SetOpScaledItem (IFNULL(d,
+	// 0) gives d's DECIMAL at its scale) back as numbers: the column is
+	// no string column.
+	unscale bool
 }
 
-// textSetOpConversions lists the text/number columns of a set operation.
-func textSetOpConversions(left, right *Rows) []setOpConv {
-	var out []setOpConv
+// textSetOpConversions lists the text/number columns of stmt, a set
+// operation whose sides read left and right.
+// str marks the string columns of the whole tree (catalog.
+// SetOpTreeColumns): every number side of one becomes text.
+func (db *DB) textSetOpConversions(stmt *query.UnionStmt, left, right *Rows, str []bool) []setOpConv {
+	out := db.textSetOpTextConversions(stmt, left, right, str)
+	if stmt == nil {
+		return out
+	}
+	texted := map[[2]int]bool{}
+	for _, cv := range out {
+		texted[[2]int{cv.col, boolInt(cv.right)}] = true
+	}
 	for i := range left.columns {
-		lk, rk := setOpSideKind(left, i), setOpSideKind(right, i)
-		if !(lk == setOpText && rk == setOpNumber) && !(lk == setOpNumber && rk == setOpText) {
-			continue
-		}
-		cv := setOpConv{col: i, scale: -1, right: rk == setOpNumber}
-		side := left
-		if cv.right {
-			side = right
-		}
-		if i < len(side.declTypes) {
-			if s, ok := decimalTypeScale(side.declTypes[i]); ok {
-				cv.scale = s
+		for _, right := range []bool{false, true} {
+			side := stmt.Left
+			if right {
+				side = stmt.Right
+			}
+			if !texted[[2]int{i, boolInt(right)}] && catalog.SetOpScaledItem(side, i) {
+				out = append(out, setOpConv{col: i, right: right, unscale: true})
 			}
 		}
-		out = append(out, cv)
 	}
 	return out
 }
 
+// textSetOpTextConversions is textSetOpConversions' columns whose
+// numbers become text.
+func (db *DB) textSetOpTextConversions(stmt *query.UnionStmt, left, right *Rows, str []bool) []setOpConv {
+	var out []setOpConv
+	for i := range left.columns {
+		lk, rk := setOpSideKind(left, i), setOpSideKind(right, i)
+		if i < len(str) && str[i] && (lk == setOpNumber || rk == setOpNumber) {
+			if lk == setOpNumber {
+				out = append(out, db.setOpConvFor(stmt, left, i, false))
+			}
+			if rk == setOpNumber {
+				out = append(out, db.setOpConvFor(stmt, right, i, true))
+			}
+			continue
+		}
+		if !(lk == setOpText && rk == setOpNumber) && !(lk == setOpNumber && rk == setOpText) {
+			continue
+		}
+		side := left
+		if rk == setOpNumber {
+			side = right
+		}
+		out = append(out, db.setOpConvFor(stmt, side, i, rk == setOpNumber))
+	}
+	return out
+}
+
+// setOpConvFor is the conversion of column i of side, stmt's right side
+// when right.
+func (db *DB) setOpConvFor(stmt *query.UnionStmt, side *Rows, i int, right bool) setOpConv {
+	cv := setOpConv{col: i, scale: -1, right: right}
+	if stmt != nil {
+		branch := stmt.Left
+		if right {
+			branch = stmt.Right
+		}
+		if catalog.SetOpScaledItem(branch, i) {
+			return cv // the chosen branch's own digits: IFNULL(d, 0) is '0'
+		}
+	}
+	if i < len(side.declTypes) {
+		if s, ok := decimalTypeScale(side.declTypes[i]); ok {
+			cv.scale = s
+		}
+	}
+	if stmt != nil {
+		branch := stmt.Left
+		if cv.right {
+			branch = stmt.Right
+		}
+		cv.stored = db.catalog.SetOpStoredText(branch, i)
+	}
+	return cv
+}
+
 // convertRow applies cv to row in place.
 func (cv setOpConv) convertRow(row []interface{}) {
+	if cv.unscale {
+		if cv.col < len(row) {
+			row[cv.col] = catalog.UnscaledBranchValue(row[cv.col])
+		}
+		return
+	}
 	if cv.col < len(row) && row[cv.col] != nil {
+		if cv.stored != nil {
+			switch row[cv.col].(type) {
+			case int64, float64, query.Decimal:
+				if text, ok := cv.stored(row[cv.col]); ok {
+					row[cv.col] = text
+					return
+				}
+			}
+		}
 		row[cv.col] = setOpNumberText(row[cv.col], cv.scale)
 	}
 }
 
 // textSetOpColumns converts the number side of each text/number column
 // of a set operation to text (copying the rows it changes).
-func textSetOpColumns(left, right *Rows) (*Rows, *Rows) {
-	for _, cv := range textSetOpConversions(left, right) {
+func (db *DB) textSetOpColumns(stmt *query.UnionStmt, left, right *Rows, str []bool) (*Rows, *Rows) {
+	for _, cv := range db.textSetOpConversions(stmt, left, right, str) {
 		side := left
 		if cv.right {
 			side = right

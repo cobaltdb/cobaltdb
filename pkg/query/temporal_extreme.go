@@ -40,6 +40,36 @@ func temporalExtreme(name string, exprs []Expression, args []interface{}, ev Eva
 	if !ok {
 		return nil, false
 	}
+	// A TIME beside a DATE/DATETIME is the date-time it is on the
+	// statement's day, as MySQL compares them: GREATEST(DATE(d), TIME(d))
+	// is today's date-time for a past d.
+	if td, ok := ev.(TimeAsDatetimeEvaluator); ok {
+		times, dates := false, false
+		for i, e := range exprs {
+			if args[i] == nil {
+				continue
+			}
+			switch te.TemporalType(e, args[i]) {
+			case "TIME":
+				times = true
+			case "DATE", "DATETIME", "TIMESTAMP":
+				dates = true
+			}
+		}
+		if times && dates {
+			args = append([]interface{}(nil), args...)
+			converted := append([]Expression(nil), exprs...)
+			for i, e := range exprs {
+				if args[i] != nil && te.TemporalType(e, args[i]) == "TIME" {
+					if dt, ok := td.TimeAsDatetime(args[i]); ok {
+						args[i] = dt
+						converted[i] = &CastExpr{Expr: e, TypeName: "DATETIME"}
+					}
+				}
+			}
+			exprs = converted
+		}
+	}
 	kind := ""
 	fsp := 0
 	first := -1 // the first temporal argument, which names the warnings
@@ -102,6 +132,40 @@ func temporalExtreme(name string, exprs []Expression, args []interface{}, ev Eva
 			}
 		}
 		keys[i] = key
+	}
+	if failed && upper == "GREATEST" {
+		// GREATEST still compares the dates, an argument that is no date
+		// counting as the zero date, and writes the greatest with the
+		// function's digits: a string or DOUBLE argument has six, a
+		// DECIMAL its scale (GREATEST(d, 'abc') is '2024-01-31
+		// 00:00:00.000000', GREATEST(d, 5) the date as it is).
+		best := -1
+		for i, key := range keys {
+			if key != "" && (best < 0 || key > keys[best]) {
+				best = i
+			}
+		}
+		if best >= 0 {
+			digits := fsp
+			if kind == "DATETIME" {
+				for i, a := range args {
+					if _, hex := IsHexLiteral(exprs[i]); hex || te.TemporalType(exprs[i], a) != "" {
+						continue // a hex literal has no digits
+					}
+					if scale, ok := decimalScaleOf(exprs[i], ev); ok {
+						digits = max(digits, min(scale, 6))
+					} else if _, isString := textArgument(a); isString {
+						digits = 6
+					} else if _, isFloat := a.(float64); isFloat {
+						digits = 6
+					}
+				}
+			}
+			if v, err := cast.EvalTemporalCast(args[best], kind, digits); err == nil && v != nil {
+				return v, true
+			}
+			return keys[best], true
+		}
 	}
 	if failed {
 		for i := range args {
@@ -231,4 +295,113 @@ func temporalJSONText(v interface{}) (string, bool) {
 		s = whole + "." + frac[:6]
 	}
 	return `"` + s + `"`, true
+}
+
+// mixedTemporalExtreme reports GREATEST/LEAST arguments mixing a
+// DATE/DATETIME/TIMESTAMP column or cast with a non-temporal argument:
+// MySQL's result is then a string, a DOUBLE in arithmetic
+// (GREATEST(2.5, d) + 0 is 20240131000000, no DECIMAL digit).
+func mixedTemporalExtreme(args []Expression, ev Evaluator) bool {
+	tt, ok := ev.(TemporalTypeEvaluator)
+	if !ok {
+		return false
+	}
+	date, other := false, false
+	for _, a := range args {
+		if _, null := a.(*NullLiteral); null {
+			continue
+		}
+		typ := ""
+		if kind, _, isCast := temporalCastKind(a); isCast {
+			typ = kind
+		} else if isColumnRef(a) {
+			typ = tt.TemporalType(a, "")
+		}
+		switch typ {
+		case "DATE", "DATETIME", "TIMESTAMP":
+			date = true
+		case "TIME":
+			return false
+		default:
+			other = true
+		}
+	}
+	return date && other
+}
+
+// mixedExtremeNumber is the DOUBLE MySQL reads a GREATEST/LEAST of a
+// date and a non-temporal argument as (mixedTemporalExtreme): the chosen
+// date's number, 0 for a value that names no date.
+func mixedExtremeNumber(ev Evaluator, e Expression, v interface{}) (interface{}, bool) {
+	fc, ok := e.(*FunctionCall)
+	if !ok || v == nil || !isTextValue(v) {
+		return nil, false
+	}
+	if n := strings.ToUpper(fc.Name); n != "GREATEST" && n != "LEAST" {
+		return nil, false
+	}
+	if !mixedTemporalExtreme(fc.Args, ev) {
+		return nil, false
+	}
+	te, ok := ev.(TemporalNumberEvaluator)
+	if !ok {
+		return nil, false
+	}
+	return te.TemporalNumber(e, v)
+}
+
+// mixedExtremeInList is such a GREATEST/LEAST IN a list holding numbers:
+// each number compares with its DOUBLE, each string with its text
+// (GREATEST(2.5, d) IN (2024, 1) is false, IN (20240131000000, 'x')
+// true).
+func mixedExtremeInList(ev Evaluator, e *InExpr, val interface{}) (interface{}, bool, error) {
+	if e.Subquery != nil || e.Compare != 0 || len(e.List) == 0 {
+		return nil, false, nil
+	}
+	n, ok := mixedExtremeNumber(ev, e.Expr, val)
+	if !ok {
+		return nil, false, nil
+	}
+	list := make([]interface{}, len(e.List))
+	number := false
+	for i, item := range e.List {
+		v, err := item.Evaluate(ev)
+		if err != nil {
+			return nil, true, err
+		}
+		list[i] = v
+		if isGoNumber(v) {
+			number = true
+		}
+	}
+	if !number {
+		return nil, false, nil
+	}
+	sawNull := false
+	for _, v := range list {
+		if v == nil {
+			sawNull = true
+			continue
+		}
+		left := val
+		if isGoNumber(v) {
+			left = n
+		}
+		eq, err := ev.EvalBinaryExpr(left, v, TokenEq)
+		if err != nil {
+			return nil, true, err
+		}
+		switch b := eq.(type) {
+		case nil:
+			sawNull = true
+		case bool:
+			if b {
+				return !e.Not, true, nil
+			}
+		}
+	}
+	if sawNull {
+		return nil, true, nil
+	}
+	return e.Not, true, nil
 }

@@ -205,7 +205,7 @@ func (db *DB) autocommitRetryable(stmt query.Statement) bool {
 func autocommitRetryDelay(attempt int) time.Duration {
 	limit := 50 * time.Microsecond << min(attempt, 7)
 	limit = min(limit, 5*time.Millisecond)
-	return time.Duration(rand.Int64N(int64(limit))) + time.Microsecond
+	return time.Duration(rand.Int64N(int64(limit))) + time.Microsecond // #nosec G404 -- retry jitter, not a secret
 }
 
 // sleepContext waits for d, reporting false if ctx ended first.

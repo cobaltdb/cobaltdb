@@ -110,6 +110,9 @@ func orderedSetEvaluation(stmt *query.UpdateStmt) bool {
 	if len(stmt.OrderBy) == 0 {
 		return false
 	}
+	if stmt.ReadOrder {
+		return true // updateInReadOrder: unique keys checked in write order
+	}
 	for _, s := range stmt.Set {
 		if query.ExprAssignsUserVariables(s.Value) {
 			return true

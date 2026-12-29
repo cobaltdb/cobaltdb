@@ -175,7 +175,11 @@ func DecodeRowsPayload(data []byte) (*RowsPayload, error) {
 	if count > uint64(len(p)) {
 		return nil, errRowsPayloadTruncated
 	}
-	out := &RowsPayload{Ops: make([]RowOp, 0, count), More: flags&rowsFlagMore != 0, Continued: flags&rowsFlagContinued != 0}
+	initCap := count
+	if initCap > 4096 {
+		initCap = 4096
+	}
+	out := &RowsPayload{Ops: make([]RowOp, 0, initCap), More: flags&rowsFlagMore != 0, Continued: flags&rowsFlagContinued != 0}
 	for i := uint64(0); i < count; i++ {
 		if len(p) == 0 {
 			return nil, errRowsPayloadTruncated

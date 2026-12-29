@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -18,6 +19,62 @@ import (
 
 const rollupKeyPrefix = "__rollup_key_"
 
+// groupingInside reports whether e calls GROUPING.
+func groupingInside(e query.Expression) bool {
+	found := false
+	query.EachBlockNode(e, func(n query.Expression) bool {
+		if fc, ok := n.(*query.FunctionCall); ok && strings.EqualFold(fc.Name, "GROUPING") {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// rollupGroupingOnly replaces the GROUPING calls of e with 0 and nothing
+// else.
+func rollupGroupingOnly(e query.Expression, keys *rollupKeyer, aliases map[string]query.Expression) query.Expression {
+	if !groupingInside(e) {
+		return e
+	}
+	return rollupSubstitute(e, map[string]bool{}, map[string]bool{}, keys, aliases)
+}
+
+// rollupGroupingError is MySQL's 3602 for a GROUPING argument that is no
+// GROUP BY expression, checked before ONLY_FULL_GROUP_BY.
+func (c *Catalog) rollupGroupingError(stmt *query.SelectStmt) error {
+	keys := c.rollupKeyer(stmt)
+	aliases := selectAliases(stmt)
+	groups := map[string]bool{}
+	for _, g := range rollupGroupExprs(stmt) {
+		groups[keys.key(g, nil)] = true
+	}
+	var err error
+	check := func(e query.Expression) {
+		query.EachBlockNode(e, func(n query.Expression) bool {
+			if fc, ok := n.(*query.FunctionCall); ok && strings.EqualFold(fc.Name, "GROUPING") {
+				for i, a := range fc.Args {
+					if !groups[keys.key(a, aliases)] {
+						err = fmt.Errorf("Argument #%d of GROUPING function is not in GROUP BY", i+1) //nolint:staticcheck // MySQL's message (3602)
+						return false
+					}
+				}
+			}
+			return err == nil
+		})
+	}
+	for _, col := range stmt.Columns {
+		check(unaliased(col))
+	}
+	check(stmt.Having)
+	for _, ob := range stmt.OrderBy {
+		if ob != nil {
+			check(ob.Expr)
+		}
+	}
+	return err
+}
+
 func (c *Catalog) selectRollup(stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
 	groups := rollupGroupExprs(stmt)
 	n := len(groups)
@@ -29,6 +86,8 @@ func (c *Catalog) selectRollup(stmt *query.SelectStmt, args []interface{}) ([]st
 	var all []keyedRow
 	var names []string
 	keys := c.rollupKeyer(stmt)
+	unbind := bindRollupSort(stmt.GroupBy, groups)
+	defer unbind()
 	for k := n; k >= 0; k-- {
 		level := c.rollupLevel(stmt, groups, k, keys)
 		cols, rows, err := c.selectLockedInternal(level, args, false)
@@ -76,6 +135,35 @@ func (c *Catalog) selectRollup(stmt *query.SelectStmt, args []interface{}) ([]st
 		}
 		return false
 	})
+	// A rollup row reads its other items from the last group of the
+	// level below, as MySQL builds it from the row before it: a kept
+	// case-insensitive group column's spelling, ANY_VALUE and plain
+	// columns (GROUP BY h, b WITH ROLLUP over 'a' and 'A' rows shows
+	// the last one's spelling on h's subtotal).
+	if stmt.Having == nil {
+		copies := make([][]bool, n) // level -> select item -> copied
+		for k := 0; k < n; k++ {
+			rolled := map[string]bool{}
+			for _, g := range groups[k:] {
+				rolled[keys.key(g, nil)] = true
+			}
+			copies[k] = make([]bool, len(names))
+			for i := 0; i < len(names) && i < len(stmt.Columns); i++ {
+				copies[k][i] = rollupCopied(unaliased(stmt.Columns[i]), rolled, keys)
+			}
+		}
+		for i := 1; i < len(all); i++ {
+			if all[i].lvl >= n {
+				continue
+			}
+			prev := all[i-1].row
+			for j, copied := range copies[all[i].lvl] {
+				if copied && j < len(prev) && j < len(all[i].row) {
+					all[i].row[j] = prev[j]
+				}
+			}
+		}
+	}
 	rows := make([][]interface{}, len(all))
 	for i, r := range all {
 		rows[i] = r.row
@@ -87,14 +175,41 @@ func (c *Catalog) selectRollup(stmt *query.SelectStmt, args []interface{}) ([]st
 	// ORDER BY / LIMIT over the result: a sort key that repeats a select
 	// expression refers to its column.
 	name := "__rollup_result"
-	cleanup := c.setLocalCTEResult(name, &cteResultSet{columns: names, rows: rows})
-	defer cleanup()
 	outer := &query.SelectStmt{
 		Columns: []query.Expression{&query.StarExpr{}},
 		From:    &query.TableRef{Name: name, Alias: name},
 		Limit:   stmt.Limit,
 		Offset:  stmt.Offset,
 	}
+	// A GROUPING() sort key reads each row's level from a hidden last
+	// column (ORDER BY GROUPING(a)).
+	byLevel := false
+	groupIndex := map[string]int{}
+	for p, g := range groups {
+		if _, ok := groupIndex[keys.key(g, nil)]; !ok {
+			groupIndex[keys.key(g, nil)] = p
+		}
+	}
+	aliases := selectAliases(stmt)
+	for _, ob := range stmt.OrderBy {
+		if ob == nil || !groupingInside(ob.Expr) {
+			continue
+		}
+		byLevel = true
+	}
+	if byLevel {
+		withLevel := make([][]interface{}, len(rows))
+		for i, r := range rows {
+			withLevel[i] = append(append(make([]interface{}, 0, len(r)+1), r...), int64(all[i].lvl))
+		}
+		rows = withLevel
+	}
+	resultCols := names
+	if byLevel {
+		resultCols = append(append([]string(nil), names...), rollupLevelColumn)
+	}
+	cleanup := c.setLocalCTEResult(name, &cteResultSet{columns: resultCols, rows: rows})
+	defer cleanup()
 	for _, ob := range stmt.OrderBy {
 		expr := ob.Expr
 		text := strings.ToLower(exprToSQL(expr))
@@ -108,11 +223,126 @@ func (c *Catalog) selectRollup(stmt *query.SelectStmt, args []interface{}) ([]st
 				break
 			}
 		}
+		if byLevel {
+			expr = groupingByLevel(expr, groupIndex, keys, aliases)
+		}
 		copied := *ob
 		copied.Expr = expr
 		outer.OrderBy = append(outer.OrderBy, &copied)
 	}
-	return c.selectLockedInternal(outer, args, false)
+	cols, out, err := c.selectLockedInternal(outer, args, false)
+	if err != nil || !byLevel {
+		return cols, out, err
+	}
+	for i, r := range out {
+		if len(r) > len(names) {
+			out[i] = r[:len(names)]
+		}
+	}
+	if len(cols) > len(names) {
+		cols = cols[:len(names)]
+	}
+	return cols, out, nil
+}
+
+const rollupLevelColumn = "__rollup_level"
+
+// groupingByLevel rewrites the GROUPING calls of a sort key over the
+// merged rollup rows: GROUPING(e) of the p-th group expression is 1 on
+// rows of level p or below.
+func groupingByLevel(e query.Expression, groupIndex map[string]int, keys *rollupKeyer, aliases map[string]query.Expression) query.Expression {
+	switch x := e.(type) {
+	case nil:
+		return nil
+	case *query.FunctionCall:
+		if strings.EqualFold(x.Name, "GROUPING") && len(x.Args) > 0 {
+			var sum query.Expression
+			for i, a := range x.Args {
+				p, ok := groupIndex[keys.key(a, aliases)]
+				if !ok {
+					p = -1
+				}
+				bit := float64(int64(1) << (len(x.Args) - 1 - i))
+				term := &query.CaseExpr{
+					Whens: []*query.WhenClause{{
+						Condition: &query.BinaryExpr{Left: &query.Identifier{Name: rollupLevelColumn}, Operator: query.TokenLte, Right: &query.NumberLiteral{Value: float64(p), Raw: fmt.Sprint(p)}},
+						Result:    &query.NumberLiteral{Value: bit, Raw: fmt.Sprint(int64(bit))},
+					}},
+					Else: &query.NumberLiteral{Value: 0, Raw: "0"},
+				}
+				if sum == nil {
+					sum = term
+				} else {
+					sum = &query.BinaryExpr{Left: sum, Operator: query.TokenPlus, Right: term}
+				}
+			}
+			return sum
+		}
+		cp := *x
+		cp.Args = make([]query.Expression, len(x.Args))
+		for i, a := range x.Args {
+			cp.Args[i] = groupingByLevel(a, groupIndex, keys, aliases)
+		}
+		return &cp
+	case *query.BinaryExpr:
+		return &query.BinaryExpr{Left: groupingByLevel(x.Left, groupIndex, keys, aliases), Operator: x.Operator, Right: groupingByLevel(x.Right, groupIndex, keys, aliases)}
+	case *query.UnaryExpr:
+		return &query.UnaryExpr{Operator: x.Operator, Expr: groupingByLevel(x.Expr, groupIndex, keys, aliases)}
+	case *query.CaseExpr:
+		cp := &query.CaseExpr{Expr: groupingByLevel(x.Expr, groupIndex, keys, aliases), Else: groupingByLevel(x.Else, groupIndex, keys, aliases)}
+		for _, w := range x.Whens {
+			cp.Whens = append(cp.Whens, &query.WhenClause{Condition: groupingByLevel(w.Condition, groupIndex, keys, aliases), Result: groupingByLevel(w.Result, groupIndex, keys, aliases)})
+		}
+		return cp
+	}
+	return e
+}
+
+// rollupCopied reports whether a rollup row takes select item e from the
+// row before it: e reads no aggregate (ANY_VALUE aside), GROUPING,
+// window or subquery, nor a group expression the level rolls up.
+func rollupCopied(e query.Expression, rolled map[string]bool, keys *rollupKeyer) bool {
+	if e == nil {
+		return true
+	}
+	if rolled[keys.key(e, nil)] {
+		return false
+	}
+	switch x := e.(type) {
+	case *query.Identifier, *query.QualifiedIdentifier, *query.NumberLiteral, *query.StringLiteral,
+		*query.NullLiteral, *query.BooleanLiteral:
+		return true
+	case *query.BinaryExpr:
+		return rollupCopied(x.Left, rolled, keys) && rollupCopied(x.Right, rolled, keys)
+	case *query.UnaryExpr:
+		return rollupCopied(x.Expr, rolled, keys)
+	case *query.IsNullExpr:
+		return rollupCopied(x.Expr, rolled, keys)
+	case *query.CastExpr:
+		return rollupCopied(x.Expr, rolled, keys)
+	case *query.CaseExpr:
+		if !rollupCopied(x.Expr, rolled, keys) || !rollupCopied(x.Else, rolled, keys) {
+			return false
+		}
+		for _, w := range x.Whens {
+			if !rollupCopied(w.Condition, rolled, keys) || !rollupCopied(w.Result, rolled, keys) {
+				return false
+			}
+		}
+		return true
+	case *query.FunctionCall:
+		name := strings.ToUpper(x.Name)
+		if name == "GROUPING" || (isAggregateCall(x) && name != "ANY_VALUE") {
+			return false
+		}
+		for _, a := range x.Args {
+			if !rollupCopied(a, rolled, keys) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // rollupKeyOrder gives each group expression the sort key MySQL orders
@@ -296,15 +526,30 @@ func rollupSubstitute(e query.Expression, rolled, groups map[string]bool, keys *
 	}
 	rec := func(x query.Expression) query.Expression { return rollupSubstitute(x, rolled, groups, keys, aliases) }
 	if fc, ok := e.(*query.FunctionCall); ok {
-		if strings.EqualFold(fc.Name, "GROUPING") && len(fc.Args) == 1 {
-			v := 0.0
-			if rolled[keys.key(fc.Args[0], aliases)] {
-				v = 1
+		if strings.EqualFold(fc.Name, "GROUPING") && len(fc.Args) > 0 {
+			// GROUPING(a, b) is a bit mask, the first argument highest.
+			v := 0
+			for _, a := range fc.Args {
+				v <<= 1
+				if rolled[keys.key(a, aliases)] {
+					v |= 1
+				}
 			}
-			return &query.NumberLiteral{Value: v, Raw: fmt.Sprint(v)}
+			return &query.NumberLiteral{Value: float64(v), Raw: fmt.Sprint(v)}
 		}
 		if isAggregateCall(fc) {
-			return e
+			// An aggregate keeps its group columns; a GROUPING it reads
+			// is 0, as MySQL evaluates it on the input rows
+			// (SUM(GROUPING(a)) is 0 on the grand total too).
+			if !groupingInside(fc) {
+				return e
+			}
+			cp := *fc
+			cp.Args = make([]query.Expression, len(fc.Args))
+			for i, a := range fc.Args {
+				cp.Args[i] = rollupGroupingOnly(a, keys, aliases)
+			}
+			return &cp
 		}
 	}
 	if key := keys.key(e, aliases); groups[key] {
@@ -445,4 +690,54 @@ func (r *rollupKeyer) bind(e query.Expression, aliases map[string]query.Expressi
 		return &cp
 	}
 	return e
+}
+
+// MySQL groups WITH ROLLUP by sorting the rows on the whole GROUP BY
+// list, and every level accumulates them in that order, which decides
+// floating sums', STD/VARIANCE's and GROUP_CONCAT's results at the
+// subtotals (the levels ran with their own prefixes' order).
+var rollupSorts sync.Map // goroutine ID -> rollupSort
+
+// rollupSort is a rollup's GROUP BY list as written (raw, which its
+// levels' prefixes repeat) and resolved to expressions (rollupGroupExprs).
+type rollupSort struct{ raw, groups []query.Expression }
+
+// bindRollupSort binds groups as the sort of the levels the goroutine
+// runs; the returned function unbinds them.
+func bindRollupSort(raw, groups []query.Expression) func() {
+	id := goroutineID()
+	prev, had := rollupSorts.Load(id)
+	rollupSorts.Store(id, rollupSort{raw: raw, groups: groups})
+	return func() {
+		if had {
+			rollupSorts.Store(id, prev)
+		} else {
+			rollupSorts.Delete(id)
+		}
+	}
+}
+
+// rollupSortGroups returns the whole GROUP BY list of the rollup whose
+// level stmt is: one grouped by a prefix of it, or the grand total's
+// constant key.
+func rollupSortGroups(stmt *query.SelectStmt) ([]query.Expression, bool) {
+	v, ok := rollupSorts.Load(goroutineID())
+	if !ok || stmt.Rollup || len(stmt.GroupBy) == 0 {
+		return nil, false
+	}
+	bound := v.(rollupSort)
+	if len(stmt.GroupBy) == 1 {
+		if lit, isLit := stmt.GroupBy[0].(*query.StringLiteral); isLit && lit.Value == "" && !lit.Hex {
+			return bound.groups, true
+		}
+	}
+	if len(stmt.GroupBy) > len(bound.raw) {
+		return nil, false
+	}
+	for i, g := range stmt.GroupBy {
+		if exprToSQL(g) != exprToSQL(bound.raw[i]) {
+			return nil, false
+		}
+	}
+	return bound.groups, true
 }

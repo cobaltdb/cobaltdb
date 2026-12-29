@@ -30,7 +30,8 @@ func TestOuterJSONColumnInSubquery(t *testing.T) {
 
 // TestUnaryMinusOfTemporalColumns pins MySQL's -d for DATE, DATETIME and
 // TIME columns: minus the value's number (-20240131100000), not of the
-// leading year (-2024).
+// leading year (-2024), a DOUBLE as MySQL types it (JSON_ARRAY(-d) is
+// [-20240131100000.0]).
 func TestUnaryMinusOfTemporalColumns(t *testing.T) {
 	db, err := engine.Open(":memory:", nil)
 	if err != nil {
@@ -40,7 +41,10 @@ func TestUnaryMinusOfTemporalColumns(t *testing.T) {
 	ctx := context.Background()
 	mustExec(t, db, ctx, "CREATE TABLE ud (d DATETIME, dt DATE, t TIME, y YEAR)")
 	mustExec(t, db, ctx, "INSERT INTO ud VALUES ('2024-01-31 10:00:00', '2024-01-31', '10:11:12', 2024)")
-	if got := rowsToStr(t, db, ctx, "SELECT -d, -dt, -t, -y, - -d FROM ud"); got != "-20240131100000|-20240131|-101112|-2024|20240131100000" {
+	if got := rowsToStr(t, db, ctx, "SELECT -d, -dt, -t, -y, - -d FROM ud"); got != "-2.02401311e+13|-2.0240131e+07|-101112|-2024|2.02401311e+13" {
+		t.Errorf("got %s", got)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT JSON_ARRAY(-d, -dt, - -d) FROM ud"); got != "[-20240131100000.0, -20240131.0, 20240131100000.0]" {
 		t.Errorf("got %s", got)
 	}
 }

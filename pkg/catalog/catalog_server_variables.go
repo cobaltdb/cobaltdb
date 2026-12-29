@@ -178,7 +178,9 @@ func serverInfoVariable(name string) (interface{}, bool) {
 	case "default_storage_engine", "default_tmp_storage_engine":
 		return "InnoDB", true
 	case "default_authentication_plugin":
-		return "mysql_native_password", true
+		return "caching_sha2_password", true
+	case "authentication_policy":
+		return "*,,", true
 	case "gtid_mode", "enforce_gtid_consistency", "event_scheduler":
 		return "OFF", true
 	case "binlog_format":
@@ -239,6 +241,8 @@ func serverInfoVariable(name string) (interface{}, bool) {
 		return int64(16384), true
 	case "sql_require_primary_key", "require_secure_transport":
 		return int64(0), true
+	case "restrict_fk_on_non_standard_key":
+		return int64(1), true
 	case "secure_file_priv":
 		// The directory LOAD DATA and SELECT ... INTO OUTFILE may use
 		// (Options.Security.FDWAllowedDirs); NULL disables them.

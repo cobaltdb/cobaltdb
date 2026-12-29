@@ -43,7 +43,7 @@ func TestSpatialColumnsAndRepeatedSchemaChanges(t *testing.T) {
 		{"ALTER TABLE c ADD CONSTRAINT fk_x FOREIGN KEY (pid) REFERENCES p (id)", "Duplicate foreign key constraint name 'fk_x'"},
 		{"ALTER TABLE c DROP FOREIGN KEY nope_fk", "Can't DROP 'nope_fk'; check that column/key exists"},
 		{"ALTER TABLE c DROP COLUMN nope", "Can't DROP 'nope'; check that column/key exists"},
-		{"ALTER TABLE c MODIFY COLUMN nope varchar(10)", "column nope not found in table c"},
+		{"ALTER TABLE c MODIFY COLUMN nope varchar(10)", "Unknown column 'nope' in 'c'"},
 		{"ALTER TABLE c ADD COLUMN pid INT", "column pid already exists in table c"},
 	} {
 		_, err := db.Exec(ctx, tc.stmt)

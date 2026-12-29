@@ -21,7 +21,7 @@ func TestUnsignedNegationAndBitNotArithmetic(t *testing.T) {
 	}
 	for q, want := range map[string]string{
 		"SELECT -~1, -CAST(~1 AS UNSIGNED), -~1 + 0, -9223372036854775808, -CAST(9223372036854775808 AS UNSIGNED)": "-18446744073709551614,-18446744073709551614,-18446744073709551614,-9223372036854775808,-9223372036854775808",
-		"SELECT ~1 * 2.0, ~1 + 0.5, ~1 * 1.5, -~1 * 1.0":                                                           "36893488147419103228.0,18446744073709551614.5,27670116110564327421.0,-18446744073709551614",
+		"SELECT ~1 * 2.0, ~1 + 0.5, ~1 * 1.5, -~1 * 1.0":                                                           "36893488147419103228.0,18446744073709551614.5,27670116110564327421.0,-18446744073709551614.0",
 		"SELECT -u FROM un WHERE u < 10 OR u = 9223372036854775808 ORDER BY u":                                     "-5 -9223372036854775808",
 	} {
 		if got := queryRowsText(t, db, ctx, q); got != want {
@@ -48,8 +48,8 @@ func TestUnsignedNegationAndBitNotArithmetic(t *testing.T) {
 	}
 	_ = rows.Close()
 	for q, want := range map[string]string{
-		"SELECT -u FROM un":       "BIGINT value is out of range in '-(`u`)'",
-		"SELECT -(u + 1) FROM un": "BIGINT value is out of range in '-((`u` + 1))'",
+		"SELECT -u FROM un":       "BIGINT value is out of range in '-(`cobaltdb`.`un`.`u`)'",
+		"SELECT -(u + 1) FROM un": "BIGINT value is out of range in '-((`cobaltdb`.`un`.`u` + 1))'",
 		"SELECT ~0 + 1":           "BIGINT UNSIGNED value is out of range in '(~(0) + 1)'",
 		"SELECT 0 - ~0":           "BIGINT UNSIGNED value is out of range in '(0 - ~(0))'",
 	} {
@@ -114,8 +114,8 @@ func TestYearAndCRC32ResultTypes(t *testing.T) {
 	}
 	hints := strings.Join(rows.ColumnTypeHints(), "|")
 	_ = rows.Close()
-	if !strings.HasPrefix(hints, "BIGINT UNSIGNED|") || strings.Contains(hints, "YEAR") {
-		t.Errorf("hints %s: want YEAR(dt) unsigned and an ungrouped MAX(y) no YEAR", hints)
+	if hints != "YEAR UNSIGNED|YEAR UNSIGNED" {
+		t.Errorf("hints %s: want YEAR(dt) and an ungrouped MAX(y) a YEAR, as MySQL 8.4 sends them", hints)
 	}
 	// MIN/MAX of YEAR(d) are sent as a YEAR without ZEROFILL, and
 	// arithmetic over one is unsigned: CTAS bigint unsigned, int unsigned.

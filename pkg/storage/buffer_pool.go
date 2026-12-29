@@ -176,6 +176,7 @@ type BufferPool struct {
 	flushInterval time.Duration
 	flushDone     chan struct{}
 	flushMu       sync.Mutex
+	flushPassMu   sync.Mutex // serialized around flushDirtyPages so PauseBackgroundFlusher waits for in-flight passes
 	flushRunning  bool
 	flushErrCount int // consecutive flush errors (resets on success)
 	flushErrLimit int // max consecutive errors before halting flusher (default 3)
@@ -735,6 +736,10 @@ func (bp *BufferPool) StartBackgroundFlusher(interval time.Duration) {
 // ResumeBackgroundFlusher. Pause/Resume are idempotent.
 func (bp *BufferPool) PauseBackgroundFlusher() {
 	bp.flushSuspended.Store(true)
+	// Wait for any in-flight flushDirtyPages pass to finish before returning so
+	// hot backups never race with background page writes.
+	bp.flushPassMu.Lock()
+	bp.flushPassMu.Unlock() //nolint:staticcheck // SA2001: a barrier, it waits out the pass holding the lock
 }
 
 // ResumeBackgroundFlusher re-enables dirty-page writes suspended by
@@ -799,6 +804,9 @@ func (bp *BufferPool) dirtyRatio() float64 {
 // Errors are logged, counted, and used to track consecutive failures. After
 // flushErrLimit consecutive errors the flusher is halted to prevent infinite retry.
 func (bp *BufferPool) flushDirtyPages() {
+	bp.flushPassMu.Lock()
+	defer bp.flushPassMu.Unlock()
+
 	// Suspended during hot backups: the database file must not be mutated
 	// while it is being copied. Dirty pages simply stay in memory until
 	// ResumeBackgroundFlusher.
@@ -824,7 +832,7 @@ func (bp *BufferPool) flushDirtyPages() {
 	hadError := false
 	// Flush each page individually without holding bp.mu across the I/O.
 	for _, page := range dirty {
-		if page.IsDirty() {
+		if !bp.flushSuspended.Load() && page.IsDirty() {
 			if err := bp.FlushPage(page); err != nil {
 				bp.stats.recordFlushError()
 				logger.GetGlobalLogger().Errorf("buffer pool: failed to flush page %d: %v", page.id, err)

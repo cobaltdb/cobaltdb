@@ -7,8 +7,1222 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-29
+
+### Security & Tooling
+
+- Go toolchain go1.26.12 (fixes the standard library advisories
+  GO-2026-7039 and GO-2026-7052) and github.com/klauspost/compress
+  v1.20.2 (GO-2026-6865); govulncheck, gosec and golangci-lint are clean,
+  and the full test suite passes again.
+
 ### Fixed
 
+- LOG(b, x) with a base b <= 0 does not evaluate x, as MySQL's
+  Item_func_log: LOG(0, POW(-35, -0.75)) is NULL with warning 3020
+  instead of failing with POW's 1690.
+- UNIX_TIMESTAMP of a string constant naming no date-time has six
+  decimals in string and time contexts, as in MySQL:
+  CONCAT(UNIX_TIMESTAMP('abc')) is '0.000000' and
+  TIME(UNIX_TIMESTAMP('abc')) '00:00:00.000000' (JSON keeps [0]).
+- A TIME value of a hybrid item (MIN/MAX, ANY_VALUE, IFNULL, COALESCE,
+  IF, CASE, GREATEST/LEAST, a scalar subquery) in a set operation column
+  typed DATETIME is the zero date-time with warning 1292, and a strict
+  CREATE TABLE ... SELECT of it fails, as MySQL 8.4 stores such an item
+  through its text; it read as a date-time on the statement's day.
+- MAKE_SET and ELT convert a binary string argument beside a stronger
+  text one, as CONCAT and EXPORT_SET do: MAKE_SET(5, 0x61FF62, CAST(-2
+  AS CHAR(2))) is 3854, as in MySQL.
+- TIME_TO_SEC reads a NULLIF argument as its integer and an IF/CASE
+  through its chosen branch, as the other time functions do:
+  TIME_TO_SEC(NULLIF('Ab', NULL)) is 0, as in MySQL (it was NULL).
+- A window function returning its integer or YEAR column argument's value
+  (MIN/MAX, FIRST_VALUE, LAST_VALUE, NTH_VALUE, LAG/LEAD) is prepared
+  with the column's own type (TINY, SHORT, INT24, LONG, YEAR), as MySQL's
+  prepare response describes it, and of a YEAR or BOOL column executes
+  with MySQL's display length 4.
+- STRCMP of a DATE/DATETIME expression and a string constant that names
+  no date fails with 1525 as = does, and so does a constant string
+  function of deterministic number functions of literals
+  (QUOTE(DAYOFWEEK(-1)) is 'NULL'); ADDTIME/SUBTIME of a number or
+  string literal report the connection's collation and of a temporal
+  value binary, so 0x41 REGEXP ADDTIME(1, 0) is 3995 as in MySQL.
+- An integer parameter given an IF/CASE with a string branch reads its
+  chosen number branch as a number, as MySQL's val_int does:
+  CHAR(IF(NULL, '', 2.5)) is CHAR(3) and LEFT(s, IF(0, 'x', 2.5)) takes 3
+  characters (the text '2.5' gave 2); ROUND/TRUNCATE whose digits are an
+  IF over a literal condition take the chosen branch's digits as their
+  scale (ROUND(1.23456, IF(0, 'x', 2.5)) is 1.235).
+- String functions aggregate their arguments' collations as MySQL does
+  for their result: CONCAT, CONCAT_WS, EXPORT_SET, ELT, MAKE_SET, IF,
+  IFNULL, COALESCE, NULLIF, CASE and GREATEST/LEAST of strings fail with
+  1267/1270 when a constant cannot be converted to the winning character
+  set (CONCAT(CONVERT('a' USING latin1), '💡')), numbers and NULL listed
+  as NUMERIC latin1 and IGNORABLE binary operands; REPLACE, LPAD/RPAD,
+  INSERT and SUBSTRING_INDEX of a CONVERT(x USING cs) subject fail with
+  3854 for a literal cs cannot hold, and EXPORT_SET converts a binary
+  argument beside a stronger text one (3854 when it is no UTF-8).
+- A set operation's TEXT column goes out with its branches' longest
+  length in characters (TEXT UNION VARCHAR is 1,048,560 bytes in utf8mb4
+  results, TINYTEXT 4,080), not a MEDIUMTEXT's; a prepared one holding a
+  string function's result past 65,535 bytes is a MEDIUM_BLOB, and an
+  ENUM/SET column beside NULLs is prepared as MySQL's ENUM/SET type
+  (247/248), as MySQL 8.4 sends them.
+- SELECT '' names its column '' (with or without FROM, in set
+  operations, derived tables and CTEs; it was column_0 or expr), and
+  adjacent string literals are named by the first ('a' 'b' is a), as in
+  MySQL.
+- Result metadata of TEXT values follows MySQL 8.4: MIN/MAX/ANY_VALUE
+  and scalar subqueries of a TEXT column keep the column's BLOB type (four
+  times its length ungrouped, MAX(text_col) is 1048560; they were MEDIUM
+  or LONG blobs), only table and temporary-table fields carry BLOB_FLAG
+  (CONCAT(t, 'x') and GROUP_CONCAT had it), GROUP_CONCAT in a scalar
+  subquery stays a LONG_BLOB, JSON_PRETTY is 268435456 bytes, and
+  JSON_UNQUOTE, `->>`, JSON_QUOTE, JSON_TYPE, JSON_VALUE and JSON_PRETTY
+  carry the BINARY flag. CREATE TABLE ... AS SELECT makes ANY_VALUE or a
+  scalar subquery of a TEXT column the type of four times its length
+  (TEXT is mediumtext, TINYTEXT varchar(255)) and GROUP_CONCAT in a
+  scalar subquery text.
+- DATE_ADD, DATE_SUB, ADDDATE, SUBDATE and d + INTERVAL read a NULLIF
+  argument as its integer and an IF/CASE through its chosen branch, as
+  MySQL's other date functions already did here: SUBDATE(NULLIF(
+  '2024-02-29', 0x41), 0) is NULL, as in MySQL (it was 2024-02-29).
+- A DATE/DATETIME expression compared with a constant string function
+  that names no date fails with 1525 as with a string literal, for OCT,
+  BIN, CONV, MD5, SHA1/SHA2, FORMAT, SOUNDEX, TO_BASE64, EXPORT_SET,
+  MAKE_SET, CHAR, UNHEX, INET_NTOA, DAYNAME, MONTHNAME and DATE_FORMAT
+  of literals (LAST_DAY(1) <> OCT('12x') is "Incorrect DATE value: '14'",
+  as in MySQL; it was NULL).
+- Regular expression functions read their constant pattern, replacement
+  and match type before the subject, as MySQL does when it resolves the
+  call: REGEXP_LIKE(LPAD('naïve', 9, X'E282'), NULL) is NULL, not the
+  subject's conversion error 3854.
+- FIELD compares binary arguments under its character string first
+  argument's collation (FIELD('ABC', 0x616263) is 1, as in MySQL; it was
+  0), and a binary first argument compares bytes (FIELD(0x616263, s) of a
+  case-insensitive s is 0; it was 1).
+- A set operation's column types join its branches' types left to right
+  whatever the parentheses, as MySQL does (DATE UNION (TIME(2) UNION 'ab')
+  is varchar(22), it was varchar(13)); a parenthesized set operation
+  branch is combined inside the enclosing one, so its TIME values are not
+  widened to date-times when another branch makes the column text; and a
+  CREATE TABLE ... SELECT of a set operation column of NULLs only is
+  varbinary(0) (it was text).
+- A GROUP BY or ORDER BY whose WHERE gives no key range (an OR with a
+  side naming no key column, a LIKE starting with a wildcard) leaves ties
+  as MySQL's table scan and filesort do, which picks MIN's spelling under
+  a case-insensitive collation (MIN(s) was 'A' where MySQL gives 'a').
+- An INTEGER column IN a list holding a string that is no number reads
+  the column's index by the string's leading number ('a' is 0), as MySQL
+  does, so rows come in index order (a DOUBLE sum's last digits); a list
+  of constant strings compared with a number warns once per string, as
+  MySQL converts it before reading rows (it warned once per row).
+- SEC_TO_TIME, TIME and MAKETIME of a DECIMAL value past BIGINT keep its
+  scale when clamped (SEC_TO_TIME(IF(c, 0.1, 18446744073709551615)) is
+  838:59:59.0, as in MySQL; it was 838:59:59).
+- GREATEST and LEAST end at a NULL argument without evaluating the rest,
+  as MySQL does: GREATEST(NULL, POW(-0.75, 2.5)) is NULL, not error 1690,
+  and an argument after the NULL raises no warning.
+- LAG/LEAD with a default have MySQL's type of the column and the default
+  together: LAG(double_col, 1, 0) is a DOUBLE (it was BIGINT), a string
+  default makes a VARCHAR of the longer length (of a VARCHAR(10), CHAR,
+  DATE or INT column: VARCHAR(10), VARCHAR(3), VARCHAR(10), VARCHAR(11);
+  they were VARCHAR(16383)); MIN/MAX/FIRST_VALUE/LAST_VALUE/NTH_VALUE
+  OVER (...) of a DOUBLE column have its length 22.
+- Integer expression results carry MySQL's display lengths in text and
+  prepared result metadata (they were all 20): an expression's decimal
+  precision plus a sign position (1 is 2, v + 1 of an INT 12, v * v 21,
+  -t of a TINYINT 4), 21 for bit operations, COUNT, SIGN, CAST AS
+  SIGNED/UNSIGNED, CEIL/FLOOR/ROUND/TRUNCATE and the ranking windows,
+  MySQL's lengths for integer functions (LENGTH 10, MONTH 3, JSON_LENGTH
+  21) and the longest branch's for IF, CASE, IFNULL, COALESCE, GREATEST
+  and LEAST (IF(v, 1, 0) is 2). JSON expressions are sent 4294967292
+  long and JSON columns with the binary character set, as MySQL sends
+  them; GROUP_CONCAT past 512 characters is a LONG_BLOB sized from
+  group_concat_max_len (65,536 for 1024). IF/CASE/COALESCE of an INT
+  UNSIGNED column and a signed value is an int (IF(c, u, -1), COALESCE(u,
+  0); it was DECIMAL(21,0) or BIGINT), and of a BIGINT column a bigint.
+- Column metadata follows MySQL's for hybrid temporal results and
+  prepared statements: MIN/MAX, IFNULL, GREATEST, ANY_VALUE and scalar
+  subqueries of a DATE/DATETIME/TIME value are sent with the result
+  character set and its byte length (MAX(date_col) is utf8mb4, 40), and
+  a COM_STMT_PREPARE response describes the statement before MySQL plans
+  a temporary table (a grouped MAX(datetime_col) is such a string item,
+  a grouped or window COUNT(*) is flagged BINARY), with the result
+  collation and lengths of character_set_results. Hexadecimal literals
+  are UNSIGNED with 0 decimals, computed CHAR/ENUM, BLOB and GROUP_CONCAT
+  results and rolled-up string columns have decimals 31, and
+  PERCENT_RANK, CUME_DIST and STD/VARIANCE windows are DOUBLE in prepare
+  responses (they were VARCHAR), as are JSON_OVERLAPS (BIGINT) and
+  arithmetic on a string function's result (0.1 - CONCAT(a) is a
+  DOUBLE). A computed DOUBLE is sent 23 long (a DOUBLE column and MAX of
+  one 22), set operations' prepared columns are MySQL's type holders (a
+  DATETIME column is a utf8mb4 string item), and a prepared SELECT
+  without FROM no longer fails because a value would fail when it runs
+  (QUOTE(X'E282')).
+
+## [0.20.1] - 2026-12-28
+
+### Security, Durability & Tooling
+
+- **`pkg/storage` & `pkg/txn`:** Preserved pending transactions across WAL
+  archive segment boundaries in `ReplayWALArchive`; streamed rollback journal
+  recovery with a single reusable buffer (eliminating O(modified-bytes) RAM
+  spikes during crash recovery); aligned `TransactionManager.GetCurrentVersion`
+  with `*Manager` and added compile-time interface assertions.
+- **`pkg/auth` & `pkg/server`:** Added account lockout and constant-cost decoy
+  Argon2id hashing to `ValidateCredentials` (closing brute-force and username
+  timing enumeration); fixed `Lifecycle.setupSignalHandling` goroutine and
+  `os/signal` registration leak; added optional TLS (`HealthTLSConfig`) to the
+  health/metrics/admin HTTP server.
+- **`cmd/cobaltdb-server`, `cmd/cobaltdb-migrate` & `cmd/cobaltdb-bench`:**
+  Added configurable `-server-id` (`COBALTDB_SERVER_ID`) for MySQL binlog
+  replication and graceful `pprof` HTTP server shutdown; enabled
+  `migrate down -version 0` and aligned `create` header comments with
+  timestamp versions; drained `SELECT` rows and added error/bounds checks in
+  `cobaltdb-bench`.
+- **CI & Java SDK:** Added `govulncheck` + `gosec` `security` job to
+  `.github/workflows/ci.yml` and a core test gate to
+  `.github/workflows/release.yml`; updated `sdk/java` to
+  `com.mysql:mysql-connector-j:8.4.0` with `sslMode=PREFERRED` / `REQUIRED`.
+
+### Fixed
+
+- Result metadata names character_set_results' collation as it was
+  set, as MySQL's does: 255 (utf8mb4_0900_ai_ci) after a client's
+  utf8mb4_0900_ai_ci handshake or SET NAMES utf8mb4, 46 after SET NAMES
+  utf8mb4 COLLATE utf8mb4_bin, 63 with binary results. Text columns were
+  always sent as utf8mb4_general_ci (45), or the results set's default
+  collation.
+- Out-of-range errors (1690) write TRUE and FALSE as MySQL does
+  (`conv(true,10,2)`, it was the value 1), and a BIGINT UNSIGNED
+  overflow of + - * names the expression as written
+  (`cast(18446744073709551615 as unsigned) + true`), not its values.
+- DELETE ... ORDER BY ... LIMIT deletes the rows MySQL 8.4 does when
+  ORDER BY values tie: the rows of its WHERE's index range (BETWEEN, IN,
+  ORs of one column) reach the sort in the index's order, even when
+  another index gives the ORDER BY's order, and the sort takes no
+  bounded queue (MySQL's DELETE filesort gets no limit). It deleted them
+  in primary key order.
+- A string function's result past VARCHAR's keeps its length: UPPER of
+  a TEXT column is sent as MySQL's MEDIUM_BLOB of 262,140 bytes (it was
+  a LONG_BLOB), and beside a CHAR in a set operation its CREATE TABLE
+  ... AS SELECT column is mediumtext, not longtext. Text BLOB result
+  lengths are their byte limits times the result character set's
+  longest character, as MySQL sends them (a TEXT column in utf8mb4
+  results is 262,140, a TINYTEXT 1,020). IF/CASE/ELT over a TEXT
+  column, CAST(text_col AS CHAR) and `text_col COLLATE c` are sent with
+  the column's length too; CREATE TABLE ... AS SELECT makes CAST(text_col
+  AS CHAR) a text column and `text_col COLLATE c` a longtext one, as
+  MySQL does. A binary string function past 65,535 bytes is sent with
+  its length too (CONCAT(blob_col, 'x') is a MEDIUM_BLOB of 65,539
+  bytes; it was a LONG_BLOB of 4 GiB).
+- CAST AS CHAR and string functions of a DECIMAL value past 45 integer digits keep MySQL's nine words of digits too (a product with 70 integer digits has 9 decimals), as the protocol's results already did.
+- max_sp_recursion_depth is honored: a procedure may call itself that many times (up to 255), and 1456 names the session's limit; every recursive CALL was refused.
+- show_create_table_verbosity = 1 makes SHOW CREATE TABLE show ROW_FORMAT=DYNAMIC for a table created without a row format, as MySQL does.
+- sql_auto_is_null = 1 makes a WHERE that is exactly `auto_col IS NULL` find the row of LAST_INSERT_ID(), in SELECTs, joins, UPDATEs and DELETEs, as MySQL does for ODBC clients; it found nothing.
+- auto_increment_increment and auto_increment_offset are honored: generated AUTO_INCREMENT values follow the series offset, offset + increment, ... (multiples of the increment when the offset is larger), and the counter keeps InnoDB's next value (a generated value plus the increment, the series value after an explicit one), so SHOW CREATE TABLE's AUTO_INCREMENT, INSERT IGNORE, ON DUPLICATE KEY UPDATE, REPLACE and INSERT ... SELECT reservations match MySQL; values were always consecutive.
+- sql_mode ALLOW_INVALID_DATES lets DATE and DATETIME columns store any day 1-31 of any month ('2024-02-31'; TIMESTAMP still refuses it), HIGH_NOT_PRECEDENCE binds NOT as tightly as ! (NOT 1 BETWEEN -5 AND 5 is 1), and REAL_AS_FLOAT reads REAL as FLOAT; all three were ignored.
+- sql_notes = 0 keeps notes (DROP TABLE IF EXISTS's 1051 and others) out of SHOW WARNINGS and warning_count, and max_error_count caps the conditions SHOW WARNINGS lists while warning_count still counts them all, as in MySQL.
+- div_precision_increment is honored: a division's and AVG's scale add the session's value, not always 4, and their quotient is computed with it as MySQL's do_div_mod does (at 0, 7/2 is 3), in results, column types and CREATE TABLE ... AS SELECT.
+- SET checks a system variable's scope before its value, as MySQL does: a GLOBAL-only variable set without GLOBAL is 1229, a session-only one set GLOBAL 1228 and a read-only one 1238 (they were accepted or refused for their value); character_set_server/_database/_filesystem and the collation variables take only MySQL's character sets and collations (1115, 1273; NULL 1231), default_collation_for_utf8mb4 only its two collations (3721), DOUBLE variables no text (1232) and lc_messages only a locale (1649). Reading @@SESSION.x of a global variable or @@GLOBAL.x of a session-only one is 1238.
+- SET of MySQL's ENUM variables (completion_type, explain_format, binlog_format, session_track_gtids, ...) takes their names in any case or an index and stores the name as MySQL writes it (1231 otherwise, 1232 for a fraction); default_storage_engine takes an engine's name (1286); optimizer_switch and optimizer_trace merge `flag=on|off|default` items into the current value as MySQL does; block_encryption_mode takes only MySQL's modes. SET session_track_gtids and other names starting with a scope word were an unknown variable. EXPLAIN without FORMAT follows explain_format (TREE, JSON).
+- AES_ENCRYPT/AES_DECRYPT follow the session's block_encryption_mode (128/192/256-bit keys; ECB, CBC, CFB1, CFB8, CFB128, OFB), with MySQL's IV errors 1582 and 1882 and warning 1618, and take MySQL 8.0.30's key derivation arguments (hkdf, pbkdf2_hmac; errors 3235, 3236, 3238). Every mode encrypted as aes-128-ecb and a fourth argument was 1582.
+- A DECIMAL result with more than 45 integer digits shows the fractional digits MySQL's nine-word decimals keep (27 for 46 to 54 integer digits) instead of padding to a scale of 30.
+- SET of a boolean system variable (autocommit, foreign_key_checks, sql_safe_updates, ...) takes 0, 1, ON and OFF only, as in MySQL: another value, the strings '1' and 'true' and NULL are 1231 and a fraction 1232 (any value was accepted, 'maybe' as ON).
+- A binary literal that is no UTF-8 compared with text of an 8-bit character set (CONVERT(x USING latin1) >= X'E282') compares as in MySQL instead of failing with 3854; only multi-byte character sets refuse it.
+- COLLATION() of a derived table's or view's column is the column's collation (it was 'binary'), and COERCIBILITY() of a numeric or temporal column is 5, as in MySQL (it was 2).
+- Day and time-unit interval arithmetic near year 0 follows MySQL's day numbers, whose year 0 has 365 days: '0000-01-01' + INTERVAL 365 DAY is '0001-01-01' (it was '0000-00-00'), and a result on day 0 keeps its time ('0000-01-01' - INTERVAL 1 SECOND is '0000-00-00 23:59:59'; it was NULL); TIMESTAMPDIFF counts the same days (TIMESTAMPDIFF(DAY, '0000-01-01', '0001-01-01') is 365, not 366).
+- GREATEST/LEAST of an IF/CASE of integers and DECIMALs has the widest branch's scale (GREATEST(IF(c, 100, 1.0000), -1) is 100.0000), and a GREATEST/LEAST of a TIME and other values makes COALESCE/IFNULL/IF a string, so a DECIMAL branch keeps its scale there (COALESCE(1.50, LEAST(0.1, t)) is '1.50').
+- CONVERT(X'..' USING cs) of a hex constant keeps cs's default collation, as MySQL's: COLLATION() reports it (latin1_swedish_ci, utf8mb4_0900_ai_ci under any connection collation), it wins a comparison with a literal, and a regular expression function's 3995 names it.
+- A recursive CTE member that names the CTE twice, in a derived table or in another subquery is 3577, as in MySQL; it ran (a self-join of the CTE failed with 1052 instead).
+- INSERT IGNORE ... SELECT and REPLACE ... SELECT reserve InnoDB's AUTO_INCREMENT batches for the values their rows use (a skipped row's value goes to the next row), not one per row read, and a statement of duplicates only still uses one value.
+- INSERT ... SELECT ... ON DUPLICATE KEY UPDATE leaves the AUTO_INCREMENT counter where InnoDB does: a duplicate row's value goes to the next row, and the counter ends past the bulk reservations of 1, 2, 4, ... values (two duplicate rows use one value, five new rows seven); duplicates used no value at all.
+- DROP TABLE of several tables, more than one of them missing, is 1051 naming every missing table ('db.a,db.b') and drops none, as MySQL 8's atomic DDL does; DROP VIEW's list of missing views is qualified the same way.
+- A session whose sql_mode lacks ERROR_FOR_DIVISION_BY_ZERO (SET sql_mode = '' or 'STRICT_TRANS_TABLES') gets NULL for a division by zero with no 1365 warning, and a strict INSERT/UPDATE stores the NULL instead of failing, as in MySQL.
+
+## [0.20.0] - 2026-12-28
+
+### Security & Hardening
+
+- **`pkg/storage`:** Made `PauseBackgroundFlusher` wait for any in-flight
+  `flushDirtyPages` pass (`flushPassMu` + per-page suspend check); serialized
+  `WAL.CheckpointBefore` file reopen against unlocked `flushPendingLocked`
+  `file.Sync()` via `WAL.fileMu` (eliminating `fs.ErrClosed` WAL poisoning);
+  hardened `RotateEncryptedDatabase` to check `WALHasUncheckpointedRecords`
+  and persist the new salt before `os.Rename` with rollback on rename failure.
+- **`pkg/btree` & `pkg/binlog`:** Guarded overflow page chains (`readOverflow`,
+  `freeOverflow`, `pageIDs`) against cycles and zero-length corruption; replaced
+  O(GNO) per-GNO loop in `decodeSIDBlock` with O(1) interval insertion (closing
+  `COM_BINLOG_DUMP_GTID` CPU DoS); rejected path-traversal entries in
+  `StreamIndex.ListSegments`.
+- **`pkg/protocol`, `pkg/auth` & `pkg/audit`:** Enforced database-level
+  privileges on `USE` / `COM_INIT_DB` before lookup (MySQL `1044`, preventing
+  `1049` database enumeration); added `SetLocalInfileEnabled` (error `3948`)
+  and `SetMaxLocalInfileBytes` stream cap on `MySQLServer`; verified current
+  password on `SET PASSWORD ... REPLACE 'current'`; wired `Config.LogQueries`,
+  `LogDDL`, `LogConnections`, and `LogFailedLogins` in audit logger and fixed
+  escaped-quote (`\'`, `''`) and `SET PASSWORD FOR ... REPLACE` password
+  masking.
+- **`pkg/metrics`, `pkg/txn` & `cmd/cobaltdb-server`:** Cached
+  `runtime.ReadMemStats` (1s TTL) in Prometheus handler to avoid STW scrape
+  DoS; fixed `BeginWithContext` missing `RecordTxnStart()`, skipped unnecessary
+  WAL fsync on 0-write commits, and updated `versionShard.peak` on single-write
+  fast paths; omitted empty wire listen log when disabled, cleaned up auto-TLS
+  temp directory on stop, and checked live MySQL listener in
+  `MySQLServerComponent.Health()`.
+
+### Fixed
+
+- CAST/CONVERT of a DATE value (column, DATE literal, CURDATE(), LAST_DAY(), ...) AS TIME is 00:00:00, as in MySQL; the date was read as its number (2024-01-31 gave 00:20:24).
+- RANGE INTERVAL window frames take compound units (INTERVAL '1 1' DAY_HOUR, '0-1' YEAR_MONTH, '1:30' MINUTE_SECOND), fractional amounts (rounded half away from zero; a SECOND keeps its fraction) and string amounts (their leading integer), as MySQL does; they were syntax errors. A negative amount is 3586.
+- A DECIMAL user variable keeps the whole decimal value MySQL stores (SET @q = 1/7 reads back 0.142857142, an AVG of an INT 2.333333333, not the shown scale's 0.1429), and as an operand it has 30 decimals, as MySQL types it (@p + 1 of 1.50 is 2.500000000000000000000000000000), also as an EXECUTE ... USING argument (a bare ? keeps the value's digits).
+- IFNULL/COALESCE of a predicate and a DECIMAL (IFNULL(a > 0, 2.5)) are a DECIMAL column whose truth values are written with its scale (1.0, 0.0), as in MySQL; the column was typed BIGINT and sent 1/0.
+- A DATE/DATETIME expression compared with a string literal of no date is 1525 also as an operand of another comparison or IS NULL (1 < (DATE(x) > '12x')), as MySQL resolves it.
+- JSON_VALID of a JSON-typed value is 1, as in MySQL: an extracted number (JSON_EXTRACT('[1,2]', '$[0]'), j->'$' of a number) and CAST(1 AS JSON) were 0.
+- A multi-table UPDATE's SET value naming a column two joined tables have is 1052 ("in field list is ambiguous"), and a SET target qualified by a table that lacks it is 1054 naming 'tbl.col', as in MySQL; the update used to take one of the tables' columns. A join's unknown bare column in ON, WHERE or the select list is 1054 naming its clause (it was 'field list'), also under a multi-table UPDATE/DELETE, whose 1054s were sent as 1105.
+- A VARCHAR or VARBINARY column copied into a shorter column of its kind and character set (UPDATE t SET short = long_col, a multi-table SET, INSERT ... SELECT long_col) fails with 1265 "Data truncated", as MySQL's field-to-field copy does, instead of 1406.
+- GREATEST/LEAST of a TIME and other values are a VARCHAR of the chosen argument's text, as in MySQL: LEAST(TIME'00:00:00.0000', 0) is '0' (it was the DECIMAL 0.0000), and CREATE TABLE ... AS SELECT makes a varchar column, where a TIME value failed the DECIMAL column with 1366.
+- A top-level set operation's ORDER BY leaves tied rows as MySQL's filesort of its temporary table does (std::sort past 16 rows, the bounded queue with a LIMIT) in MySQL sessions; ties used to keep the branches' row order.
+- JSON functions return NULL at a NULL document or path without evaluating the arguments after it, as MySQL does (JSON_SET('[1]', NULL, x), JSON_EXTRACT(NULL, p), JSON_MERGE_PRESERVE, JSON_CONTAINS, JSON_SEARCH, JSON_OVERLAPS, MEMBER OF): an error in a later argument used to fail the statement. JSON_VALUE's path must be a string literal (1064), as in MySQL's grammar.
+- SELECT DISTINCT of columns leading a covering index returns its rows in that index's order, as MySQL reads the index giving the grouping's order rather than the shortest covering key (SELECT DISTINCT c0 with KEY (c1, c0) and KEY (c0, c2)); with a LIMIT the shortest key is still read.
+- A DECIMAL division or product whose scale passes 30 is written with 30 decimals in string contexts (CONCAT(d / 1.5) of a DECIMAL(40,30) d, CAST AS CHAR, LENGTH), rounded as MySQL caps it, not with the quotient's internal digits.
+- A regular expression call of a binary and a character string in a SELECT without FROM is 3995 also where it never runs (a MAKE_SET bit not set, a CASE branch not taken, a WHERE 0 AND ...), as MySQL refuses it when it resolves the statement.
+- Comparisons of strings whose collations MySQL cannot aggregate fail with MySQL's errors in MySQL sessions: 1267 for two operands (`a = b` of a utf8mb4_unicode_ci and a utf8mb4_general_ci column, LIKE, `<=>`, STRCMP, joins, subqueries, UPDATE and DELETE conditions, an aggregate of one), 1270 for three (IN lists, BETWEEN), and a string converted to latin1, ascii or greek compared with characters that set lacks is 1267 too (`'💡' >= CONVERT('_' USING latin1)`); such statements used to return rows. Columns declared in a character set the engine stores as UTF-8 are not checked.
+- NULLIF has its first argument's collation (COLLATION(NULLIF('a', 0x61)) is the connection's, not binary), and a BINARY/VARBINARY/BLOB column compared with a case-insensitive column, in an IN list with one, or under a string function, compares bytes as in MySQL: `s = b` with s 'ABC' and b 'abc' was true.
+- ELT choosing a hex literal reads it as a number where MySQL does (arithmetic, IN lists, BETWEEN, the lengths of LEFT/REPEAT/SPACE), and so do IF/CASE/NULLIF choices of one in IN lists and BETWEEN: ELT(2, 0x41, 0x42) + 0 was 0 and SPACE(ELT(1, 0x05)) empty.
+- A sort or a sort-based GROUP BY over a primary key range (`WHERE id >= 1 ... ORDER BY s`) leaves tied rows, and a case-insensitive group's spelling, as MySQL's filesort of the range does, rather than as an index on the sort key would give them; a WHERE naming the table (`qa.id`) no longer made a grouping read that index.
+- An ORDER BY over rows read through a secondary index's range leaves tied rows as MySQL's filesort does over the index's order (with LIMIT, its bounded queue), so SELECT pages and the rows UPDATE/DELETE ... ORDER BY ... LIMIT change match MySQL's
+- Rows read through a secondary index's range (IN lists, ranges, LIKE prefixes, ORs over one column, one value of a composite index) come in the index's order, as MySQL's range read gives them: unordered results, LIMIT without ORDER BY, GROUP_CONCAT and DOUBLE sums' last digits follow it; USE/FORCE/IGNORE INDEX hints decide whether the read follows the index, and a primary key range that reads no more rows keeps key order
+- A string function of NULL arguments is a binary string, as in MySQL: CHARSET(LEFT(NULL, 2)), CHARSET(REPEAT(NULL, 2)) and the like are binary (they read utf8mb4), and REGEXP_LIKE/REGEXP_SUBSTR/REGEXP of LOWER(NULL), TRIM(NULL) and the like fail with 3995 (they returned NULL); a NULL call next to a string gives way, as CONCAT(LOWER(NULL), 'a') is utf8mb4
+- TRIM(... FROM str) keeps str's collation (TRIM(BOTH 'x' FROM ci_column) = 'YZ' compared byte-wise, and CHARSET(TRIM(BOTH NULL FROM 'a')) read binary)
+- GREATEST/LEAST of numbers and strings compare every argument as text under the strings' collation, as MySQL does: LEAST('€', 0) and LEAST('💡', 0.5) are the string under utf8mb4_0900_ai_ci, where symbols sort before digits (they compared bytes)
+- A hex or _binary literal that is no UTF-8 compared through IN, LIKE or BETWEEN with a character column or CAST AS CHAR, or with a string function of one (CONCAT(CAST('a' AS CHAR), 'b')), fails with 3854 as MySQL's comparison does (it returned 0)
+- Regular expression functions follow MySQL's character set rules in two more places: a FIELD/LOCATE/INSTR number inside a string function is binary when the searched string is (REGEXP_INSTR(CONCAT(FIELD(0x61, 'a')), 'a') is 3995), and a REGEXP_REPLACE result matches binary and character strings alike (REGEXP_LIKE(REGEXP_REPLACE('a', 'a', 'b'), 0x62) failed with 3995)
+- 3854 messages show six bytes of the value followed by "..." and write 0x7F as it is, as MySQL's do
+- An index range read of a key with DESC parts gives rows in the key's own order (descending parts descending)
+- EXPLAIN shows keys by their in-table names (a key named like another table's showed the catalog's prefixed name), "Using index condition" for conditions an index read pushes down, and MySQL's filtered estimate for the conditions left over; a LIKE prefix's range names its index
+- An ALTER TABLE adding a key named like one whose columns it drops (ADD UNIQUE a (c), DROP COLUMN a) is accepted, as MySQL drops that key with its columns; it failed with 1061
+- A multi-action ALTER TABLE reports generated column errors where MySQL does: 1221 first, then 3821, then 3108 for a dropped or renamed column a kept generated column reads and 3106 for a changed STORED status, in column order and before the other name checks; dropping a column together with the generated columns that read it succeeds
+
+## [0.19.0] - 2026-12-28
+
+### Added
+
+- **CI/Release:** Added `.github/workflows/release.yml` to build cross-compiled
+  binaries (`make release`), verify `checksums.txt`, and publish GitHub
+  Releases automatically on `v*` tag pushes.
+
+### Security & Hardening
+
+- **`pkg/security` (RLS):** Fixed inverted `AND`/`OR` and `NOT` operator
+  precedence to match SQL (`OR < AND < NOT`, preserving `BETWEEN ... AND ...`),
+  enforced fail-closed SQL `NULL` semantics across comparisons, `IN`/`NOT IN`,
+  and `LIKE`/`NOT LIKE`, fixed `parseValueList` panic on lone quotes and
+  quoted commas, and bounded expression nesting depth (`maxRLSExprDepth = 64`).
+- **`pkg/protocol`:** Enforced admin privilege (`1227`) and audit logging with
+  `SOURCE_PASSWORD`/`MASTER_PASSWORD` redaction on all replication and binlog
+  commands (`COM_REGISTER_REPLICA`, `COM_BINLOG_DUMP_GTID`, `CHANGE REPLICATION
+  SOURCE TO`, `START`/`STOP`/`RESET REPLICA`, `SHOW REPLICA STATUS`, `FLUSH
+  BINARY LOGS`, `SHOW BINARY LOG STATUS`/`LOGS`); moved `authorizeStatement`
+  ahead of `ValidateSQLForSession` in `COM_STMT_PREPARE`; recorded prepared
+  statement writes in binlog; unescaped SQL doubled quotes in replication
+  options.
+- **`pkg/auth` & `pkg/server`:** Revoked native wire auth sessions on
+  disconnect and re-authentication (preventing session-table exhaustion DoS);
+  keyed HTTP per-client rate limiting strictly on peer IP instead of spoofable
+  `X-Client-ID`; fixed case-sensitivity bypass in `BindCurrentUser` and
+  database-case consistency in `GrantPermission`/`RevokePermission`.
+- **`pkg/logger` & `pkg/replication`:** Escaped CR/LF in text log output and
+  sorted fields deterministically; made `ParseLevel` case-insensitive; switched
+  replication CRC32 to hardware-accelerated `hash/crc32.ChecksumIEEE`; added
+  `maxReplicationSlaves = 256` cap and bounded `DecodeRowsPayload` initial
+  allocation.
+- **`pkg/engine`, `pkg/scheduler`, `cmd/cobaltdb-cli`, `cmd/cobaltdb-migrate`:**
+  Masked binlog `TableID` to 48 bits; fixed scheduler worker disable/re-enable
+  `JobStatusRunning` race and retry timer leak; fixed `.quit`/`.exit` in
+  `cobaltdb-cli` to run `defer db.Close()`; added `version` variable and path
+  traversal validation to `cobaltdb-migrate`.
+
+### Fixed
+
+- A multi-action ALTER TABLE reports the error MySQL 8.4 reports when several actions fail, in MySQL's phase order: a dropped column a foreign key of the table needs (1828, also next to a DROP FOREIGN KEY of another or a missing key), missing drop targets (1091), the new keys in statement order (a second primary key 1068, also before an added column's 1171; a missing key column 1072; a whole TEXT/BLOB column 1170), a dropped index a foreign key needs that no other action replaces (1553), the column types of the table's foreign keys, existing and added, over every MODIFY/CHANGE (3780), a copy renaming a foreign key's column (1846), the types of foreign keys referencing the table (3780), defaults (1067), row conversions (1366) and CHECK expressions (1054). Each used to come out in action order, so a later DEFAULT, CHECK or row error hid the one MySQL gives
+- An ALTER TABLE that drops a column and adds one of the same name keeps the indexes over it whole, over the new column, as MySQL does; they lost the column (a multi-column index) or were dropped
+- 1828, 1829, 3730 and 3780 name the foreign key MySQL names: a table's keys in name order, keys referencing a table child table by child table in creation order (they came in map order, so the named key changed between runs)
+
+## [0.18.0] - 2026-12-28
+
+### Added
+
+- **Inbound replica reconnect resilience (`pkg/protocol`):**
+  - Background GTID sync loop now applies exponential backoff (`250ms` up to
+    `5s` default or `SOURCE_CONNECT_RETRY` seconds) on consecutive primary
+    outages and resets immediately on recovery.
+  - `SHOW REPLICA STATUS` reports `Replica_IO_Running = 'Connecting'` and
+    `Last_Error` during primary outages, returning to `'Yes'` with cleared
+    error once reconnected.
+  - Persisted `connect_retry_sec` in `replica.json` and added
+    `TestMySQLReplicaSQLReconnectsAfterPrimaryOutage`.
+
+## [0.17.0] - 2026-12-28
+
+### Added
+
+- **Persistent replica state (`replica.json`) & auto-resume:**
+  `MySQLServer.SetReplicaStatePath` (automatically wired to
+  `<data>/replica.json` in `cobaltdb-server` disk mode) atomically persists
+  `CHANGE REPLICATION SOURCE TO` configuration, running state, and
+  `executed_gtid_set` (`0600` permissions) and automatically resumes
+  background GTID replication after server restarts.
+- **Production soak & crash-recovery integration test:** Added
+  `TestProductionSoakConcurrentTransfersCheckpointAndCrashRecovery` exercising
+  concurrent transactional writers, concurrent `REPEATABLE-READ` invariant
+  readers, live checkpoints, abrupt crash + WAL recovery, and secondary index
+  verification.
+
+### Fixed
+
+- Column DDL on a partitioned table rewrote no rows: its rows are in the partition trees and ADD/DROP/MODIFY/CHANGE COLUMN and FIRST/AFTER read the table's own tree, so ADD COLUMN ... DEFAULT left existing rows NULL and DROP/MODIFY/moves read them back shifted into the wrong columns (data corruption); CREATE INDEX and the index rebuild on open left the index empty (lookups missed every existing row, CHECK TABLE reported Corrupt), and ADD CHECK accepted rows violating it
+- Partitioning as MySQL refuses it: DROP or rename of a column the partitioning reads (3855; a rename left the partitioning naming a missing column), foreign keys on or to partitioned tables in MySQL sessions (1506), BLOB/TEXT/JSON/spatial columns (1502), partition expressions with other functions or operators (1564), constant or timezone-dependent values (1486), random and time functions (MySQL's 1064 wording) and fractional results (1491), and temporary partitioned tables (1562)
+- RANGE/LIST COLUMNS partitioning compares text under the columns' collations ('M' went below 'm' under a case-insensitive collation, LIST COLUMNS refused 'A' for 'a')
+- CREATE TABLE ... LIKE copies the partitioning, and a table whose AUTO_INCREMENT column a secondary key leads failed with 1075; partition COMMENT, MAX_ROWS and MIN_ROWS are kept for SHOW CREATE TABLE and PARTITIONS.PARTITION_COMMENT
+- UPDATE ... PARTITION (...) moved a row out of the named partitions; it is 1748 (a warning under IGNORE) as in MySQL, and UPDATE IGNORE of a keyless partitioned table failed with 1526 instead of skipping the rows no partition takes
+- A row of a keyless partitioned table that an UPDATE moved to another partition takes a new row id, as InnoDB inserts it there: the tombstone its old key left in the first partition hid it from index lookups (wrong results), a transaction moving a row and back lost it from COUNT(*), and a scan returned it at its old place
+- Partitioned tables read only the rows a statement needs: a scan stops at its LIMIT (LIMIT 5 of 200,000 rows read every row: 45 ms), ORDER BY <key or index> LIMIT walks the keys of every partition merged (96 ms to 0.1 ms), primary key ranges read their keys (id > 199000: 170 ms to 3 ms), joins look partitioned tables up by key or index (400 ms to 0.04 ms), and a WHERE on an indexed column serves grouped and aggregate queries (COUNT(*) WHERE a = 77: 208 ms to 0.6 ms), COUNT(*) of a whole one counts its partitions in place (180 ms to 22 ms), its SUM/AVG/MIN/MAX read the partitions as an unpartitioned table is read (166 ms to 81 ms), and MIN/MAX of its primary key read each partition's first or last key. Rows a lookup finds come in MySQL's order: range by range (an IN list's values each a range), within a range partition by partition (they came in key order across the partitions)
+- EXPLAIN reports a primary key range or IN list, and an IN list on an index, as a range read of that key (it said index_merge without a key), and lookups on partitioned tables as such, with their partitions (they read as ALL)
+- KEY partitioning places rows where MySQL does: MySQL's key hash over the stored bytes of integer, DATE, DATETIME, YEAR and binary string columns (rows went to other partitions than in MySQL, so PARTITION (p) selections, EXCHANGE PARTITION and dumps disagreed), KEY () hashes every primary key column, and IS NULL on a HASH or KEY table reads the partition NULL goes to (it read p0 and missed the rows). Tables partitioned before keep their placement until repartitioned; other column types keep the previous hash
+- EXCHANGE PARTITION of a table without a primary key hid an incoming row behind the row of another partition that had the same row id: COUNT(*), grouped queries, PARTITION (p) and index lookups missed it (the rows now take new row ids where they collide)
+- REPLACE of an existing row of a partitioned table failed with 1062 inside a transaction and in every autocommit statement on a disk database: the INSERT did not see the DELETE of the holder buffered under its partition
+- A set operation's column is typed once over all its branches, as MySQL types it: TEXT UNION CHAR UNION NULL is mediumtext (it was longtext, the third branch widening the second's type again), a binary branch makes the column BINARY/VARBINARY of the longest side in bytes or a BLOB beside a BLOB or TEXT type (it was text), and CREATE TABLE ... AS of a set operation makes a VARCHAR/VARBINARY over 512 TEXT/BLOB, while a derived table's column reading a column keeps its VARCHAR (it was text)
+- A derived table's, view's or CTE's ORDER BY without LIMIT is ignored where MySQL ignores it: under an outer query that groups, aggregates, uses DISTINCT, HAVING or ORDER BY, or joins it (SELECT GROUP_CONCAT(c) FROM (SELECT c FROM t ORDER BY c DESC) d lists c in table order, as MySQL does); a view whose only ORDER BY is so ignored is merged into the outer query
+- An UPDATE's warnings and strict errors name the row by the rows MySQL read to reach it, matched or not (UPDATE t SET a = 'x' WHERE a > 1 failing on the table's sixth row says 'at row 6'), with a primary key range counting only the rows in its range
+- A multi-row INSERT through a view WITH CHECK OPTION whose earlier row is a duplicate key or a value its column refuses reports that error (1062, 1406, 1264), as MySQL, which checks each row's option just before writing it, does, instead of the later row's 1369
+- Window functions over more than 100 rows tie as MySQL's filesort does when a sort key is an expression: a variable-length key (VARCHAR) decides the algorithm alone and integer arithmetic keys (g + h, x % 3) are fixed-length, so such windows, and ORDER BY of such expressions over more than 100 rows (ORDER BY CONCAT(s, c)), no longer fall back to table order for their ties
+- A merged derived table reads only the columns its outer query reads, so a covering index serves it and gives its row order as in MySQL (SELECT GROUP_CONCAT(id) FROM (SELECT id, g, s FROM t) d listed ids in primary key order where MySQL reads KEY (g)), while the columns of a view's or derived table's dropped ORDER BY still count as read (a view ordered by a column outside the index was read through the index); a view read by a derived table ignores its ORDER BY when the outermost query does; a SELECT item aliased like an indexed column (SELECT id, NULL AS g) no longer cancels the covering index order; and a materialized derived result (DISTINCT, LIMIT) grouped with GROUP_CONCAT or DISTINCT aggregates meets each group's rows in MySQL's filesort order
+- INSERT ... SELECT and CREATE TABLE ... SELECT read a range of a partitioned table in index order, as MySQL's ordered index scan does (rows were inserted partition by partition, so AUTO_INCREMENT values and the row a failing insert names differed), and read it so even over most of a small table, scanning the partitions only when the range takes every row
+- Window functions of a single-table statement in a MySQL session number and order tied rows as MySQL's filesort sorts them (ROW_NUMBER() OVER (ORDER BY g) over a table of more than 16 rows numbered each g's rows in table order), windows sorting alike (PARTITION BY g ORDER BY x and ORDER BY g, x too) are evaluated one after the other as MySQL reorders them, the later ones not sorted again, so a query without ORDER BY returns its rows in MySQL's last window's order, and the statement's ORDER BY sorts the windowed rows whole afterwards, LIMIT included, as MySQL does (ties kept the window's order)
+- ORDER BY of a partitioned table read by a scan leaves tied rows in MySQL's order (its filesort over the partitions read one after the other)
+- `cobaltdb-migrate -cmd version` prints the version the binary was built with
+- ALTER TABLE ... ADD/DROP PRIMARY KEY of a partitioned table rekeys the rows in their partitions (it failed with 1105); a key leaving out a partitioning column is 1503 and dropping the key KEY () partitions by is 1488
+- LOAD DATA LOCAL into a PARTITION (...) set skips a row routed elsewhere with warning 1748, as MySQL 8.4 does
+- A hex or `_binary` literal next to a text column or CAST(x AS CHAR) takes the other operand's collation, as MySQL's coercibility rules give it: `CAST('St' AS CHAR) = 0x7374` and LIKE/IN/LEAST compared bytes, and CONCAT(c, 0x41) was a binary string (LEFT and CHAR_LENGTH counted bytes, UPPER changed nothing, COLLATION() said binary)
+- "out of range" (1690) messages name the expression as MySQL prints it: synonyms by their canonical names (`pow`, `lower`, `substr`, `std`, `ceiling`, `dayofmonth`, `now`, BIN and OCT as `conv(x,10,2)`, INSTR as `locate` with its arguments swapped), MOD and DIV as operators, predicates (IS NULL, IN, BETWEEN, LIKE), AND/OR/XOR with `(0 <> x)` operands, NOT as `(0 = x)`, date arithmetic with `interval`, and session functions by name instead of their values; such expressions fell back to a shorter text
+- CREATE TABLE ... AS SELECT typed ABS, ROUND, TRUNCATE, CEIL and FLOOR of an UNSIGNED column as text; they are int/bigint unsigned as in MySQL, MOD, % and DIV of INT-sized unsigned operands are int unsigned, and a set operation of a BIGINT UNSIGNED column with a signed integer literal is DECIMAL(20,0) (it was BIGINT, which cannot hold values past 2^63)
+- A row of a table without a primary key that an UPDATE had moved to another partition was lost by a later REMOVE PARTITIONING, PARTITION BY or REORGANIZE PARTITION: the tombstone the move left under its key in the old partition was written over the live row. The live row now wins. REORGANIZE PARTITION of a RANGE COLUMNS table over several columns checks its tuple bounds (1493) and routes by every column
+- INSERT IGNORE failed as a whole on a row no partition takes (1526) or one outside its PARTITION (...) list (1748); it now skips the row with the error as a warning, as MySQL does, UPDATE IGNORE of a table with a primary key skips such rows too, and a partitioned table gives the AUTO_INCREMENT values a statement did not use back at its end, as MySQL's partition handler does. A NULL HASH partitioning value went to the first partition; it is LLONG_MIN, as in MySQL, so it goes to partition |LLONG_MIN % n| (p2 of three)
+- RANGE COLUMNS and LIST COLUMNS over several columns kept only the first column and the first value of each bound or tuple, so rows went to the wrong partition (`(1, 50)` under `LESS THAN (1, MAXVALUE)` landed in the MAXVALUE partition, `(1, 'c')` was accepted by a LIST of `(1, 'a')`); rows are now routed by the tuple of their values, as MySQL does, with its checks (1493 for bounds that do not increase, 1495, 1657, 1064 for column lists of the wrong length). LINEAR HASH places rows by MySQL's powers-of-two rule, KEY keeps every column and ALGORITHM = 1, `PARTITIONS n` with named partitions keeps the names (1064 when the counts differ), and SHOW CREATE TABLE and information_schema.PARTITIONS show the method (LINEAR, COLUMNS), the column list and LIST descriptions as MySQL does
+- A table value constructor taking a bare `(...)` row next to `ROW(...)` rows (`INSERT INTO t VALUES ROW(1), (2)`, `(VALUES (1)) AS d`) is a syntax error, as in MySQL; the bare row was accepted
+- ALTER TABLE ... ADD PARTITION of a HASH or KEY table left every row where it was, so a lookup routed to its new partition missed it; such additions now move the rows, as do the new COALESCE PARTITION n and ADD PARTITION PARTITIONS n. ALTER TABLE ... EXCHANGE PARTITION p WITH TABLE t [WITH | WITHOUT VALIDATION] swaps a partition's rows with a table's, with MySQL's checks (1177, 1732, 1733, 1735, 1736, 1737, 1740). ALTER TABLE ... ANALYZE/CHECK/OPTIMIZE/REPAIR/REBUILD PARTITION are accepted with MySQL's result sets, DROP PARTITION counts the names before looking them up (1508), TRUNCATE PARTITION names the unknown partition (1735), partition names are checked (1567, 1059), and the partition errors 1492, 1509, 1514 and 1515 are MySQL's
+- Column types MySQL refuses are refused: ENUM/SET members past 255 characters (3505), a SET of more than 64 members (1097) or with a comma in a member (1367), YEAR(2) (1818), TEXT(n) past 4294967295 (1439), and ENUM/SET members repeated with ASCII case folded under the default collation too (1291, naming the first spelling); without strict mode CREATE TABLE turns a VARCHAR or VARBINARY too long for its character set into MEDIUMTEXT/LONGTEXT or MEDIUMBLOB/LONGBLOB with note 1246, as MySQL does
+- Column, CHECK, foreign key, view, database, procedure, function, trigger and CTE names past 64 characters are 1059 when parsed, a SET user variable name past 64 characters is 3061, an index name ending with a space 1280 and DROP TABLE of a name ending with one 1103, as MySQL's parser refuses them; they were accepted (a long column name was refused only after the table's existence was checked)
+- Tables are held to MySQL's definition limits: 1017 columns (generated and functional key part columns included, 1117), 64 keys (PRIMARY and FULLTEXT included, 1069), 16 key parts (1070), and comments of 2048 characters for tables (1628) and 1024 for columns (1629) and indexes (1688), cut with a warning without strict mode; they were accepted
+- A query block, multi-table UPDATE or multi-table DELETE joining more than 61 tables is MySQL's 1116 "Too many tables; MySQL can only use 61 tables in a join"; it ran, and query blocks nested more than 64 deep are 1473 "Too high level of nesting for select"
+- JSON text nested deeper than 100 arrays or objects is MySQL's 3157 "The JSON document exceeds the maximum depth." in JSON functions (JSON_VALID included), CAST AS JSON and JSON column writes; it was accepted
+- Nested IN/EXISTS subqueries, chains of CTEs each joining the one before, and chains of views each joining the one before no longer take time exponential in their depth (uncorrelated subqueries were copied per row and missed the subquery caches, a CTE's collations and a view's result column metadata were worked out again per reference), and a JSON_TABLE document may read an outer query's column, qualified or by its bare name, as MySQL's outer references allow
+- A CTE naming itself without a UNION no longer overflows the stack and kills the server: under RECURSIVE it is 3573, otherwise its name in its body reads the table of that name; long and nested expressions no longer take cubic or exponential time (a 2,000-term integer sum took 30 s, 20 nested derived tables 6 s, nested COALESCE and SUBSTRING doubled per level); a BEFORE INSERT trigger reads an AUTO_INCREMENT key left to the counter as 0 and a key it sets is the row's key (rows were stored under the key generated before the trigger, where lookups and CHECK TABLE found them misplaced) and raises the counter, JSON_TABLE's ON ERROR/ON EMPTY errors are 3156/3665/3666/3669 and document errors 3141 with MySQL's reason, a JSON_TABLE repeating a column name is 1060, 1093 names the changed table's alias, information_schema's ENUM columns sort by member position, and 1193 writes a qualified SET target as NEW.note, as in MySQL
+- A CHECK constraint reading an AUTO_INCREMENT column is 3818, in MySQL sessions COLLATE of an unknown collation is 1273 and of a string literal of another character set 1253, `@x := e` has e's type and nullability, EXECUTE of LIMIT ? with 18446744073709551615 returns every row, DROP VIEW IF EXISTS naming a base table is note 1347 (the views named still dropped), and non-strict writes warn 1265 for '' into an ENUM without that member and for a number naming no date in a DATE/DATETIME/TIMESTAMP column, a LIMIT in an IN/ALL/ANY/SOME subquery is 1235, IN ((SELECT ...)) is an IN subquery, a multi-row INSERT ... ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id) that inserts rows keeps the first generated id, INSERT IGNORE ... ON DUPLICATE KEY UPDATE warns 1062 for an update it skips and counts it as a duplicate, a CALL failing after a result set sends that result set before the error, a temporary table's generated CHECK names use its given name, and CREATE TABLE ... SELECT NULL makes a VARBINARY(0) column, as in MySQL
+
+## [0.16.0] - 2026-12-28
+
+### Added
+
+- **Live TCP MySQL v4 binlog replication client & SQL control (`P06.2`):**
+  - `pkg/binlog`: Added `EncodeRegisterReplica`, `EncodeBinlogDumpGTID`,
+    `GTIDSet.Snapshot`, `PullBinlogGTID`, and `SyncFromSource` for live TCP
+    replication over MySQL Classic handshake (`caching_sha2_password`,
+    `mysql_native_password`, `AuthSwitchRequest`), `COM_REGISTER_REPLICA`,
+    and `COM_BINLOG_DUMP_GTID` with CRC32 verification and GTID idempotency.
+  - `pkg/engine`: Added `DB.SyncFromMySQLSource` to pull and apply live
+    MySQL v4 GTID binlog streams directly into a CobaltDB database.
+  - `cmd/cobaltdb-cli`: Added `binlog-sync` subcommand
+    (`-source <host:port> [-user root] [-password pw] [-server-id 2] [-executed-gtid <set>] [-timeout 30s]`).
+  - `pkg/protocol`: Wired `CHANGE REPLICATION SOURCE TO ...`,
+    `START REPLICA`, `STOP REPLICA`, `RESET REPLICA [ALL]`, and
+    `SHOW REPLICA STATUS` (plus legacy `CHANGE MASTER TO` / `SLAVE` aliases)
+    with background GTID sync loop and clean shutdown on `MySQLServer.Close()`.
+
+### Fixed
+
+- RELEASE SAVEPOINT in a session with no transaction is 1305, DROP INDEX `PRIMARY` ON t drops the primary key, DROP PRIMARY KEY alone reports the table copy's records, an index declared USING HASH gets note 3502, and a non-strict INSERT warns 1048 once per NOT NULL column it writes NULLs to (UPDATE per row), a row's warnings come in the order the statement assigns its columns, and an INSERT ... SELECT ... ON DUPLICATE KEY UPDATE value naming target.col is 1052 when the SELECT reads the target unaliased, SET TRANSACTION with a repeated or malformed characteristic is 1064, a read-only session or transaction refuses CREATE/DROP TEMPORARY TABLE (1792) while its COMMIT of temporary table writes succeeds, user variable result columns are nullable, integers LONGLONG of length 21, and JSON wildcard and range paths list the JSON nulls they reach, as in MySQL
+- System variable result columns carry MySQL 8.4's metadata (nullable; switches LONGLONG of length 1, integers LONGLONG of length 21 with their sign, DOUBLE(23,6), strings VAR_STRING of 21845 characters), computed strings decimals 31, truth values (a = b, IN, LIKE, NOT, IS TRUE, ...) LONGLONG of length 1 (STRCMP and INTERVAL 2; x IS TRUE NOT NULL), a BIGINT UNSIGNED value kept in a user variable reads back unsigned, PREPARE answers "Statement prepared", START TRANSACTION refuses READ ONLY with READ WRITE and a trailing comma (1064), CAST(decimal AS JSON) keeps the DECIMAL's scale, a CAST AS DECIMAL that clamps warns 1264 naming its select item (an error in strict data changes), a recursive CTE member's error carries no engine prefix, ALTER COLUMN SET DEFAULT (expr) is an expression default (a parenthesized plain literal stays a literal), and the 0b101 bit-value literal is read, as in MySQL
+- Windows that all have an empty OVER () meet the rows in the statement's ORDER BY order (also a join ordered by its first table's columns), as MySQL sorts them first: SELECT id, ROW_NUMBER() OVER () FROM t ORDER BY id DESC numbers the highest id 1; window frames ending before their start are 3586, starting at UNBOUNDED FOLLOWING 3584, ending at UNBOUNDED PRECEDING 3585, and a one-bound frame starting FOLLOWING a syntax error, as in MySQL (they ran)
+- A call of a function that does not exist is 1305 naming it as written (`FUNCTION db.NoSuchFn`, it was lower-cased), and MySQL's data dictionary functions (CAN_ACCESS_*, GET_DD_*, INTERNAL_*) are 3566 "Access to native function ... is rejected." as in MySQL 8.4
+- Variables MySQL 8.4 removed that older drivers still read (@@query_cache_size, @@tx_isolation, @@have_ssl, ...) keep answering instead of failing with 1193
+- CREATE TABLE refuses a PRIMARY KEY over a missing column (1072), and a generated column reading itself or a generated column defined after it is 3107 at CREATE TABLE, ADD COLUMN, MODIFY and column moves, as MySQL 8.4 refuses them (they were accepted)
+- An unknown system variable is 1193, read (@@x) or SET (it read NULL and SET was accepted), and SET of an integer system variable refuses strings, fractions and NULL (1232) and clamps numbers to the variable's range with warning 1292, as MySQL 8.4 does
+- COLLATION() and CHARSET() report the character set an expression names (CONVERT(x USING latin1), CAST AS CHAR CHARACTER SET, _latin1'a', COLLATE latin1_bin and collation-keeping functions of them) instead of utf8mb4's, and CONVERT(x USING binary) is a binary string, as MySQL 8.4 does
+- YEAR(x) next to aggregates without GROUP BY is sent as a YEAR, as MySQL 8.4 sends it (it went out as BIGINT UNSIGNED)
+- A view no longer exposes its table's other columns: an outer query naming a column the view leaves out is 1054 (an inlined view read the table's column), ORDER BY over a view or derived table reports an unknown name as the order clause's, and SHOW CREATE VIEW writes the column list quoted, the query's own item names and WITH CASCADED/LOCAL CHECK OPTION as MySQL does
+- CAST(x AS CHAR(n)) and CAST(x AS BINARY(n)) of a longer value warn 1292 (an error in strict data changes), and the BINARY operator and BINARY as a type attribute warn 1287, as MySQL 8.4 does
+- Result column metadata carries MySQL's BINARY flag: on computed numbers and on temporal values other than MIN/MAX, IFNULL and similar hybrid results, not on numbers read back from a temporary table (DISTINCT, grouping without an index, windows); MIN/MAX of a YEAR column without GROUP BY is a YEAR (no ZEROFILL; year in CTAS), and MIN/MAX of a column in arithmetic is typed over no rows
+- A failing statement keeps the warnings it raised before its error in SHOW WARNINGS, as MySQL's diagnostics area does
+- ALTER TABLE adding or dropping a VIRTUAL column reports copied rows as MySQL 8.4 decides the copy: non-unique indexes and CHECKs needing no validation (in place) and column defaults and visibility (instant) no longer count as a copy, while a dropped indexed column and a VIRTUAL column dropped next to only added columns do
+- Deprecated type and character set syntax warns as MySQL 8.4's parser does: integer display widths, ZEROFILL, floating point digits and UNSIGNED DECIMAL/FLOAT columns (1681), YEAR(4) and utf8mb3 (1287), utf8 (3719), NATIONAL/NCHAR/NVARCHAR (3720) and utf8mb3 collations (3778), in DDL, SET NAMES, CONVERT ... USING and CAST
+- A CALL reports its last body statement's row count as affected rows, SELECT ... INTO in a procedure sets ROW_COUNT() to the rows it assigned, and one finding no row without a handler warns 1329, as in MySQL
+- GROUP BY an aggregate expression equal to a select item (GROUP BY SUM(v) with SUM(v) selected) is 1056 naming the item, as in MySQL (it was 1111)
+- A key repeating an earlier key of the same kind over the same key parts warns 1831 ("Duplicate index ... is deprecated"), a table's first FULLTEXT key added by ALTER TABLE or CREATE INDEX warns InnoDB's 124, and ALTER TABLE ... DISABLE/ENABLE KEYS notes 1031 with a plain OK, as MySQL does
+- COMMIT and ROLLBACK take MySQL's completion types: AND CHAIN begins a new transaction with the same access mode, RELEASE closes the connection after the answer (both were refused), and AND CHAIN RELEASE is a syntax error
+- COMMIT, ROLLBACK and SAVEPOINT without a transaction clear the session's warnings like any other statement (SHOW WARNINGS kept the previous statement's)
+- A CTE column list of the wrong length is 1353 (it was ignored), and a CTE name repeated in one WITH clause is 1066, as MySQL reports them
+- JSON functions called with a wrong number of arguments (JSON_OBJECT with an odd count, JSON_SET without a value, JSON_KEYS with three, ...) are 1582 when the statement is parsed, and 1582 names the function as the statement writes it, as MySQL does
+- A date-time text with more than six fractional digits rounds to microseconds in date functions, as MySQL does (DATE('2024-01-01 23:59:59.9999995') is 2024-01-02, TIME() of it 24:00:00.000000; the digits were cut)
+- TIME values compared with strings follow MySQL: a TIME expression (CAST AS TIME, a TIME literal, TIME functions) or a TIME column compared with a string that is no constant compares the strings, and strings shaped like times compare as strings ('10:05:03' = '10:05:03.000' and '100:00:00' > '99:00:00' are false); only a TIME column compared with a constant converts it
+- SHOW [SESSION] STATUS and SESSION_STATUS report the session's own Questions and Com_* counts (they reported the server's), and a query counts itself before it runs, so SHOW STATUS includes itself as in MySQL
+- CREATE TABLE IF NOT EXISTS ... SELECT of an existing table answers a plain OK, without a Records line, as MySQL does
+- A row UPDATE IGNORE skips still counts as matched, so the OK packet reads "Rows matched: 1  Changed: 0" as in MySQL
+- CHECK constraint names are unique in the schema, case ignored (3822 for a CREATE TABLE repeating a name or using another table's, and for ALTER TABLE ADD CHECK naming another table's), table and column names past 64 characters are 1059, a table name ending in a space is 1103, and 6125 names an unnamed foreign key by its place among the table's unnamed keys, as MySQL does
+- CHAR's codes, CONV's bases and INTERVAL amounts read from text warn 1292 as MySQL does (a SECOND amount as a DECIMAL, '1.5x' SECOND adding 1.5 seconds), and CAST of a DECIMAL past BIGINT to SIGNED/UNSIGNED warns 1292; strict data changes refuse them
+- OK packets carry MySQL's "Records: n  Duplicates: d  Warnings: w" info for multi-row INSERT/REPLACE, INSERT ... SELECT (IGNORE's skipped rows and REPLACE's and ON DUPLICATE KEY UPDATE's duplicates counted as MySQL does), ALTER TABLE, CREATE/DROP INDEX and CREATE TABLE ... SELECT; an ALTER TABLE MySQL runs by copying (type changes, enforced CHECKs, STORED columns, CONVERT TO, ALGORITHM=COPY, ORDER BY) reports the rows copied, ALTER TABLE ... ORDER BY of a clustered table warns 1105, and TRUNCATE TABLE reports no affected rows
+- A join's ORDER BY of an unqualified column of a joined table that the select list lacks (`SELECT a.x FROM a JOIN b ... ORDER BY y`) sorts the rows; it was skipped, returning them in join order
+- A subquery in a SELECT item reads the aliases of earlier items, and one in HAVING or ORDER BY every alias, as MySQL resolves them (`SELECT x + 1 AS q, (SELECT q) ...`); an aggregate's alias read there is 1247 and a window function's alias read there or by HAVING 3594
+- information_schema has MySQL 8.4's InnoDB tables: INNODB_FOREIGN/INNODB_FOREIGN_COLS list the foreign keys with InnoDB's action bits, INNODB_TABLESTATS the tables, INNODB_METRICS MySQL's 314 counters, INNODB_BUFFER_POOL_STATS, INNODB_CMP* and RESOURCE_GROUPS MySQL's rows, ST_SPATIAL_REFERENCE_SYSTEMS MySQL's 5238 systems, and the buffer page, tablespace and full-text cache tables answer with MySQL's columns instead of 1146; INNODB_TABLES.N_COLS counts InnoDB's hidden columns, information_schema.TABLES lists MySQL's 78 tables, and an unknown information_schema table is 1109; performance_schema's other 104 tables (digests, waits, stages, replication, data locks, ...) answer with MySQL's columns and no rows
+- A missing table named through a database qualifier is 1049 "Unknown database 'x'" when the qualifier names no database, else 1146 naming the qualifier written ("Table 'sys.version' doesn't exist"), and a missing function or procedure called through one names it (FUNCTION nosuch.f does not exist), as in MySQL; the session's database was named instead
+- FORMAT_BYTES and FORMAT_PICO_TIME write values from 100000 units up in exponent form (8.67e+11 EiB), as MySQL does
+- SHOW WARNINGS, SHOW ERRORS and their COUNT(*) forms keep the conditions but count none of their own in OK/EOF packets, as MySQL's do (clients printed "1 row in set, 1 warning" for SHOW WARNINGS)
+- CREATE DATABASE IF NOT EXISTS of an existing database reports one row and note 1007, DROP DATABASE IF EXISTS of a missing one notes 1008, DROP DATABASE counts the views it drops with the tables, and a dropped name other than the session's is forgotten (no longer in SHOW DATABASES, also after a restart), as MySQL 8.4 does
+- RESET PERSIST, PURGE BINARY LOGS, RESET BINARY LOGS AND GTIDS, ALTER INSTANCE, INSTALL/UNINSTALL PLUGIN and COMPONENT and CLONE parse and answer as a MySQL 8.4 server without a binary log, keyring or clone plugin does (OK, or 3615, 3185, 3805, 4035, 1126, 3527-3529, 3537, 1124, 1125, 1619, 1305, 1524) instead of 1064; SHOW PLUGINS/PRIVILEGES/PROCESSLIST/PROFILES/BINARY LOGS/ENGINE ... refuse a LIKE or WHERE as MySQL's grammar does, and 1381 is worded as MySQL's
+- SHOW [GLOBAL|SESSION] STATUS and information_schema.GLOBAL_STATUS/SESSION_STATUS list MySQL 8.4's status variables in its order (session-only ones such as Last_query_cost and Compression not in GLOBAL; 66 were listed), and Com_* counts CALL, routine and event DDL, CREATE/DROP DATABASE, INSERT/REPLACE ... SELECT, multi-table UPDATE/DELETE, TRUNCATE, RENAME TABLE, PREPARE/EXECUTE/DEALLOCATE, XA, SIGNAL, HELP, LOAD DATA, CHECKSUM/REPAIR, SHOW CREATE of each kind and the other SHOW statements; SHOW GLOBAL STATUS read the session table
+- SHOW PRIVILEGES lists MySQL 8.4's 73 privileges (static and dynamic) in its order, not 19
+- SHOW EXTENDED [FULL] COLUMNS and SHOW EXTENDED INDEX|KEYS list InnoDB's hidden columns (DB_ROW_ID, DB_TRX_ID, DB_ROLL_PTR) and the key parts it appends to the clustered and secondary keys, and SHOW EXTENDED TABLES is accepted (they were syntax errors)
+- CHECKSUM TABLE computes MySQL's checksum (each row's CRC-32 over InnoDB's record format, summed), so a table gives the same value on MySQL 8.4 and CobaltDB; it no longer holds and sorts every row
+- REPAIR TABLE answers with InnoDB's note "The storage engine for the table doesn't support repair" (the indexes are still rebuilt); REPAIR/OPTIMIZE/ANALYZE TABLE of a view say "is not BASE TABLE"; table maintenance results name a temporary table as written
+- ANALYZE TABLE ... UPDATE HISTOGRAM ON cols [WITH n BUCKETS] [MANUAL|AUTO UPDATE] [USING DATA 'json'] and DROP HISTOGRAM build MySQL 8.4's singleton and equi-height histograms (its bucket algorithm, value encodings and per-column messages, 1060/1690 errors) and keep them with the table; information_schema.COLUMN_STATISTICS lists them, so mysqldump's ANALYZE ... UPDATE HISTOGRAM statements round-trip; MODIFY/CHANGE/RENAME/DROP COLUMN and a single-column UNIQUE index drop a column's histogram (they were a syntax error and COLUMN_STATISTICS was empty)
+- `->`/`->>` read a JSON-typed result column such as COLUMN_STATISTICS.HISTOGRAM (they returned NULL)
+- CHECKSUM TABLE ... QUICK is NULL, as InnoDB keeps no live checksum
+- SET PASSWORD [FOR user] = 'password' changes the account's password (it was accepted as a session variable and did nothing); any user may set its own, an unknown account is 1133
+- HELP 'topic' answers MySQL's empty help result instead of a syntax error, and SHOW PROCEDURE|FUNCTION CODE gives MySQL release builds' 1289
+- information_schema.CHARACTER_SETS and COLLATIONS (and SHOW CHARACTER SET / SHOW COLLATION) list MySQL 8.4's 41 character sets and 286 collations with their ids, defaults, SORTLEN and pad attributes, in MySQL's row order
+- HANDLER statements (OPEN [AS alias], READ by index with FIRST/NEXT/PREV/LAST or = <= >= < > key values, WHERE and LIMIT, READ FIRST/NEXT in table order, CLOSE) run as in MySQL, with its 1109/1066/1176/1070/1347 errors and Com_ha_* counters
+- Account statements read as MySQL's: DROP USER takes several accounts and drops none when one is missing, RENAME USER renames an account (grants kept), failures are 1396 "Operation CREATE USER failed for 'u'@'h'", and CREATE USER IF NOT EXISTS / DROP USER IF EXISTS leave notes 3163/3162
+- ALTER TABLE's ALGORITHM and LOCK clauses are refused as MySQL 8.4 refuses them for the actions given (1845/1846: INSTANT for index and rebuild actions, INPLACE and LOCK=NONE for type changes and STORED columns, COPY with LOCK=NONE, ...), unknown values are 1800/1801, WITH/WITHOUT VALIDATION outside EXCHANGE PARTITION is 1221, ORDER BY must be the last action and an unquoted reserved word names no index or column there (DROP INDEX IF EXISTS is 1064, as in MySQL)
+- CACHE INDEX and LOAD INDEX INTO CACHE answer as MySQL's InnoDB tables do (a note per table, 1284 for an unknown key cache); SHOW EVENTS takes FROM/IN a database; SHOW CREATE DATABASE IF NOT EXISTS writes `/*!32312 IF NOT EXISTS*/`; SHOW COLLATION's Sortlen and utf8mb3_general_ci's Default are MySQL's, and view columns report MySQL's privileges
+- ALTER PROCEDURE/FUNCTION change the routine's characteristics (DETERMINISTIC is 1064 there, as in MySQL); routine names may be qualified by the database in CREATE, CALL and calls (db.f()); duplicate parameters are 1330, a function parameter mode and a function named like a reserved word or one of MySQL's function tokens (SUM, NOW, TRIM, ...) are 1064, and CREATE ... IF NOT EXISTS of an existing routine (1304), DROP EVENT IF EXISTS of a missing event (1305) and a function named like a native function (1585) leave MySQL's notes
+- Views, triggers, routines and events keep the creating session's character_set_client and collation_connection (events also its sql_mode, under which their bodies run), reported by SHOW CREATE and information_schema; SHOW CREATE quotes identifiers with double quotes under ANSI_QUOTES and only where needed with sql_quote_show_create = 0, as MySQL does; information_schema.KEYWORDS lists MySQL 8.4's 734 keywords with their RESERVED flags
+- SIGNAL refuses a condition declared for an error number (1646), an item set twice (1641), values other than literals and variables (1064) and MYSQL_ERRNO outside 1..65535 (1231); FETCH checks its variable count before reading a row (1328) and refuses user variables (1064); ROW_COUNT() is -1 after a failed statement, and GET DIAGNOSTICS ... ROW_COUNT reads the statement count (it was always 0)
+- Procedure variables of DATE, TIME, DATETIME, DOUBLE, FLOAT and UNSIGNED types keep their type in expressions (d + 0 is 20240102, f + 0.2 is a DOUBLE sum, u - 2 is 1690), and SHOW CREATE PROCEDURE/FUNCTION print MySQL's form (DEFINER, quoted name, parameters and body as written, canonical RETURNS type with its character set, one line per characteristic)
+- Triggers follow MySQL's rules: they fire in creation order (they fired by name) and CREATE TRIGGER takes FOLLOWS/PRECEDES (3011 for a trigger of another timing or event), kept across restarts and reported as ACTION_ORDER; NEW/OLD misuse is 1362/1363 and an unknown NEW/OLD column 1054 at CREATE; an existing trigger is 1359, a missing table 1146 and a temporary table 1361; a body writing a table whose statement fired it is 1442 in MySQL sessions; SHOW CREATE TRIGGER prints MySQL's DEFINER form. Stored programs refuse LOCK/UNLOCK, LOAD DATA, USE and CHECK (1314), and functions and triggers statements that commit (1422), dynamic SQL and FLUSH (1336), SET autocommit (1445) and SHOW/ANALYZE/OPTIMIZE (1415)
+- EXECUTE of a prepared SELECT inside a procedure returns its rows as a result set of the CALL (they were dropped), and each statement of a procedure body starts a new diagnostics area, so SHOW WARNINGS after a CALL lists the last statement's conditions only, as in MySQL
+- Stored functions refuse recursive calls (1424) and report a body that ends without RETURN as 1321; ENUM and SET types of parameters, RETURNS and DECLARE keep their quoted members (they were stored as ENUM(a,b)), so a RETURNS ENUM value outside its members is 1265; information_schema.PARAMETERS gives a type's CHARSET/COLLATE in CHARACTER_SET_NAME/COLLATION_NAME, not in DTD_IDENTIFIER
+- A transaction rolled back from another goroutine (database/sql's context cancellation) could roll back an autocommit statement's implicit transaction that had the same ID instead, leaving its own row locks held until the next writer of the row timed out (1205 after 50 s); implicit transactions now take IDs from a range of their own
+- PREPARE refuses the statements MySQL's prepared statement protocol does not take (START TRANSACTION, SAVEPOINT, LOCK TABLES, USE, stored program DDL, XA, SHOW WARNINGS, CHECK TABLE, LOAD DATA, PREPARE/EXECUTE/DEALLOCATE themselves; 1295), empty text (1065) and a variable holding no text (1064), and resolves CALL's procedure (1305); EXECUTE takes only integer LIMIT/OFFSET values (1210, 1690 for a negative one, NULL as 0), and CAST(? AS SIGNED) of a text with junk warns 1292 as MySQL does
+- Stored procedures, functions and triggers are checked when they are created, as MySQL does: a variable, condition, cursor or handler declared twice in a block (1331/1332/1333/1413), declarations out of order (1337/1338), LEAVE/ITERATE of no enclosing label (1308), a redefined label (1309) or unmatched end label (1310), RETURN outside a function (1313), a function without RETURN (1320) or returning a result set (1415, triggers too), an undeclared cursor (1324) or condition (1319) and SQLSTATE class '00' (1407); such definitions were stored and failed only when run, if at all. FETCH into the wrong number of variables is 1328, a CALL passing a non-variable to an OUT/INOUT parameter 1414, a repeated CREATE PROCEDURE 1304, and cursor state errors carry 1325/1326
+- CREATE VIEW ... WITH CHECK OPTION of a view that is not updatable (UNION, DISTINCT, LIMIT, outer joins, TEMPTABLE, a WHERE subquery of its own table, no column read) is 1368, a BEFORE/AFTER trigger on a view 1347 and a view column list of another width 1353, as in MySQL; a view reading no column reports IS_UPDATABLE NO
+- GROUPING() takes several arguments (MySQL's bit mask), works in ORDER BY of a WITH ROLLUP query and is 0 inside an aggregate (SUM(GROUPING(a))); it is 1111 without WITH ROLLUP or in WHERE/ON/GROUP BY, and 3602 for an argument that is no GROUP BY expression. GROUP BY naming an aggregate or window select item by alias or position is 1056 "Can't group on 'c'"
+- SELECT ... INTO @v assigns from a parenthesized query, a WITH query and a set operation's result (INTO at the end of its last operand: 1172 for more than one row), and may precede FOR UPDATE; INTO inside a subquery, derived table, CTE or another set operation operand is 3954. These forms were ignored or ran as plain queries
+- An aggregate inside another aggregate or in GROUP BY is 1111, a window function in GROUP BY, HAVING or an aggregate's arguments 3593, and one in a window's specification 3595, as in MySQL; they failed with "FUNCTION sum does not exist" or ran (`AVG(SUM(a) OVER ())` returned NULL)
+- `UPDATE t SET q.col = ...` with a qualifier that is not the table's name (its alias when it has one, as written) is 1054 as in MySQL; it was dropped or applied anyway. DEFAULT(col) of an unknown column or table is 1054 (it was NULL), and an INSERT column list takes table-qualified names (`t.c`, `db.t.c`), others 1054
+- `SELECT DISTINCT ALL` (either order) is 1221, `VALUES ROW()` 3942, a VALUES row of another width names its row in 1136, and each SQL_NO_CACHE modifier raises warning 1681, as in MySQL
+- Partition definitions are checked as in MySQL: PARTITIONS 0 (1504) and past 8192 (1499), VALUES clauses the type does not take (1480), RANGE/LIST partitions without VALUES, repeated names (1517), RANGE bounds that do not increase (1493) or MAXVALUE before the last (1481), LIST values defined twice (1495, also by ADD PARTITION), unknown columns (1488, 1054 'partition function'), and in MySQL sessions non-integer columns partitioned by value (1659) and primary or unique keys missing a partitioning column (1503, also CREATE UNIQUE INDEX); such tables were created and misrouted rows
+
+## [0.15.0] - 2026-12-27
+
+### Added
+
+- **MySQL v4 binlog decoder & GTID-idempotent ROW applier (`P06.2`):**
+  - `pkg/binlog`: Added `DecodeQueryBody`, `DecodeTableMapBody`,
+    `DecodeRowsV2Body`, `ParseGTIDSet`, and `Applier` (`ApplyEvent`,
+    `ApplySegment`, `ApplyIndex`) for GTID-idempotent replay of MySQL v4
+    ROW-format binlogs.
+  - `pkg/engine`: Added `DB.ApplyBinlogDir` and `DB.ApplyBinlogSegment` to
+    replay verified binlog segments directly into a CobaltDB database.
+  - `cmd/cobaltdb-cli`: Added `binlog-apply` subcommand
+    (`-binlog-dir <dir> | -segment <file> [-base binlog] [-start-pos N] [-executed-gtid <set>]`)
+    for offline PITR and binlog replay.
+
+### Fixed
+
+- `pkg/binlog`: Encoded `VARCHAR` length prefixes in `WRITE`/`UPDATE`/`DELETE_ROWS_EVENTv2`
+  according to `TABLE_MAP` column metadata (`maxLen >= 256` -> 2-byte length),
+  matching the MySQL v4 binlog wire specification.
+
+- A key naming a column twice (`KEY (a, a)`, `PRIMARY KEY (a, A)`, FULLTEXT too) is 1060 as in MySQL; it was created with the column repeated
+- Rows compared with values of another width are 1241 ("Operand should contain N column(s)") as in MySQL, not a syntax error, and rows nested in rows compare as rows: `(1, (2, 3)) = (1, (2, 3))` failed
+- `FOR UPDATE/SHARE OF` a name that is no table of the query block (an aliased table by its alias) is 3568 and one named twice 3569, as in MySQL; they were ignored
+- Named windows give MySQL's errors: an undefined window (3579), a cycle (3580), PARTITION BY over another window (3581), inheriting a framed window (3582) or a second ORDER BY (3583), and a name defined twice in one WINDOW clause (3591); they failed to parse or picked a definition
+- `SELECT DISTINCT ... ORDER BY` a column the select list does not hold is 3065 in MySQL protocol sessions, as in MySQL; the rows came back sorted by an arbitrary row's value
+- `ON DUPLICATE KEY UPDATE` assigning a column the table (or the view written) lacks, or one qualified by another name, is 1054 as in MySQL; it was ignored, also for conflicting rows. `INSERT`/`REPLACE DELAYED` warn 3005 as MySQL does
+- A column with several `CHECK` constraints keeps every one, as MySQL does: the second replaced the first in `CREATE TABLE`, and `ALTER TABLE ADD/MODIFY/CHANGE` also dropped a `NOT ENFORCED` one
+- `ENGINE=` naming an engine MySQL does not have is 1286 (warnings 1286/1266 without `NO_ENGINE_SUBSTITUTION`); `AUTO_INCREMENT` on a column that is no integer (VARCHAR, DECIMAL, DATE, ENUM, ...) is 1063; `FULLTEXT` keys over columns without characters are 1283 (JSON 3152); `CREATE TABLE ... LIKE` of a missing table names it in its 1146
+- `ALTER TABLE ... ADD PRIMARY KEY` naming the table's own primary key, and `MODIFY`/`CHANGE col ... PRIMARY KEY` of its key column, are refused with 1068 as in MySQL; they were silently accepted
+- information_schema has MySQL 8.4's `TABLES_EXTENSIONS`, `COLUMNS_EXTENSIONS`, `TABLE_CONSTRAINTS_EXTENSIONS`, `SCHEMATA_EXTENSIONS`, `VIEW_ROUTINE_USAGE`, `USER_ATTRIBUTES` and `INNODB_FT_DEFAULT_STOPWORD`, and the (empty) role, `PROFILING` and `OPTIMIZER_TRACE` tables, with MySQL's column types; they were 1146
+- `SET lc_time_names` takes MySQL's 111 locales by name or id (1649 for others) and `DATE_FORMAT`'s `%M %b %W %a`, `DAYNAME` and `MONTHNAME` write that locale's names; `SET sql_mode` takes MySQL's bit mask (`SET @@session.sql_mode=1168113696`, as mysqlbinlog writes it; 3899 for removed modes' bits, 1232 for a fractional value) and `NOT_USED`, and the character set and collation variables take a collation id (`character_set_client=255`)
+- `CONVERT_TZ(..., 'SYSTEM', ...)` reads the server's system zone (UTC unless `DefaultTimeZone` sets another), as `@@system_time_zone` reports, instead of the host's local zone, and offsets outside MySQL's -13:59 to +14:00 give NULL
+- `SHOW STORAGE ENGINES` (a synonym of SHOW ENGINES) and `SHOW REPLICAS` (an empty list with MySQL's columns) parse; they were syntax errors
+- About 480 MySQL system variables the server has no setting of its own for (`@@innodb_flush_method`, `@@ft_min_word_len`, `@@optimizer_switch`, `@@lc_time_names`, ...) read MySQL 8.4's default values instead of NULL and are listed by SHOW VARIABLES and `information_schema.*_VARIABLES`; SHOW VARIABLES sorts names in MySQL's byte order and writes every MySQL switch as ON/OFF; `@@identity` is the session's LAST_INSERT_ID() and `@@pseudo_thread_id` its connection id
+- `GTID_SUBSET` and `GTID_SUBTRACT` are implemented with MySQL 8.4's GTID set grammar (tags, whitespace, empty intervals) and output form, `WAIT_FOR_EXECUTED_GTID_SET` fails with 3062 as on a server with GTID_MODE = OFF, and `SOURCE_POS_WAIT`/`MASTER_POS_WAIT` return NULL; they were unknown functions (1305)
+- Spatial distance functions take every unit of MySQL's `information_schema.ST_UNITS_OF_MEASURE` (now served, 47 units such as 'nautical mile' or 'US survey foot', case ignored), give NULL for a NULL unit and error 3902 for an unknown one; `ST_FrechetDistance` and `ST_HausdorffDistance` accept the unit argument and compute geographic (SRID 4326) distances instead of refusing them; geographic distances use EPSG's degree and correctly rounded trigonometry, so their last digits are MySQL 8.4's
+- `_binary X'..'` (and `_binary 0x..`) is a binary string, not a hex literal, as in MySQL: `_binary X'31' + 1` is 2, `_binary X'40404040' | X'01020304'` works on bytes ('ABCD') and `>>`/`~` keep its length; items written with an introducer are named as written (`_binary X'41'`, `_utf8mb4'a' = 'a'`), and SHOW CREATE TABLE prints binary literals as MySQL does (`_binary'?\0'`)
+- CREATE TABLE ... AS SELECT types integer arithmetic over UNSIGNED columns by MySQL's display lengths (`a + 1` of a TINYINT UNSIGNED is int unsigned, not bigint unsigned; a signed column beside an unsigned operand counts its digits, `i + c` is int unsigned) and `-u` of an UNSIGNED column as a signed integer (it was text)
+- MIN/MAX of a TIME column keep its type in date functions, casts and interval arithmetic, also in grouped rows (`CAST(MAX(tm) AS DATETIME)` is today plus the time and `MAX(tm) + INTERVAL 1 HOUR` a TIME; both were NULL)
+- Two strings shaped like dates of different lengths compare as strings when neither operand is a DATE/DATETIME/TIME (`'2024-01-02' = '2024-01-02 00:00:00'` is false, as in MySQL); a date still equals the midnight date-time against a temporal operand
+- ORDER BY of MAX/MIN of an ENUM column in a grouped query sorts by the members' positions, as MySQL's temporary table keeps the ENUM type
+- Numeric aggregates read a hex literal as its number and an IF/CASE choosing one as a DOUBLE (`SUM(0x41)` over four rows is 260, `AVG(IF(a, id, 0x41))` 18), also inside CAST, and an outer aggregate in a subquery reads a DATE/DATETIME column as its number (`(SELECT SUM(t1.d) FROM t2 ...)`)
+- GREATEST/LEAST of a DATE/DATETIME column and a non-temporal argument are a string, read in arithmetic, IN lists with numbers and BETWEEN with a number bound as the chosen date's DOUBLE, 0 for a value that names no date (`LEAST(2.5, d) + 0` is 0, `GREATEST(2.5, d) + 0` is 20240131000000), as in MySQL
+
+## [0.14.0] - 2026-12-27
+
+### Added
+
+- **MySQL 8.4 parity (`#20`):** Exposed `@@authentication_policy` (`*,,`) in
+  server variables and `information_schema.GLOBAL_VARIABLES`.
+
+### Changed
+
+- **Breaking (MySQL 8.4 parity, `#15–18`):** `DefaultTransactionIsolation`
+  (`@@GLOBAL.transaction_isolation`) is now `REPEATABLE-READ` instead of
+  `READ-COMMITTED`, so plain `START TRANSACTION` pins a consistent read view
+  on first read by default. Servers can opt back into `READ-COMMITTED` via
+  `-transaction-isolation=READ-COMMITTED` or `SET GLOBAL/SESSION TRANSACTION
+  ISOLATION LEVEL READ COMMITTED`.
+- **Breaking (MySQL 8.4 parity, `#32`):** `QUALIFY` and `TABLESAMPLE` are
+  now reserved keywords (backtick-quoting continues to work), `MASTER_BIND`
+  is non-reserved as in MySQL 8.4, and unquoted identifiers starting with
+  `$` that contain another `$` (such as `$a$` or `$$`) are rejected with a
+  syntax error (`1064`).
+
+### Fixed
+
+- JSON functions embed an IF/CASE/IFNULL/COALESCE of JSON values as JSON, not as strings, and an IF/CASE value with the scale of the DECIMAL branch it came from (`JSON_ARRAYAGG(CASE WHEN id THEN b ELSE -1 END)` writes -3.00)
+- A string IN a list mixing numbers with a DATETIME column compares the column's text as a string (`'2024-01-31' IN (d, 1)` is false), a number IN such a list compares with the column's number, and COALESCE/IFNULL of JSON values counts as a JSON condition (`WHERE COALESCE(j, NULL)`)
+- A character column IN a list holding a DATE/DATETIME column compares the list as date-times, text naming no date being the zero date (`s IN (d, 'x')` holds for 'abc', as in MySQL)
+- A hex literal IN a list mixing numbers and strings compares with each item by its type (`0x41 IN ('x', 0)` is false)
+- CASE/IF/IFNULL/COALESCE/NULLIF/GREATEST/LEAST of TRUE embed in JSON as 1, as MySQL types them as integers (`JSON_ARRAY(CASE WHEN b THEN TRUE ELSE 1 END)` is `[1]`)
+- XOR is a truth value like AND/OR (`JSON_ARRAY(1 XOR 0)` is `[true]`), and CREATE TABLE ... SELECT makes an XOR of NOT NULL operands NOT NULL
+- A DATE/DATETIME column next to a DECIMAL or in a division keeps MySQL's DECIMAL digits (`CONCAT(d % b)` is `1.00`, `d / 1` has four decimals), and SUM/AVG of DATE_ADD/DATE_SUB of a string add its date-time number as a DOUBLE
+- BETWEEN aggregates its three operands' collations, so a binary or JSON column wins over a case-insensitive one (`s BETWEEN j AND '~'` compares bytes), and reads a JSON extraction as its JSON text next to text bounds (`j->'$.k' BETWEEN 'a' AND 'z'` is false for "v")
+- In an IN list with a JSON item a DATETIME value compares as a JSON date-time, so `d IN (j, '2024-02-29 10:00:00')` no longer matches the string
+- A WHERE condition whose value is an exact DECIMAL (`WHERE 20240131000000 / 1.50`) or a BIGINT UNSIGNED past BIGINT is true when non-zero; it matched no row
+- JSON values of GREATEST/LEAST of a date and a non-date keep the function's digits (`JSON_ARRAY(GREATEST(d, 0))` is `["2024-01-31 00:00:00"]`)
+- A text column compared with a DATE/DATETIME column reads its text as a date-time, the zero date when it names none (`s >= d` is false for 'abc'), and a text value BETWEEN such a column and text or NULL compares date-times
+- Minus of a DATE/DATETIME/TIME value is a DOUBLE, as in MySQL (`JSON_ARRAY(-d)` is `[-20240131000000.0]`)
+- GROUP_CONCAT writes an IF/CASE/IFNULL/COALESCE of exact numbers with the expression's scale, the widest branch's (`GROUP_CONCAT(IF(a, 0, 2.5))` is `0.0,2.5`)
+- A binary string compared with a JSON value is an opaque JSON value, which MySQL ranks after every other type (`0x41 >= j` holds)
+- SUM/AVG(DISTINCT) of text values count each number once, as MySQL keys the values by the sum's type (`SUM(DISTINCT CONCAT(d))` adds 2024 once for two dates of 2024), and a DISTINCT GREATEST/LEAST/COALESCE/IFNULL argument is read by its text
+- A DATE/DATETIME/TIME column in a division is a DECIMAL of its digits: `d / 3` keeps its exact digits and `1 / d` is zero, so `WHERE -id / d` matches no row, as in MySQL
+- A DATE/DATETIME value compared with a JSON value is a JSON date-time, which MySQL sorts after every document (`d >= j` holds for objects and arrays; it compared as a string)
+- A TIME compared with a DATE/DATETIME, or beside one in GREATEST/LEAST, is the date-time it is on the statement's day, as in MySQL (`DATE(d) < TIME(d)` holds for a past d; the texts were compared)
+- A DATE/DATETIME column BETWEEN bounds none of which converts to the column's type (a number naming no date, 0, another column) compares the column as its number, as MySQL does: `d BETWEEN 0 AND 99999999999999` and `d BETWEEN b AND 9223372036854775807` hold (they were false)
+- GREATEST of a date and an argument that is no date returns the date with the function's digits (`GREATEST(d, 'abc')` is '2024-01-31 00:00:00.000000', `GREATEST(d, 5)` the date), as MySQL compares them; it returned the other argument
+- GREATEST/LEAST with a JSON argument compare every argument as text, the JSON one as its JSON text (`LEAST(5, j->'$.k')` of "v" is '"v"'), HEX of a JSON extraction is its text's hex (`HEX(j->'$.k')` of 1 is 31), and an IN list holding a JSON column compares every item as JSON (`1 IN (j, TRUE)` is false)
+- SUM, AVG, STD and BIT_* of a DATE/DATETIME/TIME expression (DATE(d), d + INTERVAL 1 DAY, CAST AS DATE, GREATEST(d, ...), COALESCE(d, d2)) add its number as of a temporal column: SUM(DATE(d)) added years
+- A regular expression function over an LPAD/RPAD of a constant NULL or negative length (or REPEAT of such a count) returns NULL instead of 3995, as MySQL folds the call before checking character sets.
+- An UPDATE changing a unique key writes its rows in the order MySQL reads them through the WHERE's index range, so `UPDATE t SET a = b, b = a WHERE a > 2` frees a value before the row taking it, and 1062 names the value MySQL names.
+- A strict multi-table UPDATE or DELETE fails with 1292 when its first table's own condition meets text MySQL refuses as a number (`UPDATE a JOIN b ON ... WHERE a.s = 5` over a row 'abc'), also for a row that joins nothing, when MySQL reads that table first (its filter estimate leaves about one row); the join ran it quietly.
+- A derived set operation column whose first branch is NULL takes a later branch's DECIMAL type, and two DECIMAL branches make the wider type (`SELECT * FROM (SELECT d ... UNION SELECT CAST(-3.5 AS DECIMAL(5,3))) w` gives -3.500); MIN/MAX of a date column count as dates when deciding a set operation's string columns, so `u UNION d UNION MAX(dt)` writes 5 and -3.50 as MySQL does.
+- An ORDER BY of constants only (`SELECT '' AS k, t ... ORDER BY 1 LIMIT 1`) returns rows in scan order, as MySQL drops it; the filesort emulation sorted them.
+- IF, CASE, IFNULL and COALESCE items of a set operation branch follow MySQL there: written into a string column with the chosen argument's own digits (`IFNULL(d, 0) UNION ALL SELECT 'x'` gives `0` and `-3.50`), and in other columns numbers of a DECIMAL of the widest branch, so `IF(c, d, 0) UNION SELECT -3.5` no longer returns -3.5 twice and a DOUBLE or wider DECIMAL column no longer gets the branch's text.
+- In MySQL sessions `ORDER BY` of a TEXT/BLOB column (or a sort reading one) leaves tied rows as MySQL 8.4's filesort does: such sorts take no bounded queue, a TEXT key sorts like a VARCHAR one, and `WHERE id <> v` on the primary key is estimated as the ranges around v (`ORDER BY t LIMIT 3` returned the tied rows in scan order).
+- SUM/AVG(DISTINCT) of a DOUBLE argument add the distinct values in ascending order, as MySQL's sorted tree gives them, on every path: `AVG(DISTINCT ROUND(f, 1))` is -198.14 where first-appearance order gave -198.14000000000001.
+- STD/VARIANCE/BIT_*/JSON_ARRAYAGG/JSON_OBJECTAGG(DISTINCT ...) and GROUP_CONCAT(ALL ...) are syntax errors (1064), and SUM/AVG/COUNT(DISTINCT ...) OVER and GROUP_CONCAT(...) OVER are 1235, as in MySQL; the window forms silently ignored DISTINCT.
+- A derived table's (or CTE's) FLOAT/DOUBLE/REAL columns and DOUBLE expressions stay approximate in the outer query: SUM(x) of 0.1 and 0.2 is 0.30000000000000004, as in MySQL (it was rounded to 0.3), and a FLOAT column prints as a float in string contexts.
+- GROUP_CONCAT over a derived table writes DECIMAL values at their scale and FLOAT values with their float digits, as CONCAT does.
+- A set operation column that is a string over the whole operation (a number branch beside a temporal one) stores each number with its own branch's digits, as MySQL types the columns over every branch: `SELECT 123456 ... UNION SELECT 2.5 UNION SELECT tm ...` keeps '123456' and `d EXCEPT ALL 0.125 UNION ALL dt` keeps '1.5' (an inner DECIMAL node's scale gave '123456.0' and '1.500').
+- A derived set operation whose DATE, DATETIME or TIME branch read no rows still returns its number branch's values as text, as MySQL types TIME UNION DOUBLE as VARCHAR (`SELECT * FROM (SELECT tm ... WHERE false UNION SELECT f ...) w` went out as DOUBLE).
+- A set operation whose first branch is an INT UNSIGNED or DECIMAL column and a later branch a case-insensitive text column compares and sorts under the text's collation, as MySQL aggregates them: `SELECT u ... UNION SELECT t ...` keeps 't1' and 'T1' as one row (the number column's type marker hid the collation).
+- A set operation column whose branches mix a DATE with a DATETIME or TIME no longer widens the DATE values when another branch makes the column text: MySQL types the columns over all branches at once, so `SELECT dt ... UNION ALL SELECT ts ... UNION SELECT c ...` keeps '2023-05-05' as written, and a DATE and its midnight DATETIME stay two rows (they became '2023-05-05 00:00:00' and were merged), at the top level, streamed, in derived tables and in CTEs.
+- A DECIMAL item of a set operation branch whose column is text keeps the digits MySQL stores: `SELECT SUM(d) ... UNION SELECT 'B'` of a DECIMAL(6,2) is '-3.50', AVG(d) and d / 3 have nine fraction digits, and an aliased item or a derived table's branch is converted the same way (they came out as '-3.5', '-3.500000' and '-1.166667').
+- A single-table SELECT whose WHERE bounds the first column of several indexes reads in the order of the one covering the statement, as MySQL reads its range (`SELECT c2 FROM t WHERE c3 < 1` with KEY (c3, c2) and KEY (c3, c1)), instead of table order.
+- MySQL sessions refuse a HAVING column that is neither in the select list, the GROUP BY list nor an outer query (`SELECT a FROM t HAVING b > 5`) with MySQL's 1054 "Unknown column 'b' in 'having clause'", over tables, derived tables, views and CTEs and in nested query blocks; such queries used to filter on the column. In a join, a bare HAVING name that two tables have reads the select item of that column (`SELECT x.a ... HAVING a > 1`), as MySQL resolves it, instead of failing as ambiguous.
+- A derived table sharing its alias with a base table of the same FROM clause (`FROM t1 t, (SELECT 2 b) t`) resolves each `t.x` to the table that has x, as MySQL does: `t.b` read the base table's first column, `t.a` was 1054 and `t.*` returned the base table twice; a name both tables have is 1052, and result metadata follows the derived table's types.
+- UPDATE/DELETE ... LIMIT and UPDATE IGNORE read a WHERE `NOT (a < 3)` through the range of a's index, as MySQL's range optimizer reads it (`a >= 3`), so the rows and the duplicates they meet match MySQL's.
+- A top-level INTERSECT or EXCEPT reports a column NOT NULL only where every branch below it is, nested operations and parenthesized ones included (`w EXCEPT (w INTERSECT v)` is nullable in MySQL's metadata), while under a top-level UNION a nested operation keeps its operator's rule.
+- `TIME + INTERVAL n DAY` (and other units of days or more) is typed DATETIME with the TIME's fractional digits, smaller units TIME, as MySQL types it, so a set operation of it with a DATE column is DATETIME(2) instead of TEXT; a parenthesized set operation branch, `(SELECT -5 ... LIMIT 2)`, is typed by its query (varchar(9) beside a VARCHAR(9), not bigint), an INT function beside a character type counts 11 characters, and an integer literal beside a CHAR column is CHAR of its text length (1 UNION CHAR(3) is char(3)).
+- A set operation's numbers beside a date or time column, or beside a text branch that returned no rows (a WHERE or INTERSECT dropped them), come back as text and sort as text, as MySQL's string column holds them (DATE UNION INT sorted -3 before -1; a derived DECIMAL UNION CHAR of an empty CHAR branch returned DOUBLE 1.5 for '1.50'); string literal branches of derived set operations are typed VARCHAR.
+- A set operation column with a number beside a character or temporal type is a string of the number's display length, as MySQL makes it (INT UNION VARCHAR(3) is varchar(11), DECIMAL(6,2) varchar(8), DOUBLE varchar(22), CHAR beside a CHAR, MEDIUMTEXT beside a TEXT, FLOAT UNION DATE varchar(12)); the column was typed by its values, so clients got BIGINT or DOUBLE metadata for text values. Set operation branches in parentheses are checked under ONLY_FULL_GROUP_BY too.
+- Set operation FLOAT merges follow MySQL's order (BIGINT or an integer literal before a FLOAT makes DOUBLE, after it FLOAT), FLOAT(M,D) merges as a FLOAT, and a YEAR merges as a four-digit integer: the other integer's type (YEAR UNION SMALLINT is smallint), DECIMAL(4+s,s) beside a DECIMAL, FLOAT beside a FLOAT, VARCHAR(4) beside a character type and VARCHAR(10) beside a date (untyped before).
+- Set operation columns with a TEXT type beside character types take the text type holding the longest length at four bytes a character, as MySQL makes them (TEXT UNION TEXT or VARCHAR or NULL is MEDIUMTEXT, TINYTEXT UNION VARCHAR(5) TEXT, MEDIUMTEXT LONGTEXT; they were untyped), and a DATE, DATETIME or TIME beside a character type or an integer literal is a VARCHAR of its display length (CHAR beside a CHAR): DATE UNION VARCHAR(3) is varchar(10), DATETIME(2) varchar(22).
+- More set operation columns get MySQL's types: a TIME beside a DATE or DATETIME is DATETIME(fsp), its values that time on the statement's day (VARCHAR before); FLOAT stays FLOAT beside TINYINT, SMALLINT, MEDIUMINT, BIGINT and integer literals and is DOUBLE beside INT and DECIMAL, and DOUBLE beside any number is DOUBLE; integer types of different signedness make the smallest signed type holding both (TINYINT UNSIGNED with TINYINT is SMALLINT, INT UNSIGNED with INT BIGINT, BIGINT UNSIGNED with BIGINT DECIMAL(20,0)); declared types such as `TINYINT UNSIGNED` were not recognized at all. INTERSECT columns of a derived table, a CTE, a nested set operation or CREATE TABLE ... SELECT are NOT NULL where either side's column is and EXCEPT columns where the left side's is (every branch's before), while a top-level result's metadata stays NOT NULL only where every operand of its own operator chain is, as MySQL sends it.
+- A set operation column the first branch gives no collation (a string literal, a number) takes a later branch's column collation, so `'B' UNION ALL e` of a case-insensitive column compares and sorts folded, and `ORDER BY n` over a derived table or CTE whose column a star expanded into folds like `ORDER BY name` (it sorted byte-wise).
+- ONLY_FULL_GROUP_BY checks every branch of a set operation in a derived table, a CTE body, INSERT ... SELECT and CREATE TABLE ... SELECT (none was checked; the query ran or failed later with another error), without "CTE w:" before MySQL's 1140/1055 message, and leaves a branch width mismatch to its 1222.
+- A CTE body may start with a parenthesized query (`WITH w AS ((SELECT ... LIMIT 3) UNION SELECT ...)` was 1064), and CREATE TABLE ... AS may (`CREATE TABLE t AS (SELECT ...) UNION SELECT ...`).
+- Set operation columns get MySQL's types: CHAR/VARCHAR branches and string literals make VARCHAR of the longest length (CHAR when every branch is CHAR) instead of TEXT, and an integer literal counts by its digits beside a DECIMAL (DECIMAL(5,2) UNION 123456 is DECIMAL(8,2), not 12 digits) and by its text length beside a character type; a CTE whose body is a set operation is typed like a derived one instead of by its values (a DECIMAL went out DOUBLE, a DATE as VARCHAR); ENUM and SET columns become VARCHARs of their display length (CHAR beside a CHAR), and one that stays an ENUM beside NULL branches sorts by position in a top-level set operation's ORDER BY, as in MySQL.
+- UNION/INTERSECT/EXCEPT results (top-level, derived, a CTE's body) send a column NOT NULL when every branch's column is, as MySQL does (SELECT a FROM t UNION SELECT 3 went out nullable), and CREATE TABLE ... AS of one makes such columns NOT NULL; a LIMIT or OFFSET on a set operation branch other than the last is a syntax error (1064), as in MySQL, instead of limiting that branch.
+- UPDATE/DELETE ... LIMIT and UPDATE IGNORE read their rows through the range of the secondary index their WHERE bounds (a comparison, IN list, BETWEEN, LIKE prefix or an OR of them on the index's first column), as MySQL does, whichever index covers the key columns: DELETE FROM t WHERE b = 5 OR b < 2 LIMIT 1 deletes the row of the smallest b.
+- WITH queries send their columns' NOT NULL and table metadata over the MySQL protocol (they had none, so even a joined base table's primary key went out nullable), reading plain CTEs, a CTE reading another and CTE column lists as derived tables; a derived table selecting a star (SELECT * FROM (SELECT * FROM t) d) keeps its columns' NOT NULL flags too, and CREATE TABLE ... AS of either makes those columns NOT NULL as MySQL does.
+- Derived tables, CTEs, a WITH statement's main query, derived set operation branches and scalar subqueries without ORDER BY read their rows in a covering secondary index's order, as MySQL reads each query block: SELECT * FROM (SELECT id FROM t) d, (SELECT id FROM t LIMIT 1) and (SELECT GROUP_CONCAT(id) FROM t) follow KEY (a) as the plain SELECT does.
+- INSERT ... SELECT and REPLACE ... SELECT without ORDER BY insert the source's rows in the order MySQL reads them through a covering secondary index (INSERT INTO log (v) SELECT a FROM t with KEY (a) numbers the rows in a order), and SELECT * follows that order when an index holds every column with the primary key.
+- UPDATE/DELETE ... LIMIT without ORDER BY and UPDATE IGNORE change rows in the order MySQL's change reads them again: DELETE FROM t LIMIT 2 deletes the first two rows in primary key order, and UPDATE IGNORE t SET a = a + 2 over a unique a lets a row take a value an earlier row gave up. Since the covering index scan order of SELECT, their row picks (a SELECT of the key columns) followed the order of a covering secondary index; they now follow it only when their WHERE names that index's first column, as MySQL reads such a WHERE through the index's range.
+- A DATE/DATETIME/TIMESTAMP compared with a hex literal, or with a constant string function of one (CONCAT(0x31), CONCAT_WS(0x41, 1)), checks it as its bytes in MySQL sessions: d = 0x31 fails with 1525 ("Incorrect DATE value: '1'") as in MySQL 8.4 instead of comparing false, and d = 0x323031322D31322D3031 matches 2012-12-01.
+- Integer arithmetic, negation and ROUND/TRUNCATE/ABS/MOD of integers count as integers next to a DECIMAL, so ROUND(100 * 100, 2) % b and (100 * 100) % 0.000000004356 are exact DECIMAL remainders (0.000000004060) instead of fmod of doubles (0.000000004059).
+- DECIMAL products follow MySQL's decimal_mul when the operands need more than nine nine-digit words (integer words from their digits, fraction words from their declared scales): whole low fraction words are dropped from the operands first, so (-2.25 + 0.333333333333) * (d - -2.25) of a DECIMAL(65,30) d with 35 integer digits prints MySQL's ...316773388 instead of the exactly rounded ...316774979, and d * 1234567890.000000000000000001 loses the literal's 1e-18 as in MySQL.
+- A window SUM/AVG of a constant DECIMAL argument built with builtin functions (AVG(0.1 / TRUNCATE(1.5, 5)) OVER ()) adds the whole values, as MySQL evaluates constants without storing them in its window table, and a window SUM is returned at its scale (SUM(...) OVER () * 100000000 is 6667000.00000, not 6666666.66667).
+- ONLY_FULL_GROUP_BY reports the SELECT list (window arguments included) before ORDER BY and the window PARTITION BY/ORDER BY clauses, as MySQL does: SELECT id, SUM(n) OVER (ORDER BY id), AVG(n) FROM g names expression #1 of the SELECT list in its 1140.
+- An ALTER TABLE whose ADD CHECK names a column the statement drops or renames fails with MySQL's 1054 ("Unknown column 'b' in 'check constraint t_chk_2 expression'") before any row is converted, so a MODIFY in the same statement whose conversion would fail no longer reports first; unnamed checks take the names MySQL gives them (past the highest t_chk_N the statement keeps).
+- GROUP BY over the leading columns of an index with a WHERE on other columns (none leading another key) meets its groups in index order without an ORDER BY too, as MySQL's filtered index scan does.
+- ONLY_FULL_GROUP_BY counts a nullable UNIQUE key as determining its row when the WHERE (or an inner join's ON) rejects NULL for its columns, and an outer join's ON does so for the null-supplying table: SELECT nu, label FROM g WHERE nu IS NOT NULL GROUP BY nu (also nu > 0, nu NOT BETWEEN ..., nu LIKE ...) runs as in MySQL 8.4 instead of failing with 1055.
+- An ORDER BY that a covering index leading with its columns serves (MySQL 8.4 reads that index instead of sorting) leaves tied rows in the index's order in MySQL sessions: SELECT d, id FROM t ORDER BY d over KEY (d, x) lists equal d values by x, and ORDER BY d DESC reverses them as a backward scan does. Ties came in primary key order. An ORDER BY of one column with LIMIT keeps its ordered index walk and its former ties.
+- GROUP BY in MySQL sessions meets its rows in the order MySQL 8.4 reads them: a grouping through an index takes the index's order inside each group (GROUP BY c3 over KEY (c3, c1) concatenates in c1 order) and, for a descending key part, gives the groups last value first; a grouping MySQL does in a temporary table reads the covering index, which decides the groups' order, a case-insensitive group's spelling and GROUP_CONCAT's order; a sort-based grouping (GROUP_CONCAT) sorts the rows the covering index scan gives; and a GROUP BY of the primary key or a NOT NULL unique key without aggregates is dropped as MySQL drops it. Groups came in primary key or ascending key order. The orderings that hold every row (and the ungrouped aggregates' below) apply to tables of up to 16,384 rows.
+- MySQL sessions return a single-table SELECT without ORDER BY in the order of the covering secondary index MySQL 8.4 reads it through (the covering index with the shortest key; ties by primary key): SELECT id FROM t with KEY (g) lists the ids in g order, and SELECT name FROM t with KEY (name) lists the names in order; DISTINCT and merged views follow it too. The rows came in primary key order. Ungrouped aggregates whose value depends on the order meet their rows the same way: GROUP_CONCAT without ORDER BY, JSON_ARRAYAGG, VARIANCE/STD, and SUM/AVG of a DOUBLE column (their last digits).
+- String function results go up to max_allowed_packet (64 MiB), as in MySQL 8.4. Past it, REPEAT, SPACE, LPAD, RPAD, CONCAT, CONCAT_WS, REPLACE, INSERT, QUOTE, TO_BASE64, EXPORT_SET (by MySQL's length estimate) and the JSON functions that build documents return NULL with warning 1301, and LPAD/RPAD count the padded characters at four bytes. Results were cut at 10 MiB: REPEAT/SPACE/LPAD/RPAD returned NULL without a warning, and CONCAT/CONCAT_WS/REPLACE failed with 1105.
+- MEMBER OF compares a JSON-typed value as a document (CAST('[1]' AS JSON) MEMBER OF ('[[1]]') is 1, it was 0) and a binary string as MySQL's opaque value. CAST(binary AS JSON) MEMBER OF (...) failed with 1105.
+- JSON_OBJECTAGG of a NULL key fails with 3158 and of a binary key with 3144, and JSON_OBJECT of a binary key with 3144, as in MySQL 8.4. Such rows were skipped or their keys read as text.
+- A binary string embedded in JSON (JSON_ARRAY, JSON_OBJECT, JSON_SET and friends, JSON_ARRAYAGG/JSON_OBJECTAGG, CAST AS JSON) is MySQL's opaque value, written "base64:typeN:..." with the value's field type (15 VARBINARY and binary expressions, 254 BINARY, 249-252 the BLOB types, 16 BIT). A geometry is embedded as its GeoJSON. The bytes were embedded as text, and a geometry as plain base64.
+- Columns of derived tables, views, CTEs and set operations that read a BINARY/VARBINARY/BLOB column, a hex literal or CAST AS BINARY stay binary strings. Bit operators, BIT_COUNT, LIKE and the JSON embedding read their bytes, which were read as numbers.
+- ST_X, ST_Y, ST_Latitude, ST_Longitude, ST_Distance, ST_Area, ST_Length and the other spatial measurements are DOUBLEs: ROUND of them rounds half to even (ROUND(ST_X(POINT(2.5, 2))) is 2), and JSON writes whole ones as 1.0.
+- BIT_AND, BIT_OR and BIT_XOR of a binary string (a BINARY/VARBINARY column, CAST AS BINARY) work byte by byte as in MySQL 8.4: grouped, ungrouped and as windows, a string of the argument's length over no rows (all ones for BIT_AND), 3513 for values of different lengths and 3514 for arguments longer than 511 bytes (BLOB columns). They read such values as numbers (0, with warnings).
+- AVG of a DECIMAL expression whose declared scale passes 30 (a
+  DECIMAL(65,30) column times 1.43) divides at scale 30, as MySQL types
+  the product; its quotient stopped at the sum's own digits
+  (`-4658.216837484055372193333000000000` for MySQL's
+  `-4658.216837484055372193333333333333`).
+- IF, CASE and ELT whose result branches mix a string column or literal
+  with numbers have MySQL's type, a VARCHAR of the longest branch written
+  as text (`IF(c, name, id)` of a VARCHAR(20) and an INT is VARCHAR(20),
+  of a CHAR(4) and an INT VARCHAR(11)), in CREATE TABLE ... AS SELECT
+  and result metadata; they were TEXT.
+- WITH ROLLUP subtotals meet their rows in MySQL's order when an index
+  covers part of the GROUP BY list (`GROUP BY g, b WITH ROLLUP` over
+  `KEY (g)`: the sort reads the rolled-up columns too, so the levels no
+  longer fell back to key order, which changed GROUP_CONCAT's order and
+  VARIANCE/SUM's last digits), when the WHERE is an equality on an
+  index's first column (the rows come in that index's order, as MySQL's
+  ref access reads them; JSON_ARRAYAGG too) and for an expression key
+  (`GROUP BY g % 2`); and a rollup row takes its non-aggregate items
+  from the last group below it, as MySQL builds it: the spelling of a
+  case-insensitive group (`'A'` after `'a'` rows), ANY_VALUE and plain
+  columns.
+- SUBSTRING_INDEX, QUOTE, ELT, INSERT, REPEAT, REGEXP_REPLACE,
+  REGEXP_SUBSTR, MAKE_SET and EXPORT_SET of a column keep the column's
+  collation, as MySQL derives it: `SUBSTRING_INDEX(name, ',', 1) = 'AB'`
+  over a case-insensitive column was false (compared byte-wise), and
+  their GROUP BY, DISTINCT and CREATE TABLE ... AS SELECT columns took
+  the connection's collation. String functions of a JSON column (UPPER,
+  SUBSTR, TRIM, HEX, QUOTE, ...) are LONGTEXT in CREATE TABLE ... AS
+  SELECT, as CONCAT of one already was (they were TEXT).
+- String results over numbers have MySQL's lengths: REPEAT of a number
+  or temporal column counts its text (REPEAT(int_col, 2) is VARCHAR(22),
+  it was LONGTEXT), IFNULL/COALESCE of a string and a number are a
+  VARCHAR of the longer (IFNULL(char5_col, 0) is VARCHAR(5), it was
+  TEXT), and an integer literal counts its sign (CONCAT(5) is VARCHAR(2),
+  CONCAT(c, 123) of a CHAR(5) VARCHAR(9); a folded -5 or -12.5 as long as
+  its text).
+- A JSON column read as a number follows MySQL's JSON rules in
+  arithmetic, numeric functions, CAST to a number and SUM/AVG: `true` is
+  1, a JSON string its number (`"5"` is 5, `"5x"` 5), and null, arrays,
+  objects and other strings 0 with warning 3156 "Invalid JSON value for
+  CAST to DOUBLE from column j at row n" (DECIMAL for DIV and CAST AS
+  DECIMAL, INTEGER for CAST AS SIGNED), the error of a strict data
+  change. The column's text was read as a string: `j + 1` of `true` was
+  1 and an UPDATE adding it failed with 1292. ENUM and SET columns are
+  refused as JSON documents (3146: JSON_TYPE(e), JSON_LENGTH(st)), while
+  JSON_QUOTE, JSON_UNQUOTE and JSON_ARRAY still take them as strings.
+- Arithmetic (also `%`) and SUM/AVG over BINARY/VARBINARY, BLOB, ENUM,
+  SET and JSON columns are DOUBLE in result metadata and CREATE TABLE
+  ... AS SELECT, as are CEIL/FLOOR of DATE/DATETIME/TIMESTAMP/TIME
+  columns and ROUND/TRUNCATE of those without fractional digits (they
+  were BIGINT); SUM/AVG of a TEXT or BLOB column, and of a short
+  VARCHAR/VARBINARY value MySQL's length check misses, read it without a
+  1292 warning, so CREATE TABLE ... AS SELECT SUM(text_col) no longer
+  fails. IF/CASE/COALESCE/IFNULL over integer columns keep the widest
+  integer type (INT, not BIGINT), over FLOAT columns FLOAT (printed with
+  six digits: 1.1, not 1.100000023841858), over JSON columns JSON and
+  over YEAR columns YEAR, over CHAR(n) columns VARCHAR(n), over
+  BINARY/VARBINARY(n) VARBINARY(n), over TEXT types LONGTEXT and over
+  BLOB types LONGBLOB (they were TEXT), and NULLIF of a DATE/DATETIME/
+  TIME column is a VARCHAR of its text's length, as MySQL's metadata and
+  CREATE TABLE ... AS SELECT give them; arithmetic over such an IF reads
+  a TEXT/BLOB column quietly, as the column itself is read.
+
+## [0.13.0] - 2026-12-26
+
+### Changed
+
+- **Breaking (MySQL 8.4 parity, `#20`):** The MySQL protocol handshake,
+  `@@default_authentication_plugin`, `SHOW CREATE USER`, and
+  `cobaltdb-server -mysql-auth-plugin` now default to
+  `caching_sha2_password` instead of `mysql_native_password`. Existing
+  clients that authenticate with `mysql_native_password` continue to be
+  accepted, and servers can opt back into the legacy default via
+  `-mysql-auth-plugin=mysql_native_password`.
+- **MySQL 8.4 parity (`#14`):** Standalone `CREATE DATABASE` (when new or
+  not `IF NOT EXISTS` on an existing name) and `ALTER DATABASE` now report
+  `1` affected row (matching MySQL 8.4 and `-multi-database` mode), and
+  `-default-collation` help text reflects the `utf8mb4_0900_ai_ci` default.
+
+### Fixed
+
+- GREATEST/LEAST of integers count as integers for AVG and SUM:
+  AVG(GREATEST(3, 0)) is the DECIMAL 3.0000 and SUM(LEAST(n, 2)) a
+  DECIMAL, as in MySQL (they were a DOUBLE 3 and a BIGINT).
+- TIME, SEC_TO_TIME, MAKETIME, TIMEDIFF and ADDTIME take their argument's
+  fractional digits as MySQL does: a whole DECIMAL column value keeps the
+  column's scale (SEC_TO_TIME(d) of 1.00 is 00:00:01.00, it was
+  00:00:01), and the static types prepare probes and empty CTAS use count
+  a DOUBLE argument's six digits and a DECIMAL's scale (TIMEDIFF(f, 1) is
+  TIME(6), SEC_TO_TIME(1.5) TIME(1); they were TIME).
+- CREATE TABLE ... AS SELECT is a data change: in a strict session a
+  conversion strict mode refuses (1/0, CAST('x' AS SIGNED), a date
+  function's unreadable argument, LOG(0)) fails it with MySQL's error and
+  creates no table; it stored NULL or 0.
+- Date arithmetic whose date operand is not temporal (DATE_ADD('2024-01-01',
+  INTERVAL 1 DAY), d + INTERVAL of a VARCHAR column, ADDDATE/TIMESTAMPADD/
+  ADDTIME/SUBTIME of strings and numbers) is typed as MySQL's string:
+  CHAR(29) on the wire, VARCHAR(29) in CREATE TABLE ... AS SELECT and
+  view columns (it was DATE/DATETIME/TIME from the values, or TEXT).
+- A view's WITH CHECK OPTION reads the value an UPDATE or ON DUPLICATE
+  KEY UPDATE stores: SET a = 2.5 of an INT column stores 3, which fails
+  a < 3 with 1369 (it was checked as 2.5 and the row left the view);
+  computed values of integer columns are read rounded.
+- ON DUPLICATE KEY UPDATE through a view WITH CHECK OPTION treats an
+  update that changes a character column's bytes as a change ('a' to 'A'
+  under a case-insensitive collation): the updated row is checked and a
+  row the view hides fails with 1369, as MySQL compares records (the
+  update was applied unchecked).
+- Spatial columns and expressions (POINT, GEOMETRY, ST_GeomFromText,
+  ST_Buffer, IFNULL of geometries, ...) are sent as MySQL's GEOMETRY type
+  (0xff), binary, instead of BLOB; table columns keep the BLOB flag and
+  expressions carry BINARY only, as MySQL 8.4 sends them.
+- Expressions over NULL get MySQL 8.4's types: a choice among NULL values
+  only (IFNULL(NULL, NULL), COALESCE(NULL), IF/CASE of NULLs, MIN/MAX/
+  ANY_VALUE(NULL), NULLIF(NULL, x)) is a NULL column, arithmetic, unary
+  minus, ABS/CEIL/FLOOR/ROUND/TRUNCATE/MOD/SUM/AVG of NULL are DOUBLE,
+  NULL DIV n, UNIX_TIMESTAMP(NULL) and LAST_INSERT_ID(NULL) BIGINT, and
+  CAST(NULL AS YEAR | BINARY) YEAR / VARBINARY(0) (all went out as
+  VARCHAR).
+- JSON_STORAGE_SIZE and JSON_STORAGE_FREE are sent as BIGINT also when
+  their value is NULL (they went out as VARCHAR).
+- An ALTER TABLE renaming a column that a CHECK it keeps reads (RENAME
+  COLUMN, or CHANGE to another name) fails with 3959 before its other
+  actions' errors (a MODIFY of the old name's 1054, a missing index's
+  1091, a taken name's 1060), as MySQL 8.4 reports it.
+- An ALTER TABLE adding a foreign key over a column the table will not
+  have is 1072, found with the other keys' columns before a CHECK of the
+  same statement naming the column (1054), as MySQL 8.4 reports it; and
+  one referencing a missing table is 1824 before a MODIFY of the same
+  statement copies a row it cannot convert (1366).
+- ALTER TABLE and DROP INDEX ... ON a name that is no base table fail as
+  MySQL 8.4's do before looking at their actions: 1146 for a missing table
+  (DROP INDEX gave 1091, RENAME INDEX 1176) and 1347 for a view; DROP
+  INDEX ... ON a temporary table found no index (the statement was not
+  bound to the session's temporary table).
+- MIN/MAX of an ENUM or SET column keep the ENUM/SET flag only when
+  grouped: an ungrouped one is a CHAR(n) and ANY_VALUE a VARCHAR(n), as
+  MySQL 8.4 sends them.
+- A grouped MIN/MAX of an ENUM or SET column next to GROUP_CONCAT,
+  JSON_ARRAYAGG or a DISTINCT aggregate (MySQL groups those by a sort) is
+  a CHAR(n) without the ENUM/SET flag, and NULLIF(x, y) has x's integer
+  type also when it is NULL (NULLIF(a = b, 0) went out as VARCHAR).
+- A window SUM/AVG of a constant DECIMAL expression adds its whole
+  value, as MySQL does (it stores only arguments that read columns in its
+  window table at their scale): SUM(CAST(1/3 AS DECIMAL(30,12)) / 7) OVER ()
+  lost its last digits.
+- String results are sized as MySQL 8.4 sizes them: counts given by
+  constant calls are read (SPACE(HEX(1)) is VARCHAR(1), SPACE(NULL) and
+  CONVERT(SPACE(NULL) USING utf8mb4) VARCHAR(0), REPEAT(s, -1) LONGTEXT),
+  SUBSTR/MID/LEFT follow MySQL's start rules and read binary functions'
+  bytes (MID(INET6_ATON(a), 1, 2) is VARBINARY(2), not LONGBLOB), a binary
+  CONCAT/CONCAT_WS/IFNULL/COALESCE/GREATEST/LEAST counts a character
+  argument at four bytes a character (CONCAT(vb, 'x') of a VARBINARY(4) is
+  VARBINARY(8)), GREATEST/LEAST of strings are strings, CAST AS BINARY
+  and _binary literals count their bytes (UPPER(CAST('Straße' AS BINARY))
+  is VARBINARY(24), not LONGBLOB) and NULLIF of strings has its first
+  argument's type.
+- ROUND/TRUNCATE of an integer count BIGINT's digits in DECIMAL
+  arithmetic, as MySQL 8.4 types them ((a - 3) + ROUND(3, 3) of a
+  DECIMAL(32,12) column is DECIMAL(34,12); it was DECIMAL(65,12)).
+- A number DEFAULT of a character column is stored as MySQL stores it:
+  a decimal keeps its scale, a double is MySQL's text of it and a negative
+  zero is '0.0' (VARCHAR DEFAULT 1.5e3 showed '1.5e3' in SHOW CREATE TABLE,
+  and DEFAULT 1.50 stored '1.5').
+- A value refused by a DATE, DATETIME or TIME column is shown in its
+  1292 message as MySQL shows it, control characters and bytes that are no
+  UTF-8 as \xHH (INSERT of b'101' into a DATE column put the raw byte into
+  the message).
+- A view's result columns carry MySQL 8.4's metadata: the view as their
+  table and the NOT NULL and NO_DEFAULT_VALUE flags of the columns they
+  read (SELECT * of a view alone names their base table, as MySQL's merged
+  view does); they went out with no table and no flags.
+- Window functions returning their argument's value (MIN, MAX, LAG,
+  LEAD, FIRST_VALUE, LAST_VALUE, NTH_VALUE of a column) have MySQL 8.4's
+  types also over no rows: they were VARCHAR in empty results and
+  COM_STMT_PREPARE probes, so binary results sent their numbers as text,
+  and MAX of a TIMESTAMP(3) or TIME(2) column was a DECIMAL; BIT_AND/OR/XOR
+  OVER are BIGINT UNSIGNED NOT NULL.
+- A select list holding a correlated scalar subquery that aggregates
+  sends the outer query's plain columns as nullable, as MySQL 8.4 does,
+  and EXISTS (...) is NOT NULL.
+- WITH ROLLUP queries send MySQL 8.4's column metadata: columns reading a
+  group column may be NULL (they were sent NOT NULL and then held NULL in
+  the super-aggregate rows), name no table, and ENUM/SET group columns are
+  CHAR (VARCHAR under ORDER BY) without the ENUM/SET flag.
+- INSERT() returns a binary string unchanged when the position is past
+  its bytes: a byte above 0x7F was counted twice, so
+  INSERT(X'E2822C', 4, 3, 'z') appended 'z'.
+- SHOW INDEX, SHOW CREATE TABLE/VIEW/TRIGGER/PROCEDURE/FUNCTION/EVENT/
+  DATABASE, SHOW DATABASES, SHOW PLUGINS, SHOW GRANTS and SHOW
+  [FULL] PROCESSLIST send MySQL 8.4's column types and NOT NULL flags
+  (Seq_in_index was a nullable BIGINT, MySQL's INT UNSIGNED NOT NULL;
+  PROCESSLIST's Id and Time were text), and SHOW FULL COLUMNS, SHOW TABLE
+  STATUS and SHOW VARIABLES/STATUS the ones MySQL's SHOW gives where they
+  differ from information_schema's (Comment TEXT, Version INT,
+  Variable_name NOT NULL).
+- information_schema columns carry MySQL 8.4's result types and NOT NULL
+  flags whatever the rows hold (an empty result sent every column as an
+  untyped nullable VARCHAR, and integer columns were typed from their
+  values: SEQ_IN_INDEX is an INT UNSIGNED NOT NULL, SQL_PATH MySQL's NULL
+  type), and SCHEMATA, TRIGGERS, INNODB_TRX and FILES list MySQL's columns
+  (DEFAULT_ENCRYPTION, ACTION_REFERENCE_OLD_ROW/NEW_ROW, lower-case trx_
+  names, all 38 FILES columns).
+- GROUP_CONCAT is typed by group_concat_max_len as MySQL 8.4 types it:
+  VARCHAR(n) up to 512 characters, else a LONG_BLOB on the wire (it was
+  always a VAR_STRING) and a text or mediumtext CREATE TABLE ... AS SELECT
+  column; binary (VARBINARY, BLOB) when its value is.
+- String functions with a constant count are sized as MySQL 8.4 reads
+  the count (SPACE(2.5) and SPACE('3x') are VARCHAR(3), SPACE(-1) and
+  LEFT(s, -1) VARCHAR(0), REPEAT('ab', '2') VARCHAR(4); they were
+  LONGTEXT), and LEFT/RIGHT with a column count keep the string's length
+  (RIGHT(s, n) of a VARCHAR(5) was TEXT).
+- A derived table's columns keep the NOT NULL flag of what they read in
+  result metadata, as MySQL 8.4's merged derived table does (SELECT x.*
+  FROM (SELECT id FROM t) x sent id nullable, and a star over a derived
+  table beside other items lost every flag), and CREATE TABLE ... AS
+  SELECT makes such a column NOT NULL without an implicit DEFAULT 0.
+- A REPLACE with an explicit AUTO_INCREMENT key on a table with BEFORE
+  INSERT triggers keeps the counter raise when deleting the conflicting
+  row fails (a BEFORE DELETE trigger's SIGNAL), as InnoDB does: the next
+  generated id followed the old counter.
+- DECIMAL precisions follow MySQL 8.4 for decimal literals and FLOOR/CEIL:
+  a written integer zero is a digit (0.5 is DECIMAL(2,1), .5
+  DECIMAL(1,1); 0.5 * 0.5 was DECIMAL(2,2) and is DECIMAL(4,2)), and
+  FLOOR/CEIL returning a BIGINT count BIGINT's digits (c - CEIL(0.5) is
+  DECIMAL(23,2) for a DECIMAL(10,2) c, not DECIMAL(11,2)).
+- Binary strings made of literals are typed as MySQL 8.4 types them:
+  `_binary 'Ab'` is VARBINARY (it was VARCHAR), a string function of a
+  hex literal is VARBINARY of its bytes (UPPER(X'E282') was LONGBLOB),
+  SOUNDEX of a binary string is binary, and FROM_BASE64 of a number or of
+  INET6_ATON is sized from it.
+- More results are typed as MySQL 8.4 types them, also from no rows (the
+  COM_STMT_PREPARE probe): ANY_VALUE(col) keeps the column's type and NOT
+  NULL (a BIGINT when MySQL groups through a temporary table), it was
+  VARCHAR; UNIX_TIMESTAMP, PERIOD_ADD, PERIOD_DIFF and FROM_DAYS of NOT
+  NULL arguments are NOT NULL; UNIX_TIMESTAMP of an integer or YEAR column
+  is a BIGINT; and IFNULL/COALESCE of integer columns take their
+  aggregated type, NULL arguments aside (COALESCE(n, NULL) is INT,
+  IFNULL(tinyint, smallint unsigned) MEDIUMINT).
+- EXTRACT(YEAR FROM d) is a signed int, as in MySQL 8.4: it was read as
+  the unsigned YEAR(d), so EXTRACT(YEAR FROM d) - 3000 failed with 1690
+  (MySQL: -976) and CREATE TABLE ... SELECT made it a YEAR column. View
+  and CHECK texts write extract(unit from x) as MySQL does. A SELECT kept
+  in a temporary table (DISTINCT, GROUP BY through one, window functions)
+  sends small integer functions as INT (DISTINCT MONTH(d)), as MySQL
+  stores them.
+- TIMESTAMP(d, t) reads its time as ADDTIME does: a date-time is NULL
+  (it was added as a time), a time before junk counts with warning 1292,
+  and a number's decimals are digits of the result (TIMESTAMP(d, 5.5) is
+  '... 00:00:05.5'); CREATE TABLE ... SELECT makes it a DATETIME of the
+  wider argument's digits (six for a string column), not TEXT.
+- DECIMAL results built on integer functions take MySQL 8.4's digits for
+  the function: AVG(MONTH(d)) is DECIMAL(6,4) and SUM(LENGTH(s))
+  DECIMAL(31,0) (both were DECIMAL(65,...)), and truth values count one
+  digit (AVG(s LIKE 'a%') is DECIMAL(5,4)). TIME_TO_SEC is an int, and
+  MIN/MAX/ANY_VALUE of an integer divide as a DECIMAL: MAX(n) / 2 is
+  1.5000, not 1.5.
+- A YEAR(x) select item is sent as MySQL 8.4 sends it: a YEAR without
+  ZEROFILL when no temporary table holds the rows (Connector/J reads
+  YEAR as a date), an INT UNSIGNED with DISTINCT, a GROUP BY through a
+  temporary table or a window function; it was always a BIGINT
+  UNSIGNED, which MySQL sends only next to aggregates without GROUP BY.
+- String functions with binary arguments are binary as MySQL 8.4
+  decides it: LPAD, RPAD, REPLACE, INSERT, SUBSTRING_INDEX and TRIM by
+  the string they change (LPAD(name, 4, varbinary_col) is VARCHAR, TRIM(x
+  FROM varbinary_col) VARBINARY), ELT/MAKE_SET/EXPORT_SET by their
+  strings, and a function of only NULL arguments is VARBINARY (CONCAT(NULL),
+  UPPER(NULL), also nested), so drivers read text or bytes as MySQL's
+  metadata says.
+- String functions are sized by MySQL 8.4's length rules in result
+  metadata and CREATE TABLE ... AS SELECT (they were TEXT): QUOTE 2n+2,
+  REPEAT n*k, SPACE k, INSERT n+m, ELT, MAKE_SET, EXPORT_SET, SOUNDEX,
+  SUBSTRING_INDEX, REGEXP_SUBSTR, HEX (16 of a number), TO_BASE64, MD5,
+  SHA1, SHA2, BIN/OCT/CONV, FORMAT, DAYNAME/MONTHNAME, INET_NTOA,
+  INET6_NTOA, BIN_TO_UUID, GET_FORMAT and DATE_FORMAT/TIME_FORMAT (from
+  the format: %M/%W 64, %a/%b 32, %H/%k 7; ten per character of a
+  format known per row); lengths known only per row
+  (SPACE(n), REPEAT(s, n), LPAD(s, n, ...), REGEXP_REPLACE) are
+  LONGTEXT, as MySQL types them.
+- Results read from no rows (COM_STMT_PREPARE probes, empty tables,
+  CREATE TABLE ... AS SELECT) take MySQL 8.4's types: RAND() and CAST(x
+  AS DOUBLE/REAL) are DOUBLE (were VARCHAR), IS_IPV4/IS_IPV6/
+  IS_IPV4_COMPAT/IS_IPV4_MAPPED/IS_UUID integers, NULLIF/IF/COALESCE of
+  VARCHAR columns the column's VARCHAR(n) (NULLIF of a character column
+  was DOUBLE); and FIELD, INTERVAL, the IS_IPV4 family, LIKE, IN lists,
+  REGEXP, LOCATE/INSTR/POSITION, FIND_IN_SET, STRCMP, ORD, CRC32,
+  BIT_COUNT, REGEXP_INSTR/LIKE, MAKE_SET and number casts of NOT NULL
+  operands are NOT NULL, as MySQL declares them.
+- A GROUP BY that MySQL 8.4 groups in a temporary table (no index read
+  of the GROUP BY columns, no DISTINCT aggregate, GROUP_CONCAT or WITH
+  ROLLUP; grouped joins and derived tables too) adds each SUM/AVG argument rounded to its
+  DECIMAL scale, capped at 30, as that table's field stores it:
+  AVG(h / 70000) by group is 0.0000715000 where each quotient's digits
+  past the sixth were summed (0.0000714280). Ungrouped aggregates and
+  index reads keep the unrounded values, as in MySQL.
+- UNHEX and FROM_BASE64 results are sized from their argument's bytes as
+  MySQL 8.4 sizes them (a character string's characters count four
+  bytes; FROM_BASE64 is three quarters of it, rounded down): UNHEX of a
+  VARCHAR(10) is VARBINARY(20), not VARBINARY(5). A predicate inside a
+  string function is one character long (CONCAT(a = b) is VARCHAR(1),
+  was TEXT in CREATE TABLE ... AS SELECT).
+- CREATE TABLE ... AS SELECT gives JSON functions' text MySQL 8.4's
+  column types and collations: JSON_QUOTE(x) is VARCHAR(6n + 2),
+  JSON_TYPE VARCHAR(17) and JSON_VALUE without RETURNING VARCHAR(512)
+  (all were `text`), JSON_VALUE's text is utf8mb4_0900_bin and JSON
+  text (`->>`, JSON_UNQUOTE, JSON_QUOTE, JSON_PRETTY, CONCAT(j, ...))
+  utf8mb4_bin, also for derived-table columns.
+
+## [0.12.0] - 2026-12-26
+
+### Changed
+
+- **Breaking (MySQL 8.4 parity, `#13`):** `DefaultCollation` is now
+  `utf8mb4_0900_ai_ci` instead of `utf8mb4_bin`. Explicit `COLLATE` clauses,
+  persisted table collations, explicit `binary` / `SET NAMES binary`
+  collations, and case-sensitive `information_schema` identifier columns
+  (`TABLE_NAME`, `TABLE_SCHEMA`, etc.) remain byte-wise (`utf8mb4_bin`).
+
+### Fixed
+
+- Restored the MySQL 8.4 `6125` (`HY000`) unique-parent foreign key check
+  in `pkg/catalog/catalog_ddl.go` and `pkg/protocol/mysql_errors.go` (`#32`).
+- A JSON extraction (j->'$.k', JSON_EXTRACT) of a string written to a JSON
+  column stores that string, as MySQL 8.4 does: INSERT ... VALUES and
+  INSERT ... SELECT (also through a scalar subquery, a derived table or a
+  UNION), UPDATE ... SET q = q->'$.k' and CREATE TABLE ... AS SELECT failed
+  with 3140 "Invalid JSON text", since the string's bare text was parsed
+  as JSON; an extracted double such as 2.0 stays a DOUBLE (INSERT ...
+  SELECT stored the integer 2).
+- COLLATION() of JSON_UNQUOTE and `->>` results is utf8mb4_bin and of
+  JSON_VALUE utf8mb4_0900_bin, as in MySQL 8.4 (they reported the
+  connection's collation).
+- Strings read from a JSON value are LONGTEXT in result metadata and CREATE
+  TABLE ... AS SELECT, as MySQL 8.4 types them: JSON_UNQUOTE(j),
+  j->>'$.k', CAST(j AS CHAR), CONCAT(j, 'x'), JSON_PRETTY and functions of
+  them (they were VARCHAR, and CTAS made `text` of j->>'$.k'); expression
+  results that long go out as MySQL's LONG_BLOB/MEDIUM_BLOB types while
+  table columns stay BLOB. 1 MEMBER OF (j) and JSON_OVERLAPS of NOT NULL
+  arguments are NOT NULL, and text that is no JSON read through `->`,
+  `->>` or JSON_UNQUOTE(JSON_EXTRACT()) fails with MySQL's 3141 instead of
+  error 1105 with Go's decoder text.
+- JSON_VALUE without RETURNING returns the scalar's JSON text, a VARCHAR,
+  as MySQL 8.4 does: JSON_VALUE('{"a": 1e2}', '$.a') is '100.0' (it was
+  the integer 100), 2.0 stays '2.0', integers past BIGINT stay exact and
+  a JSON-typed document's DECIMAL keeps its scale (JSON_OBJECT('a', 1.50)
+  gives '1.50'). With RETURNING SIGNED/UNSIGNED a JSON string that is no
+  integer ("1.5", "1e1") is a conversion error (NULL ON ERROR) instead of
+  its leading digits, while a JSON number still rounds.
+- SHOW CREATE TABLE and information_schema.COLUMNS show a literal
+  DEFAULT as the column stores it, as MySQL 8.4: hex and bit literals by
+  the column's type (INT DEFAULT 0x41 is '65', CHAR 'A', YEAR '2065'; it
+  was written `DEFAULT (X'41')`, an expression default once reloaded),
+  YEAR DEFAULT 0 as '0000' (it showed '2000'), DATE DEFAULT 101 as
+  '2000-01-01', TIME DEFAULT TRUE as '00:00:01', BIT defaults as b'..',
+  BINARY/VARBINARY ones in hex (COLUMN_DEFAULT), FLOAT ones at six digits
+  and quoted numbers with spaces at the column's scale. TRUE/FALSE as a
+  DATE/DATETIME/TIMESTAMP, ENUM or SET default and a numeric string as a
+  SET default are refused (1067).
+- CREATE/ALTER TABLE refuse a zero-date DEFAULT (1067 under
+  NO_ZERO_DATE) only for DATE/DATETIME/TIMESTAMP columns: TIME DEFAULT
+  '10:00:00' (read as the date 2010-00-00) and VARCHAR DEFAULT
+  '0000-00-00' were refused.
+- ALTER TABLE renames may take names other renames of the statement free
+  (`CHANGE d a INT, CHANGE a x INT`, `RENAME COLUMN b TO c, RENAME COLUMN
+  c TO b`), as in MySQL; they failed with 1060.
+- ALTER TABLE reports a missing CHECK of DROP/ALTER CHECK (3821) before
+  anything else, an AFTER naming a column the new column list lacks
+  (renamed, dropped, added later or the column itself, 1054) with the
+  MODIFY/CHANGE errors in statement order, ALTER/RENAME COLUMN's 1054
+  after them, and DROP FOREIGN KEY's 1091 among the other drops in
+  statement order, as MySQL 8.4; single-action statements too.
+- SUM of DECIMAL values with more decimals than a float64 carries
+  (products of DECIMAL(65,30) columns) is exact on every path, as MySQL's
+  (-0.00000771000256999743, not ...97431): the SUM paths now know the
+  argument's DECIMAL scale, as AVG's did.
+- ALTER TABLE ... MODIFY c ... UNIQUE over repeated values fails with
+  MySQL's 1062 naming the key the column's UNIQUE becomes (`b_3`); it was
+  an unmapped 1105.
+- ALTER TABLE reports its definition errors in MySQL's order before it
+  copies any row: the column actions' 1054, then 1091 for DROP COLUMN
+  and DROP INDEX in statement order, 1176, a repeated column name (1060)
+  and each added key's 1061 or 1072; a MODIFY's conversion error (1366)
+  came first. A single RENAME INDEX of a missing key is 1176 before its
+  new name's 1061.
+- `BINARY x` of a number is the binary string of its text, as CAST(x AS
+  BINARY) and MySQL give it (`HEX(BINARY 5)` is 35, a VARBINARY column).
+- A binary literal or constant binary function compared with, NULLIF'd
+  or concatenated to text whose collation wins (a character or ENUM
+  column, CAST AS CHAR) fails with 3854 when its bytes are no UTF-8, as
+  MySQL converts it to the text's character set.
+- FLOOR/CEIL of a DECIMAL with more than 18 digits (its integer digits,
+  one more with a fraction) is a DECIMAL(n,0) on the wire, as in MySQL
+  (`CEIL(a)` of a DECIMAL(32,12) is DECIMAL(21,0)); it was a BIGINT.
+- The negation of text (`-CONCAT(d)`, `-s` of a character column) is a
+  DOUBLE, as in MySQL: window and grouped AVG/SUM of it added DECIMALs.
+- An ALTER TABLE whose RENAME INDEX or ALTER INDEX names a key the table
+  lacks, drops or renames in the same statement fails with 1176 before
+  it copies rows (1366) or names its added keys (1061), as MySQL does;
+  ALTER INDEX of a key renamed in the statement, by either name, was
+  accepted.
+- ALTER TABLE ... ADD CHECK validates the stored rows against the
+  declared checks only: an ENUM's error value '' no longer fails it with
+  1265, as MySQL keeps the value.
+- ALTER TABLE ... MODIFY of an ENUM or SET column to YEAR converts each
+  value's position or bit mask ('a' is 2001), as MySQL does; it failed
+  with 1366.
+- A CREATE TABLE with a second primary key reports 1068 when MySQL's key
+  checks reach it in definition order: a duplicate key name (1061) or a
+  bad prefix (1089) of an earlier key comes first, and 1068 comes before
+  the AUTO_INCREMENT key check (1075).
+- ALTER TABLE ... MODIFY of a primary key column to TEXT/BLOB or JSON
+  with NULL reports the key's 1170/3152 before 1171, as MySQL does.
+- A non-strict write of text to a TIME column keeps the fraction of the
+  time it starts with ('1.5x' is 00:00:01.5, '12:30.5x' 12:30:00.5),
+  rounded to the column's digits, and stores 00:00:00 when an exponent
+  follows the time's digits ('12e5x'), as MySQL does; '1.e1' is no
+  exponent number (1292 when strict).
+- ABS, ROUND and TRUNCATE of an integer count as integer operands in
+  DECIMAL result scales: `ABS(3) + d` is sent with d's scale
+  (8.370000...), as MySQL does; so does COALESCE(NULL, 3).
+- Window SUM/AVG of a DECIMAL expression add each value at the
+  expression's scale, as MySQL's window buffer stores it
+  (`AVG(0.1 / b) OVER ()`).
+- A DOUBLE divided by an exact DECIMAL value (more than 15 significant
+  digits) is a DOUBLE, as in MySQL: `1e0 / d` returned DECIMAL division's
+  four digits (-0.0002 instead of -0.00021336449455441528).
+
+## [0.11.0] - 2026-12-26
+
+### Changed
+
+- **Breaking (MySQL 8.4 parity, `#12`):** `INT` and `INTEGER` now enforce
+  MySQL's 32-bit signed (`-2147483648..2147483647`) and unsigned
+  (`0..4294967295`) ranges with MySQL's `1264` (`Out of range value for
+  column '...'`) error. Use `BIGINT` for 64-bit integers.
+- **Breaking (MySQL 8.4 parity, `#32`):** Foreign keys referencing a
+  non-unique parent key are now rejected with error `6125` (`HY000`), and
+  `@@restrict_fk_on_non_standard_key` reports `1`.
+
+### Fixed
+
+- In-memory databases opened with `InMemory: true` and a non-`:memory:`
+  virtual path no longer write `auto.cnf` to disk.
+- ALTER TABLE ... ADD COLUMN of a STORED generated column (a table
+  copy) refuses the zero dates the table's other columns hold in a
+  strict session (1292), as MySQL 8.4 does.
+- A derived table, CTE or set operation reading a BIGINT/INT UNSIGNED
+  column keeps it unsigned, so `u - 1` of 0 over it is 1690 as in MySQL
+  (it returned -1); 1690 messages name a single-table statement's columns
+  by their table (`db`.`t`.`c`), as MySQL does.
+- A derived table or CTE whose columns repeat a name is 1060 and two
+  derived tables of one alias are 1066, as in MySQL; a missing table
+  inside a derived table is 1146 (was 1105).
+- INSERT ... ON DUPLICATE KEY UPDATE through a WITH CHECK OPTION view
+  reports a value the row's column refuses (1366) before the check
+  option, as MySQL does.
+- The 1411 warnings of UNHEX/INET functions carry code 1411 over the
+  MySQL protocol (were 1366/1105).
+- WITH ROLLUP subtotals and the grand total add their rows in the order
+  MySQL groups them (sorted by the whole GROUP BY list, or in the key
+  order of an index leading with it), so GROUP_CONCAT without ORDER BY
+  and STD/VARIANCE/floating sums agree with MySQL at every level; a
+  GROUP BY with JSON_ARRAYAGG or JSON_OBJECTAGG is sorted, never read
+  through an index, as MySQL plans it.
+- An enforced ALTER TABLE ADD CHECK or ALTER CHECK ... ENFORCED refuses
+  the zero dates the rows hold in a strict session (1292), as MySQL's
+  table copy does; MODIFY of a DATE/DATETIME/TIMESTAMP column to TIME
+  keeps each value's time (zero dates included, was 1292), and columns
+  one ALTER converts together are no longer refused by each other's
+  conversion.
+- ALTER TABLE MODIFY from an integer, DECIMAL or floating column to
+  DATE/DATETIME/TIMESTAMP converts each value through its text, as
+  MySQL's copy does: INT 121 is no date (0000-00-00, 1265), DECIMAL(10,2)
+  12 is '12.00' in the error, a FLOAT its six digits.
+- MAKETIME rounds a seconds argument with more than six fractional
+  digits to microseconds after checking the whole seconds, carrying into
+  the minute (MAKETIME(0, 0, 59.9999999) is 00:01:00.000000, was NULL),
+  with MySQL's two warnings when the carry passes 838:59:59.
+- UNHEX, INET_ATON, INET6_ATON, INET6_NTOA and INET_NTOA warn 1411 for
+  an argument that is no value of their kind, naming it as MySQL prints
+  it (an error in a strict data change); INET_NTOA rounds a fractional
+  argument and reads text by its leading integer, and INET6_ATON no
+  longer trims spaces.
+- ALTER TABLE MODIFY of a DATE, DATETIME or TIME column to YEAR reads
+  each value as its number, as MySQL's copy does: a date is out of range
+  (1264 when strict, 0000 otherwise) instead of becoming its year.
+- A REPLACE whose holder's BEFORE DELETE trigger refuses the delete uses
+  up the row's AUTO_INCREMENT value, as InnoDB's insert attempt does (a
+  generated value is taken, an explicit one raises the counter).
+- A view's check option checks only the rows an UPDATE changes: with
+  ORDER BY ... LIMIT the rows the limit picks, and in a multi-table
+  UPDATE the joined row a changed row takes its values from (the first
+  match), as MySQL does; every matched row or joined pair was checked,
+  failing UPDATEs MySQL runs.
+- Errors raised while evaluating a WHERE, a GROUP BY expression or an
+  aggregate's argument reach MySQL clients with the expression's own
+  message, as MySQL sends them, without the engine's wrapper ("failed to
+  evaluate aggregate expression in table t: ...", "WHERE evaluation
+  error: ...").
+- A DECIMAL division whose divisor is ABS, IFNULL, COALESCE, GREATEST,
+  LEAST, NULLIF, IF, CASE or a scalar subquery of a quotient divides by
+  the value passed on, as MySQL does (1/ABS(1/3) divided by the shown
+  0.3333 and gave 3.0003; it is 3.000000003000000003).
+- A string literal or parameter that is not wholly a number, compared
+  with a number, warns once per statement (it warned once per row), and
+  the warning says DECIMAL next to a DECIMAL-typed column expression, as
+  MySQL converts the constant before reading rows.
+- A DOUBLE past BIGINT written to a BIT column saturates as in MySQL
+  (1e20 into BIT(64) stores 0x7FFFFFFFFFFFFFFF; a narrower BIT is 1406,
+  it was 1264).
+- A DOUBLE written to a BINARY(n) or VARBINARY(n) column is MySQL's
+  my_gcvt text in n characters, as for CHAR(n) (-2.5e0 into BINARY(3) was
+  1406), and PI() expressions count as DOUBLEs when written to character
+  columns (PI() into CHAR(6) is '3.1416'; it was 1406).
+- A prepared statement parameter bound as a number or boolean written to
+  a JSON column is refused with 3140, as MySQL types it by its binary
+  protocol type (node mysql2 and go-sql-driver send numbers so); string
+  parameters stay JSON text.
+- A strict UPDATE whose WHERE reads a row's text as a number with junk
+  fails with that 1292 before the row's too long new value (1406), as
+  MySQL stops at the conversion.
+- CREATE TABLE reports a bad key prefix length (1089) and a repeated key
+  name (1061) for the first key giving one in definition order, the name
+  first for a key giving both, as MySQL prepares its keys.
+- WITH LOCAL CHECK OPTION and views without a check option under one
+  follow MySQL: a LOCAL view checks only its own WHERE and a view without
+  one checks the WHERE of views below it only under a CASCADED view
+  (every view's WHERE was checked once any view had a check option), and
+  a value the column refuses is reported before the check option fails.
+- REPLACE through a view that would replace a row the view does not show
+  fails with MySQL's 3059; a view's check option reads the value the column
+  stores (2.5 into an INT is 3), and a multi-table UPDATE writing a WITH
+  CHECK OPTION view checks the rows it changes (UPDATE IGNORE skips them).
+- INSERT ... ON DUPLICATE KEY UPDATE through a WITH CHECK OPTION view
+  checks the updated row too, VALUES() of a renamed view column reads its
+  base column (it failed with "column not present"), and a multi-table
+  UPDATE may write a view over inner joins (it was 1288). An update that
+  changes nothing is not checked, and a value its column refuses is
+  reported first, as in MySQL.
+- ABS, ROUND, TRUNCATE and FLOOR of TRUE or a predicate are BIGINT, as in
+  MySQL 8.4; ABS(TRUE) and ROUND(1 = 1) were DOUBLE.
+- An ALTER TABLE that MySQL 8.4 runs by copying the table (a column type
+  change) refuses zero dates stored in other columns under a strict
+  session's NO_ZERO_DATE / NO_ZERO_IN_DATE (1292 naming the column and
+  row), and without strict mode keeps them with warning 1264, a zero
+  month or day becoming the zero date; it copied them silently.
+- CREATE TABLE reports a bad key prefix length (1089) before a foreign
+  key column type mismatch (3780), as MySQL 8.4 prepares keys first.
+- The text '0' (a short digit string of zeros) written to an ENUM column
+  stores the error value '' without an error, as MySQL 8.4 reads it as
+  the index 0, and ALTER TABLE ... MODIFY of a number column holding 0 to
+  ENUM does the same; both failed with 1265.
+- An extracted JSON number (JSON_EXTRACT, ->) written to a CHAR, VARCHAR
+  or TEXT column is its JSON text, as in MySQL 8.4: 1 was stored as '"1"'
+  and 2.5 refused as too long for CHAR(4).
+- A negative number written to a YEAR column is out of range (1264) as in
+  MySQL 8.4 even when it rounds or truncates to zero (-0.3, -0.3e0); it
+  stored the year 0000.
+- ALTER TABLE ... MODIFY of a text column to DECIMAL words its
+  conversions as MySQL 8.4's copy does: text without a leading number is
+  1366 "Incorrect DECIMAL value: '0' for column '' at row -1", one with
+  junk after a number 1292 "Truncated incorrect DECIMAL value" in strict
+  mode and quiet otherwise.
 - ADDTIME/SUBTIME of a string or number first argument, a string in
   MySQL 8.4, is a DOUBLE in arithmetic (9223372036854775807 * ADDTIME(0,
   100) is 9.223372036854776e20, not 1690) and keeps its own digits in

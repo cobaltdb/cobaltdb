@@ -169,7 +169,7 @@ func (p *Parser) parseSignal() (Statement, error) {
 	if cond, ok := p.conditions[strings.ToLower(p.current().Literal)]; ok && !isKeywordIdentifier(p.current(), "SQLSTATE") {
 		// SIGNAL name of a DECLARE name CONDITION FOR SQLSTATE '...'.
 		if !strings.HasPrefix(cond, "SQLSTATE:") {
-			return nil, fmt.Errorf("SIGNAL needs a condition declared with an SQLSTATE: %s", p.current().Literal)
+			return nil, fmt.Errorf("SIGNAL/RESIGNAL can only use a CONDITION defined with SQLSTATE") //nolint:staticcheck // MySQL's message (1646)
 		}
 		state = Token{Type: TokenString, Literal: cond[len("SQLSTATE:"):]}
 		p.advance()
@@ -188,24 +188,46 @@ func (p *Parser) parseSignal() (Statement, error) {
 		}
 	}
 	if len(state.Literal) != 5 || strings.HasPrefix(state.Literal, "00") {
-		return nil, fmt.Errorf("bad SQLSTATE: '%s'", state.Literal)
+		return nil, fmt.Errorf("Bad SQLSTATE: '%s'", state.Literal) //nolint:staticcheck // MySQL's message (1407)
 	}
 	stmt := &SignalStmt{SQLState: state.Literal, Resignal: resignal}
 	return stmt, p.parseSignalItems(stmt)
 }
 
+// signalItemNames are SIGNAL's condition information items.
+var signalItemNames = map[string]bool{
+	"CLASS_ORIGIN": true, "SUBCLASS_ORIGIN": true, "MESSAGE_TEXT": true, "MYSQL_ERRNO": true,
+	"CONSTRAINT_CATALOG": true, "CONSTRAINT_SCHEMA": true, "CONSTRAINT_NAME": true,
+	"CATALOG_NAME": true, "SCHEMA_NAME": true, "TABLE_NAME": true, "COLUMN_NAME": true, "CURSOR_NAME": true,
+}
+
 // parseSignalItems parses SIGNAL's [SET item = expr, ...].
 func (p *Parser) parseSignalItems(stmt *SignalStmt) error {
 	if p.match(TokenSet) {
+		seen := map[string]bool{}
 		for {
-			name := strings.ToUpper(p.current().Literal)
+			nameTok := p.current()
+			name := strings.ToUpper(nameTok.Literal)
+			if !signalItemNames[name] {
+				return syntaxErrorAt(fmt.Errorf("unknown condition information item %s", nameTok.Literal), p.input, nameTok)
+			}
+			if seen[name] {
+				return fmt.Errorf("Duplicate condition information item '%s'", name) //nolint:staticcheck // MySQL's message (1641)
+			}
+			seen[name] = true
 			p.advance()
 			if _, err := p.expect(TokenEq); err != nil {
 				return err
 			}
+			valueTok, start := p.current(), p.pos
 			value, err := p.parseExpression()
 			if err != nil {
 				return err
+			}
+			if p.pos-start != 1 {
+				// A literal, a variable or a parameter: MySQL's
+				// signal_allowed_expr takes no other expression.
+				return syntaxErrorAt(fmt.Errorf("SIGNAL takes a literal or a variable"), p.input, valueTok)
 			}
 			switch name {
 			case "MESSAGE_TEXT":

@@ -735,57 +735,49 @@
     {
       "id": "P01-INTEGER-RANGE",
       "task": "#12",
-      "description": "INTEGER is MySQL's 32-bit INT: 2147483648 is out of range in strict mode.",
+      "description": "INTEGER is MySQL's 32-bit INT: 2147483648 is out of range in strict mode on both servers.",
       "steps": [
         {"sql": "CREATE TABLE ints (i INTEGER)", "expect": {"affected": 0}},
         {"sql": "INSERT INTO ints VALUES (2147483648)",
-         "mysql": {"error": {"code": 1264, "sqlstate": "22003"}, "warnings": [{"level": "Error", "code": 1264}]},
-         "cobaltdb": {"affected": 1}},
+         "expect": {"error": {"code": 1264, "sqlstate": "22003"}, "warnings": [{"level": "Error", "code": 1264}]}},
         {"sql": "SELECT i FROM ints", "order": "unordered",
-         "mysql": {"rows": []},
-         "cobaltdb": {"rows": [["2147483648"]]}}
+         "expect": {"rows": []}}
       ]
     },
     {
       "id": "P01-INTEGER-RANGE-NONSTRICT",
       "task": "#12",
-      "description": "The INTEGER range difference under an empty sql_mode: MySQL clips to 2147483647 with warning 1264, CobaltDB stores the value without a warning (a live warning mismatch).",
+      "description": "INTEGER range under an empty sql_mode: both servers clip to 2147483647 with warning 1264.",
       "steps": [
         {"sql": "CREATE TABLE ints_lenient (i INTEGER)", "expect": {"affected": 0}},
         {"sql": "SET SESSION sql_mode = ''", "expect": {"affected": 0}},
         {"sql": "INSERT INTO ints_lenient VALUES (2147483648)",
-         "mysql": {"affected": 1, "warnings": [{"level": "Warning", "code": 1264}]},
-         "cobaltdb": {"affected": 1}},
+         "expect": {"affected": 1, "warnings": [{"level": "Warning", "code": 1264}]}},
         {"sql": "SELECT i FROM ints_lenient", "order": "unordered",
-         "mysql": {"rows": [["2147483647"]]},
-         "cobaltdb": {"rows": [["2147483648"]]}}
+         "expect": {"rows": [["2147483647"]]}}
       ]
     },
     {
       "id": "P01-DEFAULT-COLLATION",
       "task": "#13",
-      "description": "A column without COLLATE takes the default collation; MySQL's is utf8mb4_0900_ai_ci, so 'A' matches a stored 'a'.",
+      "description": "A column without COLLATE takes the default collation utf8mb4_0900_ai_ci on both servers, so 'A' matches a stored 'a'.",
       "steps": [
         {"sql": "CREATE TABLE default_text (s VARCHAR(20))", "expect": {"affected": 0}},
         {"sql": "INSERT INTO default_text VALUES ('a')", "expect": {"affected": 1}},
         {"sql": "SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_NAME = 'default_text' AND COLUMN_NAME = 's'", "order": "ordered",
-         "mysql": {"rows": [["utf8mb4_0900_ai_ci"]]},
-         "cobaltdb": {"rows": [["utf8mb4_bin"]]}},
+         "expect": {"rows": [["utf8mb4_0900_ai_ci"]]}},
         {"sql": "SELECT COUNT(*) FROM default_text WHERE s = 'A'", "order": "ordered",
-         "mysql": {"rows": [["1"]]},
-         "cobaltdb": {"rows": [["0"]]}}
+         "expect": {"rows": [["1"]]}}
       ]
     },
     {
       "id": "P01-SCHEMA-NAMESPACE",
       "task": "#14",
-      "description": "An unqualified table name read from a second schema: MySQL has no such table there; standalone CobaltDB shares one namespace. First observed by this runner: CREATE DATABASE reports 1 affected row in MySQL and 0 in standalone CobaltDB (pinned under #14).",
+      "description": "An unqualified table name read from a second schema: MySQL has no such table there; standalone CobaltDB shares one namespace unless -multi-database is enabled (#14). CREATE DATABASE reports 1 affected row on both.",
       "steps": [
         {"sql": "CREATE TABLE ns_probe (id INT PRIMARY KEY)", "expect": {"affected": 0}},
         {"sql": "INSERT INTO ns_probe VALUES (1), (2)", "expect": {"affected": 2}},
-        {"sql": "CREATE DATABASE parity_second",
-         "mysql": {"affected": 1},
-         "cobaltdb": {"affected": 0}},
+        {"sql": "CREATE DATABASE parity_second", "expect": {"affected": 1}},
         {"sql": "USE parity_second", "expect": {"affected": 0}},
         {"sql": "SELECT COUNT(*) FROM ns_probe", "order": "ordered",
          "mysql": {"error": {"code": 1146, "sqlstate": "42S02"}, "warnings": [{"level": "Error", "code": 1146}]},
@@ -795,19 +787,17 @@
     {
       "id": "P01-REPEATABLE-READ",
       "task": "#15-18",
-      "description": "Plain repeat reads in a transaction on connection a across connection b's committed update. Each step finishes before the next starts.",
+      "description": "Plain repeat reads in a transaction on connection a across connection b's committed update. Both servers default to REPEATABLE-READ and keep connection a's first read view.",
       "steps": [
         {"sql": "CREATE TABLE rr_probe (id INT PRIMARY KEY, label VARCHAR(20))", "expect": {"affected": 0}},
         {"sql": "INSERT INTO rr_probe VALUES (1,'one'), (2,'two')", "expect": {"affected": 2}},
         {"conn": "a", "sql": "SELECT @@transaction_isolation", "order": "ordered",
-         "mysql": {"rows": [["REPEATABLE-READ"]]},
-         "cobaltdb": {"rows": [["READ-COMMITTED"]]}},
+         "expect": {"rows": [["REPEATABLE-READ"]]}},
         {"conn": "a", "sql": "START TRANSACTION", "timeout_ms": 10000, "expect": {"affected": 0}},
         {"conn": "a", "sql": "SELECT label FROM rr_probe WHERE id = 1", "order": "ordered", "timeout_ms": 10000, "expect": {"rows": [["one"]]}},
         {"conn": "b", "sql": "UPDATE rr_probe SET label = 'changed' WHERE id = 1", "timeout_ms": 10000, "expect": {"affected": 1}},
         {"conn": "a", "sql": "SELECT label FROM rr_probe WHERE id = 1", "order": "ordered", "timeout_ms": 10000,
-         "mysql": {"rows": [["one"]]},
-         "cobaltdb": {"rows": [["changed"]]}},
+         "expect": {"rows": [["one"]]}},
         {"conn": "a", "sql": "COMMIT", "timeout_ms": 10000, "expect": {"affected": 0}},
         {"conn": "a", "sql": "SELECT label FROM rr_probe WHERE id = 1", "order": "ordered", "expect": {"rows": [["changed"]]}}
       ]
@@ -824,20 +814,19 @@
     {
       "id": "P01-ST-UNION",
       "task": "#28",
-      "description": "ST_Union of two adjacent Cartesian line strings: the same WKT on both servers (ST_Union was 1305 before CobaltDB's overlay), but MySQL sends an ST_AsText result as LONGTEXT (MYSQL_TYPE_LONG_BLOB, as every text expression past 16 MB) and CobaltDB as TEXT (MYSQL_TYPE_BLOB, as a table's TEXT column); CREATE TABLE ... AS SELECT makes it longtext on both.",
+      "description": "ST_Union of two adjacent Cartesian line strings: both servers return the same WKT and send ST_AsText as LONGTEXT (MYSQL_TYPE_LONG_BLOB).",
       "steps": [
         {"sql": "SELECT ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(1 0,2 0)')))", "order": "ordered",
-         "mysql": {"types": ["LONGTEXT"], "rows": [["MULTILINESTRING((0 0,1 0),(1 0,2 0))"]]},
-         "cobaltdb": {"types": ["TEXT"], "rows": [["MULTILINESTRING((0 0,1 0),(1 0,2 0))"]]}}
+         "expect": {"types": ["LONGTEXT"], "rows": [["MULTILINESTRING((0 0,1 0),(1 0,2 0))"]]}}
       ]
     },
     {
       "id": "P01-V84-AUTH-DEFAULTS",
       "task": "#20",
-      "description": "Authentication defaults visible to clients. 8.4.0 removed default_authentication_plugin (1193) and disabled mysql_native_password; 8.0.46 still has the variable (caching_sha2_password, deprecation warning 1287) and the plugin ACTIVE. CobaltDB reports mysql_native_password, an ACTIVE native plugin and no authentication_policy.",
+      "description": "Authentication defaults visible to clients. 8.4.0 removed default_authentication_plugin (1193) and disabled mysql_native_password; 8.0.46 still has the variable (caching_sha2_password, deprecation warning 1287) and the plugin ACTIVE. CobaltDB defaults to caching_sha2_password, reports authentication_policy '*,,', and keeps mysql_native_password ACTIVE for legacy clients.",
       "steps": [
-        {"sql": "SELECT @@default_authentication_plugin", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [["mysql_native_password"]]}, "mysql_versions": {"8.0": {"rows": [["caching_sha2_password"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
-        {"sql": "SELECT @@authentication_policy", "order": "ordered", "mysql": {"rows": [["*,,"]]}, "cobaltdb": {"rows": [[null]]}},
+        {"sql": "SELECT @@default_authentication_plugin", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [["caching_sha2_password"]]}, "mysql_versions": {"8.0": {"rows": [["caching_sha2_password"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
+        {"sql": "SELECT @@authentication_policy", "order": "ordered", "expect": {"rows": [["*,,"]]}},
         {"sql": "SELECT PLUGIN_NAME, PLUGIN_STATUS FROM information_schema.PLUGINS WHERE PLUGIN_NAME = 'mysql_native_password'", "order": "ordered", "mysql": {"rows": [["mysql_native_password", "DISABLED"]]}, "cobaltdb": {"rows": [["mysql_native_password", "ACTIVE"]]}, "mysql_versions": {"8.0": {"rows": [["mysql_native_password", "ACTIVE"]]}}}
       ]
     },
@@ -849,16 +838,16 @@
         {"sql": "SELECT @@expire_logs_days", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [[null]]}, "mysql_versions": {"8.0": {"rows": [["0"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
         {"sql": "SELECT @@have_ssl", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [["DISABLED"]]}, "mysql_versions": {"8.0": {"rows": [["YES"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
         {"sql": "SELECT @@binlog_transaction_dependency_tracking", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [[null]]}, "mysql_versions": {"8.0": {"rows": [["COMMIT_ORDER"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
-        {"sql": "SELECT @@restrict_fk_on_non_standard_key", "order": "ordered", "mysql": {"rows": [["1"]]}, "cobaltdb": {"rows": [[null]]}, "mysql_versions": {"8.0": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}}}
+        {"sql": "SELECT @@restrict_fk_on_non_standard_key", "order": "ordered", "expect": {"rows": [["1"]]}, "mysql_versions": {"8.0": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}}}
       ]
     },
     {
       "id": "P01-V84-RESERVED-WORDS",
       "task": "#32",
-      "description": "8.4.0 reserves QUALIFY and TABLESAMPLE and drops MASTER_BIND (reserved in 8.0); MANUAL is nonreserved since 8.4.11. CobaltDB accepts all four as column names.",
+      "description": "8.4.0 reserves QUALIFY and TABLESAMPLE and drops MASTER_BIND (reserved in 8.0); MANUAL is nonreserved since 8.4.11. CobaltDB matches 8.4 on all four.",
       "steps": [
-        {"sql": "CREATE TABLE kw_qualify (qualify INT)", "mysql": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0}}},
-        {"sql": "CREATE TABLE kw_tablesample (tablesample INT)", "mysql": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0}}},
+        {"sql": "CREATE TABLE kw_qualify (qualify INT)", "expect": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "mysql_versions": {"8.0": {"affected": 0}}},
+        {"sql": "CREATE TABLE kw_tablesample (tablesample INT)", "expect": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "mysql_versions": {"8.0": {"affected": 0}}},
         {"sql": "CREATE TABLE kw_master_bind (master_bind INT)", "expect": {"affected": 0}, "mysql_versions": {"8.0": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}}},
         {"sql": "CREATE TABLE kw_manual (manual INT)", "expect": {"affected": 0}}
       ]
@@ -866,22 +855,22 @@
     {
       "id": "P01-V84-SYNTAX-REMOVALS",
       "task": "#32",
-      "description": "Syntax 8.4 refuses that 8.0.46 accepts with a deprecation warning (LOCK TABLES ... LOW_PRIORITY WRITE: 1287, refused by CobaltDB too; $ starting an unquoted identifier: 1681, which CobaltDB accepts silently), and a version comment without a space, which all three accept with warning 4164 and name by its expanded text.",
+      "description": "Syntax 8.4 refuses that 8.0.46 accepts with a deprecation warning (LOCK TABLES ... LOW_PRIORITY WRITE: 1287; $ starting an unquoted identifier with multiple $: 1681), both refused by CobaltDB with 1064, and a version comment without a space, which all three accept with warning 4164 and name by its expanded text.",
       "steps": [
         {"sql": "CREATE TABLE lock_probe (id INT)", "expect": {"affected": 0}},
         {"sql": "LOCK TABLES lock_probe LOW_PRIORITY WRITE", "expect": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "mysql_versions": {"8.0": {"affected": 0, "warnings": [{"level": "Warning", "code": 1287}]}}},
         {"sql": "UNLOCK TABLES", "expect": {"affected": 0}},
-        {"sql": "SELECT 1 AS $a$", "order": "ordered", "mysql": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "cobaltdb": {"rows": [["1"]]}, "mysql_versions": {"8.0": {"rows": [["1"]], "warnings": [{"level": "Warning", "code": 1681}]}}},
+        {"sql": "SELECT 1 AS $a$", "order": "ordered", "expect": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "mysql_versions": {"8.0": {"rows": [["1"]], "warnings": [{"level": "Warning", "code": 1681}]}}},
         {"sql": "SELECT 1 /*!80000+1*/", "order": "ordered", "expect": {"columns": ["1 +1"], "rows": [["2"]], "warnings": [{"level": "Warning", "code": 4164}]}}
       ]
     },
     {
       "id": "P01-V84-DDL-RESTRICTIONS",
       "task": "#32",
-      "description": "8.4.0 DDL restrictions: a foreign key to a non-unique key is 6125 (restrict_fk_on_non_standard_key=ON) and FLOAT AUTO_INCREMENT is 1063; 8.0.46 accepts both (the latter with warning 3856). CobaltDB accepts the foreign key and refuses FLOAT AUTO_INCREMENT with 1063.",
+      "description": "8.4.0 DDL restrictions: a foreign key to a non-unique key is 6125 (restrict_fk_on_non_standard_key=ON) and FLOAT AUTO_INCREMENT is 1063; 8.0.46 accepts both (the latter with warning 3856). CobaltDB matches 8.4 on both.",
       "steps": [
         {"sql": "CREATE TABLE fk_parent (id INT PRIMARY KEY, k INT, KEY (k))", "expect": {"affected": 0}},
-        {"sql": "CREATE TABLE fk_child (k INT, CONSTRAINT fk_c FOREIGN KEY (k) REFERENCES fk_parent (k))", "mysql": {"error": {"code": 6125, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 6125}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0}}},
+        {"sql": "CREATE TABLE fk_child (k INT, CONSTRAINT fk_c FOREIGN KEY (k) REFERENCES fk_parent (k))", "expect": {"error": {"code": 6125, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 6125}]}, "mysql_versions": {"8.0": {"affected": 0}}},
         {"sql": "CREATE TABLE ai_float (f FLOAT AUTO_INCREMENT PRIMARY KEY)", "expect": {"error": {"code": 1063, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1063}]}, "mysql_versions": {"8.0": {"affected": 0, "warnings": [{"level": "Warning", "code": 3856}]}}}
       ]
     },

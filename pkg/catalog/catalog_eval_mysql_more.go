@@ -126,9 +126,11 @@ func parseTimeValueMode(v interface{}, lenient bool) (time.Duration, bool) {
 		return hhmmssNumber(n)
 	}
 	s := strings.TrimSpace(ValueToStringKey(v))
-	if t, ok := parseFlexibleTime(s); ok && strings.ContainsAny(s, "-/") && len(s) >= 10 {
-		return time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute +
-			time.Duration(t.Second())*time.Second + time.Duration(t.Nanosecond()), true
+	if t, ok := parseFlexibleTimeDigits(s, true); ok && strings.ContainsAny(s, "-/") && len(s) >= 10 &&
+		!(t.Year() == 0 && t.Month() == time.February && t.Day() == 29) {
+		d := time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute +
+			time.Duration(t.Second())*time.Second + time.Duration(t.Nanosecond())
+		return d.Round(time.Microsecond), true
 	}
 	neg := strings.HasPrefix(s, "-")
 	s = strings.TrimPrefix(s, "-")
@@ -383,14 +385,15 @@ func fromDays(n int64) (time.Time, bool) {
 // tzLocation reads a CONVERT_TZ zone: '+hh:mm', 'SYSTEM' or a zone name.
 func tzLocation(s string) (*time.Location, bool) {
 	if strings.EqualFold(s, "SYSTEM") {
-		return time.Local, true
+		return systemLocation(), true
 	}
 	if len(s) >= 5 && (s[0] == '+' || s[0] == '-') {
 		parts := strings.SplitN(s[1:], ":", 2)
 		if len(parts) == 2 {
 			h, err1 := strconv.Atoi(parts[0])
 			m, err2 := strconv.Atoi(parts[1])
-			if err1 == nil && err2 == nil && h <= 14 && m < 60 {
+			// MySQL's offsets run from -13:59 to +14:00.
+			if err1 == nil && err2 == nil && m < 60 && (h < 14 || h == 14 && m == 0 && s[0] == '+') {
 				off := h*3600 + m*60
 				if s[0] == '-' {
 					off = -off
@@ -758,18 +761,18 @@ var mysqlMoreHandlers = map[string]functionHandler{
 	"SUBDATE": dateAddDays(-1),
 	"DAYNAME": func(args []interface{}) (interface{}, error) {
 		if t, ok := argTime(args, 0); ok {
-			return mysqlWeekdayOf(t).String(), nil
+			return localeWeekday(mysqlWeekdayOf(t)), nil
 		}
 		return nil, nil
 	},
 	"MONTHNAME": func(args []interface{}) (interface{}, error) {
 		if t, ok := argTime(args, 0); ok {
-			return t.Month().String(), nil
+			return localeMonth(t.Month()), nil
 		}
 		if len(args) > 0 {
 			// A zero-day date has a month: MONTHNAME(1000) is October.
 			if z, ok := parseZeroDate(args[0]); ok && z.month >= 1 && z.month <= 12 {
-				return time.Month(z.month).String(), nil
+				return localeMonth(time.Month(z.month)), nil
 			}
 		}
 		return nil, nil
@@ -868,7 +871,23 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		made := sign * (time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(math.Round(s*1e6))*time.Microsecond)
 		out := formatTimeValue(made)
-		if made > maxTimeValue || made < -maxTimeValue {
+		carried := int64(math.Round(s*1e6))/1e6 != int64(s)
+		if (made > maxTimeValue || made < -maxTimeValue) && carried {
+			// The microseconds' rounding carried past 838:59:59: MySQL
+			// warns the time cut at microseconds, then the seconds as
+			// read (text and DOUBLEs with nine digits).
+			neg := map[bool]string{true: "-"}[sign < 0]
+			micros := int64(math.Trunc(s * 1e6))
+			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s%d:%02d:%02d.%06d'", neg, h, m, micros/1e6, micros%1e6)) //nolint:staticcheck // MySQL's message (1292)
+			sec := strconv.FormatFloat(s, 'f', 9, 64)
+			if d, isDec := args[2].(query.Decimal); isDec {
+				sec = string(d)
+			}
+			if strings.Index(sec, ".") == 1 {
+				sec = "0" + sec
+			}
+			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s%d:%02d:%s'", neg, h, m, sec)) //nolint:staticcheck // MySQL's message (1292)
+		} else if made > maxTimeValue || made < -maxTimeValue {
 			// MAKETIME(839, 0, 1.25) warns '839:00:01.25' (the seconds as given).
 			sec := strings.TrimSpace(ValueToStringKey(args[2]))
 			if f, isFloat := args[2].(float64); isFloat {
@@ -1405,12 +1424,19 @@ func timestampFunc(args []interface{}) (interface{}, error) {
 		}
 	}
 	if len(args) > 1 {
-		delta, ok := parseTimeValue(args[1])
+		// The time is read as ADDTIME reads it: a date-time is NULL, a
+		// time before junk counts ('01:00:00x'), and a number's
+		// decimals are digits of the result (TIMESTAMP(d, 5.5) is
+		// '... 00:00:05.5').
+		if addTimeDatetimeDelta(args[1]) {
+			return nil, nil
+		}
+		delta, ok := parseTimeArg(addTimeDeltaText(args[1]))
 		if !ok {
 			return nil, nil
 		}
 		t = t.Add(delta)
-		if d := fractionDigits(ValueToStringKey(args[1])); d > fsp {
+		if d := argFractionDigits(args[1], ValueToStringKey(args[1])); d > fsp {
 			fsp = d
 		}
 	}

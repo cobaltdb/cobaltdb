@@ -648,6 +648,27 @@ func (c *Catalog) failPostWALApply(ts *catalogTxnState, err error) error {
 // commitTransaction validates and applies the transaction; *durable
 // receives the wait for its WAL records, called once all locks are
 // released.
+// writesTemporaryTablesOnly reports whether every write ts holds goes to
+// a temporary table (a read-only transaction may commit those).
+func (c *Catalog) writesTemporaryTablesOnly(ts *catalogTxnState) bool {
+	if ts.spill != nil {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for tree := range ts.getPendingWriteMap() {
+		name := tree
+		if i := strings.IndexByte(name, ':'); i > 0 {
+			name = name[:i]
+		}
+		t := c.tables[name]
+		if t == nil || !t.Temporary {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Catalog) commitTransaction(durable *func() error) error {
 	ts := c.getCurrentTxn()
 
@@ -677,6 +698,9 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 	// This performs conflict detection and updates the version store.
 	if ts != nil {
 		if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
+			if mt.ReadOnly {
+				mt.TemporaryWritesOnly = c.writesTemporaryTablesOnly(ts)
+			}
 			// Snapshot vector-index state for commit-time HNSW application
 			// (buffered vector-table writes refresh HNSW at commit; option A
 			// per refactor.md §1.16) BEFORE acquiring commit shards: the
@@ -1549,7 +1573,7 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 			// would leave stale trailing values that corrupt a later re-add of the
 			// column (the re-add's "len(values) <= oldColCount" guard would treat
 			// the row as already populated and surface the rolled-back default).
-			if t, e := c.tableTrees[entry.tableName]; e {
+			if t, e := c.rowStoreByNameLocked(entry.tableName); e {
 				for _, rd := range entry.oldRowData {
 					if err := t.Put(rd.key, rd.val); err != nil {
 						return fmt.Errorf("%s restoring row data for %s after add column undo: %w", errorPrefix, entry.tableName, err)
@@ -1569,7 +1593,7 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 		if tbl, exists := c.tables[entry.tableName]; exists {
 			tbl.Columns = entry.oldColumns
 			tbl.buildColumnIndexCache()
-			if t, e := c.tableTrees[entry.tableName]; e {
+			if t, e := c.rowStoreByNameLocked(entry.tableName); e {
 				for _, rd := range entry.oldRowData {
 					if err := t.Put(rd.key, rd.val); err != nil {
 						return fmt.Errorf("%s restoring row data for %s after modify column undo: %w", errorPrefix, entry.tableName, err)
@@ -1804,7 +1828,7 @@ func (c *Catalog) undoAlterDropColumnEntry(entry undoEntry, errorPrefix string) 
 	}
 	tbl.Columns = entry.oldColumns
 	tbl.buildColumnIndexCache()
-	if t, e := c.tableTrees[entry.tableName]; e && entry.droppedValues != nil {
+	if t, e := c.rowStoreByNameLocked(entry.tableName); e && entry.droppedValues != nil {
 		if err := entry.droppedValues.restore(t); err != nil {
 			return fmt.Errorf("%s restoring row data for %s: %w", errorPrefix, entry.tableName, err)
 		}

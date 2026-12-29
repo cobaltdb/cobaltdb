@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,17 +19,16 @@ import (
 // The engine counts statements; protocol servers add their connection
 // counters with AddStatusSource.
 
-// comCounters lists the Com_* variables counted, by statement kind.
-var comCounters = []string{
-	"Com_select", "Com_insert", "Com_update", "Com_delete", "Com_replace",
-	"Com_begin", "Com_commit", "Com_rollback", "Com_savepoint", "Com_set_option",
-	"Com_show_create_table", "Com_show_databases", "Com_show_fields", "Com_show_keys",
-	"Com_show_status", "Com_show_tables", "Com_show_variables", "Com_create_table",
-	"Com_drop_table", "Com_alter_table", "Com_create_index", "Com_drop_index",
-	"Com_create_view", "Com_drop_view", "Com_create_trigger", "Com_drop_trigger",
-	"Com_change_db", "Com_lock_tables", "Com_analyze", "Com_check",
-	"Com_optimize", "Com_explain_other",
-}
+// comCounters lists the Com_* variables: MySQL's, in its order.
+var comCounters = func() []string {
+	var names []string
+	for _, v := range mysqlStatusVariables {
+		if strings.HasPrefix(v.name, "Com_") {
+			names = append(names, v.name)
+		}
+	}
+	return names
+}()
 
 var comCounterIndex = func() map[string]int {
 	m := make(map[string]int, len(comCounters))
@@ -55,15 +56,53 @@ func newServerStatus() *serverStatus {
 	return &serverStatus{started: time.Now(), com: make([]atomic.Int64, len(comCounters))}
 }
 
-// countStatement records one statement a client ran.
-func (s *serverStatus) countStatement(stmt query.Statement) {
+// countStatement records one statement a client ran (n is 1, or -1 to
+// take back a count), in the server's counters and the session's.
+func (s *serverStatus) countStatement(sess *Session, stmt query.Statement, n int64) {
 	if s == nil {
 		return
 	}
-	s.questions.Add(1)
-	if name := comCounterFor(stmt); name != "" {
-		s.com[comCounterIndex[name]].Add(1)
+	name := comCounterFor(stmt)
+	s.questions.Add(n)
+	if name != "" {
+		s.com[comCounterIndex[name]].Add(n)
 	}
+	if sess != nil {
+		st := sess.statementCounters()
+		st.questions.Add(n)
+		if name != "" {
+			st.com[comCounterIndex[name]].Add(n)
+		}
+	}
+}
+
+// sessionStatus is a session's own statement counters: SHOW [SESSION]
+// STATUS and SESSION_STATUS report them for Questions and the
+// Com_* variables, as MySQL counts them per connection.
+type sessionStatus struct {
+	questions atomic.Int64
+	com       []atomic.Int64
+}
+
+func (s *Session) statementCounters() *sessionStatus {
+	s.statusOnce.Do(func() {
+		s.status = &sessionStatus{com: make([]atomic.Int64, len(comCounters))}
+	})
+	return s.status
+}
+
+// SessionStatus is the session's value of a status variable it counts
+// itself (catalog.SessionStatusReader).
+func (s *Session) SessionStatus(name string) (int64, bool) {
+	st := s.statementCounters()
+	switch name {
+	case "Questions": // Queries stays the server's, as in MySQL
+		return st.questions.Load(), true
+	}
+	if i, ok := comCounterIndex[name]; ok {
+		return st.com[i].Load(), true
+	}
+	return 0, false
 }
 
 // countRows records the rows a successful DML statement wrote, for the
@@ -94,25 +133,57 @@ func comCounterFor(stmt query.Statement) string {
 	case *query.SelectStmt, *query.UnionStmt, *query.SelectStmtWithCTE:
 		return "Com_select"
 	case *query.InsertStmt:
+		name := "Com_insert"
 		if s.ConflictAction == query.ConflictReplace {
-			return "Com_replace"
+			name = "Com_replace"
 		}
-		return "Com_insert"
+		if s.Select != nil || s.WithSelect != nil {
+			name += "_select"
+		}
+		return name
 	case *query.UpdateStmt:
+		if s.From != nil || len(s.Joins) > 0 {
+			return "Com_update_multi"
+		}
 		return "Com_update"
 	case *query.DeleteStmt:
+		switch {
+		case s.Truncate:
+			return "Com_truncate"
+		case len(s.Using) > 0 || len(s.ExtraTargets) > 0:
+			return "Com_delete_multi"
+		}
 		return "Com_delete"
 	case *query.BeginStmt:
 		return "Com_begin"
 	case *query.CommitStmt:
 		return "Com_commit"
 	case *query.RollbackStmt:
+		if s.ToSavepoint != "" {
+			return "Com_rollback_to_savepoint"
+		}
 		return "Com_rollback"
 	case *query.SavepointStmt:
 		return "Com_savepoint"
+	case *query.ReleaseSavepointStmt:
+		return "Com_release_savepoint"
 	case *query.SetVarStmt:
 		return "Com_set_option"
 	case *query.ShowCreateTableStmt:
+		switch s.Kind {
+		case "PROCEDURE":
+			return "Com_show_create_proc"
+		case "FUNCTION":
+			return "Com_show_create_func"
+		case "TRIGGER":
+			return "Com_show_create_trigger"
+		case "EVENT":
+			return "Com_show_create_event"
+		case "DATABASE":
+			return "Com_show_create_db"
+		case "USER":
+			return "Com_show_create_user"
+		}
 		return "Com_show_create_table"
 	case *query.ShowDatabasesStmt:
 		return "Com_show_databases"
@@ -123,17 +194,15 @@ func comCounterFor(stmt query.Statement) string {
 	case *query.ShowTablesStmt:
 		return "Com_show_tables"
 	case *query.ShowInfoStmt:
-		switch s.Kind {
-		case "STATUS":
-			return "Com_show_status"
-		case "VARIABLES":
-			return "Com_show_variables"
-		}
+		return showInfoCounters[s.Kind]
 	case *query.CreateTableStmt:
 		return "Com_create_table"
 	case *query.DropTableStmt:
 		return "Com_drop_table"
 	case *query.AlterTableStmt:
+		if s.RenameStatement {
+			return "Com_rename_table"
+		}
 		return "Com_alter_table"
 	case *query.CreateIndexStmt:
 		return "Com_create_index"
@@ -147,23 +216,113 @@ func comCounterFor(stmt query.Statement) string {
 		return "Com_create_trigger"
 	case *query.DropTriggerStmt:
 		return "Com_drop_trigger"
+	case *query.CreateProcedureStmt:
+		if s.IsFunction {
+			return "Com_create_function"
+		}
+		return "Com_create_procedure"
+	case *query.DropProcedureStmt:
+		if s.IsFunction {
+			return "Com_drop_function"
+		}
+		return "Com_drop_procedure"
+	case *query.AlterRoutineStmt:
+		if s.IsFunction {
+			return "Com_alter_function"
+		}
+		return "Com_alter_procedure"
+	case *query.CallProcedureStmt:
+		return "Com_call_procedure"
+	case *query.CreateEventStmt:
+		return "Com_create_event"
+	case *query.AlterEventStmt:
+		return "Com_alter_event"
+	case *query.DropEventStmt:
+		return "Com_drop_event"
+	case *query.CreateDatabaseStmt:
+		return "Com_create_db"
+	case *query.AlterDatabaseStmt:
+		return "Com_alter_db"
+	case *query.DropDatabaseStmt:
+		return "Com_drop_db"
 	case *query.UseStmt:
 		return "Com_change_db"
 	case *query.LockTablesStmt:
+		if s.Unlock {
+			return "Com_unlock_tables"
+		}
 		return "Com_lock_tables"
+	case *query.FlushStmt:
+		return "Com_flush"
 	case *query.ExplainStmt:
 		return "Com_explain_other"
+	case *query.HandlerStmt:
+		return "Com_ha_" + strings.ToLower(s.Op)
+	case *query.HelpStmt:
+		return "Com_help"
+	case *query.ServerAdminStmt:
+		return serverAdminCounters[s.Action]
+	case *query.LoadDataStmt:
+		return "Com_load"
+	case *query.DoStmt:
+		return "Com_do"
+	case *query.PrepareStmt:
+		return "Com_prepare_sql"
+	case *query.ExecutePreparedStmt:
+		return "Com_execute_sql"
+	case *query.DeallocatePrepareStmt:
+		return "Com_dealloc_sql"
+	case *query.GetDiagnosticsStmt:
+		return "Com_get_diagnostics"
+	case *query.SignalStmt:
+		if s.Resignal {
+			return "Com_resignal"
+		}
+		return "Com_signal"
+	case *query.XAStmt:
+		return "Com_xa_" + strings.ToLower(s.Action)
 	case *query.TableMaintenanceStmt:
 		switch s.Op {
 		case "ANALYZE":
 			return "Com_analyze"
 		case "CHECK":
 			return "Com_check"
+		case "CHECKSUM":
+			return "Com_checksum"
 		case "OPTIMIZE":
 			return "Com_optimize"
+		case "REPAIR":
+			return "Com_repair"
+		case "ASSIGN_TO_KEYCACHE":
+			return "Com_assign_to_keycache"
+		case "PRELOAD_KEYS":
+			return "Com_preload_keys"
 		}
 	}
 	return ""
+}
+
+// serverAdminCounters are the Com_* counters of server administration
+// statements, by action.
+var serverAdminCounters = map[string]string{
+	"RESET PERSIST": "Com_reset", "RESET BINARY LOGS": "Com_reset", "PURGE BINARY LOGS": "Com_purge",
+	"ALTER INSTANCE": "Com_alter_instance", "INSTALL PLUGIN": "Com_install_plugin",
+	"UNINSTALL PLUGIN": "Com_uninstall_plugin", "INSTALL COMPONENT": "Com_install_component",
+	"UNINSTALL COMPONENT": "Com_uninstall_component", "CLONE": "Com_clone",
+}
+
+// showInfoCounters are the Com_show_* counters of SHOW statements run
+// over information_schema, by kind.
+var showInfoCounters = map[string]string{
+	"STATUS": "Com_show_status", "VARIABLES": "Com_show_variables", "WARNINGS": "Com_show_warnings",
+	"ERRORS": "Com_show_errors", "COUNT WARNINGS": "Com_show_warnings", "COUNT ERRORS": "Com_show_errors",
+	"TABLE STATUS": "Com_show_table_status", "ENGINES": "Com_show_storage_engines",
+	"COLLATION": "Com_show_collations", "CHARACTER SET": "Com_show_charsets", "TRIGGERS": "Com_show_triggers",
+	"EVENTS": "Com_show_events", "PLUGINS": "Com_show_plugins", "PRIVILEGES": "Com_show_privileges",
+	"GRANTS": "Com_show_grants", "PROCEDURE STATUS": "Com_show_procedure_status",
+	"FUNCTION STATUS": "Com_show_function_status", "PROCESSLIST": "Com_show_processlist",
+	"OPEN TABLES": "Com_show_open_tables", "PROFILES": "Com_show_profiles", "PROFILE": "Com_show_profile",
+	"ENGINE STATUS": "Com_show_engine_status", "ENGINE MUTEX": "Com_show_engine_mutex",
 }
 
 // longQueryTime is MySQL's default long_query_time: Slow_queries counts
@@ -248,13 +407,33 @@ func (db *DB) StatusVariables() map[string]int64 {
 	return vars
 }
 
-// statusRows is StatusVariables as information_schema rows, by name.
-func (db *DB) statusRows() [][2]string {
+// statusRows is the status variables as information_schema rows: MySQL's
+// in its order (global ones only for GLOBAL_STATUS), those the engine
+// computes with their values, then the engine's own by name.
+func (db *DB) statusRows(global bool) [][2]string {
 	vars := db.StatusVariables()
-	rows := make([][2]string, 0, len(vars))
-	for name, v := range vars {
-		rows = append(rows, [2]string{name, strconv.FormatInt(v, 10)})
+	rows := make([][2]string, 0, len(mysqlStatusVariables)+8)
+	known := make(map[string]bool, len(mysqlStatusVariables))
+	for _, v := range mysqlStatusVariables {
+		known[v.name] = true
+		if global && v.session {
+			continue
+		}
+		value := v.value
+		if n, ok := vars[v.name]; ok {
+			value = strconv.FormatInt(n, 10)
+		} else if v.name == "Innodb_buffer_pool_load_status" && db.status != nil {
+			t := db.status.started
+			value = fmt.Sprintf("Buffer pool(s) load completed at %s %2d:%s", t.Format("060102"), t.Hour(), t.Format("04:05"))
+		}
+		rows = append(rows, [2]string{v.name, value})
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i][0] < rows[j][0] })
-	return rows
+	var extra [][2]string
+	for name, v := range vars {
+		if !known[name] {
+			extra = append(extra, [2]string{name, strconv.FormatInt(v, 10)})
+		}
+	}
+	sort.Slice(extra, func(i, j int) bool { return extra[i][0] < extra[j][0] })
+	return append(rows, extra...)
 }

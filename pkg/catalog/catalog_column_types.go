@@ -72,6 +72,12 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 				err = fmt.Errorf("value %s is out of range for %s", b.text, col.SQLType)
 				break
 			}
+			if negativeFraction(row[i]) && col.SQLType != "" && declaredLimitsFor(col.SQLType).isYear {
+				// A negative number is out of range for YEAR before it is
+				// rounded (-0.3 is 1264 in MySQL, not the year 0000).
+				err = fmt.Errorf("value %v is out of range for YEAR", row[i])
+				break
+			}
 			v, err = coerceIntegerColumnValue(row[i])
 			if err != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
 				// A binary string written to a BIT column is its bytes,
@@ -159,8 +165,14 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 					// A string that names no member but is a whole number
 					// is a position, as in MySQL: '2' stores the second
 					// value (PDO and other drivers send numbers as text).
-					if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n >= 1 && n <= len(values) {
+					if n, aerr := strconv.Atoi(strings.TrimSpace(s)); aerr == nil && n >= 1 && n <= len(values) {
 						v = values[n-1]
+					} else if enumZeroText(s) {
+						// '0' is the index of the error value '', which
+						// MySQL stores without a warning
+						// (catalog_enum_zero.go).
+						v = ""
+						noteEnumZero(&row[i])
 					}
 				} else if s, ok := toString(v); ok {
 					// The member is stored as declared, as in MySQL: 'A'
@@ -234,6 +246,10 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 					if strings.Contains(err.Error(), "too long") && !declaredLimitsFor(col.SQLType).isBit {
 						// Cut in a non-strict write: MySQL's 1265.
 						noteWarning(fmt.Errorf("Data truncated for column '%s'", col.Name)) //nolint:staticcheck // MySQL's message
+					} else if enumValues(col.SQLType) != nil && fixed == "" {
+						// A number that is no position: the error value '',
+						// which the implied check sees again (once per row).
+						noteRowWarningOnce(lenientConversionWarning(&col, original, err))
 					} else if !lenientDecimalText(&col, original, fixed) { // '2.25abc' into a DECIMAL: notes
 						noteWarning(lenientConversionWarning(&col, original, err))
 					}
@@ -246,11 +262,19 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 					return msg
 				}
 			}
+			if strings.Contains(err.Error(), "too long") && table.Name != "" && isFieldCopy(table.Name, col.Name) {
+				// A column copied field to field: MySQL's 1265
+				// (catalog_field_copy.go).
+				return fmt.Errorf("Data truncated for column '%s'%s", col.Name, rowSuffix()) //nolint:staticcheck // MySQL's message
+			}
 			if truncated := strictConversionError(&col, row[i], err); truncated != nil {
 				// MySQL's 1265 for a number followed by other text in an
 				// integer column and any text a DOUBLE column cannot read
 				// (they were 1366 "Incorrect ... value").
 				return fmt.Errorf("%w%s", truncated, rowSuffix())
+			}
+			if strings.Contains(err.Error(), "is out of range for INT") {
+				return fmt.Errorf("Out of range value for column '%s'%s", col.Name, rowSuffix()) //nolint:staticcheck // MySQL's message (1264)
 			}
 			if suffix := rowSuffix(); suffix != "" && !strings.Contains(err.Error(), " at row ") {
 				return fmt.Errorf("column '%s': %w%s", col.Name, err, suffix)
@@ -439,6 +463,9 @@ func checkJSONColumnValue(v interface{}) (interface{}, error) {
 	default:
 		return v, nil
 	}
+	if jsonTextTooDeep(text) {
+		return nil, errJSONTooDeep
+	}
 	if !json.Valid([]byte(text)) {
 		preview := text
 		if len(preview) > 40 {
@@ -467,6 +494,9 @@ func (e *jsonColumnTextError) Error() string {
 
 // errJSONFromBinary is MySQL's 3144 for a binary string written to a JSON
 // column.
+// errJSONNullMemberName is MySQL's 3158 (JSON_OBJECTAGG of a NULL key).
+var errJSONNullMemberName = errors.New("JSON documents may not contain NULL member names.") //nolint:staticcheck // MySQL's message (3158)
+
 var errJSONFromBinary = errors.New("Cannot create a JSON value from a string with CHARACTER SET 'binary'.") //nolint:staticcheck // MySQL's message (3144)
 
 // mysqlMessage is MySQL's 3140 text for column col of table.
@@ -669,6 +699,10 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 		intRange(16)
 	case "MEDIUMINT":
 		intRange(24)
+	case "INT", "INTEGER":
+		// MySQL 8.4 32-bit signed (-2147483648..2147483647) / unsigned
+		// (0..4294967295) range (#12). Use BIGINT for 64-bit integers.
+		intRange(32)
 	case "BIT":
 		// BIT(n) holds n bits: MySQL refuses 16 for a BIT(4) (1406).
 		n, ok := argInt(0)
@@ -683,9 +717,6 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 			// (text is its bytes, DOUBLEs are truncated).
 			l.isBit, l.bitWidth = true, 64
 		}
-	// INT and INTEGER keep the full int64 range: INTEGER is this engine's
-	// 64-bit integer type (as in SQLite), and INT columns hold int64 values
-	// in existing databases.
 	case "DATETIME", "TIMESTAMP":
 		l.isDatetime = true
 		if n, ok := argInt(0); ok && n >= 0 && n <= 6 {
@@ -1060,11 +1091,61 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 	if v, ok := jsonYearColumnValue(expr, col, val); ok {
 		return v
 	}
+	if col.Type == "JSON" {
+		return jsonExtractionForJSONColumn(expr, val)
+	}
 	if col.Type == "TEXT" {
 		// A JSON value written to a text column is its JSON text, as in
 		// MySQL: j->'$.k' of "v" stores '"v"', an array '[1, 2]' (the Go
 		// form [1 2] was stored).
 		return query.JSONExtractionText(expr, val)
+	}
+	return val
+}
+
+// jsonExtractionForJSONColumn is val, the value of expr, as a JSON
+// column stores it: an extracted JSON string (j->'$.k', JSON_EXTRACT,
+// also as a scalar subquery's item) is that string, so its JSON text
+// ("v") is what the column parses; the bare text v was refused (3140).
+func jsonExtractionForJSONColumn(expr query.Expression, val interface{}) interface{} {
+	if query.JSONOperandKind(scalarSubqueryItem(expr)) != 2 {
+		return val
+	}
+	return jsonStringForJSONColumn(val)
+}
+
+// scalarSubqueryItem is the item of a one-column subquery (nested ones
+// too), else expr.
+func scalarSubqueryItem(expr query.Expression) query.Expression {
+	for {
+		sub, ok := expr.(*query.SubqueryExpr)
+		if !ok || sub.Query == nil || len(sub.Query.Columns) != 1 {
+			return expr
+		}
+		expr = unaliased(sub.Query.Columns[0])
+	}
+}
+
+// jsonStringForJSONColumn is an extracted JSON string's JSON text ("v")
+// and a JSON double's ("2.0", which stays a DOUBLE); other values are
+// returned unchanged.
+func jsonStringForJSONColumn(val interface{}) interface{} {
+	var str string
+	switch x := val.(type) {
+	case string:
+		str = x
+	case StringBox:
+		str = x.String()
+	case float64:
+		if math.IsInf(x, 0) || math.IsNaN(x) {
+			return val
+		}
+		return query.MySQLJSONDoubleText(x)
+	default:
+		return val
+	}
+	if text, ok := query.MySQLJSONText(str); ok {
+		return text
 	}
 	return val
 }
@@ -1205,6 +1286,15 @@ func temporalColumn(col *ColumnDef) bool {
 // a float64 (a DOUBLE parameter of the binary protocol).
 func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, val interface{}, columns []ColumnDef, row []interface{}, args []interface{}) interface{} {
 	f, ok := val.(float64)
+	if ok && (f >= 9223372036854775807 || f < -9223372036854775808) && col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
+		// Past BIGINT a DOUBLE written to a BIT column saturates (1e20
+		// into BIT(64) is 0x7FFFFFFFFFFFFFFF, -1e19 0x8000000000000000; a
+		// narrower BIT is then too long, 1406), as MySQL converts it.
+		if f > 0 {
+			return int64(math.MaxInt64)
+		}
+		return int64(math.MinInt64)
+	}
 	if !ok || (col.Type != "INTEGER" && col.Type != "BOOLEAN") || f == math.Trunc(f) {
 		return val
 	}
@@ -1214,6 +1304,9 @@ func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, v
 	// is 1999; rounding it to 100 was out of range).
 	if col.SQLType != "" && declaredLimitsFor(col.SQLType).isYear && query.JSONOperandKind(expr) != 0 {
 		return val // a JSON number rounds (jsonYearColumnValue)
+	}
+	if f < 0 && col.SQLType != "" && declaredLimitsFor(col.SQLType).isYear {
+		return val // out of range (-0.3e0 is 1264, not the year 0000)
 	}
 	bit := col.SQLType != "" && (declaredLimitsFor(col.SQLType).isBit || declaredLimitsFor(col.SQLType).isYear)
 	if !bit && math.Abs(f-math.Trunc(f)) != 0.5 {
@@ -1339,6 +1432,12 @@ func roundTemporalToSecond(val interface{}, typ string) interface{} {
 // the literal 1.50 '1.50' (they stored '1.5'); an AVG keeps its internal
 // nine-digit fraction ('-0.375000000'), as in MySQL.
 func (c *Catalog) decimalTextColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) interface{} {
+	if expr != nil && query.JSONOperandKind(expr) == 2 {
+		// An extracted JSON value is written as its JSON text
+		// (hexForColumn): made text here first, an extracted 1 was
+		// stored as '"1"'.
+		return val
+	}
 	if text, ok := doubleCharColumnText(expr, col, val, ctx); ok {
 		return text
 	}
@@ -1577,4 +1676,16 @@ func temporalToTemporalColumn(expr query.Expression, col *ColumnDef, val interfa
 		return t.Format("2006-01-02 15:04:05.999999"), true
 	}
 	return nil, false
+}
+
+// negativeFraction reports a number below zero that rounds to zero or
+// above it as an integer would: a negative DOUBLE or DECIMAL.
+func negativeFraction(v interface{}) bool {
+	switch x := v.(type) {
+	case float64:
+		return x < 0
+	case query.Decimal:
+		return strings.HasPrefix(string(x), "-") && strings.Trim(string(x), "-0.") != ""
+	}
+	return false
 }

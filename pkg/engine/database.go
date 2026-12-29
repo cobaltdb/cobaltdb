@@ -56,6 +56,7 @@ type PanicRecovery struct {
 
 // DB represents a CobaltDB database instance
 type DB struct {
+	persisted persistedVariables // SET PERSIST names, for RESET PERSIST (server_admin.go)
 	// xa holds the prepared XA branches (xa.go).
 	xa xaPrepared
 	// schemaChanges counts the schema DDL (and ROLLBACK) statements run, a
@@ -85,7 +86,7 @@ type DB struct {
 	stmtCache map[string]*cachedStmt
 	stmtMu    sync.RWMutex
 	stmtLRU   *stmtLRUList  // O(1) eviction
-	nextTxnID atomic.Uint64 // Auto-increment transaction ID counter
+	nextTxnID atomic.Uint64 // implicit transactions' IDs, from implicitTxnIDBase
 	// backupMu serializes hot backup against concurrent checkpoints. Acquiring
 	// backupMu in BeginHotBackup blocks both DB.Checkpoint and WAL auto-checkpoint.
 	backupMu sync.Mutex
@@ -177,8 +178,9 @@ type DB struct {
 	scheduler *scheduler.Scheduler
 
 	// IndexAdvisor analyzes queries and recommends missing indexes
-	indexAdvisor *advisor.IndexAdvisor
-	status       *serverStatus // SHOW STATUS counters (status.go)
+	indexAdvisor         *advisor.IndexAdvisor
+	indexAdvisorDisabled atomic.Bool
+	status               *serverStatus // SHOW STATUS counters (status.go)
 }
 
 // LastPanicRecovery returns the latest panic recovered from Exec or Query.
@@ -371,7 +373,7 @@ func isSchemaDDL(stmt query.Statement) bool {
 		// full-text/vector index created since the last checkpoint was gone
 		// after a crash.
 		*query.CreateTriggerStmt, *query.DropTriggerStmt,
-		*query.CreateProcedureStmt, *query.DropProcedureStmt,
+		*query.CreateProcedureStmt, *query.DropProcedureStmt, *query.AlterRoutineStmt,
 		*query.CreateEventStmt, *query.AlterEventStmt, *query.DropEventStmt,
 		*query.CreateMaterializedViewStmt, *query.DropMaterializedViewStmt, *query.RefreshMaterializedViewStmt,
 		*query.CreatePolicyStmt, *query.DropPolicyStmt,
@@ -466,6 +468,10 @@ var replCapturePanicHook func()
 // this; tests opt in explicitly.
 var commitWindowPanicHook func()
 
+// implicitTxnIDBase is the first ID of implicit transactions, above any ID
+// the transaction manager gives a Tx.
+const implicitTxnIDBase = 1 << 62
+
 // ErrReadOnlyDatabase is returned when a write or DDL statement is attempted on
 // a database opened with CoreStorage.ReadOnly enabled.
 var ErrReadOnlyDatabase = errors.New("database is opened in read-only mode")
@@ -498,13 +504,21 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 	if db.options.CoreStorage.ReadOnly && !readOnlyTxnAllows(stmt) && !db.writesTemporaryOnly(stmt) {
 		return Result{}, fmt.Errorf("%w: %T", ErrReadOnlyDatabase, stmt)
 	}
-	if mt, ok := db.catalog.ManagerTransaction().(*txn.Transaction); ok && mt != nil && mt.ReadOnly && !readOnlyTxnAllows(stmt) && !db.writesTemporaryOnly(stmt) {
+	if mt, ok := db.catalog.ManagerTransaction().(*txn.Transaction); ok && mt != nil && mt.ReadOnly && !readOnlyTxnAllows(stmt) && !db.temporaryDMLOnly(stmt) {
 		// A transaction started READ ONLY (SQL or Tx) refuses writes and DDL
 		// as MySQL does (1792); over SQL the flag was ignored.
 		return Result{}, fmt.Errorf("%w: %T", txn.ErrReadOnlyTxn, stmt)
 	}
 	explicitTxn := db.catalog.IsTransactionActive() // before the implicit transaction of an autocommit statement begins
-	if sess := sessionFrom(ctx); sess != nil && !readOnlyTxnAllows(stmt) && !explicitTxn && sess.readOnlyNow() && !db.writesTemporaryOnly(stmt) {
+	if info := db.recordsInfoFor(stmt); info != nil {
+		// MySQL's "Records: n ..." info of DDL (records_info.go).
+		defer func() {
+			if err == nil {
+				info.finish(ctx, db, stmt, &result)
+			}
+		}()
+	}
+	if sess := sessionFrom(ctx); sess != nil && !readOnlyTxnAllows(stmt) && !explicitTxn && sess.readOnlyNow() && !db.temporaryDMLOnly(stmt) {
 		// An autocommit statement of a read-only session (SET SESSION
 		// TRANSACTION READ ONLY, transaction_read_only = 1, or SET
 		// TRANSACTION READ ONLY before the next transaction).
@@ -533,6 +547,9 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		// d = 'abc' in a data change: 1292 when strict, else 1525
 		// (catalog_temporal_constant_compare.go).
 		if err := db.catalog.CheckDataChangeTemporalConstants(stmt, strictMode); err != nil {
+			return Result{}, err
+		}
+		if err := db.catalog.CheckDataChangeCollationMix(stmt); err != nil {
 			return Result{}, err
 		}
 	}
@@ -850,6 +867,9 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		s = limited.(*query.DeleteStmt)
 		result, err := db.executeDelete(ctx, s, args)
 		db.auditQuery(ctx, "DELETE", sqlText, time.Since(start), result.RowsAffected, err)
+		if s.Truncate {
+			result.RowsAffected = 0 // TRUNCATE TABLE reports no rows, as MySQL's DDL does
+		}
 		return result, err
 	case *query.DropTableStmt:
 		if s.Temporary && s.Table == "" {
@@ -865,8 +885,22 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 			}
 		}
 		if len(s.More) > 0 {
-			// DROP TABLE a, b: one table at a time, stopping at the first
-			// failure as MySQL does.
+			// DROP TABLE a, b without IF EXISTS drops nothing when tables
+			// are missing, and names them all (MySQL 8's atomic DDL:
+			// Unknown table 'db.x,db.y').
+			if !s.IfExists {
+				var missing []string
+				for _, name := range append([]string{s.Table}, s.More...) {
+					if _, err := db.catalog.GetTable(name); err != nil {
+						missing = append(missing, name)
+					}
+				}
+				if len(missing) > 1 {
+					return Result{}, fmt.Errorf("Unknown table '%s': %w", strings.Join(missing, ","), catalog.ErrTableNotFound) //nolint:staticcheck // MySQL's message (1051)
+				}
+			}
+			// Otherwise one table at a time, stopping at the first
+			// failure.
 			var total Result
 			for _, name := range append([]string{s.Table}, s.More...) {
 				r, err := db.execute(ctx, "", &query.DropTableStmt{IfExists: s.IfExists, Table: name, Temporary: s.Temporary}, args)
@@ -897,10 +931,14 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 	case *query.CreateProcedureStmt:
 		return db.dispatchDDL(ctx, "CREATE_PROCEDURE", "", func() (Result, error) { return db.executeCreateProcedure(ctx, s) })
 	case *query.AlterRoutineStmt:
-		if _, err := db.catalog.GetProcedure(catalog.RoutineKey(s.Name, s.IsFunction)); err != nil {
+		key := catalog.RoutineKey(s.Name, s.IsFunction)
+		if _, err := db.catalog.GetProcedure(key); err != nil {
 			return Result{}, err
 		}
-		return Result{}, nil
+		if strings.TrimSpace(s.Characteristics) == "" {
+			return Result{}, nil
+		}
+		return Result{}, db.catalog.AlterRoutineCharacteristics(key, s.Characteristics)
 	case *query.DropProcedureStmt:
 		return db.dispatchDDL(ctx, "DROP_PROCEDURE", "", func() (Result, error) { return db.executeDropProcedure(ctx, s) })
 	case *query.CreatePolicyStmt:
@@ -1077,6 +1115,8 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		return db.executeLockTables(ctx, s)
 	case *query.FlushStmt:
 		return Result{}, nil
+	case *query.ServerAdminStmt:
+		return db.executeServerAdmin(ctx, s)
 	case *query.ReindexStmt:
 		// Rebuilds indexes in their current key format. An explicit REINDEX
 		// of tables with legacy unique prefix indexes never gets here: it is
@@ -1095,7 +1135,10 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 	case *query.SignalStmt:
 		return Result{}, db.executeSignal(s)
 	case *query.PrepareStmt:
-		return Result{}, db.executePrepare(ctx, s)
+		if err := db.executePrepare(ctx, s); err != nil {
+			return Result{}, err
+		}
+		return Result{message: "Statement prepared"}, nil
 	case *query.DeallocatePrepareStmt:
 		return Result{}, db.executeDeallocatePrepare(ctx, s)
 	case *query.ExecutePreparedStmt:
@@ -1121,6 +1164,14 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 			sess.recordResult(inner, res)
 		}
 		return res, err
+	case *query.HelpStmt:
+		return Result{}, nil
+	case *query.HandlerStmt:
+		rows, err := db.executeHandler(ctx, s, args)
+		if rows != nil {
+			_ = rows.Close()
+		}
+		return Result{}, err
 	case *query.TableMaintenanceStmt:
 		// Exec of a statement that returns rows: run it, drop the rows.
 		rows, err := db.executeTableMaintenance(ctx, s)
@@ -1201,6 +1252,14 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 				return Result{}, nil
 			}
 			for _, a := range s.Assignments {
+				if !isUserVariable(a.Name) && !catalog.IsSystemVariable(strings.ReplaceAll(systemVarName(strings.ReplaceAll(a.Name, " ", "")), " ", "")) {
+					return Result{}, catalog.UnknownSystemVariableError(unscopedVariableName(a.Name))
+				}
+				if !isUserVariable(a.Name) {
+					if err := catalog.VariableScopeError(unscopedVariableName(a.Name), variableScope(a.Name)); err != nil {
+						return Result{}, err
+					}
+				}
 				if kind := transactionVariable(a.Name); kind != "" {
 					if err := db.setTransactionVariable(ctx, sess, a, args, kind, explicitTxn); err != nil {
 						return Result{}, err
@@ -1210,6 +1269,7 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 				if globalScope(a.Name) {
 					// SET GLOBAL / PERSIST: accepted, and the session's own
 					// value is left alone, as in MySQL (it cleared it).
+					db.notePersistedAssignment(a.Name)
 					continue
 				}
 				if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); sessionReadOnlyVariables[n] {
@@ -1219,11 +1279,57 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 				if err != nil {
 					return Result{}, err
 				}
+				if !isUserVariable(a.Name) && v != "DEFAULT" {
+					if v, err = catalog.IntegerVariableValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
+						return Result{}, err
+					}
+					if v, err = catalog.BooleanVariableValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
+						return Result{}, err
+					}
+					if v, err = catalog.EnumVariableValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
+						return Result{}, err
+					}
+					if v, err = catalog.BlockEncryptionModeValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
+						return Result{}, err
+					}
+					if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); n == "OPTIMIZER_SWITCH" || n == "OPTIMIZER_TRACE" {
+						current, _ := sess.SystemVariable(n)
+						text, isText := current.(string)
+						if !isText {
+							text = catalog.SystemVariableDefaultText(n)
+						}
+						if v, err = catalog.FlagSetVariableValue(n, text, v); err != nil {
+							return Result{}, err
+						}
+					}
+				}
+				if v, err = numericCharsetValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
+					return Result{}, err
+				}
+				if !isUserVariable(a.Name) && v != "DEFAULT" {
+					if v, err = catalog.CharsetCollationVariableValue(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
+						return Result{}, err
+					}
+				}
+				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "LC_MESSAGES" {
+					if v, err = localeVariableValue("lc_messages", v); err != nil {
+						return Result{}, err
+					}
+				}
+				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "LC_TIME_NAMES" {
+					if v, err = lcTimeNamesValue(v); err != nil {
+						return Result{}, err
+					}
+				}
 				if err := CharsetVariableError(systemVarName(strings.ReplaceAll(a.Name, " ", "")), v); err != nil {
 					return Result{}, err
 				}
 				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "SQL_MODE" && v != nil {
-					mode, err := normalizeSQLMode(fmt.Sprint(v))
+					text, err := sqlModeValue(v)
+					if err != nil {
+						return Result{}, err
+					}
+					mode, err := normalizeSQLMode(text)
 					if err != nil {
 						return Result{}, err
 					}
@@ -1245,19 +1351,28 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		// A new name of a database without tables takes the statement's
 		// character set or collation as its default, as a database MySQL
 		// creates does; an existing one keeps its own.
-		fresh := !db.KnowsDatabaseName(s.Name) && len(db.catalog.ListTables()) == 0
+		existed := db.KnowsDatabaseName(s.Name)
+		fresh := !existed && len(db.catalog.ListTables()) == 0
 		db.NoteDatabaseName(s.Name)
 		if fresh && s.Collation != "" {
-			return Result{}, db.catalog.SetSchemaCollation(s.Collation)
+			if err := db.catalog.SetSchemaCollation(s.Collation); err != nil {
+				return Result{}, err
+			}
 		}
-		return Result{}, nil
+		if s.IfNotExists && existed {
+			// MySQL counts the row and notes 1007.
+			catalog.NoteNote(codedError(1007, "Can't create database '%s'; database exists", s.Name))
+		}
+		return Result{RowsAffected: 1}, nil
 	case *query.AlterDatabaseStmt:
 		// CHARACTER SET / COLLATE set the default collation of tables
 		// created afterwards (every name is a name of this database).
 		if s.Collation != "" {
-			return Result{}, db.catalog.SetSchemaCollation(s.Collation)
+			if err := db.catalog.SetSchemaCollation(s.Collation); err != nil {
+				return Result{}, err
+			}
 		}
-		return Result{}, nil
+		return Result{RowsAffected: 1}, nil
 	case *query.DropDatabaseStmt:
 		// DB.Exec runs it (dropDatabase) as one DROP statement per object;
 		// it is never part of a transaction, procedure or prepared batch.
@@ -1277,6 +1392,9 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 	case *query.DropIndexStmt:
 		shown := s.Index
 		if s.Table != "" {
+			if err := db.alterTargetError(s.Table); err != nil {
+				return Result{}, err
+			}
 			name := db.fullTextIndexOnTable(s.Table, s.Index)
 			if name == "" {
 				var ok bool
@@ -1500,6 +1618,14 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 		return db.executeExplainQuery(ctx, s, args)
 	case *query.TableMaintenanceStmt:
 		return db.executeTableMaintenance(ctx, s)
+	case *query.HelpStmt:
+		// MySQL's answer when its help tables have no match.
+		return &Rows{columns: []string{"name", "is_it_category"}, rows: [][]interface{}{}}, nil
+	case *query.HandlerStmt:
+		if s.Op != "READ" {
+			return nil, errNotAQuery
+		}
+		return db.executeHandler(ctx, s, args)
 	case *query.ExecutePreparedStmt:
 		text, inner, innerArgs, err := db.preparedExecution(ctx, s)
 		if err != nil {
@@ -1769,14 +1895,18 @@ func (db *DB) selectResult(stmt *query.SelectStmt, columns []string, rows [][]in
 	// (FROM (SELECT d UNION SELECT dt) x) widens its DATE values; stored
 	// DATETIME values are full date-times already.
 	widenSetOpDates(rows, decl.types)
-	return &Rows{
-		columns:   resultColumnNames(stmt, columns, decl.slots),
-		declTypes: decl.types,
-		nullItems: decl.nulls,
-		originsFn: func() []ColumnOrigin { return db.resultColumnOrigins(stmt, columns) },
-		rows:      rows,
-		pos:       0,
+	r := &Rows{
+		columns:        resultColumnNames(stmt, columns, decl.slots),
+		declTypes:      decl.types,
+		nullItems:      decl.nulls,
+		lengths:        predicateLengths(stmt, len(columns)),
+		displayLengths: decl.lengths,
+		holderTypes:    decl.holders,
+		rows:           rows,
+		pos:            0,
 	}
+	r.originsFn = func() []ColumnOrigin { return db.resultColumnOriginsPlanned(stmt, columns, !r.prepareProbe) }
+	return r
 }
 
 // resultColumnNames names each unaliased expression column after its text
@@ -1817,6 +1947,15 @@ func resultColumnNames(stmt *query.SelectStmt, columns []string, slots []int) []
 	}
 	var out []string
 	for i, text := range stmt.ColumnText {
+		if text == "" && columns[i] != "" && emptyStringLiteral(stmt.Columns[i]) {
+			// SELECT '' names its column '' (MySQL), not the catalog's
+			// placeholder.
+			if out == nil {
+				out = append([]string(nil), columns...)
+			}
+			out[i] = ""
+			continue
+		}
 		if text == "" || text == columns[i] {
 			continue
 		}
@@ -1839,7 +1978,38 @@ func (db *DB) executeUnion(ctx context.Context, stmt *query.UnionStmt, args []in
 		rows, e = db.executeUnionOnce(ctx, stmt, args)
 		return e
 	})
+	if rows != nil && isPrepareProbe(ctx) {
+		rows.prepareProbe = true
+	}
+	db.withSetOpOrigins(rows, stmt)
 	return rows, err
+}
+
+// withSetOpOrigins gives a set operation's result its columns' NOT NULL
+// flags (setOpColumnOrigins), computed when they are first asked for.
+func (db *DB) withSetOpOrigins(rows *Rows, stmt *query.UnionStmt) {
+	if rows == nil || rows.origins != nil || rows.originsFn != nil {
+		return
+	}
+	n := len(rows.columns)
+	rows.originsFn = func() []ColumnOrigin {
+		cols := db.setOpColumnOrigins(stmt, true)
+		if len(cols) != n && rows.prepareProbe {
+			cols = make([]ColumnOrigin, n)
+		}
+		if len(cols) != n {
+			return nil
+		}
+		if rows.prepareProbe {
+			// MySQL's prepare response describes the columns by its
+			// type holders: hybrid items (a temporal column is a string
+			// of the result character set, a string has decimals 31).
+			for i := range cols {
+				cols[i].ExprItem, cols[i].Hybrid, cols[i].Computed = true, true, true
+			}
+		}
+		return cols
+	}
 }
 
 func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args []interface{}) (*Rows, error) {
@@ -1851,12 +2021,38 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 // unionOf combines the results of a set operation's branches, which
 // branch gives.
 func (db *DB) unionOf(stmt *query.UnionStmt, args []interface{}, branch func(*query.SelectStmt) (*Rows, error)) (*Rows, error) {
+	noWiden, str := db.catalog.SetOpTreeColumns(stmt)
+	return db.unionOfIn(stmt, args, branch, setOpTree{noWiden, str})
+}
+
+// setOpTree is catalog.SetOpTreeColumns of a whole set operation: MySQL
+// types the columns over every branch, so a DATE is not widened beside a
+// DATETIME when another branch makes the column no temporal type
+// (noWiden), and every number of a string column (str) is text with its
+// own branch's digits.
+type setOpTree struct{ noWiden, str []bool }
+
+// unionOfIn is unionOf of a set operation inside tree.
+func (db *DB) unionOfIn(stmt *query.UnionStmt, args []interface{}, branch func(*query.SelectStmt) (*Rows, error), tree setOpTree) (*Rows, error) {
 	side := func(s query.Statement, which string) (*Rows, error) {
 		switch x := s.(type) {
 		case *query.SelectStmt:
-			return branch(x)
+			if inner := inlinedSetOpBranch(x); inner != nil {
+				// (A UNION B) as a side: combined inside this tree, whose
+				// branches all type its columns (a TIME is not widened
+				// beside a DATETIME when a string branch elsewhere makes
+				// the column text).
+				return db.unionOfIn(inner, args, branch, tree)
+			}
+			r, err := branch(x)
+			if err == nil && r != nil && r.setOpLeaves == nil {
+				if inner := parenthesizedBranch(x); inner != nil && isSetOpOperand(inner) {
+					r.setOpLeaves = db.staticSetOpLeaves(inner) // (A UNION B) run as a derived table
+				}
+			}
+			return r, err
 		case *query.UnionStmt:
-			return db.unionOf(x, args, branch)
+			return db.unionOfIn(x, args, branch, tree)
 		}
 		return nil, fmt.Errorf("unsupported %s side of set operation: %T", which, s)
 	}
@@ -1876,13 +2072,17 @@ func (db *DB) unionOf(stmt *query.UnionStmt, args []interface{}, branch func(*qu
 	if len(leftRows.columns) != len(rightRows.columns) {
 		return nil, catalog.ErrSetOpColumnCount
 	}
-	leftRows, rightRows = textSetOpColumns(leftRows, rightRows)
+	leftRows, rightRows = db.textSetOpColumns(stmt, leftRows, rightRows, tree.str)
 	// A DATE value of a column typed DATETIME reads with a midnight time
 	// before rows are compared, as in MySQL: '2024-01-05' and
 	// '2024-01-05 00:00:00' are one row of a UNION.
 	declTypes := setOpDeclTypes(stmt, columns, leftRows, rightRows)
-	widenSetOpDates(leftRows.rows, declTypes)
-	widenSetOpDates(rightRows.rows, declTypes)
+	if widen := withoutTextColumns(declTypes, tree.noWiden); len(widen) > 0 {
+		zeroHybridTimes(leftRows.rows, catalog.HybridSetOpItems(stmt.Left), widen, columns, 0)
+		zeroHybridTimes(rightRows.rows, catalog.HybridSetOpItems(stmt.Right), widen, columns, len(leftRows.rows))
+	}
+	widenSetOpDates(leftRows.rows, withoutTextColumns(declTypes, tree.noWiden))
+	widenSetOpDates(rightRows.rows, withoutTextColumns(declTypes, tree.noWiden))
 
 	// Rows compare under their columns' collations (case-insensitive
 	// columns de-duplicate and sort folded, as in MySQL).
@@ -1946,7 +2146,19 @@ func (db *DB) unionOf(stmt *query.UnionStmt, args []interface{}, branch func(*qu
 
 	// Apply ORDER BY if present
 	if len(stmt.OrderBy) > 0 {
-		if err := db.applyUnionOrderBy(combined, columns, stmt.OrderBy, folds); err != nil {
+		maxRows := -1
+		if stmt.Limit != nil {
+			if limit, ok := evalSetOpNumeric(stmt.Limit, args); ok && limit >= 0 {
+				maxRows = limit
+				if stmt.Offset != nil {
+					if offset, ok := evalSetOpNumeric(stmt.Offset, args); ok && offset > 0 {
+						maxRows += offset
+					}
+				}
+			}
+		}
+		var err error
+		if combined, err = db.applyUnionOrderBy(combined, columns, stmt.OrderBy, folds, declTypes, maxRows); err != nil {
 			return nil, err
 		}
 	}
@@ -1970,11 +2182,24 @@ func (db *DB) unionOf(stmt *query.UnionStmt, args []interface{}, branch func(*qu
 	}
 
 	return &Rows{
-		columns:   columns,
-		declTypes: declTypes,
-		rows:      combined,
-		pos:       0,
+		columns:     columns,
+		declTypes:   declTypes,
+		setOpLeaves: setOpLeavesOf(leftRows, rightRows),
+		rows:        combined,
+		pos:         0,
 	}, nil
+}
+
+// setOpLeavesOf is the branches' column types of a set operation of
+// left and right, in statement order.
+func setOpLeavesOf(left, right *Rows) [][]string {
+	leaves := func(r *Rows) [][]string {
+		if r.setOpLeaves != nil {
+			return r.setOpLeaves
+		}
+		return [][]string{r.declTypes}
+	}
+	return append(append([][]string(nil), leaves(left)...), leaves(right)...)
 }
 
 // setOpDeclTypes is a set operation's column types from its sides'.
@@ -1991,15 +2216,17 @@ func setOpDeclTypes(stmt *query.UnionStmt, columns []string, leftRows, rightRows
 		return ""
 	}
 	for i := range columns {
-		l, r := typeAt(leftRows, i), typeAt(rightRows, i)
+		// A side that is itself a set operation of a TEXT-type column
+		// counts with its length in characters (mergedSetOpSide).
+		l, r := mergedSetOpSide(typeAt(leftRows, i), stmt.Left), mergedSetOpSide(typeAt(rightRows, i), stmt.Right)
 		t := ""
 		switch {
 		case l == r:
-			t = l
+			t = setOpSameType(l)
 		case setOpColumnIsNull(stmt.Left, i):
-			t = r
+			t = setOpBesideNull(r)
 		case setOpColumnIsNull(stmt.Right, i):
-			t = l
+			t = setOpBesideNull(l)
 		default:
 			// An untyped side of integers (a literal) next to a DECIMAL
 			// makes the column DECIMAL, as in MySQL: 1.50 UNION
@@ -2009,7 +2236,11 @@ func setOpDeclTypes(stmt *query.UnionStmt, columns []string, leftRows, rightRows
 			} else if r == "" && strings.HasPrefix(strings.ToUpper(l), "DECIMAL") && integerValues(rightRows.rows, i) {
 				r = "BIGINT"
 			}
+			l, r = literalDigitsBesideDecimal(stmt.Left, i, l, r), literalDigitsBesideDecimal(stmt.Right, i, r, l)
 			t = commonSetOpType(l, r) // DATE UNION DATETIME is DATETIME
+			if f, ok := foldedRightSetOpType(l, rightRows.setOpLeaves, i); ok {
+				t = f
+			}
 		}
 		if t != "" {
 			if declTypes == nil {
@@ -2045,6 +2276,9 @@ func integerValues(rows [][]interface{}, i int) bool {
 func setOpColumnIsNull(stmt query.Statement, i int) bool {
 	switch s := stmt.(type) {
 	case *query.SelectStmt:
+		if inner := parenthesizedBranch(s); inner != nil {
+			return setOpColumnIsNull(inner, i)
+		}
 		if i >= len(s.Columns) {
 			return false
 		}
@@ -2146,10 +2380,10 @@ func normalizeRowKey(row []interface{}) string {
 // value, so UNION ... ORDER BY put NULLs first in ascending order. An ORDER BY
 // term that names no result column, or a position outside the result, is an
 // error instead of being skipped.
-func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds) error {
-	o, err := db.newUnionOrder(columns, orderBy, folds)
+func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds, declTypes []string, maxRows int) ([][]interface{}, error) {
+	o, err := db.newUnionOrder(columns, orderBy, folds, declTypes)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Keys folded once per row; row indexes sorted with the position
 	// breaking ties (stable), instead of folding in every comparison.
@@ -2158,6 +2392,20 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 	missing := make([]bool, len(rows)*no)
 	for r, row := range rows {
 		o.keys(row, keys[r*no:(r+1)*no], missing[r*no:(r+1)*no])
+	}
+	less := func(i, j int) bool {
+		return o.compare(keys[i*no:(i+1)*no], missing[i*no:(i+1)*no], keys[j*no:(j+1)*no], missing[j*no:(j+1)*no]) < 0
+	}
+	// MySQL sorts the set operation's temporary table with filesort,
+	// which leaves ties as its sort does (catalog.FilesortTemporaryOrder).
+	if varlen, lob, fits := o.filesortShape(rows, declTypes); fits {
+		if order, ok := catalog.FilesortTemporaryOrder(len(rows), maxRows, varlen, lob, less); ok {
+			sorted := make([][]interface{}, len(order))
+			for i, j := range order {
+				sorted[i] = rows[j]
+			}
+			return sorted, nil
+		}
 	}
 	order := make([]int, len(rows))
 	for i := range order {
@@ -2174,7 +2422,45 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 		sorted[i] = rows[j]
 	}
 	copy(rows, sorted)
-	return nil
+	return rows, nil
+}
+
+// filesortShape describes the set operation's sort for
+// catalog.FilesortTemporaryOrder: varlen is -1 when a sort key holds text
+// (its collation decides whether the key is variable-length), else 0;
+// lob reports a TEXT or BLOB column; fits is false when the records
+// (about each value's bytes) pass the sort buffer, which MySQL sorts in
+// chunks and merges.
+func (o *unionOrder) filesortShape(rows [][]interface{}, declTypes []string) (varlen int8, lob, fits bool) {
+	for _, t := range declTypes {
+		switch u := strings.ToUpper(t); {
+		case strings.Contains(u, "TEXT"), strings.Contains(u, "BLOB"):
+			lob = true
+		}
+	}
+	bytes := 0
+	for _, row := range rows {
+		for _, v := range row {
+			switch x := v.(type) {
+			case string:
+				bytes += len(x) + 2
+			case []byte:
+				bytes += len(x) + 2
+			default:
+				bytes += 9
+			}
+		}
+		for _, k := range o.idx {
+			if k < 0 || k >= len(row) {
+				continue
+			}
+			switch row[k].(type) {
+			case string, []byte, catalog.StringBox:
+				varlen = -1
+			}
+		}
+	}
+	return varlen, lob, bytes <= catalog.FilesortSortBufferBytes
 }
 
 // unionOrder is a set operation's ORDER BY over its result columns.
@@ -2183,10 +2469,13 @@ type unionOrder struct {
 	orderBy []*query.OrderByExpr
 	idx     []int // each item's column, -1 for a constant
 	folds   catalog.RowFolds
+	// declTypes are the columns' types: an ENUM or SET one sorts by
+	// position or bit mask.
+	declTypes []string
 }
 
 // newUnionOrder resolves orderBy over columns.
-func (db *DB) newUnionOrder(columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds) (*unionOrder, error) {
+func (db *DB) newUnionOrder(columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds, declTypes []string) (*unionOrder, error) {
 	idx := make([]int, len(orderBy))
 	for n, ob := range orderBy {
 		colIdx := -1
@@ -2218,7 +2507,7 @@ func (db *DB) newUnionOrder(columns []string, orderBy []*query.OrderByExpr, fold
 		}
 		idx[n] = colIdx
 	}
-	return &unionOrder{db: db, orderBy: orderBy, idx: idx, folds: folds}, nil
+	return &unionOrder{db: db, orderBy: orderBy, idx: idx, folds: folds, declTypes: declTypes}, nil
 }
 
 // keys fills a row's sort keys (folded) and which items it lacks.
@@ -2230,6 +2519,14 @@ func (o *unionOrder) keys(row []interface{}, keys []interface{}, missing []bool)
 			continue
 		}
 		if v := row[colIdx]; v != nil {
+			if colIdx < len(o.declTypes) && o.declTypes[colIdx] != "" {
+				// A column that kept an ENUM or SET type sorts by position
+				// or bit mask, as MySQL's.
+				if k, ok := catalog.ListTypeSortKey(o.declTypes[colIdx], v); ok {
+					keys[n] = k
+					continue
+				}
+			}
 			keys[n] = catalog.FoldValueForCompare(v, colIdx, o.folds)
 		}
 	}
@@ -2521,7 +2818,10 @@ func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectSt
 	}
 	var declTypes []string
 	var nullItems []bool
+	var originsFn func() []ColumnOrigin
 	if stmt.Select != nil {
+		cols := columns
+		originsFn = func() []ColumnOrigin { return db.resultColumnOrigins(cteOriginStatement(stmt), cols) }
 		decl := db.declaredResultInfo(stmt.Select, columns, db.cteResultSources(stmt))
 		declTypes, nullItems = decl.types, decl.nulls
 		widenSetOpDates(rows, declTypes)
@@ -2534,6 +2834,7 @@ func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectSt
 		columns:   columns,
 		declTypes: declTypes,
 		nullItems: nullItems,
+		originsFn: originsFn,
 		rows:      rows,
 		pos:       0,
 	}, nil
@@ -2559,15 +2860,45 @@ func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectSt
 // TRIGGER/PROCEDURE with MySQL's result columns and DDL text, which
 // mysqldump copies into dumps (see Catalog.MySQLCreateTable).
 func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowCreateTableStmt) (*Rows, error) {
-	const charset = "utf8mb4"
+	rows, err := db.showCreateRows(ctx, stmt)
+	if err != nil || rows == nil || len(rows.rows) != 1 {
+		return rows, err
+	}
+	ansi, all := showCreateQuoting(sessionFrom(ctx))
+	col, limit, table := 1, -1, false
+	switch stmt.Kind {
+	case "TRIGGER":
+		col, limit = 2, 4 // definer, name and table; the body as written
+	case "FUNCTION", "PROCEDURE":
+		col, limit = 2, 3
+		mode, _ := rows.rows[0][1].(string)
+		ansi = sqlModeHasANSIQuotes(mode) // the routine's own sql_mode
+	case "EVENT":
+		col, limit = 3, 3
+	}
+	if text, ok := rows.rows[0][col].(string); ok && col < len(rows.rows[0]) {
+		if len(rows.columns) > 1 && rows.columns[1] == "Create Table" {
+			table = true
+		}
+		rows.rows[0][col] = requoteShowCreate(text, ansi, all, limit, table)
+	}
+	return rows, nil
+}
+
+// showCreateRows builds SHOW CREATE's row with backquoted identifiers.
+func (db *DB) showCreateRows(ctx context.Context, stmt *query.ShowCreateTableStmt) (*Rows, error) {
 	collation := db.catalog.DatabaseCollation()
 	switch stmt.Kind {
 	case "DATABASE":
-		return &Rows{
+		ifNotExists := ""
+		if stmt.IfNotExists {
+			ifNotExists = "/*!32312 IF NOT EXISTS*/ "
+		}
+		return withShowCreateMetadata(&Rows{
 			columns: []string{"Database", "Create Database"},
-			rows: [][]interface{}{{stmt.Table, "CREATE DATABASE `" + strings.ReplaceAll(stmt.Table, "`", "``") +
+			rows: [][]interface{}{{stmt.Table, "CREATE DATABASE " + ifNotExists + "`" + strings.ReplaceAll(stmt.Table, "`", "``") +
 				"` /*!40100 DEFAULT CHARACTER SET " + catalog.CollationCharset(collation) + " COLLATE " + collation + " */ /*!80016 DEFAULT ENCRYPTION='N' */"}},
-		}, nil
+		}), nil
 	case "TRIGGER":
 		sql, created, ok := db.catalog.TriggerCreateInfo(stmt.Table)
 		if !ok {
@@ -2577,40 +2908,48 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 		if created != "" {
 			createdValue = created
 		}
-		return &Rows{
+		client, connection := db.catalog.CreationCharset("trg:" + stmt.Table)
+		return withShowCreateMetadata(&Rows{
 			columns: []string{"Trigger", "sql_mode", "SQL Original Statement", "character_set_client",
 				"collation_connection", "Database Collation", "Created"},
-			rows: [][]interface{}{{stmt.Table, db.catalog.TriggerSQLMode(stmt.Table), sql, charset, collation, collation, createdValue}},
-		}, nil
+			rows: [][]interface{}{{stmt.Table, db.catalog.TriggerSQLMode(stmt.Table), sql, client, connection, collation, createdValue}},
+		}), nil
 	case "FUNCTION":
 		sql, ok := db.catalog.ProcedureCreateSQL(catalog.RoutineKey(stmt.Table, true))
 		if !ok {
 			return nil, &MissingRoutineError{Kind: "FUNCTION", Name: stmt.Table}
 		}
-		return &Rows{
+		client, connection := db.catalog.CreationCharset("proc:" + catalog.RoutineKey(stmt.Table, true))
+		return withShowCreateMetadata(&Rows{
 			columns: []string{"Function", "sql_mode", "Create Function", "character_set_client",
 				"collation_connection", "Database Collation"},
-			rows: [][]interface{}{{stmt.Table, db.catalog.RoutineSQLMode(catalog.RoutineKey(stmt.Table, true)), sql, charset, collation, collation}},
-		}, nil
+			rows: [][]interface{}{{stmt.Table, db.catalog.RoutineSQLMode(catalog.RoutineKey(stmt.Table, true)), sql, client, connection, collation}},
+		}), nil
 	case "EVENT":
-		return db.showCreateEvent(stmt.Table)
+		r, err := db.showCreateEvent(stmt.Table)
+		if err != nil {
+			return nil, err
+		}
+		return withShowCreateMetadata(r), nil
 	case "PROCEDURE":
 		sql, ok := db.catalog.ProcedureCreateSQL(stmt.Table)
 		if !ok {
 			return nil, &MissingRoutineError{Kind: "PROCEDURE", Name: stmt.Table}
 		}
-		return &Rows{
+		client, connection := db.catalog.CreationCharset("proc:" + stmt.Table)
+		return withShowCreateMetadata(&Rows{
 			columns: []string{"Procedure", "sql_mode", "Create Procedure", "character_set_client",
 				"collation_connection", "Database Collation"},
-			rows: [][]interface{}{{stmt.Table, db.catalog.RoutineSQLMode(stmt.Table), sql, charset, collation, collation}},
-		}, nil
+			rows: [][]interface{}{{stmt.Table, db.catalog.RoutineSQLMode(stmt.Table), sql, client, connection, collation}},
+		}), nil
 	}
 	// A view, also for SHOW CREATE TABLE (as MySQL does; mysqldump relies on it).
 	if view, ok := db.catalog.MySQLCreateView(stmt.Table); ok {
-		return &Rows{
+		client, connection := db.catalog.CreationCharset("view:" + stmt.Table)
+		return withShowCreateMetadata(&Rows{
 			columns: []string{"View", "Create View", "character_set_client", "collation_connection"},
-			rows:    [][]interface{}{{stmt.Table, view, charset, collation}},
-		}, nil
+			rows:    [][]interface{}{{stmt.Table, view, client, connection}},
+		}), nil
 	}
 	if stmt.Kind == "VIEW" {
 		return nil, catalog.ErrTableNotFound // MySQL's 1146 (nameMissingObject)
@@ -2626,10 +2965,10 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 			strings.TrimPrefix(schema, "CREATE TABLE "+quoteMySQLIdent(name))
 		name = user
 	}
-	return &Rows{
+	return withShowCreateMetadata(&Rows{
 		columns: []string{"Table", "Create Table"},
 		rows:    [][]interface{}{{name, schema}},
-	}, nil
+	}), nil
 }
 
 func quoteMySQLIdent(name string) string {
@@ -2679,9 +3018,58 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 		}
 	}
 
+	// extend adds the key parts InnoDB appends to a key (SHOW EXTENDED
+	// INDEX): hidden columns and the rest of the row to the clustered
+	// key, the primary key's columns to a secondary one.
+	extend := func(keyName string, columns []string, nonUnique int64, primary bool) {
+		if !stmt.Extended {
+			return
+		}
+		have := make(map[string]bool, len(columns))
+		for _, c := range columns {
+			have[strings.ToLower(c)] = true
+		}
+		seq := int64(len(columns))
+		add := func(c, nullable string) {
+			seq++
+			rows = append(rows, []interface{}{stmt.Table, nonUnique, keyName, seq, c, "A", nil,
+				nil, nil, nullable, "BTREE", "", "", "YES", nil})
+		}
+		pk := table.PrimaryKey
+		if !primary {
+			if len(pk) == 0 {
+				add("DB_ROW_ID", "")
+			}
+			for _, c := range pk {
+				if !have[strings.ToLower(c)] {
+					add(c, "")
+				}
+			}
+			return
+		}
+		add("DB_TRX_ID", "")
+		add("DB_ROLL_PTR", "")
+		for _, tc := range table.Columns {
+			if have[strings.ToLower(tc.Name)] || tc.Hidden || (tc.Generated != "" && strings.EqualFold(tc.GeneratedKind, "VIRTUAL")) {
+				continue
+			}
+			nullable := "YES"
+			if tc.NotNull || tc.PrimaryKey {
+				nullable = ""
+			}
+			add(tc.Name, nullable)
+		}
+	}
+
 	// PRIMARY KEY first, matching MySQL.
 	if len(table.PrimaryKey) > 0 {
 		addIndexRows("PRIMARY", table.PrimaryKey, table.PrimaryKeyOptions, 0, "BTREE", "", false)
+		extend("PRIMARY", table.PrimaryKey, 0, true)
+	} else if stmt.Extended {
+		// The clustered key on the hidden row id.
+		rows = append(rows, []interface{}{stmt.Table, int64(0), "PRIMARY", int64(1), "DB_ROW_ID", "A", nil,
+			nil, nil, "", "BTREE", "", "", "YES", nil})
+		extend("PRIMARY", []string{"DB_ROW_ID"}, 0, true)
 	}
 	for _, idx := range db.catalog.GetTableIndexes(stmt.Table) {
 		nonUnique := int64(1)
@@ -2693,6 +3081,7 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 			continue
 		}
 		addIndexRows(idx.DisplayName(), idx.Columns, idx.ColumnOptions, nonUnique, "BTREE", idx.Comment, idx.Invisible)
+		extend(idx.DisplayName(), idx.Columns, nonUnique, false)
 	}
 	// FULLTEXT keys last, as MySQL lists them.
 	for _, idx := range db.catalog.ListFTSIndexDefs() {
@@ -2730,7 +3119,9 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 		rows = kept
 	}
 
-	return &Rows{columns: cols, rows: rows}, nil
+	return withShowMetadata(&Rows{columns: cols, rows: rows},
+		"VARCHAR(64)!", "INT!", "VARCHAR(64)", "INT UNSIGNED!", "VARCHAR(64)", "VARCHAR(1)", "BIGINT", "BIGINT",
+		"NULL", "VARCHAR(3)!", "VARCHAR(11)!", "VARCHAR(8)!", "VARCHAR(2048)!", "VARCHAR(3)!", "TEXT"), nil
 }
 
 // executeShowDatabasesQuery returns available databases
@@ -2741,7 +3132,7 @@ func (db *DB) executeShowDatabasesQuery(ctx context.Context) (*Rows, error) {
 	for i, name := range names {
 		rows[i] = []interface{}{name}
 	}
-	return &Rows{columns: []string{"Database"}, rows: rows}, nil
+	return withShowMetadata(&Rows{columns: []string{"Database"}, rows: rows}, "VARCHAR(64)!"), nil
 }
 
 // schemaName is the name of the engine's single database as the session
@@ -2791,7 +3182,15 @@ func (db *DB) executeExplainQuery(ctx context.Context, stmt *query.ExplainStmt, 
 					}
 				}
 			}
-			switch stmt.Format {
+			format := stmt.Format
+			if format == "" && !stmt.Analyze && sess != nil {
+				// EXPLAIN without FORMAT takes the session's explain_format
+				// (TRADITIONAL_STRICT is TRADITIONAL).
+				if v, ok := sess.SystemVariable("explain_format"); ok {
+					format = strings.ToUpper(fmt.Sprint(v))
+				}
+			}
+			switch format {
 			case "JSON":
 				return explainAsJSON(rows), nil // explain_formats.go
 			case "TREE":
@@ -2873,6 +3272,10 @@ func (db *DB) nameMissingObject(stmt query.Statement, err error) error {
 			name = db.missingAlterTable(s)
 		case *query.CreateIndexStmt:
 			name = s.Table
+		case *query.DropIndexStmt:
+			name = s.Table
+		case *query.CreateTableStmt:
+			name = s.LikeTable // CREATE TABLE t LIKE missing
 		case *query.LockTablesStmt:
 			for _, t := range s.Tables {
 				if _, gerr := db.catalog.GetTable(t.Name); gerr != nil {
@@ -2986,6 +3389,9 @@ func (db *DB) missingAlterTable(s *query.AlterTableStmt) string {
 		if !exists(table) {
 			return table
 		}
+		if a.ExchangeTable != "" && !exists(a.ExchangeTable) {
+			return a.ExchangeTable
+		}
 		if a.Action == "RENAME_TABLE" && a.NewName != "" {
 			gone[strings.ToLower(table)] = true
 			delete(added, strings.ToLower(table))
@@ -3010,4 +3416,94 @@ func (db *DB) waitDeadTupleCount() {
 	if ch := db.deadTuplesCounted; ch != nil {
 		<-ch
 	}
+}
+
+// foldedRightSetOpType is the type of column i of a set operation whose
+// right side is itself one, of branch types leaves: MySQL joins the
+// types of every branch left to right, whatever the nesting, so DATE
+// UNION (TIME(2) UNION 'ab') is varchar(22) (DATE and TIME(2) make
+// DATETIME(2)), not the varchar(13) of the nested operation beside a
+// DATE. ok is false when a branch's type is unknown or a text or binary
+// type (merged by their own rules, mergedSetOpSide).
+func foldedRightSetOpType(left string, leaves [][]string, i int) (string, bool) {
+	if len(leaves) < 2 || left == "" {
+		return "", false
+	}
+	lob := func(t string) bool {
+		k, _, _ := setOpTypeParts(t)
+		if k == "TEXT" {
+			return true
+		}
+		_, n := binarySetOpParts(t)
+		return n > 0
+	}
+	if lob(left) {
+		return "", false
+	}
+	f := left
+	for _, leaf := range leaves {
+		if i < len(leaf) && leaf[i] == setOpNullLeaf {
+			continue
+		}
+		if i >= len(leaf) || leaf[i] == "" || lob(leaf[i]) {
+			return "", false
+		}
+		if leaf[i] != f {
+			f = commonSetOpType(f, leaf[i])
+		}
+	}
+	return f, true
+}
+
+// setOpNullLeaf marks a branch's column that is a bare NULL in
+// setOpLeaves: it takes any type.
+const setOpNullLeaf = "\x00NULL"
+
+// staticSetOpLeaves is the column types of a set operation's branches in
+// statement order, from the statement (setOpBranchTypes), or nil.
+func (db *DB) staticSetOpLeaves(st query.Statement) [][]string {
+	switch x := st.(type) {
+	case *query.UnionStmt:
+		l, r := db.staticSetOpLeaves(x.Left), db.staticSetOpLeaves(x.Right)
+		if l == nil || r == nil {
+			return nil
+		}
+		return append(append([][]string(nil), l...), r...)
+	case *query.SelectStmt:
+		if inner := parenthesizedBranch(x); inner != nil {
+			return db.staticSetOpLeaves(inner)
+		}
+		src, nulls, ok := db.setOpBranchTypes(x, nil)
+		if !ok {
+			return nil
+		}
+		types := append([]string(nil), src.types...)
+		for i := range types {
+			if i < len(nulls) && nulls[i] {
+				types[i] = setOpNullLeaf
+			}
+		}
+		return [][]string{types}
+	}
+	return nil
+}
+
+// inlinedSetOpBranch is the set operation of a parenthesized set
+// operation branch without its own ORDER BY, LIMIT or OFFSET, which the
+// enclosing set operation combines as its own nodes (unionOfIn, and the
+// streamed chain's branches), or nil.
+func inlinedSetOpBranch(s *query.SelectStmt) *query.UnionStmt {
+	inner, ok := parenthesizedBranch(s).(*query.UnionStmt)
+	if !ok || inner == nil || len(inner.OrderBy) > 0 || inner.Limit != nil || inner.Offset != nil {
+		return nil
+	}
+	return inner
+}
+
+// emptyStringLiteral reports a select item that is the empty string
+// literal, which MySQL names with the empty name (no hex or introduced
+// literal).
+func emptyStringLiteral(col query.Expression) bool {
+	sl, ok := col.(*query.StringLiteral)
+	return ok && sl.Value == "" && !sl.Hex && sl.Introducer == ""
 }

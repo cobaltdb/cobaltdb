@@ -13,14 +13,55 @@ import (
 // executeInsert executes INSERT
 func (db *DB) executeInsert(ctx context.Context, stmt *query.InsertStmt, args []interface{}) (Result, error) {
 	if stmt.OnConflict != nil && stmt.OnConflict.DoUpdate != nil {
-		return db.executeUpsert(ctx, stmt, args)
+		result, err := db.executeUpsert(ctx, stmt, args)
+		if err == nil && result.records > 0 && (stmt.Select != nil || result.records > 1) {
+			// MySQL's duplicates of ON DUPLICATE KEY UPDATE: the updated
+			// rows, counted 2 each in the affected rows.
+			result.hasInfo = true
+			if d := result.RowsAffected - result.records + 2*result.ignoredUpdates; d > 0 {
+				result.duplicates = d
+			}
+		}
+		return result, err
 	}
 	var explicit int64
-	lastInsertID, rowsAffected, err := db.catalog.Insert(catalog.WithExplicitInsertID(ctx, &explicit), stmt, args)
+	var records catalog.InsertRecords
+	ctx = catalog.WithInsertRecords(catalog.WithExplicitInsertID(ctx, &explicit), &records)
+	lastInsertID, rowsAffected, err := db.catalog.Insert(ctx, stmt, args)
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{LastInsertID: lastInsertID, RowsAffected: rowsAffected, explicitInsertID: explicit}, nil
+	result := Result{LastInsertID: lastInsertID, RowsAffected: rowsAffected, explicitInsertID: explicit}
+	result.setInsertInfo(stmt, records.N)
+	return result, nil
+}
+
+// setInsertInfo sets MySQL's info of a multi-row INSERT/REPLACE or an
+// INSERT ... SELECT from the rows it read (counted is the catalog's count,
+// 0 when it counted none): duplicates are the rows an IGNORE skipped, or
+// the rows a REPLACE deleted.
+func (r *Result) setInsertInfo(stmt *query.InsertStmt, counted int64) {
+	if stmt.Select == nil && len(stmt.Values) < 2 {
+		return
+	}
+	records := int64(len(stmt.Values))
+	if stmt.Select != nil || counted > records {
+		records = counted
+	}
+	if stmt.Select != nil && counted == 0 && r.RowsAffected > 0 {
+		records = r.RowsAffected // not counted (a path without the counter)
+	}
+	r.records, r.hasInfo = records, true
+	switch stmt.ConflictAction {
+	case query.ConflictIgnore:
+		if d := records - r.RowsAffected; d > 0 {
+			r.duplicates = d
+		}
+	case query.ConflictReplace:
+		if d := r.RowsAffected - records; d > 0 {
+			r.duplicates = d
+		}
+	}
 }
 
 // executeUpsert implements INSERT ... ON CONFLICT (...) DO UPDATE SET ... by
@@ -32,6 +73,11 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 	if err != nil {
 		return Result{}, err
 	}
+	if stmt.OnConflict.DuplicateKey {
+		if err := upsertUnknownTarget(stmt, table); err != nil {
+			return Result{}, err
+		}
+	}
 
 	// Source rows come from VALUES, or from a materialized INSERT ... SELECT
 	// (with the SELECT's columns the assignments read, upsert_select_source.go).
@@ -42,7 +88,11 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		return Result{}, planErr
 	}
 	if stmt.Select != nil {
+		// Partitioned tables come in index order, as the INSERT's own
+		// SELECT reads them (catalog.BindOrderedPartitionReads).
+		unbind := catalog.BindOrderedPartitionReads()
 		rows, qerr := db.query(ctx, "", sourceSel, args)
+		unbind()
 		if qerr != nil {
 			return Result{}, qerr
 		}
@@ -94,7 +144,7 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			if err != nil {
 				return Result{}, err
 			}
-			return Result{RowsAffected: n, LastInsertID: lastID, upsert: true, rowsChanged: n}, nil
+			return Result{RowsAffected: n, LastInsertID: lastID, upsert: true, rowsChanged: n, records: int64(len(valueRows))}, nil
 		}
 		return Result{}, fmt.Errorf("ON CONFLICT DO UPDATE requires a conflict target, primary key, or unique key")
 	}
@@ -234,7 +284,11 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			_, n, updErr := db.catalog.Update(catalog.WithChangedRowsCounter(ctx, &changed), upd, args)
 			if updErr != nil {
 				if ignore && ignorableRowError(updErr) {
-					updated = true // INSERT IGNORE: the row's update is skipped
+					// INSERT IGNORE: the row's update is skipped, warned
+					// and counted as a duplicate, as in MySQL.
+					catalog.NoteWarning(updErr)
+					result.ignoredUpdates++
+					updated = true
 					break
 				}
 				return Result{}, updErr
@@ -278,6 +332,7 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			return Result{}, insErr
 		}
 	}
+	result.records = int64(len(valueRows))
 	return result, nil
 }
 
@@ -1050,7 +1105,7 @@ func withinDataChange(ctx context.Context) context.Context {
 // ... LIMIT n: it selects the primary keys of the rows the statement picks
 // and returns where narrowed to them. The original condition is kept, so a
 // row changed in between no longer matches.
-func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where query.Expression, orderBy []*query.OrderByExpr, limit query.Expression, args []interface{}) (query.Expression, error) {
+func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where query.Expression, orderBy []*query.OrderByExpr, limit query.Expression, args []interface{}, del bool) (query.Expression, error) {
 	tdef, err := db.catalog.GetTable(table)
 	if err != nil {
 		return nil, err
@@ -1070,6 +1125,10 @@ func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where qu
 	for i, c := range tdef.PrimaryKey {
 		cols[i] = &query.Identifier{Name: c}
 	}
+	unbind := catalog.BindRowPick()
+	if del {
+		unbind = catalog.BindDeleteRowPick()
+	}
 	rows, err := db.query(withinDataChange(ctx), "", &query.SelectStmt{
 		Columns: cols,
 		From:    &query.TableRef{Name: table, Alias: alias},
@@ -1077,6 +1136,7 @@ func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where qu
 		OrderBy: orderBy,
 		Limit:   limit,
 	}, args)
+	unbind()
 	if err != nil {
 		return nil, err
 	}
@@ -1200,7 +1260,7 @@ func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, ar
 			}
 			return stmt, nil
 		}
-		where, err := db.limitedDMLWhere(ctx, s.Table, s.Alias, s.Where, s.OrderBy, s.Limit, args)
+		where, err := db.limitedDMLWhere(ctx, s.Table, s.Alias, s.Where, s.OrderBy, s.Limit, args, false)
 		if err != nil {
 			return nil, err
 		}
@@ -1224,7 +1284,7 @@ func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, ar
 			}
 			return stmt, nil
 		}
-		where, err := db.limitedDMLWhere(ctx, s.Table, s.Alias, s.Where, s.OrderBy, s.Limit, args)
+		where, err := db.limitedDMLWhere(ctx, s.Table, s.Alias, s.Where, s.OrderBy, s.Limit, args, true)
 		if err != nil {
 			return nil, err
 		}
@@ -1387,4 +1447,24 @@ func (db *DB) upsertTriggeredRow(stmt *query.InsertStmt, table *catalog.TableDef
 	}
 	alias := newUpsertAlias(stmt.OnConflict).withJSONColumns(table, pos).withDefaults(db, table, stmt.Table, pos)
 	return pos, row, alias
+}
+
+// upsertUnknownTarget refuses an ON DUPLICATE KEY UPDATE assignment to a
+// column the table lacks, or qualified by another table, before any row
+// is written (MySQL's 1054); it was ignored, and so were rows that
+// conflicted.
+func upsertUnknownTarget(stmt *query.InsertStmt, table *catalog.TableDef) error {
+	for _, set := range stmt.OnConflict.DoUpdate {
+		q := set.Table
+		known := q == "" || strings.EqualFold(q, stmt.Table) || strings.HasSuffix(strings.ToLower(q), "."+strings.ToLower(stmt.Table))
+		if known && table.GetColumnIndex(set.Column) >= 0 {
+			continue
+		}
+		name := set.Column
+		if q != "" {
+			name = q + "." + name
+		}
+		return fmt.Errorf("Unknown column '%s' in 'field list'", name) //nolint:staticcheck // MySQL's message (1054)
+	}
+	return nil
 }

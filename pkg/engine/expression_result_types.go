@@ -90,6 +90,9 @@ func integerFunctionLength(e query.Expression, lookup func(qualifier, column str
 		switch name := strings.ToUpper(x.Name); name {
 		case "ABS":
 			if len(x.Args) == 1 {
+				if n, ok := unsignedColumnLength(x.Args[0], lookup); ok {
+					return n, true // ABS(u) of an INT UNSIGNED is int unsigned
+				}
 				return integerOperandLength(x.Args[0], lookup, depth+1)
 			}
 		case "ROUND", "TRUNCATE", "CEIL", "CEILING", "FLOOR":
@@ -99,11 +102,12 @@ func integerFunctionLength(e query.Expression, lookup func(qualifier, column str
 			if _, ok := integerOperandLength(x.Args[0], lookup, depth+1); ok {
 				return 21, true
 			}
+			if _, ok := unsignedColumnLength(x.Args[0], lookup); ok {
+				return 21, true // bigint unsigned
+			}
 			if name == "CEIL" || name == "CEILING" || name == "FLOOR" {
-				if s, k := scaleOf(x.Args[0], lookup, depth+1); k == scaleDecimal {
-					if p, ok := decimalPrecision(x.Args[0], lookup, depth+1); ok && p-s+1 <= 18 {
-						return 21, true // MySQL: bigint up to 18 digits
-					}
+				if n, ok := floorCeilDigits(x.Args[0], lookup, depth+1); ok && n <= 18 {
+					return 21, true // MySQL: bigint up to 18 digits
 				}
 			}
 		case "INTDIV":
@@ -161,22 +165,76 @@ func doubleFunction(e query.Expression, lookup func(qualifier, column string) st
 	if branches, ok := valueBranches(e); ok {
 		double := false
 		for _, b := range branches {
-			if s, isLit := b.(*query.StringLiteral); query.TextTypedExpression(b) || (isLit && s.Hex) {
+			if s, isLit := b.(*query.StringLiteral); query.TextTypedExpression(b) || (isLit && s.Hex) || stringColumnBranch(b, lookup) {
 				return false // a string branch makes the result a string
 			}
 			double = double || doubleOperand(b, lookup, 1)
 		}
 		return double
 	}
+	if c, ok := e.(*query.CastExpr); ok && !c.Array {
+		switch strings.ToUpper(c.TypeName) {
+		case "DOUBLE", "REAL":
+			return true // CAST(s AS DOUBLE), also over no rows
+		}
+	}
 	fc, ok := e.(*query.FunctionCall)
-	if !ok || len(fc.Args) < 1 {
+	if !ok {
+		return false
+	}
+	if doubleMathFunctions[strings.ToUpper(fc.Name)] {
+		return true // RAND() too
+	}
+	if len(fc.Args) < 1 {
 		return false
 	}
 	switch strings.ToUpper(fc.Name) {
 	case "ROUND", "TRUNCATE", "ABS", "CEIL", "CEILING", "FLOOR":
-		return doubleOperand(fc.Args[0], lookup, 1)
+		if doubleOperand(fc.Args[0], lookup, 1) {
+			return true
+		}
+		// CEIL/FLOOR of a DATE, DATETIME, TIMESTAMP or TIME column and
+		// ROUND/TRUNCATE of one without fractional digits are DOUBLE in
+		// MySQL (its fractional ones are DOUBLE there too, but keep their
+		// digits, which a DECIMAL carries).
+		var typ string
+		switch x := fc.Args[0].(type) {
+		case *query.Identifier:
+			typ = lookup("", x.Name)
+		case *query.QualifiedIdentifier:
+			typ = lookup(x.Table, x.Column)
+		}
+		kind, fsp := temporalKindFSP(strings.ToUpper(strings.TrimSpace(typ)))
+		switch strings.ToUpper(fc.Name) {
+		case "CEIL", "CEILING", "FLOOR":
+			return kind != ""
+		case "ROUND", "TRUNCATE":
+			return kind != "" && fsp == 0
+		}
 	}
-	return doubleMathFunctions[strings.ToUpper(fc.Name)]
+	return false
+}
+
+// stringColumnBranch reports a value branch that is a character, binary,
+// BLOB, ENUM, SET or JSON column: NULLIF(name, 'x') is a string, though arithmetic reads
+// such columns as DOUBLE (doubleOperand).
+func stringColumnBranch(b query.Expression, lookup func(qualifier, column string) string) bool {
+	var typ string
+	switch x := b.(type) {
+	case *query.Identifier:
+		typ = lookup("", x.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(x.Table, x.Column)
+	default:
+		return false
+	}
+	if typ == "" {
+		return false
+	}
+	// Binary, BLOB and JSON columns too: IF(c, bl, NULL) is a string
+	// (a BLOB in CREATE TABLE ... AS SELECT), not the DOUBLE its
+	// arithmetic gives.
+	return stringValuedColumn(b, lookup)
 }
 
 // doubleMathFunctions always return a DOUBLE in MySQL. Without them a
@@ -200,6 +258,9 @@ func stringLiteralType(e query.Expression) (string, bool) {
 		// X'41' and b'101' are binary strings: VARBINARY(bytes).
 		return "VARBINARY(" + strconv.Itoa(len(s.Value)) + ")", true
 	}
+	if s, ok := e.(*query.StringLiteral); ok && strings.EqualFold(s.Introducer, "_binary") {
+		return "VARBINARY(" + strconv.Itoa(len(s.Value)) + ")", true // _binary 'ab'
+	}
 	branches, ok := valueBranches(e)
 	if !ok {
 		branches = []query.Expression{e}
@@ -207,7 +268,7 @@ func stringLiteralType(e query.Expression) (string, bool) {
 	n := 0
 	for _, b := range branches {
 		s, ok := b.(*query.StringLiteral)
-		if !ok || s.Hex {
+		if !ok || s.Hex || strings.EqualFold(s.Introducer, "_binary") {
 			return "", false
 		}
 		n = maxInt(n, utf8.RuneCountInString(s.Value))

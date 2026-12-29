@@ -417,6 +417,7 @@ func unionStreamable(stmt *query.UnionStmt) bool {
 // at a time, in the held result's order, with the left side's columns;
 // fn is called at least once.
 func (c *Catalog) eachUnionBatch(stmt *query.UnionStmt, args []interface{}, fn batchFunc) (err error) {
+	c.noteSetOpRoot(stmt)
 	if stmt.Op != query.SetOpUnion {
 		return c.eachSetOpBatch(stmt, args, fn)
 	}

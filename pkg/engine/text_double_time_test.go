@@ -21,8 +21,8 @@ func TestTextDoublesAndTimeArguments(t *testing.T) {
 	}
 }
 
-// GREATEST/LEAST of a DATE and numbers are a DATE, read as its number in
-// arithmetic; a hex literal (not a bit literal) is BIGINT UNSIGNED.
+// GREATEST/LEAST of a DATE and numbers are a DATE, read as its number
+// (a DOUBLE, as MySQL types it) in arithmetic; a hex literal (not a bit literal) is BIGINT UNSIGNED.
 func TestGreatestDateAndHexUnsigned(t *testing.T) {
 	db, ctx := mysqlWriteSession(t)
 	for _, s := range []string{
@@ -34,7 +34,7 @@ func TestGreatestDateAndHexUnsigned(t *testing.T) {
 		}
 	}
 	q := "SELECT GREATEST(d, 20250101123000), GREATEST(d, 20250101) + 0, GREATEST(dt, 20250101), 0x41 - 1, b'1' - 2 FROM gd"
-	if got, want := queryRowsText(t, db, ctx, q), "2025-01-01,20250101,2025-01-01 00:00:00,64,-1"; got != want {
+	if got, want := queryRowsText(t, db, ctx, q), "2025-01-01,2.0250101e+07,2025-01-01 00:00:00,64,-1"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	if _, err := db.Query(ctx, "SELECT 0x41 - 66"); err == nil || !strings.Contains(err.Error(), "(0x41 - 66)") {

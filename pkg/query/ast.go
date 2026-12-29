@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Node is the base interface for all AST nodes
@@ -407,6 +408,9 @@ const (
 
 // InsertStmt represents an INSERT statement
 type InsertStmt struct {
+	// Delayed is "INSERT" or "REPLACE" for a statement written with
+	// DELAYED, which MySQL runs as the plain statement with warning 3005.
+	Delayed string
 	Table   string
 	Columns []string
 	Values  [][]Expression
@@ -461,6 +465,10 @@ type UpdateStmt struct {
 	// pick which matching rows are changed.
 	OrderBy []*OrderByExpr
 	Limit   Expression
+	// ReadOrder marks an OrderBy the catalog gave the statement: the
+	// order MySQL reads its rows in, whose unique keys are checked as
+	// each row is written.
+	ReadOrder bool
 	// With holds the CTEs of WITH RECURSIVE ... UPDATE (Select nil): the
 	// engine materializes them and inlines the results before the
 	// statement runs (non-recursive CTEs are inlined by the parser).
@@ -468,6 +476,9 @@ type UpdateStmt struct {
 	// Partitions: UPDATE t PARTITION (p, ...) changes only those
 	// partitions' rows.
 	Partitions []string
+	// PartitionSet keeps Partitions once the engine has turned them into
+	// a condition: a row the UPDATE moves must stay in them (1748).
+	PartitionSet []string
 }
 
 func (s *UpdateStmt) nodeType() string { return "UpdateStmt" }
@@ -536,6 +547,12 @@ type PartitionDef struct {
 	Partitions    []*SinglePartition // Individual partition definitions
 	NumPartitions int                // For HASH/KEY partitioning
 	Columns       bool               // RANGE COLUMNS / LIST COLUMNS
+	// ColumnList holds every column of RANGE/LIST COLUMNS (a, b) and KEY
+	// (a, b) when there are several (Column is the first).
+	ColumnList []string
+	// Linear: LINEAR HASH / LINEAR KEY; Algorithm: KEY ALGORITHM = n.
+	Linear    bool
+	Algorithm int
 }
 
 // SinglePartition represents a single partition definition
@@ -543,15 +560,28 @@ type SinglePartition struct {
 	Name   string
 	Values []Expression // For RANGE/LIST (e.g., LESS THAN (100), IN (1,2,3))
 	In     bool         // VALUES IN (...): a LIST partition's values
+	// Comment, MaxRows and MinRows are the partition's COMMENT, MAX_ROWS
+	// and MIN_ROWS options (MaxRows/MinRows as written, "" when absent),
+	// kept for SHOW CREATE TABLE and information_schema.PARTITIONS.
+	Comment string
+	MaxRows string
+	MinRows string
 }
 
 // CreateTableStmt represents a CREATE TABLE statement
 type CreateTableStmt struct {
-	IfNotExists bool
-	Temporary   bool
-	Table       string
-	Columns     []*ColumnDef
-	PrimaryKey  []string // Table-level PRIMARY KEY (col1, col2, ...) for composite PK
+	// MultiplePrimaryKey: a second primary key was defined (MySQL's
+	// 1068), after the first MultiplePrimaryKeyAt entries of KeyOrder;
+	// the engine reports it when its key checks reach that position, as
+	// MySQL prepares keys in definition order (an earlier 1061 or 1089
+	// comes first).
+	MultiplePrimaryKey   bool
+	MultiplePrimaryKeyAt int
+	IfNotExists          bool
+	Temporary            bool
+	Table                string
+	Columns              []*ColumnDef
+	PrimaryKey           []string // Table-level PRIMARY KEY (col1, col2, ...) for composite PK
 	// PrimaryKeyOptions are the table-level PRIMARY KEY's key part options
 	// ("(100)" for id(100)), as TableIndexDef.ColumnOptions.
 	PrimaryKeyOptions []string
@@ -575,6 +605,8 @@ type CreateTableStmt struct {
 	AutoIncrementStart int64
 	// LikeTable is the source of CREATE TABLE name LIKE source.
 	LikeTable string
+	// Engine is the ENGINE table option as written ("" without one).
+	Engine string
 	// Collation is the table's default collation: the COLLATE table
 	// option, or the default collation of its CHARSET option (lowercased);
 	// "" when neither is given.
@@ -762,6 +794,10 @@ type CreateTriggerStmt struct {
 	// under which its body runs (MySQL stores it with the trigger); nil
 	// for definitions created without a session or before it was kept.
 	SQLMode *string
+	// Order is FOLLOWS or PRECEDES (MySQL's trigger order clause) and
+	// OrderTrigger the trigger named there; empty without one.
+	Order        string
+	OrderTrigger string
 }
 
 func (s *CreateTriggerStmt) nodeType() string { return "CreateTriggerStmt" }
@@ -789,6 +825,11 @@ type CreateProcedureStmt struct {
 	IsFunction bool
 	ReturnType string
 	Return     Expression
+	// ParamText and BodyText are the parameter list (inside its
+	// parentheses) and the body as written, for SHOW CREATE's MySQL form;
+	// empty when the parser had no input text.
+	ParamText string
+	BodyText  string
 	// SQLMode is the session's sql_mode when the routine was created,
 	// under which its body runs (MySQL stores it with the routine); nil
 	// for definitions created without a session or before it was kept.
@@ -801,11 +842,13 @@ func (s *CreateProcedureStmt) statementNode()   {}
 // DropProcedureStmt represents a DROP PROCEDURE statement
 // AlterRoutineStmt is ALTER PROCEDURE|FUNCTION name characteristic...
 // (COMMENT, LANGUAGE SQL, SQL SECURITY, {CONTAINS | NO | READS | MODIFIES}
-// SQL ...). Routines run with the caller's privileges and keep no
-// characteristics, so it only checks that the routine exists.
+// SQL ...). Routines run with the caller's privileges; the
+// characteristics (Characteristics, their text as written) replace the
+// routine's for SHOW CREATE and information_schema.
 type AlterRoutineStmt struct {
-	Name       string
-	IsFunction bool
+	Name            string
+	IsFunction      bool
+	Characteristics string
 }
 
 func (s *AlterRoutineStmt) nodeType() string { return "AlterRoutineStmt" }
@@ -887,7 +930,11 @@ func (s *BeginStmt) nodeType() string { return "BeginStmt" }
 func (s *BeginStmt) statementNode()   {}
 
 // CommitStmt represents a COMMIT statement
-type CommitStmt struct{}
+type CommitStmt struct {
+	// Chain: COMMIT AND CHAIN begins a new transaction with the same
+	// access mode; Release: COMMIT RELEASE ends the session afterwards.
+	Chain, Release bool
+}
 
 func (s *CommitStmt) nodeType() string { return "CommitStmt" }
 func (s *CommitStmt) statementNode()   {}
@@ -895,6 +942,8 @@ func (s *CommitStmt) statementNode()   {}
 // RollbackStmt represents a ROLLBACK statement
 type RollbackStmt struct {
 	ToSavepoint string // Non-empty for ROLLBACK TO SAVEPOINT name
+	// Chain and Release as on CommitStmt.
+	Chain, Release bool
 }
 
 func (s *RollbackStmt) nodeType() string { return "RollbackStmt" }
@@ -947,6 +996,9 @@ type ColumnDef struct {
 	// UnenforcedCheck is a CHECK (...) NOT ENFORCED of the column, which
 	// CREATE TABLE keeps as a table-level check that is not checked.
 	UnenforcedCheck *CheckConstraintDef
+	// ExtraChecks are the column's CHECKs after its first (MySQL keeps
+	// each as a table check; the second replaced the first).
+	ExtraChecks []CheckConstraintDef
 	// CheckSeq is the position of the column's own CHECK among the checks
 	// CREATE TABLE declares (1-based; 0: none): unnamed checks are named
 	// t_chk_N in that order.
@@ -978,6 +1030,15 @@ type ForeignKeyDef struct {
 	OnUpdate          string
 }
 
+// IndexHintClause is one MySQL index hint: Kind USE, FORCE or IGNORE,
+// For "", JOIN, ORDER BY or GROUP BY, and the index names (PRIMARY for
+// the primary key; none for USE INDEX ()).
+type IndexHintClause struct {
+	Kind  string
+	For   string
+	Names []string
+}
+
 // TableRef represents a table reference
 type TableRef struct {
 	Name         string
@@ -986,6 +1047,10 @@ type TableRef struct {
 	SubqueryStmt Statement   // non-nil for derived tables with UNION: FROM (SELECT ... UNION ...) AS alias
 	IndexHint    string      // hint for index usage (e.g., "auto", "primary", "idx_name")
 	NotIndexed   bool        // SQLite-style NOT INDEXED table hint
+	// IndexHints are MySQL's {USE | FORCE | IGNORE} INDEX hints, in
+	// statement order. The planner chooses indexes itself; they decide
+	// only whether the order MySQL reads the rows in follows an index.
+	IndexHints []IndexHintClause
 	// JoinGroup is a parenthesized join used as one table,
 	// JOIN (a JOIN b ON ...) ON ...: its From and Joins (Columns is *).
 	// Name holds a generated name; the catalog runs the group as a derived
@@ -1099,6 +1164,14 @@ type StringLiteral struct {
 	// whose value the parser substituted (ParseOptions.Variables), ""
 	// otherwise: the result keeps the function's type.
 	Session string
+	// Source is the aggregate whose value this literal is in a grouped
+	// row (nil otherwise): MAX(time_col) keeps the column's type, so
+	// CAST(MAX(tm) AS DATETIME) is today plus the time.
+	Source *FunctionCall
+	// SysVar: as NumberLiteral.SysVar.
+	SysVar string
+	// UserVar: as NumberLiteral.UserVar.
+	UserVar string
 }
 
 // HexNumber is the unsigned big-endian number of a hex literal's bytes:
@@ -1181,6 +1254,13 @@ type NumberLiteral struct {
 	// whose value the parser substituted (ParseOptions.Variables), ""
 	// otherwise: the result keeps the function's type.
 	Session string
+	// SysVar is the system variable (@@autocommit) whose session value
+	// the parser substituted: the result column keeps the variable's type.
+	SysVar string
+	// UserVar is the user variable (@v) whose value the parser
+	// substituted: the result column is typed as MySQL types user
+	// variables (nullable, BIGINT of length 21).
+	UserVar string
 }
 
 func (e *NumberLiteral) nodeType() string { return "NumberLiteral" }
@@ -1297,8 +1377,12 @@ func intervalScale(e Expression, unit string) (int, bool) {
 // is a DATE/DATETIME/TIMESTAMP value (a column, CAST, temporal function)
 // rather than a string, whose result MySQL types with fixed decimals.
 func typedTemporalOperand(e Expression, v interface{}, ev Evaluator) bool {
-	switch e.(type) {
-	case *StringLiteral, *PlaceholderExpr, *NullLiteral:
+	switch x := e.(type) {
+	case *StringLiteral:
+		if x.Source == nil {
+			return false // MAX(tm) substituted into a grouped row is typed
+		}
+	case *PlaceholderExpr, *NullLiteral:
 		return false
 	}
 	te, ok := ev.(TemporalTypeEvaluator)
@@ -1373,6 +1457,17 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	scale, known := intervalScale(e.Value, unit)
 	if unit == "SECOND" {
+		text, isText := v.(string)
+		if st, ok := v.(fmt.Stringer); ok && !isText {
+			if _, typed := v.(Decimal); !typed {
+				text, isText = st.String(), true
+			}
+		}
+		if _, err := strconv.ParseFloat(strings.TrimSpace(text), 64); isText && err != nil {
+			if cn, ok := ev.(ConversionNoter); ok { // SECOND reads a DECIMAL
+				cn.NoteConversion(fmt.Errorf("Truncated incorrect DECIMAL value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+			}
+		}
 		// INTERVAL 1.5 SECOND keeps its fraction (MySQL adds 1.5 s).
 		if micros, ok := fractionalSeconds(v); ok {
 			return IntervalValue{N: micros, Unit: "MICROSECOND", FracSecond: true, Scale: scale, ScaleKnown: known}, nil
@@ -1406,6 +1501,14 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			v = math.Round(f)
 		}
 	}
+	if st, ok := v.(fmt.Stringer); ok {
+		if _, typed := v.(Decimal); !typed {
+			v = st.String()
+		}
+	}
+	if text, ok := v.(string); ok && unit != "SECOND" {
+		noteIntegerTruncation(ev, text) // INTERVAL '2x' DAY warns, as val_int does
+	}
 	n, ok := intervalMagnitude(v)
 	if !ok {
 		return nil, fmt.Errorf("INTERVAL value must be numeric, got %T", v)
@@ -1425,8 +1528,8 @@ func fractionalSeconds(v interface{}) (int64, bool) {
 		if !strings.Contains(t, ".") {
 			return 0, false
 		}
-		var err error
-		if f, err = strconv.ParseFloat(t, 64); err != nil {
+		var ok bool
+		if f, ok = leadingNumber(t); !ok { // '1.5x' SECOND is 1.5 s, warned
 			return 0, false
 		}
 	default:
@@ -1526,6 +1629,17 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		return be.Evaluate(ev)
 	}
+	if (e.Operator == TokenPlus || e.Operator == TokenMinus) && isIntervalExpr(e.Right) {
+		// A NULLIF date operand is read as its integer, as DATE_ADD reads
+		// it: NULLIF('2024-02-29', 'x') + INTERVAL 1 DAY is NULL (2024).
+		if n, ok, err := nullifIntegerBranch(ev, e.Left); err != nil {
+			return nil, err
+		} else if ok {
+			cp := *e
+			cp.Left = n
+			return cp.Evaluate(ev)
+		}
+	}
 	left, err := e.Left.Evaluate(ev)
 	if err != nil {
 		return nil, err
@@ -1568,6 +1682,9 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if v, ok := jsonComparison(ev, e.Operator, e.Left, rightExpr, left, right); ok {
 			return v, nil
 		}
+		if err := binaryLiteralConversionError(ev, e.Left, rightExpr, left, right); err != nil {
+			return nil, err
+		}
 	}
 	if e.Operator == TokenAnd || e.Operator == TokenOr {
 		if t, ok := jsonLogicalOperand(ev, e.Left, left); ok {
@@ -1581,6 +1698,7 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	case isArithmeticOperator(e.Operator) && !intervalOperand(left, right):
 		// A TEXT/BLOB column reads as a number quietly (lob_numbers.go);
 		// body + INTERVAL 1 DAY is date arithmetic.
+		left, right = jsonColumnNumber(ev, e.Left, left, "DOUBLE"), jsonColumnNumber(ev, rightExpr, right, "DOUBLE")
 		left, right = lobNumber(ev, e.Left, left), lobNumber(ev, rightExpr, right)
 	case isCollatedComparison(e.Operator) && isNumberValue(right):
 		left = lobNumber(ev, e.Left, left)
@@ -1617,6 +1735,7 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && isTemporalComparison(e.Operator) {
 		left, right = temporalComparands(tc, e.Left, rightExpr, left, right)
+		left, right = timeBesideDate(ev, e.Left, rightExpr, left, right)
 	}
 	if isCollatedComparison(e.Operator) && !NumberCompared(left) && !NumberCompared(right) {
 		if f := comparisonFold(ev, e.Left, rightExpr); f != nil && !temporalCompared(ev, e.Left, left) && !temporalCompared(ev, rightExpr, right) {
@@ -1648,6 +1767,15 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok, err := unsignedTypedArithmetic(ev, e, left, right); ok {
 		return v, err
 	}
+	if isTemporalComparison(e.Operator) {
+		left, right = constantComparands(ev, e.Left, rightExpr, left, right)
+		if r, ok := untypedDateTexts(ev, e, rightExpr, left, right); ok {
+			return r, nil
+		}
+		if r, ok := untypedTimeTexts(ev, e, rightExpr, left, right); ok {
+			return r, nil
+		}
+	}
 	v, err := ev.EvalBinaryExpr(left, right, e.Operator)
 	if err != nil {
 		err = namedRangeError(ev, e, err)
@@ -1677,6 +1805,34 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	return v, err
+}
+
+// timeBesideDate reads a TIME operand compared with a DATE/DATETIME/
+// TIMESTAMP one as the date-time it is on the statement's day, as MySQL
+// compares them (DATE(d) < TIME(d) holds for a past d; the texts were
+// compared).
+func timeBesideDate(ev Evaluator, le, re Expression, left, right interface{}) (interface{}, interface{}) {
+	if !isTextValue(left) || !isTextValue(right) {
+		return left, right
+	}
+	te, ok := ev.(TemporalTypeEvaluator)
+	td, ok2 := ev.(TimeAsDatetimeEvaluator)
+	if !ok || !ok2 {
+		return left, right
+	}
+	isDate := func(k string) bool { return k == "DATE" || k == "DATETIME" || k == "TIMESTAMP" }
+	lk, rk := te.TemporalType(le, left), te.TemporalType(re, right)
+	switch {
+	case lk == "TIME" && isDate(rk):
+		if dt, ok := td.TimeAsDatetime(left); ok {
+			left = dt
+		}
+	case rk == "TIME" && isDate(lk):
+		if dt, ok := td.TimeAsDatetime(right); ok {
+			right = dt
+		}
+	}
+	return left, right
 }
 
 // shortCircuit reports the result of AND/OR when the left operand decides
@@ -1775,6 +1931,153 @@ func isTemporalExprShape(e Expression) bool {
 	return false
 }
 
+// untypedDateTexts compares two strings shaped like dates of different
+// lengths ('2024-01-02' and '2024-01-02 00:00:00') when neither operand
+// is a DATE/DATETIME/TIME: MySQL compares them as strings
+// ('2024-01-02' = '2024-01-02 00:00:00' is false), while the evaluator's
+// comparison reads a date as the midnight date-time for temporal
+// columns.
+func untypedDateTexts(ev Evaluator, e *BinaryExpr, rightExpr Expression, left, right interface{}) (interface{}, bool) {
+	a, ok := textArgument(left)
+	if !ok || !isTextValue(left) {
+		return nil, false
+	}
+	b, ok := textArgument(right)
+	if !ok || !isTextValue(right) || len(a) == len(b) || !dateShapedText(a) || !dateShapedText(b) {
+		return nil, false
+	}
+	if temporalCompared(ev, e.Left, left) || temporalCompared(ev, rightExpr, right) {
+		return nil, false
+	}
+	if st, ok := ev.(StaticTemporalEvaluator); ok && (st.StaticTemporalType(e.Left) != "" || st.StaticTemporalType(rightExpr) != "") {
+		return nil, false
+	}
+	c := strings.Compare(a, b)
+	switch e.Operator {
+	case TokenEq, TokenNullSafeEq:
+		return c == 0, true
+	case TokenNeq:
+		return c != 0, true
+	case TokenLt:
+		return c < 0, true
+	case TokenGt:
+		return c > 0, true
+	case TokenLte:
+		return c <= 0, true
+	case TokenGte:
+		return c >= 0, true
+	}
+	return nil, false
+}
+
+// untypedTimeTexts compares two strings shaped like TIME values that the
+// evaluator would compare as durations (fractions padded, hours past 99
+// or negative ordered as times) when MySQL compares them as strings:
+// unless both are TIME-typed, or one is a TIME column compared with a
+// constant (which it converts to its type), '10:05:03' = '10:05:03.000',
+// CAST('10:00' AS TIME) = '10:00:00.0' and a TIME column '10:00:00' =
+// a VARCHAR column '10:00:00.000' are false, '100:00:00' > '99:00:00' too.
+func untypedTimeTexts(ev Evaluator, e *BinaryExpr, rightExpr Expression, left, right interface{}) (interface{}, bool) {
+	a, ok := textArgument(left)
+	if !ok || !isTextValue(left) || !timeShapedText(a) {
+		return nil, false
+	}
+	b, ok := textArgument(right)
+	if !ok || !isTextValue(right) || !timeShapedText(b) {
+		return nil, false
+	}
+	if len(a) == len(b) && !longTimeText(a) && !longTimeText(b) {
+		return nil, false // the texts compare as the times do
+	}
+	lt, rt := comparedTemporalType(ev, e.Left, left), comparedTemporalType(ev, rightExpr, right)
+	switch {
+	case lt == "TIME" && rt == "TIME":
+		return nil, false
+	case lt == "TIME" && isColumnRef(e.Left) && constantOperand(rightExpr),
+		rt == "TIME" && isColumnRef(rightExpr) && constantOperand(e.Left):
+		return nil, false
+	case lt != "" && lt != "TIME", rt != "" && rt != "TIME":
+		return nil, false
+	}
+	c := strings.Compare(a, b)
+	switch e.Operator {
+	case TokenEq, TokenNullSafeEq:
+		return c == 0, true
+	case TokenNeq:
+		return c != 0, true
+	case TokenLt:
+		return c < 0, true
+	case TokenGt:
+		return c > 0, true
+	case TokenLte:
+		return c <= 0, true
+	case TokenGte:
+		return c >= 0, true
+	}
+	return nil, false
+}
+
+// comparedTemporalType is the temporal type of a compared operand: a
+// temporal CAST's, else the evaluator's (TemporalTypeEvaluator).
+func comparedTemporalType(ev Evaluator, e Expression, v interface{}) string {
+	if kind, _, ok := temporalCastKind(e); ok {
+		return kind
+	}
+	if tt, ok := ev.(TemporalTypeEvaluator); ok && e != nil {
+		return tt.TemporalType(e, v)
+	}
+	return ""
+}
+
+// timeShapedText reports text shaped like a TIME value: [-]h...:mm:ss[.f].
+func timeShapedText(s string) bool {
+	s = strings.TrimPrefix(s, "-")
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 || len(s) < i+6 || s[i] != ':' || s[i+3] != ':' {
+		return false
+	}
+	for _, j := range [...]int{i + 1, i + 2, i + 4, i + 5} {
+		if s[j] < '0' || s[j] > '9' {
+			return false
+		}
+	}
+	rest := s[i+6:]
+	if rest == "" {
+		return true
+	}
+	if rest[0] != '.' {
+		return false
+	}
+	for _, c := range rest[1:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// longTimeText reports a TIME text that does not sort as its time: a
+// negative one or one past 99 hours.
+func longTimeText(s string) bool {
+	return strings.HasPrefix(s, "-") || strings.Index(s, ":") > 2
+}
+
+// dateShapedText reports text starting with YYYY-MM-DD.
+func dateShapedText(s string) bool {
+	if len(s) < 10 || s[4] != '-' || s[7] != '-' {
+		return false
+	}
+	for _, i := range [...]int{0, 1, 2, 3, 5, 6, 8, 9} {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func isTemporalComparison(op TokenType) bool {
 	switch op {
 	case TokenEq, TokenNeq, TokenLt, TokenGt, TokenLte, TokenGte, TokenNullSafeEq:
@@ -1827,13 +2130,53 @@ func temporalComparands(tc TemporalComparisonEvaluator, le, re Expression, left,
 	// string as a value of its type, as MySQL does: '2024-3-5' = DATE
 	// '2024-03-05' is true (the texts differ).
 	if ce, ok := tc.(TemporalCastEvaluator); ok {
-		if kind, fsp, isTemporal := temporalComparisonKind(tc, le, right); isTemporal {
+		if kind, fsp, isTemporal := temporalComparisonKind(tc, le, right); isTemporal && !timeAgainstDate(tc, kind, re, right) && !timeAgainstText(tc, kind, re, right) {
 			right = castTemporalText(ce, right, kind, fsp, castDateAsDatetime(tc, le, re, right))
-		} else if kind, fsp, isTemporal := temporalComparisonKind(tc, re, left); isTemporal {
+		} else if kind, fsp, isTemporal := temporalComparisonKind(tc, re, left); isTemporal && !timeAgainstDate(tc, kind, le, left) && !timeAgainstText(tc, kind, le, left) {
 			left = castTemporalText(ce, left, kind, fsp, castDateAsDatetime(tc, re, le, left))
 		}
 	}
 	return left, right
+}
+
+// timeAgainstText reports a TIME expression (a CAST AS TIME, a TIME
+// literal) compared with text that is not TIME-typed: MySQL compares
+// them as strings, a TIME having no date (CAST('10:00' AS TIME) > '9:00'
+// is false); only a TIME column converts a constant to its type.
+func timeAgainstText(ev interface{}, kind string, e Expression, v interface{}) bool {
+	if kind != "TIME" {
+		return false
+	}
+	switch v.(type) {
+	case string, fmt.Stringer:
+	default:
+		return false
+	}
+	if te, ok := ev.(TemporalTypeEvaluator); ok && te.TemporalType(e, v) == "TIME" {
+		return false
+	}
+	if _, _, isCast := temporalCastKind(e); isCast {
+		return false
+	}
+	return true
+}
+
+// timeAgainstDate reports a TIME kind compared with a DATE/DATETIME/
+// TIMESTAMP-typed operand, which is not read as a TIME: the TIME side
+// becomes a date-time (timeBesideDate).
+func timeAgainstDate(ev interface{}, kind string, e Expression, v interface{}) bool {
+	if kind != "TIME" {
+		return false
+	}
+	te, ok := ev.(TemporalTypeEvaluator)
+	if !ok {
+		return false
+	}
+	switch te.TemporalType(e, v) {
+	case "DATE", "DATETIME", "TIMESTAMP":
+		return true
+	}
+	return false
 }
 
 // temporalComparisonKind is temporalCastKind, and for a function, date
@@ -2210,6 +2553,13 @@ func isCollatedComparison(op TokenType) bool {
 	return false
 }
 
+// CollateChecker is implemented by evaluators that check `operand
+// COLLATE name` as MySQL does: an unknown collation is 1273, one of
+// another character set than the operand's 1253.
+type CollateChecker interface {
+	CheckCollate(operand Expression, collation string) error
+}
+
 // CollateFunction is the function name `expr COLLATE name` and `BINARY
 // expr` (collation "binary") parse to: the value of its first argument,
 // compared under the collation named by the second.
@@ -2277,6 +2627,14 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if te, ok := ev.(TemporalNumberEvaluator); ok {
 			if v, ok := te.TemporalNumber(e.Expr, val); ok {
 				val = v
+				if e.Operator == TokenMinus {
+					// MySQL negates a temporal value as a DOUBLE
+					// (Item_func_neg of a string result): JSON_ARRAY(-d)
+					// is [-20240131000000.0], -TIME(d) of midnight -0.
+					if f, ok := plainFloat(v); ok {
+						return -f, nil
+					}
+				}
 			}
 		}
 	}
@@ -2342,6 +2700,11 @@ type FunctionCall struct {
 	// BranchText marks an IF read by a string function: the branch's
 	// scale is kept even next to a DOUBLE branch (markBranchText).
 	BranchText bool
+	// SetOpItem marks an IF, CASE, IFNULL or COALESCE select item of a
+	// set operation branch (markSetOpBranchItems): it is a DECIMAL of
+	// its widest branch's scale there, as MySQL's temporary table
+	// column is.
+	SetOpItem bool
 	// OuterAggregate marks an aggregate in a nested query whose arguments
 	// read only columns of an enclosing query: it is that query's
 	// aggregate, as in MySQL (SELECT (SELECT COUNT(*) FROM c WHERE c.z <
@@ -2354,6 +2717,10 @@ type FunctionCall struct {
 	// from its expressions, which MySQL's view text writes as
 	// GROUP_CONCAT's own list.
 	GroupConcatList bool
+	// Extract marks the call EXTRACT(unit FROM x) is parsed to (YEAR(x)
+	// for EXTRACT(YEAR FROM x)): EXTRACT's result is a signed BIGINT,
+	// where YEAR(x) is an unsigned YEAR, and its text is EXTRACT's.
+	Extract bool
 }
 
 // checksumCollationFunctions compare strings under their own collation,
@@ -2463,6 +2830,24 @@ type ExprCollationEvaluator interface {
 	ExprCollationName(e Expression) (string, bool)
 }
 
+// ReportedCollationEvaluator gives the collation COLLATION() and CHARSET()
+// report for an expression, which keeps character sets the engine stores
+// as utf8mb4 (CONVERT(x USING latin1) is latin1_swedish_ci).
+type ReportedCollationEvaluator interface {
+	ReportedCollationName(e Expression) (string, bool)
+}
+
+// reportedCollation is ev's reported collation of e, else its collation.
+func reportedCollation(ev Evaluator, e Expression) (string, bool) {
+	if re, ok := ev.(ReportedCollationEvaluator); ok {
+		return re.ReportedCollationName(e)
+	}
+	if ce, ok := ev.(ExprCollationEvaluator); ok {
+		return ce.ExprCollationName(e)
+	}
+	return "", false
+}
+
 func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	// Guard-style functions must evaluate their arguments lazily: an argument
 	// that the guard makes unreachable (e.g. the 1/0 in COALESCE(a, 1/0) when
@@ -2484,7 +2869,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 				return nil, err
 			}
 			if v != nil {
-				return stringTypedBranchValue(e.Args, arg, v, ev), nil
+				v = stringTypedBranchValue(e.Args, arg, v, ev)
+				if e.ScaledResult {
+					v = scaledBranchValue(e.Args, arg, v, ev, e.BranchText)
+				}
+				return v, nil
 			}
 		}
 		return nil, nil
@@ -2493,6 +2882,27 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		// as in MySQL; its text values are strings like any other.
 		if be, ok := ev.(BinaryColumnEvaluator); ok && len(e.Args) == 1 && be.IsBinaryStringColumn(e.Args[0]) {
 			return e.Args[0].Evaluate(ev)
+		}
+	case CollateFunction:
+		if cc, ok := ev.(CollateChecker); ok && len(e.Args) == 2 {
+			if lit, ok := e.Args[1].(*StringLiteral); ok {
+				if err := cc.CheckCollate(e.Args[0], lit.Value); err != nil {
+					return nil, err
+				}
+			}
+		}
+		// BINARY 5 is the binary string '5' (HEX(BINARY 5) is 35), as
+		// CAST(5 AS BINARY): a number's text, DECIMALs at their scale.
+		if lit, ok := e.Args[1].(*StringLiteral); ok && len(e.Args) == 2 && lit.Value == "binary" {
+			v, err := e.Args[0].Evaluate(ev)
+			if err != nil || v == nil {
+				return v, err
+			}
+			switch v.(type) {
+			case string, []byte:
+				return v, nil
+			}
+			return binaryCastText(JSONExtractionText(e.Args[0], StringContextText(e.Args[0], v, ev))), nil
 		}
 	case "COLLATION", "CHARSET":
 		// A binary string by syntax (hex literal, BINARY x, CAST AS
@@ -2504,16 +2914,16 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	switch strings.ToUpper(e.Name) {
 	case "COLLATION":
 		// COLLATION(col) is the column's collation, not the value's.
-		if ce, ok := ev.(ExprCollationEvaluator); ok && len(e.Args) == 1 {
-			if name, ok := ce.ExprCollationName(e.Args[0]); ok {
+		if len(e.Args) == 1 {
+			if name, ok := reportedCollation(ev, e.Args[0]); ok {
 				return name, nil
 			}
 		}
 	case "CHARSET":
 		// CHARSET(col) is the character set of the column's collation:
 		// binary for a VARBINARY/BLOB column.
-		if ce, ok := ev.(ExprCollationEvaluator); ok && len(e.Args) == 1 {
-			if name, ok := ce.ExprCollationName(e.Args[0]); ok {
+		if len(e.Args) == 1 {
+			if name, ok := reportedCollation(ev, e.Args[0]); ok {
 				if cs, _, found := strings.Cut(name, "_"); found {
 					return cs, nil
 				}
@@ -2553,8 +2963,30 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		return nil, err
 	}
 	args := make([]interface{}, len(e.Args))
-	stop := nullStopCount(e.Name, len(e.Args))
+	var early []bool // arguments read before the loop below
+	if regexpFunctions[strings.ToUpper(e.Name)] && len(e.Args) > 1 {
+		// MySQL reads a regexp function's constant pattern, replacement
+		// and match type when it resolves the call, before the subject:
+		// REGEXP_LIKE(LPAD('a', 9, 0xE282), NULL) is NULL, not 3854.
+		early = make([]bool, len(e.Args))
+		for i := 1; i < len(e.Args); i++ {
+			if !constantOperand(e.Args[i]) {
+				continue
+			}
+			v, err := e.Args[i].Evaluate(ev)
+			if err != nil {
+				return nil, err
+			}
+			if v == nil {
+				return nil, nil
+			}
+			args[i], early[i] = v, true
+		}
+	}
 	for i, arg := range e.Args {
+		if early != nil && early[i] {
+			continue
+		}
 		if i > 0 && choiceArgumentSkipped(e.Name, e.Args, args[0], i, ev) {
 			continue // ELT/MAKE_SET read only the strings chosen
 		}
@@ -2563,7 +2995,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			return nil, err
 		}
 		args[i] = v
-		if v == nil && i < stop && i+1 < len(e.Args) {
+		if v == nil && i+1 < len(e.Args) && nullArgumentStops(e.Name, i, len(e.Args)) {
 			// MySQL reads no argument after this NULL (null_argument_stop.go).
 			return nullStopResult(e.Name), nil
 		}
@@ -2630,6 +3062,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	enumArgsAsNumbers(e.Name, e.Args, args, ev)
 	integerArguments(e.Name, e.Args, args, ev, true)
+	noteIntegerTextArguments(e.Name, e.Args, args, ev)
 	if err := absOverflow(ev, e, args); err != nil {
 		return nil, err
 	}
@@ -2658,9 +3091,12 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := temporalExtreme(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
-	mixedExtremeText(e.Name, e.Args, args, ev)
+	if v, ok := jsonExtreme(e.Name, e.Args, args, ev); ok {
+		return v, nil
+	}
+	numbers := mixedExtremeText(e.Name, e.Args, args, ev)
 	doubleExtremeArguments(e, args, ev)
-	if v, ok := foldedExtreme(e.Name, e.Args, args, ev); ok && !e.BinaryCollation {
+	if v, ok := foldedExtreme(e.Name, e.Args, args, numbers, ev); ok && !e.BinaryCollation {
 		return v, nil
 	}
 	if temporalRound {
@@ -2730,6 +3166,13 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = strconv.FormatInt(n, 10) // a whole DOUBLE: SEC_TO_TIME(CEIL('1'))
 		} else if s, ok := decimalScaleOf(e.Args[0], ev); ok && s > 0 && isFloat {
 			args[0] = Decimal(FloatAtScale(f, s)) // its scale shows
+		} else if ok && s > 0 && isInt {
+			args[0] = Decimal(FloatAtScale(float64(n), s)) // a whole DECIMAL column value: 1.00
+		} else if ok && s > 0 {
+			switch args[0].(type) {
+			case uint64, Decimal:
+				args[0] = decimalAtScale(args[0], min(s, 6)) // past BIGINT: 838:59:59.00
+			}
 		}
 	}
 	timeFractionArguments(e.Name, e.Args, args, ev)
@@ -2807,7 +3250,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		return v, nil
 	}
 	if strings.EqualFold(e.Name, "COERCIBILITY") && len(e.Args) == 1 && len(args) == 1 {
-		return coercibility(e.Args[0], args[0]), nil
+		return coercibility(e.Args[0], args[0], ev), nil
 	}
 	if v, ok := binaryCaseConversion(e.Name, e.Args, args, ev); ok {
 		return v, nil
@@ -2859,6 +3302,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		if text, ok := errorExprText(ev, e); ok {
 			err = fmt.Errorf("DOUBLE value is out of range in '%s'", text) //nolint:staticcheck // MySQL's message (1690)
 		}
+	}
+	if err == nil {
+		noteInvalidArgument(ev, e, args, v)
 	}
 	if err == nil && precise != nil {
 		v = preciseTimeResult(ev, e, precise, v)
@@ -2969,10 +3415,19 @@ func enumArgsAsNumbers(name string, exprs []Expression, args []interface{}, ev E
 		return
 	}
 	up := strings.ToUpper(name)
+	target := "DOUBLE" // a JSON column argument's 3156 (jsonColumnNumber)
+	switch {
+	case up == "INTDIV":
+		target = "DECIMAL"
+	case len(enumNumberArgs[up]) > 0:
+		target = "INTEGER"
+	}
 	convert := func(i int) {
 		if i < len(args) && i < len(exprs) {
 			if v, ok := ee.EnumOrdinal(exprs[i], args[i]); ok {
 				args[i] = v
+			} else {
+				args[i] = jsonColumnNumber(ev, exprs[i], args[i], target) // ABS(j) of true is 1
 			}
 		}
 	}
@@ -3015,6 +3470,16 @@ func fieldComparesNumbers(args []interface{}) bool {
 func jsonListItem(list []Expression) bool {
 	for _, item := range list {
 		if jsonOperandKind(item) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// jsonColumnListItem reports whether an IN list has a JSON column item.
+func jsonColumnListItem(ev Evaluator, list []Expression) bool {
+	for _, item := range list {
+		if jsonColumnKind(ev, item) != 0 {
 			return true
 		}
 	}
@@ -3099,11 +3564,12 @@ func roundTemporalFormat(temporal bool, v, d interface{}) (interface{}, bool) {
 // mixedExtremeText writes the number arguments of a GREATEST or LEAST
 // that also has a string argument as their text, as MySQL compares and
 // returns them then: a DECIMAL keeps its scale (LEAST(1.50, 0x41) is
-// '1.50', it was '1.5').
-func mixedExtremeText(name string, exprs []Expression, args []interface{}, ev Evaluator) {
+// '1.50', it was '1.5'). It returns the positions of the numbers, nil
+// when nothing mixes.
+func mixedExtremeText(name string, exprs []Expression, args []interface{}, ev Evaluator) []bool {
 	upper := strings.ToUpper(name)
 	if (upper != "GREATEST" && upper != "LEAST") || len(exprs) != len(args) {
-		return
+		return nil
 	}
 	text, number := false, false
 	for _, a := range args {
@@ -3116,16 +3582,79 @@ func mixedExtremeText(name string, exprs []Expression, args []interface{}, ev Ev
 		}
 	}
 	if !text || !number {
-		return
+		return nil
 	}
+	numbers := make([]bool, len(args))
 	for i, a := range args {
 		if !NumberCompared(a) {
 			continue
 		}
+		numbers[i] = true
 		if t, ok := StringContextText(exprs[i], a, ev).(string); ok {
 			args[i] = t
 		}
 	}
+	return numbers
+}
+
+// jsonExtreme answers GREATEST/LEAST with a JSON argument: MySQL types
+// JSON as a string there, so every argument is compared as text, a JSON
+// one as its JSON text (LEAST(5, j->'$.k') of "v" is '"v"', GREATEST(2,
+// j->'$.k') of 10 is 2).
+func jsonExtreme(name string, exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {
+	upper := strings.ToUpper(name)
+	if (upper != "GREATEST" && upper != "LEAST") || len(args) < 2 || len(exprs) != len(args) {
+		return nil, false
+	}
+	columns := jsonColumnsInUse(ev)
+	isJSON := func(x Expression) bool {
+		return jsonOperandKind(x) != 0 || columns && jsonColumnKind(ev, x) != 0
+	}
+	any := false
+	for _, x := range exprs {
+		if isJSON(x) {
+			any = true
+			break
+		}
+	}
+	if !any {
+		return nil, false
+	}
+	best, found := "", false
+	for i, a := range args {
+		if a == nil {
+			return nil, true
+		}
+		var v interface{}
+		if isJSON(exprs[i]) {
+			v = JSONExtractionText(exprs[i], a)
+			if n, isInt := v.(int64); isInt {
+				v = strconv.FormatInt(n, 10)
+			}
+		} else {
+			v = StringContextText(exprs[i], a, ev)
+		}
+		var text string
+		switch x := v.(type) {
+		case string:
+			text = x
+		case []byte:
+			text = string(x)
+		case JSONText:
+			text = string(x)
+		case bool:
+			text = "0"
+			if x {
+				text = "1" // EXISTS (...), a predicate
+			}
+		default:
+			text = fmt.Sprint(x)
+		}
+		if !found || upper == "GREATEST" && text > best || upper == "LEAST" && text < best {
+			best, found = text, true
+		}
+	}
+	return best, true
 }
 
 // doubleExtremeArguments reads the numbers of a GREATEST or LEAST with a
@@ -3173,7 +3702,7 @@ type JSONArgumentChecker interface {
 	CheckJSONArguments(name string, exprs []Expression, args []interface{}) error
 }
 
-func foldedExtreme(name string, exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {
+func foldedExtreme(name string, exprs []Expression, args []interface{}, numbers []bool, ev Evaluator) (interface{}, bool) {
 	upper := strings.ToUpper(name)
 	if (upper != "GREATEST" && upper != "LEAST") || len(args) < 2 || len(exprs) != len(args) {
 		return nil, false
@@ -3181,17 +3710,53 @@ func foldedExtreme(name string, exprs []Expression, args []interface{}, ev Evalu
 	if _, ok := ev.(CollationEvaluator); !ok {
 		return nil, false
 	}
-	for _, a := range args {
-		if _, isString := textArgument(a); !isString {
+	// Numbers among strings compare as their text under the strings'
+	// collation, and the result is a string: LEAST('€', 0) is '€' under
+	// utf8mb4_0900_ai_ci, where symbols sort before digits.
+	var strs []Expression
+	mixed := false
+	for i, a := range args {
+		if _, isString := textArgument(a); isString {
+			if i < len(numbers) && numbers[i] {
+				mixed = true // a number mixedExtremeText wrote as text
+			} else {
+				strs = append(strs, exprs[i])
+			}
+			continue
+		}
+		switch a.(type) {
+		case int64, uint64, float64, Decimal:
+			mixed = true
+		default:
 			return nil, false
 		}
 	}
+	if len(strs) == 0 {
+		return nil, false
+	}
 	var f Folder
-	for i := 1; i < len(exprs) && f == nil; i++ {
-		f = comparisonFold(ev, exprs[0], exprs[i])
+	if mixed {
+		for i := 0; i < len(strs) && f == nil; i++ {
+			f = comparisonFold(ev, strs[i], strs[i])
+		}
+	} else {
+		for i := 1; i < len(exprs) && f == nil; i++ {
+			f = comparisonFold(ev, exprs[0], exprs[i])
+		}
 	}
 	if f == nil {
 		return nil, false
+	}
+	if mixed {
+		texts := make([]interface{}, len(args))
+		for i, a := range args {
+			if _, isString := textArgument(a); isString {
+				texts[i] = a
+			} else {
+				texts[i] = binaryCastText(StringContextText(exprs[i], a, ev))
+			}
+		}
+		args = texts
 	}
 	best, bestKey := args[0], fmt.Sprint(f.Fold(args[0]))
 	for _, a := range args[1:] {
@@ -3247,6 +3812,8 @@ func textArgument(v interface{}) (string, bool) {
 	switch x := v.(type) {
 	case string:
 		return x, true
+	case []byte:
+		return string(x), true
 	case fmt.Stringer:
 		return x.String(), true
 	}
@@ -3268,9 +3835,18 @@ func foldCollatedArguments(name string, exprs []Expression, args []interface{}, 
 	if len(exprs) < 2 || len(exprs) != len(args) {
 		return
 	}
+	if strings.EqualFold(name, "FIELD") && fieldBinaryFirst(ev, exprs[0]) {
+		return // FIELD(0x616263, s) compares bytes, whatever s's collation
+	}
 	var f Folder
 	for i := 1; i < len(exprs) && f == nil; i++ {
 		f = comparisonFold(ev, exprs[0], exprs[i])
+	}
+	if f == nil && strings.EqualFold(name, "FIELD") && fieldBinaryLiteralsOnly(ev, exprs) {
+		// FIELD('ABC', 0x616263) is 1: the binary strings are converted
+		// to the first argument's character set and compared under its
+		// collation (FIELD(0x616263, 'ABC') stays binary, 0).
+		f = comparisonFold(ev, exprs[0], exprs[0])
 	}
 	if f == nil {
 		return
@@ -3406,12 +3982,28 @@ func foldedLocate(name string, exprs []Expression, args []interface{}, ev Evalua
 	return int64(0), true
 }
 
+// ColumnCoercibilityEvaluator gives a column's COERCIBILITY: 5 for a
+// numeric or temporal column (DERIVATION_NUMERIC), 2 for the others.
+type ColumnCoercibilityEvaluator interface {
+	ColumnCoercibility(e Expression) (int64, bool)
+}
+
 // coercibility is MySQL's COERCIBILITY(x): 0 an explicit COLLATE, 2 a
 // column, 3 a system constant (USER(), DATABASE(), VERSION()), 4 a string
 // literal or expression, 5 a number, 6 NULL. The function was missing.
-func coercibility(e Expression, v interface{}) int64 {
+// A numeric or temporal column is 5 too (ColumnCoercibilityEvaluator).
+func coercibility(e Expression, v interface{}, ev Evaluator) int64 {
 	switch x := e.(type) {
 	case *Identifier, *QualifiedIdentifier:
+		if cc, ok := ev.(ColumnCoercibilityEvaluator); ok {
+			if n, known := cc.ColumnCoercibility(e); known {
+				return n
+			}
+		}
+		switch v.(type) {
+		case int64, float64, uint64, Decimal:
+			return 5 // a derived column of numbers
+		}
 		return 2
 	case *StringLiteral:
 		if x.Session != "" {
@@ -3616,11 +4208,44 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		return re.EvalRowInSubquery(vals, e.Subquery, e.Not)
 	}
+	if e.Subquery == nil && (hasHexBranch(e.Expr, 0) || hexNullIf(e.Expr)) {
+		// IF(1, 0x41, '') IN (65) is 1: the chosen hex literal, compared
+		// as a hex literal is (its number next to numbers).
+		if x, changed, err := hexBranchOperand(ev, e.Expr); err != nil {
+			return nil, err
+		} else if changed {
+			cp := *e
+			cp.Expr = x
+			return cp.Evaluate(ev)
+		}
+	}
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err
 	}
-	if e.Subquery == nil && (jsonOperandKind(e.Expr) != 0 || jsonColumnsInUse(ev) && jsonColumnKind(ev, e.Expr) != 0 || jsonListItem(e.List)) {
+	if e.Subquery == nil && len(e.List) <= 32 {
+		// 0xE282 IN (CAST('a' AS CHAR)) is 3854, as the comparison is.
+		lit := binaryLiteralShape(e.Expr)
+		for _, item := range e.List {
+			if !lit && !binaryLiteralShape(item) {
+				continue
+			}
+			iv, err := item.Evaluate(ev)
+			if err != nil {
+				return nil, err
+			}
+			if err := binaryLiteralConversionError(ev, e.Expr, item, val, iv); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if r, ok, err := textInDateColumnList(ev, e, val); ok || err != nil {
+		return r, err
+	}
+	if r, ok, err := mixedExtremeInList(ev, e, val); ok || err != nil {
+		return r, err
+	}
+	if e.Subquery == nil && (jsonOperandKind(e.Expr) != 0 || jsonColumnsInUse(ev) && (jsonColumnKind(ev, e.Expr) != 0 || jsonColumnListItem(ev, e.List)) || jsonListItem(e.List)) {
 		// A JSON value IN (list): JSON equality with each item (a JSON
 		// column's too: j IN (1, 'x') matches the JSON string "x"). A
 		// JSON item compares as JSON too: 0 IN (j->'$.k') is false for
@@ -3635,6 +4260,15 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 				return nil, err
 			}
 			eq, ok := jsonComparison(ev, TokenEq, e.Expr, item, val, iv)
+			if !ok {
+				// Two items that are no JSON still compare as JSON
+				// values, as MySQL compares every item of such a list:
+				// 1 IN (j, TRUE) is false, TRUE being JSON true.
+				// A DATE/DATETIME value is a JSON temporal value there:
+				// d IN (j, '2024-02-29 10:00:00') does not match the
+				// JSON string.
+				eq, ok = jsonCompareKinds(TokenEq, 0, 0, jsonTemporalOperand(ev, e.Expr, val), jsonTemporalOperand(ev, item, iv))
+			}
 			if !ok {
 				eq, err = ev.EvalBinaryExpr(val, iv, TokenEq)
 				if err != nil {
@@ -3701,6 +4335,7 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	list := make([]interface{}, len(e.List))
 	_, collated := ev.(CollationEvaluator)
 	var fold Folder
+	binaryItem := false
 	for i, item := range e.List {
 		v, err := item.Evaluate(ev)
 		if err != nil {
@@ -3710,9 +4345,40 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if h, ok := IsHexLiteral(item); ok && isNumericValue(val) {
 			list[i] = h.HexNumber() // a hex literal compared with a number is its number
 		}
+		if isGoNumber(val) && v != nil && isColumnRef(item) {
+			// 20240131000000 IN (d): a number compares with a temporal
+			// column's number, as = d does.
+			if te, ok := ev.(TemporalNumberEvaluator); ok {
+				if n, ok := te.TemporalNumber(item, v); ok {
+					list[i] = n
+				}
+			}
+		}
 		if collated && fold == nil {
 			fold = comparisonFold(ev, e.Expr, item)
 		}
+		if be, ok := ev.(BinaryColumnEvaluator); ok && collated && isColumnRef(item) && be.IsBinaryStringColumn(item) {
+			binaryItem = true // s IN (b, 'x'): the binary column decides the whole list
+		}
+	}
+	if binaryItem {
+		fold = nil
+	}
+	if cc, ok := ev.(ConstantComparandEvaluator); ok && !isEnum && isNumberValue(val) && allStringLiterals(e.List) {
+		// MySQL converts a list of constant strings once, before reading
+		// rows, each warning once (g IN ('x.5', 'y') warns for both, not
+		// once per row reaching 'x.5'); a list mixing numbers compares
+		// item by item, warning per row.
+		for i, item := range e.List {
+			if str, isStr := list[i].(string); isStr && literalConstant(item) {
+				if v, ok := cc.ConstantComparand(item, str, e.Expr); ok {
+					list[i] = v
+				}
+			}
+		}
+	}
+	if res, ok, err := mixedInWithDateColumn(ev, e, val, list); ok || err != nil {
+		return res, err
 	}
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && val != nil && isColumnRef(e.Expr) {
 		list = temporalInList(tc, e.Expr, val, list, e.List)
@@ -3728,6 +4394,41 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if h, ok := IsHexLiteral(e.Expr); ok && allNumericValues(list) {
 		val = h.HexNumber()
+	} else if ok && val != nil {
+		// A list mixing numbers and strings: the hex literal compares
+		// with each number as its number and with each string as its
+		// bytes (0x41 IN ('x', 0) is false, 0x41 IN (65, 'x') true).
+		mixed := false
+		for _, v := range list {
+			if isNumericValue(v) {
+				mixed = true
+			}
+		}
+		if mixed {
+			sawNull := false
+			for _, v := range list {
+				left := val
+				if isNumericValue(v) {
+					left = h.HexNumber()
+				}
+				eq, err := ev.EvalBinaryExpr(left, v, TokenEq)
+				if err != nil {
+					return nil, err
+				}
+				switch b := eq.(type) {
+				case nil:
+					sawNull = true
+				case bool:
+					if b {
+						return !e.Not, nil
+					}
+				}
+			}
+			if sawNull {
+				return nil, nil
+			}
+			return e.Not, nil
+		}
 	}
 	if isEnum && !allNumberLiterals(e.List) {
 		// Placeholders and expressions: an ENUM compares with each number
@@ -3880,6 +4581,16 @@ type BetweenExpr struct {
 func (e *BetweenExpr) nodeType() string { return "BetweenExpr" }
 func (e *BetweenExpr) expressionNode()  {}
 func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
+	if hasHexBranch(e.Expr, 0) || hexNullIf(e.Expr) {
+		// IF(1, 0x41, '') BETWEEN 60 AND 70 is 1, as IN is.
+		if x, changed, err := hexBranchOperand(ev, e.Expr); err != nil {
+			return nil, err
+		} else if changed {
+			cp := *e
+			cp.Expr = x
+			return cp.Evaluate(ev)
+		}
+	}
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err
@@ -3895,7 +4606,23 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if binaryLiteralShape(e.Expr) || binaryLiteralShape(e.Lower) || binaryLiteralShape(e.Upper) {
+		// 0xE282 BETWEEN CAST('a' AS CHAR) AND 'z' is 3854.
+		if err := binaryLiteralConversionError(ev, e.Expr, e.Lower, val, lower); err != nil {
+			return nil, err
+		}
+		if err := binaryLiteralConversionError(ev, e.Expr, e.Upper, val, upper); err != nil {
+			return nil, err
+		}
+	}
 	val, lower, upper = numericHexBetween(e, val, lower, upper)
+	if isGoNumber(lower) || isGoNumber(upper) {
+		// GREATEST(2.5, d) BETWEEN 1 AND '2024-01-31' compares numbers:
+		// the function's DOUBLE, 20240131000000.
+		if n, ok := mixedExtremeNumber(ev, e.Expr, val); ok {
+			val = n
+		}
+	}
 	if isNumberValue(lower) && isNumberValue(upper) {
 		val = lobNumber(ev, e.Expr, val) // a TEXT column BETWEEN numbers: quietly
 	}
@@ -3904,6 +4631,12 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if v, ok := ee.EnumOrdinal(e.Expr, val); ok {
 			val = v
 		}
+	}
+	if v, l, u, ok := dateColumnBetweenNumbers(ev, e, val, lower, upper); ok {
+		return ev.EvalBetween(v, l, u, e.Not)
+	}
+	if v, l, u, ok := textBetweenDateColumns(ev, e, val, lower, upper); ok {
+		return ev.EvalBetween(v, l, u, e.Not)
 	}
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && isColumnRef(e.Expr) && val != nil {
 		// d BETWEEN 20240101 AND 20240201 reads the bounds as dates.
@@ -3953,9 +4686,17 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			upper = castTemporalText(cast, upper, kind, fsp, castDateAsDatetime(ev, e.Expr, e.Upper, upper))
 		}
 	}
+	val, lower, upper = betweenExtractionTexts(e, val, lower, upper)
 	f := comparisonFold(ev, e.Expr, e.Lower)
 	if f == nil {
 		f = comparisonFold(ev, e.Expr, e.Upper)
+	}
+	if bc, ok := ev.(BinaryCollationColumnEvaluator); ok && f != nil && !explicitCollationOperand(e.Expr) && !explicitCollationOperand(e.Lower) && !explicitCollationOperand(e.Upper) &&
+		(bc.DeclaredBinaryColumn(e.Expr) || bc.DeclaredBinaryColumn(e.Lower) || bc.DeclaredBinaryColumn(e.Upper)) {
+		// MySQL aggregates the three operands' collations: a binary
+		// column (utf8mb4_bin, JSON) among them wins over a folding one,
+		// so s BETWEEN j AND '~' compares bytes.
+		f = nil
 	}
 	if f != nil && !NumberCompared(val) && !NumberCompared(lower) && !NumberCompared(upper) &&
 		!temporalCompared(ev, e.Expr, val) && !temporalCompared(ev, e.Lower, lower) && !temporalCompared(ev, e.Upper, upper) {
@@ -3975,6 +4716,315 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		val, lower, upper = num(e.Expr, val), num(e.Lower, lower), num(e.Upper, upper)
 	}
 	return ev.EvalBetween(val, lower, upper, e.Not)
+}
+
+// dateColumnBetweenNumbers compares a DATE/DATETIME/TIMESTAMP column
+// BETWEEN bounds as numbers when no bound converts to the column's type
+// and they are not all strings, as MySQL's Item_func_between does: it
+// compares as dates only when convert_constant_item stored a constant
+// bound in the column, else by the aggregated type, a double (d BETWEEN 0
+// AND 99999999999999 and d BETWEEN b AND 9223372036854775807 hold, d
+// BETWEEN 20230101 AND 99999999999999 does not).
+func dateColumnBetweenNumbers(ev Evaluator, e *BetweenExpr, val, lower, upper interface{}) (interface{}, interface{}, interface{}, bool) {
+	if val == nil || !isColumnRef(e.Expr) || isTextValue(lower) && isTextValue(upper) {
+		return nil, nil, nil, false
+	}
+	tt, ok1 := ev.(TemporalTypeEvaluator)
+	te, ok2 := ev.(TemporalNumberEvaluator)
+	ne, ok3 := ev.(NumericOperandEvaluator)
+	tc, ok4 := ev.(TemporalComparisonEvaluator)
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		return nil, nil, nil, false
+	}
+	if typ := tt.TemporalType(e.Expr, val); typ != "DATE" && typ != "DATETIME" && typ != "TIMESTAMP" {
+		return nil, nil, nil, false
+	}
+	converts := func(x Expression, v interface{}) bool {
+		if v == nil || !constantOperand(x) {
+			return false // another column, even a DATE one: a double
+		}
+		if temporalTyped(ev, x, v) {
+			return true // CURDATE(), CAST(... AS DATE)
+		}
+		if _, isHex := IsHexLiteral(x); isHex {
+			return true // left to the hex rules
+		}
+		if isTextValue(v) {
+			cast, ok := ev.(TemporalCastEvaluator)
+			if !ok {
+				return true
+			}
+			d, err := cast.EvalTemporalCast(v, "DATETIME", 6)
+			return err != nil || d != nil
+		}
+		if f, isNum := plainFloat(v); isNum && f == 0 {
+			return false // 0 is never stored as a date here
+		}
+		col, _, ok := temporalBound(tc, e.Expr, val, v, x)
+		return !ok || sameComparand(col, val)
+	}
+	if converts(e.Lower, lower) || converts(e.Upper, upper) {
+		return nil, nil, nil, false
+	}
+	n, ok := te.TemporalNumber(e.Expr, val)
+	if !ok {
+		return nil, nil, nil, false
+	}
+	return n, ne.NumericOperand(lower), ne.NumericOperand(upper), true
+}
+
+// betweenExtractionTexts reads JSON extractions as their JSON text when
+// every other operand is text: BETWEEN compares strings, not JSON, so
+// '"v"' BETWEEN 'a' AND 'z' is false and 'w' BETWEEN j->'$.k' AND 'z'
+// holds for the number 1.
+func betweenExtractionTexts(e *BetweenExpr, val, lower, upper interface{}) (interface{}, interface{}, interface{}) {
+	exprs := [3]Expression{e.Expr, e.Lower, e.Upper}
+	vals := [3]interface{}{val, lower, upper}
+	extraction := false
+	for i, x := range exprs {
+		if jsonOperandKind(x) == 2 {
+			extraction = true
+		} else if vals[i] != nil && !isTextValue(vals[i]) {
+			return val, lower, upper
+		}
+	}
+	if !extraction {
+		return val, lower, upper
+	}
+	for i, x := range exprs {
+		if jsonOperandKind(x) != 2 {
+			continue
+		}
+		switch n := vals[i].(type) {
+		case int64:
+			vals[i] = strconv.FormatInt(n, 10)
+		case int:
+			vals[i] = strconv.Itoa(n)
+		default:
+			vals[i] = JSONExtractionText(x, n)
+		}
+	}
+	return vals[0], vals[1], vals[2]
+}
+
+// BinaryCollationColumnEvaluator reports a column of a binary collation
+// (utf8mb4_bin) or a JSON column, which wins a collation aggregation over
+// a folding column.
+type BinaryCollationColumnEvaluator interface {
+	DeclaredBinaryColumn(e Expression) bool
+}
+
+// explicitCollationOperand reports an operand naming its collation
+// (x COLLATE c, BINARY x), which decides an aggregation by itself.
+func explicitCollationOperand(e Expression) bool {
+	fc, ok := e.(*FunctionCall)
+	return ok && strings.EqualFold(fc.Name, CollateFunction)
+}
+
+// mixedInWithDateColumn is a string IN a list mixing numbers with a
+// DATE/DATETIME/TIMESTAMP column: MySQL compares each pair by its own
+// types there, and a string with a temporal column's value as strings
+// ('2024-01-31' IN (d, 1) is false for d = '2024-01-31 00:00:00', which
+// '2024-01-31' IN (d) and = d match).
+func mixedInWithDateColumn(ev Evaluator, e *InExpr, val interface{}, list []interface{}) (interface{}, bool, error) {
+	if val == nil || !isTextValue(val) || len(list) != len(e.List) {
+		return nil, false, nil
+	}
+	if _, hex := IsHexLiteral(e.Expr); hex || temporalTyped(ev, e.Expr, val) {
+		return nil, false, nil
+	}
+	tt, ok := ev.(TemporalTypeEvaluator)
+	if !ok {
+		return nil, false, nil
+	}
+	dateColumn := func(x Expression) bool {
+		if !isColumnRef(x) {
+			return false
+		}
+		typ := tt.TemporalType(x, "")
+		return typ == "DATE" || typ == "DATETIME" || typ == "TIMESTAMP"
+	}
+	number, date := false, false
+	for i, item := range e.List {
+		if dateColumn(item) {
+			date = true
+		} else if isNumericValue(list[i]) {
+			number = true
+		}
+	}
+	if !number || !date {
+		return nil, false, nil
+	}
+	left, _ := textArgument(val)
+	sawNull := false
+	for i, item := range e.List {
+		v := list[i]
+		if v == nil {
+			sawNull = true
+			continue
+		}
+		var eq interface{}
+		if dateColumn(item) {
+			right, _ := textArgument(v)
+			eq = left == right
+		} else {
+			var err error
+			eq, err = ev.EvalBinaryExpr(val, v, TokenEq)
+			if err != nil {
+				return nil, true, err
+			}
+		}
+		switch b := eq.(type) {
+		case nil:
+			sawNull = true
+		case bool:
+			if b {
+				return !e.Not, true, nil
+			}
+		}
+	}
+	if sawNull {
+		return nil, true, nil
+	}
+	return e.Not, true, nil
+}
+
+// textInDateColumnList is a character column IN a list holding a
+// DATE/DATETIME/TIMESTAMP column and otherwise strings or NULL: MySQL
+// compares the whole list as date-times, text naming no date being the
+// zero date, so s IN (d, 'x') holds for s = 'abc' ('abc' and 'x' both
+// read as the zero date).
+func textInDateColumnList(ev Evaluator, e *InExpr, val interface{}) (interface{}, bool, error) {
+	if e.Subquery != nil || e.Compare != 0 || len(e.List) == 0 || !characterColumn(e.Expr, ev) || jsonColumnKind(ev, e.Expr) != 0 {
+		return nil, false, nil
+	}
+	tt, ok := ev.(TemporalTypeEvaluator)
+	cast, ok2 := ev.(TemporalCastEvaluator)
+	if !ok || !ok2 {
+		return nil, false, nil
+	}
+	dateColumn := func(x Expression) bool {
+		if !isColumnRef(x) {
+			return false
+		}
+		typ := tt.TemporalType(x, "")
+		return typ == "DATE" || typ == "DATETIME" || typ == "TIMESTAMP"
+	}
+	sawDate := false
+	for _, item := range e.List {
+		switch {
+		case dateColumn(item):
+			sawDate = true
+		case characterColumn(item, ev) && jsonColumnKind(ev, item) == 0:
+		default:
+			switch item.(type) {
+			case *StringLiteral, *NullLiteral:
+			default:
+				return nil, false, nil
+			}
+		}
+	}
+	if !sawDate {
+		return nil, false, nil
+	}
+	if val == nil {
+		return nil, true, nil
+	}
+	asDatetime := func(v interface{}) interface{} {
+		if !isTextValue(v) {
+			return v
+		}
+		d, err := cast.EvalTemporalCast(v, "DATETIME", 6)
+		if err != nil {
+			return v
+		}
+		if d == nil {
+			return zeroDatetimeText
+		}
+		return d
+	}
+	left := asDatetime(val)
+	sawNull := false
+	for _, item := range e.List {
+		iv, err := item.Evaluate(ev)
+		if err != nil {
+			return nil, true, err
+		}
+		if iv == nil {
+			sawNull = true
+			continue
+		}
+		if !dateColumn(item) {
+			iv = asDatetime(iv)
+		}
+		eq, err := ev.EvalBinaryExpr(left, iv, TokenEq)
+		if err != nil {
+			return nil, true, err
+		}
+		if b, isBool := eq.(bool); isBool && b {
+			return !e.Not, true, nil
+		}
+	}
+	if sawNull {
+		return nil, true, nil
+	}
+	return e.Not, true, nil
+}
+
+// textBetweenDateColumns compares a text value BETWEEN bounds of which
+// one is a DATE/DATETIME/TIMESTAMP column and the other text, NULL or
+// such a column as date-times, as MySQL's aggregated DATETIME type does:
+// text that names no date is the zero date ('abc' BETWEEN d AND
+// '9999-12-31' holds; as strings it did not).
+func textBetweenDateColumns(ev Evaluator, e *BetweenExpr, val, lower, upper interface{}) (interface{}, interface{}, interface{}, bool) {
+	if !isTextValue(val) || temporalTyped(ev, e.Expr, val) {
+		return nil, nil, nil, false
+	}
+	tt, ok := ev.(TemporalTypeEvaluator)
+	cast, ok2 := ev.(TemporalCastEvaluator)
+	if !ok || !ok2 {
+		return nil, nil, nil, false
+	}
+	dateColumn := func(x Expression, v interface{}) bool {
+		if !isColumnRef(x) {
+			return false
+		}
+		if v == nil {
+			v = "" // a NULL row still has its column's type
+		}
+		typ := tt.TemporalType(x, v)
+		return typ == "DATE" || typ == "DATETIME" || typ == "TIMESTAMP"
+	}
+	lc, uc := dateColumn(e.Lower, lower), dateColumn(e.Upper, upper)
+	if !lc && !uc {
+		return nil, nil, nil, false
+	}
+	other := func(isCol bool, x Expression, v interface{}) bool {
+		return isCol || v == nil || isTextValue(v) && !temporalTyped(ev, x, v)
+	}
+	if !other(lc, e.Lower, lower) || !other(uc, e.Upper, upper) {
+		return nil, nil, nil, false
+	}
+	asDatetime := func(v interface{}) interface{} {
+		if !isTextValue(v) {
+			return v
+		}
+		d, err := cast.EvalTemporalCast(v, "DATETIME", 6)
+		if err != nil {
+			return v
+		}
+		if d == nil {
+			return zeroDatetimeText
+		}
+		return d
+	}
+	if !lc {
+		lower = asDatetime(lower)
+	}
+	if !uc {
+		upper = asDatetime(upper)
+	}
+	return asDatetime(val), lower, upper, true
 }
 
 // sameComparand reports whether a comparison kept the column value as it
@@ -4124,6 +5174,12 @@ func (e *LikeExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if binaryLiteralShape(e.Expr) || binaryLiteralShape(e.Pattern) {
+		// 0xFF LIKE CAST('a' AS CHAR) is 3854, as the comparison is.
+		if err := binaryLiteralConversionError(ev, e.Expr, e.Pattern, val, pattern); err != nil {
+			return nil, err
+		}
+	}
 	var escape interface{}
 	if e.Escape != nil {
 		escape, err = e.Escape.Evaluate(ev)
@@ -4183,6 +5239,10 @@ type CastExpr struct {
 	// index: the JSON array's elements cast to type (a scalar is a
 	// one-element array).
 	Array bool
+	// ItemName is the select item name of a CAST that is a whole select
+	// item (its alias or text), which MySQL's 1264 for a clamped DECIMAL
+	// names; "" elsewhere.
+	ItemName string
 	// KeepJSON: CAST(text AS JSON) of a document the engine produced (a
 	// JSON aggregate's result substituted into its expression), kept as
 	// written: its numbers keep their DECIMAL scale, which parsing the
@@ -4218,6 +5278,17 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			return JSONText(s), nil
 		}
 	}
+	if e.DataType == TokenJSON && val != nil && !jsonTypedExpr(e.Expr, ev) {
+		if t, ok := jsonGeometryValue(e.Expr, val, ev); ok {
+			return JSONText(t), nil
+		}
+		if t, ok := jsonOpaqueValue(e.Expr, val, ev); ok {
+			// CAST(binary AS JSON) is MySQL's opaque value, not parsed.
+			if q, ok := MySQLJSONText(t); ok {
+				return JSONText(q), nil
+			}
+		}
+	}
 	switch strings.ToUpper(e.TypeName) {
 	case "BINARY":
 		// CAST(x AS BINARY[(N)]) is x's bytes, cut to N bytes or padded
@@ -4230,6 +5301,9 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		b := binaryCastText(val)
 		if e.Length > 0 {
 			if len(b) > e.Length {
+				if cn, ok := ev.(ConversionNoter); ok {
+					cn.NoteConversion(fmt.Errorf("Truncated incorrect BINARY(%d) value: '%s'", e.Length, b)) //nolint:staticcheck // MySQL's message (1292)
+				}
 				b = b[:e.Length]
 			} else if len(b) < e.Length {
 				b += strings.Repeat("\x00", e.Length-len(b))
@@ -4256,6 +5330,12 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 						}
 					}
 				}
+			} else if up == "TIME" && val != nil {
+				// A DATE value is midnight: CAST(d AS TIME) is 00:00:00
+				// (it was read as the number 20240131, 00:20:24).
+				if tt, ok := ev.(TemporalTypeEvaluator); ok && tt.TemporalType(e.Expr, val) == "DATE" {
+					val = "00:00:00"
+				}
 			}
 			operand := e.Operand(val)
 			out, err := te.EvalTemporalCast(operand, strings.ToUpper(e.TypeName), e.Length)
@@ -4274,6 +5354,9 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 					return text, nil
 				}
 			}
+		}
+		if t, ok := decimalJSONValue(e.Expr, val, ev).(JSONText); ok {
+			return t, nil // CAST(1.50 AS JSON) keeps the DECIMAL's scale: 1.50
 		}
 	case "YEAR":
 		// A DATE or DATETIME value is its year (CAST(d AS YEAR) of
@@ -4304,6 +5387,14 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 				val = v
 			}
 		}
+		target := "INTEGER"
+		switch {
+		case isDecimalCastType(e.TypeName):
+			target = "DECIMAL"
+		case isDoubleCastType(e.TypeName):
+			target = "DOUBLE"
+		}
+		val = jsonColumnNumber(ev, e.Expr, val, target) // CAST(j AS SIGNED) of true is 1
 		val = jsonCastNumber(val)
 		if _, hex := IsHexLiteral(e.Expr); !hex {
 			switch {
@@ -4335,11 +5426,62 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			val = repl
 		}
 	}
-	v, err := e.Apply(e.Operand(val), ev.EvalCast)
+	operand := e.Operand(val)
+	if d, ok := operand.(Decimal); ok && (e.TypeName == "SIGNED" || e.TypeName == "UNSIGNED") {
+		noteDecimalIntegerClamp(ev, d, e.TypeName == "UNSIGNED")
+	}
+	var v interface{}
+	switch e.TypeName {
+	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+		clamped := false
+		if operand == nil {
+			v = nil
+		} else {
+			v, clamped, err = e.applyDecimal(operand, ev.EvalCast)
+		}
+		if clamped && err == nil {
+			if cn, ok := ev.(ConversionNoter); ok {
+				// A warning, and in a strict data change the error.
+				name := e.ItemName
+				if name == "" {
+					name = "(null)" // a CAST inside an expression has no name in MySQL
+				}
+				cn.NoteConversion(fmt.Errorf("Out of range value for column '%s' at row 1", name)) //nolint:staticcheck // MySQL's message (1264)
+			}
+		}
+	default:
+		v, err = e.Apply(operand, ev.EvalCast)
+	}
 	if err == nil && (e.TypeName == "UNSIGNED" || e.TypeName == "SIGNED") {
 		noteIntegerCastText(ev, e.TypeName, val)
 	}
+	if err == nil && e.Length >= 0 && v != nil {
+		e.noteLengthTruncation(ev, operand)
+	}
 	return v, err
+}
+
+// noteLengthTruncation records MySQL's 1292 for CAST(x AS CHAR(n)) of a
+// longer value (an error in strict data changes; BINARY(n) notes its own).
+func (e *CastExpr) noteLengthTruncation(ev Evaluator, operand interface{}) {
+	cn, ok := ev.(ConversionNoter)
+	if !ok {
+		return
+	}
+	var name string
+	var n int
+	switch strings.ToUpper(e.TypeName) {
+	case "CHAR", "VARCHAR", "NCHAR":
+		t, err := ev.EvalCast(operand, TokenText)
+		s, isText := t.(string)
+		if err != nil || !isText {
+			return
+		}
+		name, n = "CHAR", utf8.RuneCountInString(s)
+		if n > e.Length {
+			cn.NoteConversion(fmt.Errorf("Truncated incorrect %s(%d) value: '%s'", name, e.Length, s)) //nolint:staticcheck // MySQL's message (1292)
+		}
+	}
 }
 
 // TemporalCastNoter records the warnings of CAST(x AS DATE | DATETIME |
@@ -4444,81 +5586,8 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 		}
 		return v, err
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
-		scale := e.Scale
-		if scale < 0 {
-			scale = 0
-		}
-		// Exact operands stay exact (decimal_value.go).
-		var exact *big.Rat
-		switch x := val.(type) {
-		case Decimal:
-			exact = x.Rat()
-		case int64:
-			exact = new(big.Rat).SetInt64(x)
-		case uint64:
-			exact = new(big.Rat).SetInt(new(big.Int).SetUint64(x))
-		case string:
-			if d, ok := ParseExactDecimal(strings.TrimSpace(x)); ok {
-				exact = d.Rat()
-			}
-		case float64:
-			// Past float64's exact integers, f*10^scale rounding is off
-			// (CAST(2/3*3 AS DECIMAL(30,20)) printed ...0030000): MySQL
-			// converts a double through its shortest text.
-			if !math.IsInf(x, 0) && !math.IsNaN(x) && math.Abs(x)*math.Pow(10, float64(scale)) >= 1<<53 {
-				exact, _ = new(big.Rat).SetString(strconv.FormatFloat(x, 'g', -1, 64))
-			}
-		}
-		// A value past DECIMAL(p,s)'s range is clamped to its largest
-		// value, as MySQL does (CAST(99999 AS DECIMAL(4,1)) is 999.9);
-		// p defaults to 10.
-		precision := e.Length
-		if precision <= 0 {
-			precision = 10
-		}
-		if precision < scale {
-			precision = scale
-		}
-		limit := new(big.Rat).SetFrac(
-			new(big.Int).Sub(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(precision)), nil), big.NewInt(1)),
-			new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil))
-		clamp := func(r *big.Rat) *big.Rat {
-			if r.Cmp(limit) > 0 {
-				return limit
-			}
-			if neg := new(big.Rat).Neg(limit); r.Cmp(neg) < 0 {
-				return neg
-			}
-			return r
-		}
-		if exact != nil {
-			r := clamp(RoundRat(exact, scale))
-			if precision > 18 {
-				// Past BIGINT's digits the value stays an exact DECIMAL,
-				// so arithmetic on it does too (CAST(1 AS DECIMAL(30,0)) *
-				// 9223372036854775807 * 10 failed as a BIGINT overflow).
-				return DecimalFromRat(r), nil
-			}
-			return ExactFraction(r), nil
-		}
-		v, err := base(val, TokenReal)
-		f, ok := v.(float64)
-		if err != nil || !ok {
-			return v, err
-		}
-		if precision > 18 && !math.IsInf(f, 0) && !math.IsNaN(f) {
-			if r, okRat := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64)); okRat {
-				return DecimalFromRat(clamp(RoundRat(r, scale))), nil
-			}
-		}
-		f = RoundFloatDecimal(f, scale)
-		if r := new(big.Rat); !math.IsInf(f, 0) && !math.IsNaN(f) && r.SetFloat64(f) != nil {
-			if c := clamp(r); c != r {
-				lf, _ := c.Float64()
-				return lf, nil
-			}
-		}
-		return f, nil
+		v, _, err := e.applyDecimal(val, base)
+		return v, err
 	case "CHAR", "VARCHAR", "NCHAR":
 		v, err := base(val, TokenText)
 		s, ok := v.(string)
@@ -4533,14 +5602,99 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 	return base(val, e.DataType)
 }
 
+// applyDecimal is Apply for CAST AS DECIMAL(p,s); clamped reports a value
+// past the type's range, clamped to its largest value (MySQL's 1264).
+func (e *CastExpr) applyDecimal(val interface{}, base func(interface{}, TokenType) (interface{}, error)) (interface{}, bool, error) {
+	scale := e.Scale
+	if scale < 0 {
+		scale = 0
+	}
+	// Exact operands stay exact (decimal_value.go).
+	var exact *big.Rat
+	switch x := val.(type) {
+	case Decimal:
+		exact = x.Rat()
+	case int64:
+		exact = new(big.Rat).SetInt64(x)
+	case uint64:
+		exact = new(big.Rat).SetInt(new(big.Int).SetUint64(x))
+	case string:
+		if d, ok := ParseExactDecimal(strings.TrimSpace(x)); ok {
+			exact = d.Rat()
+		}
+	case float64:
+		// Past float64's exact integers, f*10^scale rounding is off
+		// (CAST(2/3*3 AS DECIMAL(30,20)) printed ...0030000): MySQL
+		// converts a double through its shortest text.
+		if !math.IsInf(x, 0) && !math.IsNaN(x) && math.Abs(x)*math.Pow(10, float64(scale)) >= 1<<53 {
+			exact, _ = new(big.Rat).SetString(strconv.FormatFloat(x, 'g', -1, 64))
+		}
+	}
+	// A value past DECIMAL(p,s)'s range is clamped to its largest
+	// value, as MySQL does (CAST(99999 AS DECIMAL(4,1)) is 999.9);
+	// p defaults to 10.
+	precision := e.Length
+	if precision <= 0 {
+		precision = 10
+	}
+	if precision < scale {
+		precision = scale
+	}
+	limit := new(big.Rat).SetFrac(
+		new(big.Int).Sub(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(precision)), nil), big.NewInt(1)),
+		new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil))
+	clamped := false
+	clamp := func(r *big.Rat) *big.Rat {
+		if r.Cmp(limit) > 0 {
+			clamped = true
+			return limit
+		}
+		if neg := new(big.Rat).Neg(limit); r.Cmp(neg) < 0 {
+			clamped = true
+			return neg
+		}
+		return r
+	}
+	if exact != nil {
+		r := clamp(RoundRat(exact, scale))
+		if precision > 18 {
+			// Past BIGINT's digits the value stays an exact DECIMAL,
+			// so arithmetic on it does too (CAST(1 AS DECIMAL(30,0)) *
+			// 9223372036854775807 * 10 failed as a BIGINT overflow).
+			return DecimalFromRat(r), clamped, nil
+		}
+		return ExactFraction(r), clamped, nil
+	}
+	v, err := base(val, TokenReal)
+	f, ok := v.(float64)
+	if err != nil || !ok {
+		return v, false, err
+	}
+	if precision > 18 && !math.IsInf(f, 0) && !math.IsNaN(f) {
+		if r, okRat := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64)); okRat {
+			d := DecimalFromRat(clamp(RoundRat(r, scale)))
+			return d, clamped, nil
+		}
+	}
+	f = RoundFloatDecimal(f, scale)
+	if r := new(big.Rat); !math.IsInf(f, 0) && !math.IsNaN(f) && r.SetFloat64(f) != nil {
+		if c := clamp(r); c != r {
+			lf, _ := c.Float64()
+			return lf, true, nil
+		}
+	}
+	return f, false, nil
+}
+
 // CaseExpr represents a CASE expression
 type CaseExpr struct {
 	Expr  Expression
 	Whens []*WhenClause
 	Else  Expression
-	// ScaledResult, BranchText: see FunctionCall.ScaledResult.
+	// ScaledResult, BranchText, SetOpItem: see FunctionCall.
 	ScaledResult bool
 	BranchText   bool
+	SetOpItem    bool
 }
 
 // WhenClause represents a WHEN clause in CASE
@@ -4809,6 +5963,24 @@ func (s *VacuumStmt) statementNode()   {}
 type TableMaintenanceStmt struct {
 	Op     string // ANALYZE, OPTIMIZE, CHECK, CHECKSUM, REPAIR
 	Tables []string
+	// Histogram is ANALYZE TABLE's UPDATE or DROP HISTOGRAM ON Columns,
+	// WITH Buckets BUCKETS (default 100), AUTO UPDATE, USING DATA 'json'
+	// (UsingData set).
+	Histogram  string
+	Columns    []string
+	Buckets    int
+	AutoUpdate bool
+	UsingData  *string
+	// DuplicateColumn is a column the histogram clause names twice (MySQL's
+	// 1060); Buckets is 0 for a count past 1..1024 (1690).
+	DuplicateColumn string
+	// Quick: CHECKSUM TABLE ... QUICK (a live checksum, which InnoDB has
+	// none of).
+	Quick bool
+	// OnPartitions: ALTER TABLE t ANALYZE|CHECK|OPTIMIZE|REPAIR PARTITION
+	// Partitions (nil for ALL).
+	OnPartitions bool
+	Partitions   []string
 }
 
 func (s *TableMaintenanceStmt) nodeType() string { return "TableMaintenanceStmt" }
@@ -4840,7 +6012,11 @@ type LockedTable struct {
 // FlushStmt is a MySQL FLUSH statement other than FLUSH TABLES WITH READ
 // LOCK (FLUSH TABLES, PRIVILEGES, LOGS, STATUS, ...): accepted, nothing to
 // do (tables have no cache to close, grants apply at once).
-type FlushStmt struct{}
+type FlushStmt struct {
+	// Instance is LOCK INSTANCE FOR BACKUP / UNLOCK INSTANCE, which stored
+	// functions and triggers may run (FLUSH they may not).
+	Instance bool
+}
 
 func (s *FlushStmt) nodeType() string { return "FlushStmt" }
 func (s *FlushStmt) statementNode()   {}
@@ -4934,7 +6110,16 @@ func (s *RefreshMaterializedViewStmt) statementNode()   {}
 
 // AlterTableStmt represents ALTER TABLE ADD/DROP/RENAME
 type AlterTableStmt struct {
-	Spatial           bool // ADD SPATIAL INDEX
+	Spatial bool // ADD SPATIAL INDEX
+	// KeysToggle marks ALTER TABLE ... DISABLE|ENABLE KEYS (a KEYS_HINT
+	// action), which InnoDB does not support (note 1031).
+	KeysToggle bool
+	// Reorder marks ALTER TABLE ... ORDER BY (a KEYS_HINT action): a no-op
+	// MySQL runs by copying the table.
+	Reorder bool
+	// RenameStatement marks a RENAME TABLE statement's renames: renaming
+	// a table to its own name is 1050 there, a no-op in ALTER TABLE.
+	RenameStatement   bool
 	Table             string
 	Action            string // "ADD", "DROP", "RENAME_TABLE", "RENAME_COLUMN", "RENAME_INDEX", "ADD_CONSTRAINT", "DROP_CONSTRAINT"
 	Column            ColumnDef
@@ -4970,17 +6155,33 @@ type AlterTableStmt struct {
 	// "DROP_PARTITION" and "TRUNCATE_PARTITION" (nil: TRUNCATE PARTITION ALL).
 	NewPartitions  *PartitionDef
 	PartitionNames []string // also REORGANIZE PARTITION's (into NewPartitions)
+	// PartitionCount is the n of "COALESCE_PARTITION" (COALESCE PARTITION
+	// n) and "ADD_PARTITION_COUNT" (ADD PARTITION PARTITIONS n).
+	PartitionCount int
+	// ExchangeTable is the table of "EXCHANGE_PARTITION" (EXCHANGE
+	// PARTITION PartitionNames[0] WITH TABLE ExchangeTable), whose rows are
+	// checked against the partition unless WithoutValidation.
+	ExchangeTable     string
+	WithoutValidation bool
 	// TableCollation and TableComment are the table options of Action
 	// "TABLE_OPTIONS" (ALTER TABLE t DEFAULT CHARSET=x COLLATE y
 	// COMMENT='z'); TableComment is nil when no COMMENT was given.
 	TableCollation string
-	TableComment   *string
+	// Engine is an ENGINE table option of the statement ("" without one).
+	Engine       string
+	TableComment *string
 	// TableOptions are the display table options of Action
 	// "TABLE_OPTIONS" (ROW_FORMAT among them; "" resets one).
 	TableOptions map[string]string
 	// Algorithm is the value of an ALGORITHM [=] x action (Action
 	// "KEYS_HINT"), upper-cased: COPY, INPLACE, INSTANT or DEFAULT.
 	Algorithm string
+	// Lock is the value of a LOCK [=] x action (Action "KEYS_HINT"):
+	// DEFAULT, NONE, SHARED or EXCLUSIVE.
+	Lock string
+	// Force marks ALTER TABLE ... FORCE (Action "KEYS_HINT"), which
+	// rebuilds the table.
+	Force bool
 	// CopyAlgorithm is set by the engine on MODIFY/CHANGE actions of a
 	// statement MySQL runs as ALGORITHM=COPY, which may not change the
 	// data of a foreign key's column (1832/1833).
@@ -5026,6 +6227,9 @@ func (s *ShowTablesStmt) statementNode()   {}
 type ShowCreateTableStmt struct {
 	Table string
 	Kind  string // "" (TABLE), VIEW, DATABASE, TRIGGER, PROCEDURE
+	// IfNotExists is SHOW CREATE DATABASE IF NOT EXISTS, whose statement
+	// then says /*!32312 IF NOT EXISTS*/.
+	IfNotExists bool
 }
 
 func (s *ShowCreateTableStmt) nodeType() string { return "ShowCreateTableStmt" }
@@ -5037,6 +6241,8 @@ type ShowColumnsStmt struct {
 	Full  bool       // SHOW FULL COLUMNS adds Collation, Privileges, Comment
 	Like  Expression // SHOW COLUMNS ... LIKE 'pattern'
 	Where Expression // SHOW COLUMNS ... WHERE condition
+	// Extended: SHOW EXTENDED COLUMNS also lists InnoDB's hidden columns.
+	Extended bool
 }
 
 func (s *ShowColumnsStmt) nodeType() string { return "ShowColumnsStmt" }
@@ -5046,6 +6252,9 @@ func (s *ShowColumnsStmt) statementNode()   {}
 type ShowIndexStmt struct {
 	Table string
 	Where Expression // SHOW INDEX ... WHERE condition (on the result columns)
+	// Extended: SHOW EXTENDED INDEX also lists the key parts InnoDB adds
+	// (hidden columns, the primary key in secondary keys).
+	Extended bool
 }
 
 func (s *ShowIndexStmt) nodeType() string { return "ShowIndexStmt" }
@@ -5492,3 +6701,57 @@ func untypedAddTime(e Expression) bool {
 	}
 	return false
 }
+
+// allStringLiterals reports a list of string literals and parameters
+// (NULLs aside), at least one.
+func allStringLiterals(list []Expression) bool {
+	n := 0
+	for _, item := range list {
+		switch x := item.(type) {
+		case *NullLiteral:
+			continue
+		case *StringLiteral:
+			if x.Hex {
+				return false
+			}
+		case *PlaceholderExpr:
+		default:
+			return false
+		}
+		n++
+	}
+	return n > 0
+}
+
+// fieldBinaryLiteralsOnly reports FIELD arguments whose first is a
+// character string and whose others are binary strings (hex or _binary
+// literals, binary columns: FIELD(s, b) compares under s's collation) or
+// NULL.
+func fieldBinaryLiteralsOnly(ev Evaluator, exprs []Expression) bool {
+	if len(exprs) < 2 || fieldBinaryFirst(ev, exprs[0]) {
+		return false
+	}
+	for _, e := range exprs[1:] {
+		if _, null := e.(*NullLiteral); null {
+			continue
+		}
+		if !binaryLiteralShape(e) && !fieldBinaryFirst(ev, e) {
+			return false
+		}
+	}
+	return true
+}
+
+// fieldBinaryFirst reports a binary string first argument of FIELD,
+// whose comparisons are then binary.
+func fieldBinaryFirst(ev Evaluator, e Expression) bool {
+	if coercibleBinary(ev, e) {
+		return true
+	}
+	be, ok := ev.(BinaryStringEvaluator)
+	return ok && be.IsBinaryString(e)
+}
+
+// regexpFunctions are the regular expression functions (REGEXP and RLIKE
+// parse to REGEXP_LIKE).
+var regexpFunctions = map[string]bool{"REGEXP_LIKE": true, "REGEXP_INSTR": true, "REGEXP_SUBSTR": true, "REGEXP_REPLACE": true}

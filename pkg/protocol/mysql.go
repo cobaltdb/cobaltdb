@@ -244,31 +244,48 @@ type mysqlColumnTypeHintProvider interface {
 	ColumnTypeHints() []string
 }
 
+// mysqlWireTypeHintProvider gives hints carrying MySQL's display lengths
+// of integer expressions (engine.Rows.ColumnWireTypeHints).
+type mysqlWireTypeHintProvider interface {
+	ColumnWireTypeHints() []string
+}
+
+// wireTypeHints is rows' hints with their display lengths when it has them.
+func wireTypeHints(rows mysqlColumnTypeHintProvider) []string {
+	if w, ok := rows.(mysqlWireTypeHintProvider); ok {
+		return w.ColumnWireTypeHints()
+	}
+	return rows.ColumnTypeHints()
+}
+
 // MySQLServer implements a MySQL-compatible server
 type MySQLServer struct {
 	// databases is the database set in multi-database mode (nil: one
 	// database, db; mysql_databases.go).
-	databases          *Databases
-	db                 *engine.DB
-	listener           net.Listener
-	version            string
-	mu                 sync.Mutex
-	clients            map[uint32]net.Conn
-	sessions           map[uint32]*MySQLClient // for KILL and SHOW PROCESSLIST
-	maxAllowedPacket   atomic.Int64            // 0: defaultMaxAllowedPacket
-	waitTimeout        atomic.Int64            // nanoseconds; 0: defaultMySQLWaitTimeout
-	binlogDir          atomic.Pointer[string]  // optional MySQL v4 binlog directory (SetBinlogDir)
-	binlogWriter       atomic.Pointer[binlog.Writer]
-	nextID             uint32
-	auth               *auth.Authenticator
-	maxConnections     int
-	allowCleartextAuth bool
+	databases           *Databases
+	db                  *engine.DB
+	listener            net.Listener
+	version             string
+	mu                  sync.Mutex
+	clients             map[uint32]net.Conn
+	sessions            map[uint32]*MySQLClient // for KILL and SHOW PROCESSLIST
+	maxAllowedPacket    atomic.Int64            // 0: defaultMaxAllowedPacket
+	waitTimeout         atomic.Int64            // nanoseconds; 0: defaultMySQLWaitTimeout
+	localInfileDisabled atomic.Bool             // true when SetLocalInfileEnabled(false)
+	maxLocalInfileBytes atomic.Int64            // >0 caps total LOAD DATA LOCAL INFILE stream bytes
+	binlogDir           atomic.Pointer[string]  // optional MySQL v4 binlog directory (SetBinlogDir)
+	binlogWriter        atomic.Pointer[binlog.Writer]
+	replica             *replicaSQLState // optional inbound MySQL replica state (mysql_replica_sql.go)
+	nextID              uint32
+	auth                *auth.Authenticator
+	maxConnections      int
+	allowCleartextAuth  bool
 	// tlsConfig enables TLS (CLIENT_SSL); requireTLS refuses clients that do
 	// not upgrade (MySQL's require_secure_transport).
 	tlsConfig  *tls.Config
 	requireTLS bool
 	// authPlugin is the authentication plugin announced in the handshake
-	// (SetAuthPlugin); "" means mysql_native_password.
+	// (SetAuthPlugin); "" means caching_sha2_password (MySQL 8.4 default, #20).
 	authPlugin string
 	admission  AdmissionController
 	guard      StatementGuard
@@ -385,6 +402,28 @@ func (s *MySQLServer) maxPacket() int {
 	return defaultMaxAllowedPacket
 }
 
+// SetLocalInfileEnabled controls whether clients may run LOAD DATA LOCAL INFILE
+// (MySQL's local_infile server-side switch). Enabled by default for compatibility;
+// operators can set false to refuse all LOCAL INFILE transfers with error 3948.
+func (s *MySQLServer) SetLocalInfileEnabled(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.localInfileDisabled.Store(!enabled)
+}
+
+// SetMaxLocalInfileBytes bounds the total payload bytes accepted in a single
+// LOAD DATA LOCAL INFILE stream; limit <= 0 leaves streaming uncapped.
+func (s *MySQLServer) SetMaxLocalInfileBytes(limit int64) {
+	if s == nil {
+		return
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	s.maxLocalInfileBytes.Store(limit)
+}
+
 // SetAuthenticator sets the authenticator for the MySQL server.
 // When set and enabled, connections must provide valid credentials.
 // If not set or not enabled, all connections are accepted (backward compatible).
@@ -467,9 +506,9 @@ func (s *MySQLServer) SetTLSConfig(config *tls.Config, require bool) {
 }
 
 // SetAuthPlugin sets the authentication plugin the handshake announces:
-// mysql_native_password (the default) or caching_sha2_password. A client
-// may answer with either; one asking for another plugin is switched to the
-// announced one.
+// caching_sha2_password (the default, MySQL 8.4 #20) or mysql_native_password.
+// A client may answer with either; one asking for another plugin is switched
+// to the announced one.
 func (s *MySQLServer) SetAuthPlugin(name string) error {
 	switch name {
 	case "", mysqlNativePassword, mysqlCachingSHA2Password:
@@ -486,7 +525,7 @@ func (s *MySQLServer) announcedAuthPlugin() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.authPlugin == "" {
-		return mysqlNativePassword
+		return mysqlCachingSHA2Password
 	}
 	return s.authPlugin
 }
@@ -627,6 +666,7 @@ func (s *MySQLServer) Addr() net.Addr {
 
 // Close stops the MySQL server and all client connections
 func (s *MySQLServer) Close() error {
+	s.stopReplica()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -1217,6 +1257,11 @@ func (c *MySQLClient) handleCommand() error {
 		err = ferr
 	}
 	c.drain.leave()
+	if err == nil && c.session != nil && c.session.TakeRelease() {
+		// COMMIT/ROLLBACK RELEASE: MySQL ends the session once it answered.
+		c.quit = true
+		return io.EOF
+	}
 	return err
 }
 
@@ -1592,19 +1637,22 @@ func (c *MySQLClient) handleUserStatement(sql string) error {
 	if !enabled {
 		return c.sendErrorPacket(1227, "user management requires authentication to be enabled")
 	}
+	// SET PASSWORD of the session's own account needs no privilege.
+	parsed, parseErr := auth.ParseUserStatement(sql)
+	self := parseErr == nil && parsed.BindCurrentUser(c.username)
 	user, err := authenticator.GetUser(c.username)
-	if err != nil || !user.IsAdmin {
+	if !self && (err != nil || !user.IsAdmin) {
 		denyErr := fmt.Errorf("access denied for user '%s' (user management requires an administrator)", c.username)
 		if db := c.engineDB(); db != nil {
 			db.LogAdminEvent(c.username, "USER_MANAGEMENT_DENIED", clientIP, denyErr)
 		}
 		return c.sendErrorPacket(1227, denyErr.Error())
 	}
-	st, err := auth.ParseUserStatement(sql)
+	st, err := parsed, parseErr
 	if err != nil {
 		return c.sendErrorPacket(1064, err.Error())
 	}
-	auditAction := fmt.Sprintf("%s %s", st.Kind, st.Username)
+	auditAction := fmt.Sprintf("%s %s", st.Kind, st.AuditTarget())
 	if st.Kind == "GRANT" || st.Kind == "REVOKE" {
 		target := st.Table
 		if target == "" {
@@ -1619,8 +1667,18 @@ func (c *MySQLClient) handleUserStatement(sql string) error {
 	if db := c.engineDB(); db != nil {
 		db.LogAdminEvent(c.username, auditAction, clientIP, execErr)
 	}
+	if errors.Is(execErr, auth.ErrNoMatchingUser) {
+		return c.sendErrorPacket(1133, execErr.Error())
+	}
 	if execErr != nil {
 		return c.sendErrorPacket(1396, execErr.Error())
+	}
+	if c.session != nil {
+		notes := make([]engine.Diagnostic, len(st.Notes))
+		for i, n := range st.Notes {
+			notes[i] = engine.Diagnostic{Level: "Note", Code: n.Code, Message: n.Message}
+		}
+		c.session.RecordConditions(notes)
 	}
 	return c.sendOKPacket(0, 0)
 }
@@ -1726,6 +1784,9 @@ func (c *MySQLClient) handleOneQuery(sql string) error {
 	if handled, err := c.handleBinlogShow(sql); handled {
 		return err
 	}
+	if handled, err := c.handleReplicaSQL(sql); handled {
+		return err
+	}
 	if handled, err := c.handleShowCreateUser(sql); handled {
 		return err // mysql_show_grants.go
 	}
@@ -1796,6 +1857,10 @@ func (c *MySQLClient) handleQuery(sql string) error {
 				return c.sendCallResults(rows, c.sendResultSetFromRows)
 			}
 			return c.sendResultSetFromRows(rows)
+		}
+		var callErr *engine.CallResultsError
+		if errors.As(err, &callErr) {
+			return c.sendCallResultsThenError(callErr, c.sendResultSetFromRows)
 		}
 
 		// A read statement that failed as a query should surface its real error
@@ -1916,11 +1981,18 @@ func isExecOnlyStatement(sql string) bool {
 	case "INSERT", "REPLACE", "UPDATE", "DELETE":
 		// DML with RETURNING produces a result set.
 		return !containsKeywordFold(s[end:], "RETURNING")
+	case "ALTER":
+		// ALTER TABLE t ANALYZE|CHECK|OPTIMIZE|REPAIR PARTITION returns rows.
+		return !containsKeywordFold(s[end:], "PARTITION")
 	case "SET", "USE", "BEGIN", "START", "COMMIT", "ROLLBACK",
-		"SAVEPOINT", "RELEASE", "CREATE", "ALTER", "DROP", "TRUNCATE",
+		"SAVEPOINT", "RELEASE", "CREATE", "DROP", "TRUNCATE",
 		"LOCK", "UNLOCK", "PREPARE", "DEALLOCATE", "DO", "FLUSH",
-		"VACUUM", "REINDEX", "RENAME", "LOAD":
+		"VACUUM", "REINDEX", "RENAME":
 		return true
+	case "LOAD":
+		// LOAD INDEX INTO CACHE returns rows; LOAD DATA/XML do not.
+		rest := strings.TrimLeft(s[end:], " \t\r\n")
+		return !(len(rest) >= 5 && strings.EqualFold(rest[:5], "INDEX"))
 	}
 	return false
 }
@@ -1969,6 +2041,28 @@ func (c *MySQLClient) sendCallResults(rows *engine.Rows, send func(*engine.Rows)
 	}
 	c.moreResults = prev
 	return c.sendOKPacket(0, 0)
+}
+
+// sendCallResultsThenError sends the result sets a CALL produced before
+// it failed, each flagged SERVER_MORE_RESULTS_EXISTS, then its error, as
+// MySQL does; a client without CLIENT_MULTI_RESULTS gets the error only.
+func (c *MySQLClient) sendCallResultsThenError(callErr *engine.CallResultsError, send func(*engine.Rows) error) error {
+	defer callErr.Rows.Close()
+	if c.capabilities&mysqlClientMultiResults != 0 {
+		prev := c.moreResults
+		c.moreResults = true
+		for r := callErr.Rows; r != nil; r = r.NextResultSet() {
+			if len(r.Columns()) == 0 {
+				continue
+			}
+			if err := send(r); err != nil {
+				c.moreResults = prev
+				return err
+			}
+		}
+		c.moreResults = prev
+	}
+	return c.sendEngineError(callErr.Err)
 }
 
 // sendResultSetFromRows sends a MySQL result set from engine.Rows
@@ -2155,9 +2249,78 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 	}
 	for i, o := range origins {
 		def := &defs[i]
+		switch {
+		case mysqlNumericType(def.typ) && o.Computed && def.flags&mysqlColumnFlagZerofill == 0, mysqlTemporalType(def.typ) && !o.Hybrid:
+			def.flags |= mysqlColumnFlagBinary // as MySQL flags binary-collated results
+		}
+		if o.ExprItem && (def.typ == MySQLTypeVarString || def.typ == MySQLTypeString || def.typ == MySQLTypeJSON || def.typ == MySQLTypeBlob || def.typ == MySQLTypeMediumBlob || def.typ == MySQLTypeEnum || def.typ == MySQLTypeSet) {
+			def.decimals = 31 // a computed string's NOT_FIXED_DEC, as MySQL sends it (GROUP_CONCAT too)
+			if o.HexLiteral != 0 {
+				def.decimals = 0 // 0x41, b'1': MySQL's hex/bit literal items
+				if o.HexLiteral == 1 {
+					def.flags |= mysqlColumnFlagUnsigned
+				}
+			}
+		}
+		if def.typ == MySQLTypeJSON {
+			// A JSON column is sent binary, as MySQL stores it; a JSON
+			// expression in the result character set, 4294967292 long.
+			if o.OrgTable != "" {
+				def.charset = mysqlCharsetBinary
+			} else if def.length == 4294967295 {
+				def.length = 4294967292
+			}
+		}
+		if o.ExprItem && !o.ColumnExtreme && def.typ == MySQLTypeDouble && def.length == 22 && def.decimals == 31 {
+			def.length = 23 // a computed DOUBLE's DBL_DIG + 8, as MySQL sends it (a column's is 22)
+		}
+		if o.Hybrid && mysqlTemporalType(def.typ) && def.charset == mysqlCharsetBinary {
+			// MIN/MAX, IFNULL, GREATEST, ANY_VALUE or a scalar subquery of
+			// a temporal value is MySQL's hybrid string item: sent with the
+			// result character set and its length in bytes of it
+			// (MAX(date_col) is utf8mb4, 40), where DATE(t) is binary, 10.
+			def.charset = mysqlCharsetUTF8GeneralCI
+			def.length *= 4
+		}
 		if o.OrgTable == "" {
 			if o.NotNull {
 				def.flags |= mysqlColumnFlagNotNull // COUNT(...)
+			}
+			if o.Expression && def.typ == MySQLTypeGeometry {
+				def.flags &^= mysqlColumnFlagBlob // POINT(1, 2): BINARY only
+			}
+			if o.BinText && (def.typ == MySQLTypeVarString || def.typ == MySQLTypeString || def.typ == MySQLTypeBlob ||
+				def.typ == MySQLTypeMediumBlob || def.typ == MySQLTypeLongBlob || def.typ == MySQLTypeTinyBlob) {
+				def.flags |= mysqlColumnFlagBinary // utf8mb4_bin text, as MySQL flags it
+			}
+			if o.ExprItem && o.Computed {
+				// Only fields carry BLOB_FLAG: a table's column or a
+				// temporary table's (grouped MAX(text_col)); an item
+				// (MAX(text_col), CONCAT(t, 'x'), GROUP_CONCAT) has none.
+				def.flags &^= mysqlColumnFlagBlob
+			}
+			if o.GroupConcat && def.typ == MySQLTypeBlob {
+				def.typ = MySQLTypeLongBlob
+			}
+			if o.ColumnExtreme && def.typ == MySQLTypeBlob {
+				// MIN/MAX/ANY_VALUE or a scalar subquery of a TEXT/BLOB
+				// column keeps the column's BLOB type; ungrouped it is
+				// MySQL's hybrid item, its text length four bytes a
+				// character of it (MAX(text_col) is 1048560).
+				if o.Hybrid && def.charset != mysqlCharsetBinary {
+					def.length = uint32(min(uint64(def.length)*4, 4294967295))
+				}
+				continue
+			}
+			if o.Expression && def.typ == MySQLTypeBlob && def.length > 65535 {
+				// An expression's long text or blob goes out typed by its
+				// length, as MySQL sends it (CONCAT(text_col, 'x') is a
+				// MEDIUM_BLOB, JSON_UNQUOTE(j) a LONG_BLOB); a table
+				// column of any TEXT/BLOB type is a BLOB.
+				def.typ = MySQLTypeLongBlob
+				if def.length <= 16777215 {
+					def.typ = MySQLTypeMediumBlob
+				}
 			}
 			continue
 		}
@@ -2188,6 +2351,25 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 			def.zerofill, def.length = o.Zerofill, uint32(o.Zerofill)
 		}
 	}
+}
+
+// mysqlNumericType reports the numeric column types (YEAR included).
+func mysqlNumericType(t byte) bool {
+	switch t {
+	case MySQLTypeTiny, MySQLTypeShort, MySQLTypeInt24, MySQLTypeLong, MySQLTypeLongLong,
+		MySQLTypeFloat, MySQLTypeDouble, MySQLTypeDecimal, MySQLTypeNewDecimal, MySQLTypeYear:
+		return true
+	}
+	return false
+}
+
+// mysqlTemporalType reports DATE, DATETIME, TIMESTAMP and TIME.
+func mysqlTemporalType(t byte) bool {
+	switch t {
+	case MySQLTypeDate, MySQLTypeDateTime, MySQLTypeTimestamp, MySQLTypeTime:
+		return true
+	}
+	return false
 }
 
 func defaultMySQLColumnDefinition(name string) mysqlColumnDefinition {
@@ -2240,7 +2422,7 @@ func (c *MySQLClient) buildColumnDefinitionsForRows(columns []string, rows mysql
 	defs := make([]mysqlColumnDefinition, len(columns))
 	var hints []string
 	if rows != nil {
-		hints = rows.ColumnTypeHints()
+		hints = wireTypeHints(rows)
 	}
 	for i, colName := range columns {
 		def := defaultMySQLColumnDefinition(colName)
@@ -2291,16 +2473,20 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		if n, ok := typeLengthArg(sqlType); ok && n == 1 {
 			return MySQLTypeTiny, mysqlCharsetBinary, 1, 0, unsigned // TINYINT(1), BOOLEAN
 		}
-		return MySQLTypeTiny, mysqlCharsetBinary, intDisplayLength(4, unsigned), 0, unsigned
+		return MySQLTypeTiny, mysqlCharsetBinary, intWidth(sqlType, 4, unsigned), 0, unsigned
 	case "SMALLINT":
-		return MySQLTypeShort, mysqlCharsetBinary, intDisplayLength(6, unsigned), 0, unsigned
+		return MySQLTypeShort, mysqlCharsetBinary, intWidth(sqlType, 6, unsigned), 0, unsigned
 	case "MEDIUMINT", "INT3":
-		return MySQLTypeInt24, mysqlCharsetBinary, intDisplayLength(9, unsigned), 0, unsigned
+		return MySQLTypeInt24, mysqlCharsetBinary, intWidth(sqlType, 9, unsigned), 0, unsigned
 	case "INT", "INT4", "INTEGER", "SERIAL":
-		return MySQLTypeLong, mysqlCharsetBinary, intDisplayLength(11, unsigned), 0, unsigned
+		return MySQLTypeLong, mysqlCharsetBinary, intWidth(sqlType, 11, unsigned), 0, unsigned
 	case "BIGINT", "INT8", "BIGSERIAL":
 		// BIGINT UNSIGNED: values past 2^63 read as negative without the
-		// flag (binary results carry the two's-complement bits).
+		// flag (binary results carry the two's-complement bits). BIGINT(n)
+		// is a system variable's length (1 for a switch, else 21).
+		if n, ok := typeLengthArg(sqlType); ok {
+			return MySQLTypeLongLong, mysqlCharsetBinary, n, 0, unsigned
+		}
 		return MySQLTypeLongLong, mysqlCharsetBinary, 20, 0, unsigned
 	case "FLOAT", "REAL", "DOUBLE":
 		// FLOAT(M,D)/DOUBLE(M,D) have D fixed decimals, which text results
@@ -2346,24 +2532,47 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 			chars = n
 		}
 		return typ, mysqlCharsetUTF8GeneralCI, chars * 4, 0, 0
+	case "MEDIUMTEXTHOLDER":
+		// MEDIUMTEXTHOLDER(n): a prepared set operation's text column of
+		// n characters holding a string function's MEDIUM_BLOB result.
+		n, _ := typeLengthArg(sqlType)
+		return MySQLTypeMediumBlob, mysqlCharsetUTF8GeneralCI, blobResultLength(uint64(n)*4, 4), 0, mysqlColumnFlagBlob
 	case "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "DECLTEXT":
 		// Declared TEXT columns go out as MySQL's BLOB type with a text
 		// character set and their limit in bytes ("DECLTEXT" is a declared
 		// TEXT: a plain "TEXT" hint is any string value).
-		limits := map[string]uint32{"TINYTEXT": 255, "DECLTEXT": 65535, "MEDIUMTEXT": 16777215, "LONGTEXT": 4294967295}
-		return MySQLTypeBlob, mysqlCharsetUTF8GeneralCI, limits[normalized], 0, mysqlColumnFlagBlob
-	case "ENUM", "SET":
+		// MySQL sends a text BLOB's byte limit times the result character
+		// set's longest character, past 2^32-1 capped (utf8mb4: TEXT
+		// 262,140, LONGTEXT 4,294,967,295; resultConversionFor rescales).
+		limits := map[string]uint64{"TINYTEXT": 255, "DECLTEXT": 65535, "MEDIUMTEXT": 16777215, "LONGTEXT": 4294967295}
+		bytes := limits[normalized]
+		if n, ok := typeLengthArg(sqlType); ok && normalized == "LONGTEXT" {
+			// LONGTEXT(n): a string function's result of n characters,
+			// n * 4 bytes (UPPER(text_col) is 262,140 bytes: 1,048,560
+			// in utf8mb4 results, as MySQL sends it).
+			bytes = uint64(n) * 4
+		}
+		return MySQLTypeBlob, mysqlCharsetUTF8GeneralCI, blobResultLength(bytes, 4), 0, mysqlColumnFlagBlob
+	case "ENUM", "SET", "ENUMHOLDER", "SETHOLDER":
 		// ENUM(n)/SET(n), n the longest member: MySQL's STRING type with
-		// the ENUM or SET flag.
+		// the ENUM or SET flag. ENUMHOLDER/SETHOLDER are a set operation
+		// column of an ENUM/SET beside NULLs in a prepare: MySQL's type
+		// holder reports the ENUM/SET type itself.
 		flag := mysqlColumnFlagEnum
-		if normalized == "SET" {
+		typ := MySQLTypeString
+		switch normalized {
+		case "SET":
 			flag = mysqlColumnFlagSet
+		case "ENUMHOLDER":
+			typ = MySQLTypeEnum
+		case "SETHOLDER":
+			flag, typ = mysqlColumnFlagSet, MySQLTypeSet
 		}
 		chars := uint32(1)
 		if n, ok := typeLengthArg(sqlType); ok {
 			chars = n
 		}
-		return MySQLTypeString, mysqlCharsetUTF8GeneralCI, chars * 4, 0, flag
+		return typ, mysqlCharsetUTF8GeneralCI, chars * 4, 0, flag
 	case "BIT":
 		// Length is the number of bits; values go out as big-endian bytes
 		// (formatDecimals, bitWidthScale).
@@ -2379,11 +2588,20 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 			return typ, mysqlCharsetBinary, n, 0, mysqlColumnFlagBinary
 		}
 		return MySQLTypeBlob, mysqlCharsetBinary, 65535, 0, mysqlColumnFlagBlob | mysqlColumnFlagBinary
+	case "GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
+		"MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
+		// MySQL's GEOMETRY type: binary, the longest blob's length; a
+		// table column also carries the BLOB flag (applyColumnOrigins
+		// clears it for expressions).
+		return MySQLTypeGeometry, mysqlCharsetBinary, 4294967295, 0, mysqlColumnFlagBlob | mysqlColumnFlagBinary
 	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA":
 		limits := map[string]uint32{"TINYBLOB": 255, "MEDIUMBLOB": 16777215, "LONGBLOB": 4294967295}
 		length, ok := limits[normalized]
 		if !ok {
 			length = 65535
+		}
+		if n, known := typeLengthArg(sqlType); known && normalized == "LONGBLOB" {
+			length = n // a binary string function's bytes: CONCAT(blob_col, 'x') is 65,539
 		}
 		return MySQLTypeBlob, mysqlCharsetBinary, length, 0, mysqlColumnFlagBlob | mysqlColumnFlagBinary
 	default:
@@ -2749,8 +2967,16 @@ func (c *MySQLClient) sendOKPacketInfo(affectedRows, lastInsertID uint64, info s
 	return c.writePacket(pkt, seq)
 }
 
-// updateInfo is the OK packet info of an UPDATE result.
+// updateInfo is the OK packet info of an UPDATE result, or of a
+// statement MySQL reports records for (multi-row INSERT, INSERT ... SELECT,
+// ALTER TABLE, CREATE TABLE ... SELECT).
 func (c *MySQLClient) updateInfo(result engine.Result) string {
+	if records, duplicates, ok := result.RecordsInfo(); ok {
+		return fmt.Sprintf("Records: %d  Duplicates: %d  Warnings: %d", records, duplicates, c.warningCount())
+	}
+	if m := result.Message(); m != "" {
+		return m // PREPARE's "Statement prepared"
+	}
 	if !result.IsUpdate() {
 		return ""
 	}
@@ -2954,6 +3180,12 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 		return c.sendErrorPacket(1153, "query too large: it exceeds max_allowed_packet")
 	}
 	sql = strings.TrimSpace(sql)
+	// Deny preparation of statements the user may not execute BEFORE validating
+	// SQL or probing metadata so unauthorized users cannot probe schema details.
+	if err := c.authorizeStatement(sql); err != nil {
+		return c.sendErrorPacket(mysqlErrAccessDenied, sanitizeMySQLError(err))
+	}
+
 	ctx, cancel := c.queryContext()
 	defer cancel()
 
@@ -2971,12 +3203,6 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 		return c.sendErrorPacket(1461, fmt.Sprintf("Can't create more than max_prepared_stmt_count statements (current value: %d)", maxMySQLPreparedStmts))
 	}
 
-	// Deny preparation of statements the user may not execute (the metadata
-	// probe below actually runs read statements against the engine).
-	if err := c.authorizeStatement(sql); err != nil {
-		return c.sendErrorPacket(mysqlErrAccessDenied, sanitizeMySQLError(err))
-	}
-
 	var numColumns int
 	var columnDefs []mysqlColumnDefinition
 	if cached != nil {
@@ -2985,7 +3211,7 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 		version := c.engineDB().SchemaVersion()
 		rows, err := c.engineDB().PrepareColumns(ctx, sql, numParams)
 		if err == nil {
-			columnDefs = c.buildBinaryColumnDefinitions(rows.Columns(), rows.ColumnTypeHints())
+			columnDefs = c.buildBinaryColumnDefinitions(rows.Columns(), wireTypeHints(rows))
 			c.applyColumnOrigins(columnDefs, rows)
 			numColumns = len(columnDefs)
 			if err := rows.Close(); err != nil {
@@ -3043,10 +3269,15 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 		seq++
 	}
 
+	// The cached definitions are the engine's (utf8mb4_general_ci text);
+	// the response names character_set_results' collation and lengths, as
+	// a result set's does.
+	sentDefs := append([]mysqlColumnDefinition(nil), columnDefs...)
+	c.resultConversionFor(sentDefs)
 	for i := 0; i < numColumns; i++ {
 		var colPkt []byte
-		if i < len(columnDefs) {
-			colPkt = c.buildColumnDefPacketWithDefinition(columnDefs[i])
+		if i < len(sentDefs) {
+			colPkt = c.buildColumnDefPacketWithDefinition(sentDefs[i])
 		} else {
 			colPkt = c.buildColumnDefPacket(fmt.Sprintf("col%d", i))
 		}
@@ -3200,7 +3431,7 @@ func readStmtExecuteValue(data []byte, offset int, typ byte, unsigned bool) (int
 		return math.Float64frombits(raw), offset + 8, nil
 	case MySQLTypeDecimal, MySQLTypeNewDecimal, MySQLTypeBit, MySQLTypeVarchar, MySQLTypeVarString,
 		MySQLTypeString, MySQLTypeTinyBlob, MySQLTypeMediumBlob, MySQLTypeLongBlob, MySQLTypeBlob,
-		MySQLTypeJSON:
+		MySQLTypeJSON, MySQLTypeGeometry:
 		value, n, err := readStmtExecuteString(data[offset:])
 		if err != nil {
 			return nil, offset, err
@@ -3393,6 +3624,10 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 			}
 			return c.sendBinaryResultSetFromRows(rows)
 		}
+		var callErr *engine.CallResultsError
+		if errors.As(err, &callErr) {
+			return c.sendCallResultsThenError(callErr, c.sendBinaryResultSetFromRows)
+		}
 		// A read that failed reports its own error, as on the text path: the
 		// Exec fallback masked it with "unsupported statement type" (Atlas's
 		// information_schema query lacking a column).
@@ -3419,6 +3654,7 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 	if id := result.OKInsertID(); id > 0 {
 		lastInsertID = uint64(id)
 	}
+	c.recordBinlogStatement(stmt.sql, rowsAffected)
 
 	return c.sendOKPacketInfo(rowsAffected, lastInsertID, c.updateInfo(result))
 }
@@ -3467,7 +3703,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 		// clients. Mirror the text-protocol path and respond with an OK packet.
 		return c.sendOKPacket(uint64(rows.AffectedRows()), 0)
 	}
-	w, err := c.beginBinaryResult(rows, rows.ColumnTypeHints(), c.warningCount())
+	w, err := c.beginBinaryResult(rows, wireTypeHints(rows), c.warningCount())
 	if err != nil {
 		return err
 	}
@@ -3665,7 +3901,7 @@ func (c *MySQLClient) openStmtCursor(stmt *preparedStmt, rows *engine.Rows) erro
 		return c.sendOKPacket(0, 0)
 	}
 	columns := rows.Columns()
-	defs := c.buildBinaryColumnDefinitions(columns, rows.ColumnTypeHints())
+	defs := c.buildBinaryColumnDefinitions(columns, wireTypeHints(rows))
 	c.applyColumnOrigins(defs, rows)
 	colTypes := columnDefTypes(defs)
 	stmt.cursor = &stmtCursor{rows: rows, colTypes: colTypes, scales: decimalScales(defs), jsonCols: jsonColumns(defs),
@@ -4353,3 +4589,12 @@ func (c *MySQLClient) affectedRows(result engine.Result) int64 {
 
 // mysqlServerStatusNoBackslashEscapes is SERVER_STATUS_NO_BACKSLASH_ESCAPES.
 const mysqlServerStatusNoBackslashEscapes = 0x0200
+
+// intWidth is an integer type's display length: its declared display
+// width (INT(5) is 5, as MySQL sends it), else the type's own.
+func intWidth(sqlType string, signedLength uint32, unsigned uint16) uint32 {
+	if n, ok := typeLengthArg(sqlType); ok && n > 0 {
+		return n
+	}
+	return intDisplayLength(signedLength, unsigned)
+}

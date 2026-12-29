@@ -210,6 +210,8 @@ func (c *Catalog) executeScalarSelect(stmt *query.SelectStmt, args []interface{}
 					colName = ident.Name
 				} else if fc, ok := col.(*query.FunctionCall); ok {
 					colName = fc.Name
+				} else if emptyStringItem(col) {
+					colName = "" // SELECT '' names its column '', as MySQL does
 				}
 				returnColumns = append(returnColumns, colName)
 			}
@@ -233,6 +235,8 @@ func (c *Catalog) executeScalarSelect(stmt *query.SelectStmt, args []interface{}
 			colName = ident.Name
 		} else if fc, ok := col.(*query.FunctionCall); ok {
 			colName = fc.Name
+		} else if emptyStringItem(col) {
+			colName = "" // SELECT '' names its column '', as MySQL does
 		}
 		returnColumns = append(returnColumns, colName)
 		row[i] = val
@@ -342,7 +346,7 @@ func (c *Catalog) scanMainTableRows(from *query.TableRef, scanOptions fdw.ScanOp
 		return mainTable.Columns, fmt.Errorf("select: failed to get scan trees for table %s: %w", mainTable.Name, err)
 	}
 
-	filter := c.tableRowFilter(mainTable.Columns, refAlias(from), cond, args)
+	filter := c.mainTableRowFilter(mainTable, refAlias(from), cond, args)
 	keep := bothFilters(c.rlsRowCheck(mainTable), filter)
 	// Read-your-writes: the transaction's version of a row replaces the
 	// table's in place; rows it inserted follow the table's, in key order.
@@ -752,11 +756,35 @@ func (c *Catalog) resolveHiddenJoinOrderByCols(stmt *query.SelectStmt, selectCol
 						}
 					}
 				} else {
+					added := false
 					for ci, cc := range mainTableCols {
 						if strings.EqualFold(cc.Name, colName) {
 							selectCols = append(selectCols, selectColInfo{name: colName, tableName: mainAlias, index: ci})
 							hiddenOrderByCols++
+							added = true
 							break
+						}
+					}
+					if !added {
+						// A joined table's column the select list lacks
+						// (SELECT a.x FROM a JOIN b ... ORDER BY y): read on
+						// the joined row by name. Without it the key was
+						// skipped and the rows came back unsorted.
+						for _, to := range tableOffsets {
+							if to.offset < 0 || to.offset+to.count > len(combinedColumns) {
+								continue
+							}
+							for _, cc := range combinedColumns[to.offset : to.offset+to.count] {
+								if toLowerFast(cc.Name) == colLower {
+									added = true
+									break
+								}
+							}
+							if added {
+								selectCols = append(selectCols, selectColInfo{name: "__orderby_" + strconv.Itoa(obIdx), index: -1, originalExpr: ob.Expr, orderByKey: obIdx + 1})
+								hiddenOrderByCols++
+								break
+							}
 						}
 					}
 				}
@@ -1127,6 +1155,12 @@ func (c *Catalog) joinGroupKey(row []interface{}, specs []groupBySpec, allColumn
 // emit, when not nil, takes streamed groups' result rows instead of the
 // returned rows (streamedJoinGroupResult); other paths return them.
 func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string, emit RowSink) ([]string, [][]interface{}, error) {
+	if _, rollupLevel := rollupSortGroups(stmt); len(stmt.GroupBy) > 0 && !rollupLevel && !sortBasedAggregates(stmt) {
+		// A grouped join is grouped in a temporary table: SUM/AVG
+		// arguments are added rounded to their scale (the caller's
+		// slice, which the paths below also mark).
+		roundedGroupArguments(selectCols)
+	}
 	pushed := c.joinTableFilters(stmt)
 	chain := func(mainCols []ColumnDef, rows [][]interface{}, cache *joinRightCache) ([][]interface{}, []ColumnDef, []tableOffset, error) {
 		// Track combined columns from all tables, named by their tables
@@ -2580,7 +2614,7 @@ func emptyJoinAggregateRow(selectCols []selectColInfo) ([]interface{}, bool) {
 		case "COUNT":
 			row[i] = int64(0)
 		case "BIT_AND", "BIT_OR", "BIT_XOR":
-			row[i] = computeBitAggregate(nil, ci.aggregateType)
+			row[i] = bitAggregateValue(nil, ci.aggregateType, false, ci.bitBinary, ci.bitBytes)
 		}
 	}
 	return row, hasAggregate
@@ -2758,6 +2792,45 @@ func distinctAggregateValues(values []interface{}) []interface{} {
 	return distinctAggregateValuesFold(values, foldNone)
 }
 
+// numericDistinctAggregates read their DISTINCT values as numbers.
+var numericDistinctAggregates = map[string]bool{
+	"SUM": true, "AVG": true, "STD": true, "STDDEV": true, "STDDEV_POP": true,
+	"STDDEV_SAMP": true, "VARIANCE": true, "VAR_POP": true, "VAR_SAMP": true,
+}
+
+// distinctNumberKey is the DISTINCT key of v for aggregate aggType: a
+// text value of SUM/AVG/STD/VARIANCE is keyed by the number it reads as,
+// as MySQL stores DISTINCT values in a field of the sum's type
+// (SUM(DISTINCT CONCAT(d)) adds 2024 once for two dates of 2024).
+func distinctNumberKey(aggType string, v interface{}) string {
+	if numericDistinctAggregates[aggType] {
+		switch v.(type) {
+		case string, StringBox, []byte:
+			return ValueToStringKey(quietArithmeticOperand(v))
+		}
+	}
+	return ValueToStringKey(v)
+}
+
+// distinctNumberValues is distinctAggregateValues keyed by
+// distinctNumberKey.
+func distinctNumberValues(aggType string, values []interface{}) []interface{} {
+	seen := make(map[string]bool, len(values))
+	out := make([]interface{}, 0, len(values))
+	for _, v := range values {
+		if v == nil {
+			continue
+		}
+		k := distinctNumberKey(aggType, v)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, v)
+	}
+	return out
+}
+
 // distinctAggregateValuesFold is distinctAggregateValues comparing folded
 // values when fold is set (the first value met is kept).
 func distinctAggregateValuesFold(values []interface{}, fold foldKind) []interface{} {
@@ -2775,6 +2848,25 @@ func distinctAggregateValuesFold(values []interface{}, fold foldKind) []interfac
 		out = append(out, v)
 	}
 	return out
+}
+
+// sortedDistinctNumbers is values, the distinct values of a DOUBLE
+// argument (approx) of SUM/AVG/STD/VARIANCE(DISTINCT), in ascending
+// order: MySQL keeps them in a sorted tree and adds them in its order,
+// so the last digits of a floating sum follow it (AVG(DISTINCT
+// ROUND(f, 1)) of 0, 2.2, 0.1, 7, -1000 is -198.14, from first
+// appearance -198.14000000000001). Other values are returned as they are:
+// their sums are exact.
+func sortedDistinctNumbers(values []interface{}, approx bool) []interface{} {
+	if !approx || len(values) < 3 {
+		return values
+	}
+	num := func(v interface{}) float64 {
+		f, _ := toFloat64(quietArithmeticOperand(v))
+		return f
+	}
+	sort.SliceStable(values, func(a, b int) bool { return num(values[a]) < num(values[b]) })
+	return values
 }
 
 func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][]interface{}) interface{} {
@@ -2801,18 +2893,18 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		}
 	case "SUM":
 		if ci.isDistinct {
-			values = distinctAggregateValues(values)
+			values = sortedDistinctNumbers(distinctNumberValues(ci.aggregateType, values), ci.approxArg)
 		}
-		sacc := sumAccumulator{approx: ci.approxArg}
+		sacc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 		for _, v := range values {
 			sacc.add(v)
 		}
 		return sacc.result()
 	case "AVG":
 		if ci.isDistinct {
-			values = distinctAggregateValues(values)
+			values = sortedDistinctNumbers(distinctNumberValues(ci.aggregateType, values), ci.approxArg)
 		}
-		acc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK}
+		acc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 		var count int64
 		for _, v := range values {
 			if v != nil {
@@ -2861,9 +2953,9 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		return reduceBasicAggregate(ci.aggregateType, values, len(groupRows), false, ci.isDistinct)
 	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
 		if ci.isDistinct {
-			values = distinctAggregateValues(values)
+			values = sortedDistinctNumbers(distinctNumberValues(ci.aggregateType, values), ci.approxArg)
 		}
-		return computeStdevVar(values, ci.aggregateType, ci.approxArg)
+		return bitAggregateValue(values, ci.aggregateType, ci.approxArg, ci.bitBinary && isBitAggregate(ci.aggregateType), ci.bitBytes)
 	}
 	return nil
 }
@@ -3023,6 +3115,10 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 	if err != nil {
 		return nil, nil, err
 	}
+	// A materialized derived result's rows meet a sort-based grouping in
+	// the order MySQL's filesort by the group key leaves them
+	// (catalog_derived_group_sort.go).
+	filteredRows = materializedGroupInput(stmt, filteredRows, columns)
 	returnCols := outerAggregateColumnNames(stmt)
 	if written != stmt {
 		// The engine names unaliased items after their text only when the
@@ -3061,6 +3157,7 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 	// Compute aggregates for each group
 	var resultRows [][]interface{}
 	var resultGroups [][][]interface{}
+	round := derivedGroupRounds(stmt)
 	for _, group := range groups {
 		resultRow := make([]interface{}, len(stmt.Columns))
 		for i, col := range stmt.Columns {
@@ -3075,7 +3172,7 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 			}
 			if fc, ok := actual.(*query.FunctionCall); ok && isAggregateCall(fc) {
 				fn := toUpperFast(fc.Name)
-				val, err := cat.computeViewAggregate(fn, fc, group.rows, columns, args)
+				val, err := cat.computeGroupedViewAggregate(fn, fc, group.rows, columns, args, round)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -3565,7 +3662,13 @@ func qualifiedKeyAliased(expr query.Expression, ci selectColInfo) bool {
 }
 
 func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows [][]interface{}, columns []ColumnDef, args []interface{}) (interface{}, error) {
-	v, err := cat.computeViewAggregateValue(fn, fc, rows, columns, args)
+	return cat.computeGroupedViewAggregate(fn, fc, rows, columns, args, false)
+}
+
+// computeGroupedViewAggregate is computeViewAggregate with round: SUM/AVG
+// arguments added rounded to their scale (derivedGroupRounds).
+func (cat *Catalog) computeGroupedViewAggregate(fn string, fc *query.FunctionCall, rows [][]interface{}, columns []ColumnDef, args []interface{}, round bool) (interface{}, error) {
+	v, err := cat.computeViewAggregateValue(fn, fc, rows, columns, args, round)
 	if err == nil {
 		err = aggregateFailureErr(v)
 	}
@@ -3575,7 +3678,7 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 	return v, nil
 }
 
-func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall, rows [][]interface{}, columns []ColumnDef, args []interface{}) (interface{}, error) {
+func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall, rows [][]interface{}, columns []ColumnDef, args []interface{}, round bool) (interface{}, error) {
 	// The DISTINCT path below reads only the first argument. Use the same
 	// tuple and NULL handling as COUNT(DISTINCT a, b) inside an expression.
 	if fn == "COUNT" && fc.Distinct && len(fc.Args) > 1 {
@@ -3600,13 +3703,19 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 			if fn == "COUNT" {
 				fold = cat.exprFolds(fc.Args[0], columns)
 			}
+			ev := &EvalContext{Catalog: cat, Columns: columns}
 			for _, row := range aggregateRows {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
 				if err == nil {
+					if fn == "GROUP_CONCAT" && val != nil {
+						val = query.StringContextText(fc.Args[0], val, ev)
+					}
 					values = append(values, fold.fold(val))
 				}
 			}
-			return reduceBasicAggregateWithSeparator(fn, values, len(aggregateRows), false, true, cat.groupConcatSeparatorForRows(fc, aggregateRows, columns, args)), nil
+			// A DOUBLE argument sums in floats, its values in ascending
+			// order (sortedDistinctNumbers).
+			return reduceBasicAggregateApprox(fn, values, len(aggregateRows), false, true, cat.groupConcatSeparatorForRows(fc, aggregateRows, columns, args), (fn == "SUM" || fn == "AVG") && cat.approxAggregateArg(fc, columns)), nil
 		}
 	}
 	switch fn {
@@ -3627,7 +3736,10 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 		}
 		return int64(len(aggregateRows)), nil
 	case "SUM":
-		sacc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns)}
+		sacc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns), roundArg: round, quiet: cat.quietFnArg(fc, columns)}
+		if len(fc.Args) > 0 {
+			sacc.declScale, sacc.hasDecl = cat.aggregateArgScale(fc.Args[0], columns)
+		}
 		for _, row := range aggregateRows {
 			if len(fc.Args) > 0 {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
@@ -3638,7 +3750,7 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 		}
 		return sacc.result(), nil
 	case "AVG":
-		acc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns)}
+		acc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns), roundArg: round, quiet: cat.quietFnArg(fc, columns)}
 		if len(fc.Args) > 0 {
 			acc.declScale, acc.hasDecl = cat.aggregateArgScale(fc.Args[0], columns)
 		}
@@ -3685,11 +3797,14 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 		return maxVal, nil
 	case "GROUP_CONCAT":
 		var parts []string
+		ev := &EvalContext{Catalog: cat, Columns: columns}
 		for _, row := range aggregateRows {
 			if len(fc.Args) > 0 {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
 				if err == nil && val != nil {
-					parts = append(parts, ValueToStringKey(val))
+					// A DECIMAL at its scale, a FLOAT as a float (as
+					// CONCAT writes them).
+					parts = append(parts, ValueToStringKey(query.StringContextText(fc.Args[0], val, ev)))
 				}
 			}
 		}
@@ -3742,6 +3857,15 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 				if err == nil {
 					values = append(values, val)
 				}
+			}
+		}
+		if isBitAggregate(fn) && len(fc.Args) > 0 {
+			if n, binary := cat.binaryBitAggregateLen(fc.Args[0], columns); binary {
+				v := bitAggregateValue(values, fn, false, true, n)
+				if err := aggregateFailureErr(v); err != nil {
+					return nil, err
+				}
+				return v, nil
 			}
 		}
 		return computeStdevVar(values, fn, cat.approxAggregateArg(fc, columns)), nil
@@ -3873,4 +3997,11 @@ func numberAgainstText(a, b interface{}) bool {
 		return false
 	}
 	return (text(a) && number(b)) || (number(a) && text(b))
+}
+
+// emptyStringItem reports a select item that is the empty string literal,
+// which MySQL names with the empty name (no hex or introduced literal).
+func emptyStringItem(col query.Expression) bool {
+	sl, ok := col.(*query.StringLiteral)
+	return ok && sl.Value == "" && !sl.Hex && sl.Introducer == ""
 }

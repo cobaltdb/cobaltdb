@@ -48,13 +48,13 @@ func TestResultColumnOrigins(t *testing.T) {
 		{"SELECT s.rowid, s.nom, c.code FROM company s LEFT JOIN country c ON c.rowid = s.fk_pays",
 			"rowid:shop.s/company.rowid:0x4203 nom:shop.s/company.nom:0x0 code:shop.c/country.code:0x5004"},
 		{"SELECT c.rowid, COUNT(*) AS n FROM country c GROUP BY c.rowid",
-			"rowid:shop.c/country.rowid:0x5003 n:./.n:0x1"},
+			"rowid:shop.c/country.rowid:0x5003 n:./.n:0x81"},
 		{"SELECT c.rowid, c.code FROM country c GROUP BY c.rowid, c.code",
 			"rowid:shop.c/country.rowid:0x5003 code:shop.c/country.code:0x5005"},
 		{"SELECT c.code, COUNT(*) AS n FROM country c GROUP BY c.code",
-			"code:shop.c/country.code:0x5005 n:./.n:0x1"},
-		{"SELECT rowid + 1 AS r FROM country", "r:./.r:0x1"}, // NOT_NULL: rowid is NOT NULL
-		{"SELECT rowid / 2 AS r FROM country", "r:./.r:0x0"}, // NULL on a zero divisor
+			"code:shop.c/country.code:0x5005 n:./.n:0x81"},
+		{"SELECT rowid + 1 AS r FROM country", "r:./.r:0x81"}, // NOT_NULL: rowid is NOT NULL; BINARY: computed
+		{"SELECT rowid / 2 AS r FROM country", "r:./.r:0x80"}, // NULL on a zero divisor
 	} {
 		if got := describe(tc.q); got != tc.want {
 			t.Errorf("%s:\n got %s\nwant %s", tc.q, got, tc.want)
@@ -91,8 +91,28 @@ func TestDeclaredCharacterColumnTypes(t *testing.T) {
 	for _, d := range (&MySQLClient{}).buildColumnDefinitionsForRows(rows.Columns(), rows) {
 		got = append(got, fmt.Sprintf("%s:%#x/%d/%d/%#x", d.name, d.typ, d.charset, d.length, d.flags&(mysqlColumnFlagBlob|mysqlColumnFlagEnum|mysqlColumnFlagSet)))
 	}
-	want := "v:0xfd/45/320/0x0 c:0xfe/45/32/0x0 t:0xfc/45/65535/0x10 tt:0xfc/45/255/0x10 lt:0xfc/45/4294967295/0x10 e:0xfe/45/16/0x100 st:0xfe/45/16/0x800 UPPER(v):0xfd/45/320/0x0"
+	want := "v:0xfd/45/320/0x0 c:0xfe/45/32/0x0 t:0xfc/45/262140/0x10 tt:0xfc/45/1020/0x10 lt:0xfc/45/4294967295/0x10 e:0xfe/45/16/0x100 st:0xfe/45/16/0x800 UPPER(v):0xfd/45/320/0x0"
 	if g := strings.Join(got, " "); g != want {
 		t.Errorf("got  %s\nwant %s", g, want)
+	}
+}
+
+func TestSTAsTextExpressionWireTypeLongBlob(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	rows, err := edb.Query(t.Context(), "SELECT ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(1 0,2 0)')))")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	defs := (&MySQLClient{}).buildColumnDefinitionsForRows(rows.Columns(), rows)
+	if len(defs) != 1 {
+		t.Fatalf("len(defs) = %d, want 1", len(defs))
+	}
+	if defs[0].typ != MySQLTypeLongBlob {
+		t.Fatalf("ST_AsText wire type = %#x, want MySQLTypeLongBlob (%#x)", defs[0].typ, MySQLTypeLongBlob)
 	}
 }

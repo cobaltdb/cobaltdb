@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 )
@@ -28,7 +29,11 @@ func TestRankingWindowsStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	ctx := WithSession(context.Background(), NewSession())
+	// A deadline of its own: the embedded 60 s default stopped a spilling
+	// query under the race detector on a two-core CI runner.
+	base, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	t.Cleanup(cancel)
+	ctx := WithSession(base, NewSession())
 	exec := func(q string) {
 		t.Helper()
 		if _, err := db.Exec(ctx, q); err != nil {

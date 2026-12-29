@@ -48,7 +48,7 @@ func TestSpatialColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	want := "g4|CREATE TABLE `g4` (\n  `id` int NOT NULL,\n  `p` point /*!80003 SRID 4326 */ DEFAULT NULL,\n  `g` geometry DEFAULT NULL,\n  `l` linestring DEFAULT NULL,\n  `z` point NOT NULL /*!80003 SRID 0 */,\n  PRIMARY KEY (`id`),\n  SPATIAL KEY `sz` (`z`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+	want := "g4|CREATE TABLE `g4` (\n  `id` int NOT NULL,\n  `p` point /*!80003 SRID 4326 */ DEFAULT NULL,\n  `g` geometry DEFAULT NULL,\n  `l` linestring DEFAULT NULL,\n  `z` point NOT NULL /*!80003 SRID 0 */,\n  PRIMARY KEY (`id`),\n  SPATIAL KEY `sz` (`z`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
 	if got := rowsToStr(t, db, ctx, "SHOW CREATE TABLE g4"); got != want {
 		t.Errorf("SHOW CREATE TABLE:\n got  %s\n want %s", got, want)
 	}

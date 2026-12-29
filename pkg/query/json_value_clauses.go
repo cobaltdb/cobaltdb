@@ -1,6 +1,7 @@
 package query
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -127,6 +128,30 @@ func (e *FunctionCall) evalJSONValueClauses(ev Evaluator) (interface{}, error) {
 			return e.jsonValueBehavior(ev, 3, cast, errJSONValueEmpty)
 		}
 		return nil, nil // a JSON null
+	}
+	if n, ok := v.(json.Number); ok {
+		switch {
+		case cast == nil || !jsonValueNumericType(cast.TypeName):
+			v = JSONNumberValueText(n) // the number's JSON text: 2.0, 100.0
+		default:
+			if i, err := n.Int64(); err == nil {
+				v = i
+			} else if u, err := strconv.ParseUint(string(n), 10, 64); err == nil {
+				v = u // 12345678901234567890 RETURNING UNSIGNED stays exact
+			} else if f, err := n.Float64(); err == nil {
+				v = f
+			} else {
+				v = string(n)
+			}
+		}
+	} else if s, ok := v.(string); ok && cast != nil && jsonValueIntegerType(cast.TypeName) {
+		if _, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err != nil && s != "true" && s != "false" {
+			if _, err := strconv.ParseUint(strings.TrimSpace(s), 10, 64); err != nil {
+				// The JSON string "1.5" or "1e1" is no integer: MySQL's
+				// conversion error (ON ERROR), not its leading digits.
+				return e.jsonValueBehavior(ev, 5, cast, errJSONValueConversion(cast.TypeName))
+			}
+		}
 	}
 	if cast == nil || strings.EqualFold(cast.TypeName, "JSON") {
 		return v, nil
@@ -264,4 +289,43 @@ func JSONValueReturning(e Expression) *CastExpr {
 		return nil
 	}
 	return &CastExpr{Expr: fc, DataType: cast.DataType, TypeName: cast.TypeName, Length: cast.Length, Scale: cast.Scale}
+}
+
+// jsonValueNumericType reports RETURNING types that read a JSON number as
+// a number.
+func jsonValueNumericType(typeName string) bool {
+	switch strings.ToUpper(typeName) {
+	case "SIGNED", "UNSIGNED", "INT", "INTEGER", "BIGINT", "DECIMAL", "NUMERIC", "DEC", "FIXED", "DOUBLE", "FLOAT", "REAL", "YEAR":
+		return true
+	}
+	return false
+}
+
+// jsonValueIntegerType reports RETURNING integer types.
+func jsonValueIntegerType(typeName string) bool {
+	switch strings.ToUpper(typeName) {
+	case "SIGNED", "UNSIGNED", "INT", "INTEGER", "BIGINT":
+		return true
+	}
+	return false
+}
+
+// JSONNumberValueText is a JSON number's text as JSON_VALUE returns it: an
+// integer exactly, another number as a double in JSON's form (1e2 is
+// 100.0).
+func JSONNumberValueText(n json.Number) string {
+	text := string(n)
+	if !strings.ContainsAny(text, ".eE") {
+		if _, err := strconv.ParseInt(text, 10, 64); err == nil {
+			return text
+		}
+		if _, err := strconv.ParseUint(text, 10, 64); err == nil {
+			return text
+		}
+	}
+	f, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return text
+	}
+	return MySQLJSONDoubleText(f)
 }

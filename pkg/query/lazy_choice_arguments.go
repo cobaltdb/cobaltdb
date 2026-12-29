@@ -16,6 +16,10 @@ func choiceArgumentSkipped(fn string, exprs []Expression, first interface{}, i i
 	case "ELT":
 		elt = true
 	case "MAKE_SET":
+	case "LOG":
+		// LOG(b, x) of a base b <= 0 reads no x (Item_func_log): the
+		// handler warns 3020 for the base, and x's error is not raised.
+		return i == 1 && len(exprs) == 2 && logBaseInvalid(first)
 	default:
 		return false
 	}
@@ -37,4 +41,23 @@ func choiceArgumentSkipped(fn string, exprs []Expression, first interface{}, i i
 		return int64(bits) != int64(i)
 	}
 	return i > 64 || bits&(1<<uint(i-1)) == 0
+}
+
+// logBaseInvalid reports a LOG base MySQL refuses before reading the
+// argument: a number (or text read as one) <= 0.
+func logBaseInvalid(v interface{}) bool {
+	switch x := v.(type) {
+	case int64:
+		return x <= 0
+	case float64:
+		return x <= 0
+	case Decimal:
+		if r := x.Rat(); r != nil {
+			return r.Sign() <= 0
+		}
+	case string:
+		f, _ := leadingNumber(x)
+		return f <= 0
+	}
+	return false
 }

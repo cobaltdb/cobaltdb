@@ -538,6 +538,7 @@ type ClientConn struct {
 	Server        *Server
 	reader        *bufio.Reader
 	username      string
+	authToken     string
 	authed        bool
 	ctx           context.Context
 	cancel        context.CancelFunc
@@ -560,6 +561,10 @@ func (c *ClientConn) Handle() {
 			c.Server.prodServer.DB().ReleaseSessionLocks(c.session)
 		}
 		c.cancel() // cancel any in-flight queries on disconnect
+		if c.authToken != "" && c.Server != nil && c.Server.auth != nil {
+			c.Server.auth.Logout(c.authToken)
+			c.authToken = ""
+		}
 		_ = c.Conn.Close()
 		c.Server.removeClient(c.ID)
 	}()
@@ -729,7 +734,11 @@ func (c *ClientConn) handleAuth(authMsg *wire.AuthMessage) interface{} {
 		return wire.NewErrorMessage(7, "invalid credentials")
 	}
 
+	if c.authToken != "" && c.Server != nil && c.Server.auth != nil {
+		c.Server.auth.Logout(c.authToken)
+	}
 	c.username = authMsg.Username
+	c.authToken = token
 	c.authed = true
 
 	return wire.NewAuthSuccessMessage(token)
@@ -745,18 +754,21 @@ func (c *ClientConn) handleUserStatement(sql string) interface{} {
 	if !c.Server.auth.IsEnabled() {
 		return wire.NewErrorMessage(8, "user management requires authentication to be enabled")
 	}
+	// SET PASSWORD of the session's own account needs no privilege.
+	parsed, parseErr := auth.ParseUserStatement(sql)
+	self := c.authed && parseErr == nil && parsed.BindCurrentUser(c.username)
 	user, err := c.Server.auth.GetUser(c.username)
-	if !c.authed || err != nil || !user.IsAdmin {
+	if !self && (!c.authed || err != nil || !user.IsAdmin) {
 		if c.Server.prodServer != nil && c.Server.prodServer.db != nil {
 			c.Server.prodServer.db.LogAdminEvent(c.username, "USER_MANAGEMENT_DENIED", clientIP, fmt.Errorf("permission denied"))
 		}
 		return wire.NewErrorMessage(8, "permission denied: user management requires an administrator")
 	}
-	st, err := auth.ParseUserStatement(sql)
+	st, err := parsed, parseErr
 	if err != nil {
 		return wire.NewErrorMessage(10, err.Error())
 	}
-	auditAction := fmt.Sprintf("%s %s", st.Kind, st.Username)
+	auditAction := fmt.Sprintf("%s %s", st.Kind, st.AuditTarget())
 	if st.Kind == "GRANT" || st.Kind == "REVOKE" {
 		target := st.Table
 		if target == "" {

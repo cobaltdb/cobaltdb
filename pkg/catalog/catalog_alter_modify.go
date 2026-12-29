@@ -1,7 +1,9 @@
 package catalog
 
 import (
+	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -21,7 +23,7 @@ import (
 // key is not supported. Changed rows are rewritten and the table's indexes
 // rebuilt; rolling back a transaction restores columns, rows and indexes.
 func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error) {
-	if err := validateDeclaredType(&stmt.Column, unknownTableCollation); err != nil {
+	if err := validateDeclaredTypeIn(&stmt.Column, unknownTableCollation, c.storedTableCollation(stmt.Table)); err != nil {
 		return err
 	}
 	// Exclusive against DML statements and commits (see schemaSeq); lock
@@ -59,9 +61,15 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	}
 	c.freezeIndexOrderLocked(table)
 	old := table.Columns[idx]
+	if stmt.Column.Name != "" {
+		dropColumnHistogram(table, old.Name) // MODIFY/CHANGE drop it in MySQL, SET/DROP DEFAULT do not
+	}
 	if stmt.Action == "CHANGE" && !strings.EqualFold(stmt.Column.Name, old.Name) {
 		// SET/DROP DEFAULT leave stmt.Column.Name empty: they keep the
 		// name, and MySQL allows them on a column a generated one reads.
+		if err := partitionColumnInUseError(table, old.Name); err != nil {
+			return err // 3855: the partitioning would read a missing column
+		}
 		if err := ensureColumnNotUsedByGenerated(table, old.Name); err != nil {
 			return err
 		}
@@ -99,9 +107,11 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 		}
 		// MySQL: a MODIFY/CHANGE without COLLATE gives the column the
 		// table's default collation.
+		newCol.ForeignCharset = foreignCollation(newCol.Collation)
 		newCol.Collation = normalizeCollation(newCol.Collation)
 		if newCol.Collation == "" && table.Collation != "" && columnTakesCollation(&newCol) {
 			newCol.Collation = table.Collation
+			newCol.ForeignCharset = table.ForeignCharset
 		}
 		c.noteCollation([]ColumnDef{newCol})
 		// A generated column may change its expression and type, keeping
@@ -128,6 +138,15 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			}
 			newCol.Generated, newCol.generatedExpr = gen, genExpr
 			newCol.GeneratedKind = generatedKind(&stmt.Column)
+			withNew := append([]ColumnDef(nil), table.Columns...)
+			for i := range withNew {
+				if strings.EqualFold(withNew[i].Name, old.Name) {
+					withNew[i] = newCol
+				}
+			}
+			if err := generatedColumnOrderError(withNew); err != nil {
+				return err
+			}
 		}
 		if newCol.PrimaryKey || containsFold(table.PrimaryKey, old.Name) {
 			newCol.NotNull = true
@@ -214,7 +233,8 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	rowsHandedOff := false
 	defer func() {
 		if err != nil && !rowsHandedOff && len(saved.buf) > 0 {
-			if rerr := saved.restore(c.tableTrees[stmt.Table]); rerr != nil {
+			tree, _ := c.rowStoreLocked(table)
+			if rerr := saved.restore(tree); rerr != nil {
 				err = fmt.Errorf("%w; restoring rows failed: %v", err, rerr)
 			}
 		}
@@ -228,7 +248,12 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	toNumber := numericBaseTypes[hintBaseType(strings.ToUpper(strings.TrimSpace(newCol.SQLType)))]
 	dependents := generatedDependents(&newTable, idx)
 	saved.positions = append([]int{idx}, dependents...)
-	if tree, ok := c.tableTrees[stmt.Table]; ok && stmt.Action == "MODIFY" {
+	// A copying ALTER may zero other date columns (copiedZeroDateError).
+	copies := stmt.CopyAlgorithm || columnTypeCopied(table, &old, &newCol)
+	if copies {
+		saved.positions = append(saved.positions, temporalColumnPositions(table, idx)...)
+	}
+	if tree, ok := c.rowStoreLocked(table); ok && stmt.Action == "MODIFY" {
 		newlyUnique := newCol.Unique && !old.Unique
 		seen := map[string]bool{}
 		iter, err := tree.Scan(nil, nil)
@@ -254,6 +279,15 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				continue
 			}
 			rowNum++
+			var copyZeroed []int
+			if copies {
+				// The copy stores the columns before this one first.
+				zeroed, err := copiedZeroDateError(table, values, 0, idx, idx, rowNum)
+				if err != nil {
+					return err
+				}
+				copyZeroed = zeroed
+			}
 			v := values[idx]
 			if newCol.generatedExpr != nil {
 				// A generated column is computed again from its new
@@ -287,6 +321,27 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					}
 				}
 			}
+			if v != nil && fromTemporal != "TIME" && fromTemporal != "" && temporalBaseType(newCol.SQLType) == "TIME" {
+				// MODIFY t TIME of a date column keeps each value's time
+				// (a DATE's is midnight), zero dates included, as MySQL
+				// converts them; the time is then rounded to the new
+				// digits ('23:59:59.99' is 24:00:00).
+				if text, ok := toString(v); ok && len(text) >= 10 {
+					if _, clock, found := strings.Cut(strings.TrimSpace(text), " "); found {
+						v = clock
+					} else {
+						v = "00:00:00"
+					}
+				}
+			}
+			if v != nil && fromTemporal == "" && numberCopiedAsText(&old, &newCol) {
+				// MySQL's copy stores a number into a DATE/DATETIME/
+				// TIMESTAMP column through its text: INT 121 is '121', no
+				// date (1265, 0000-00-00 when lenient; an INSERT reads the
+				// number 121 as 2000-01-21), DECIMAL(10,2) 12 '12.00', a
+				// FLOAT its six digits.
+				v = numberColumnText(&old, v)
+			}
 			if newCol.Type == "TEXT" || binaryStringColumn(&newCol) {
 				if text, ok := scaledNumberText(&old, v); ok {
 					// A DECIMAL or FLOAT(M,D) value is its text at the
@@ -298,15 +353,18 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				if newCol.Type == "TEXT" {
 					v, _ = convertColumnValue(newCol, v) // a number becomes its text
 				}
-			} else if members := orderValues(old.SQLType); members != nil && toNumber && v != nil {
-				// MODIFY e INT of an ENUM is each value's position, of a
-				// SET its bit mask, as MySQL converts them (the member's
-				// text was read as a number).
+			} else if members := orderValues(old.SQLType); members != nil && v != nil && (toNumber || hintBaseType(strings.ToUpper(strings.TrimSpace(newCol.SQLType))) == "YEAR") {
+				// MODIFY e INT (or YEAR) of an ENUM is each value's
+				// position, of a SET its bit mask, as MySQL converts them
+				// (the member's text was read as a number; YEAR 'a' is
+				// 2001).
 				v = enumOrdinal(members, v)
-			} else if fromTemporal != "" && toNumber {
+			} else if fromTemporal != "" && (toNumber || hintBaseType(strings.ToUpper(strings.TrimSpace(newCol.SQLType))) == "YEAR") {
 				// MODIFY d INT: a date is its number (20240304), a TIME
 				// its signed digits, as MySQL converts them; the text was
 				// read as a string ('2024-03-04' truncated to 2024, 1265).
+				// A YEAR reads that number too: out of range (1264, 0000
+				// when lenient) unless it is 0.
 				var s string
 				switch x := v.(type) {
 				case string:
@@ -334,8 +392,25 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				v = markRefusedZeroDate(&newCol, v)
 			}
 			setWarningRow(rowNum) // MODIFY's warnings name the row, as MySQL's do
+			orig := v
+			enumZero := false
+			if enumValues(newCol.SQLType) != nil && enumValues(old.SQLType) == nil {
+				// MySQL copies values into an ENUM as text, so a number 0
+				// or the text '0' is the index of the error value '',
+				// stored without an error (catalog_enum_zero.go).
+				if n, isNum := v.(int64); isNum && n == 0 {
+					v = "0"
+				}
+				if t, isText := toString(v); isText && enumZeroText(t) {
+					enumZero = true
+				}
+			}
+			mark := warningMark()
 			v, err = ColumnStoredValue(&newCol, v)
 			setWarningRow(0)
+			if err == nil {
+				copyDecimalWarnings(&newCol, orig, mark)
+			}
 			if err != nil {
 				if strings.Contains(err.Error(), "too long") &&
 					hintBaseType(strings.ToUpper(old.SQLType)) == hintBaseType(strings.ToUpper(newCol.SQLType)) {
@@ -346,6 +421,15 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				}
 				if _, spatial := spatialColumnKind(newCol.SQLType); spatial {
 					return err // 1416 and 3643 name no row
+				}
+				if text, ok := toString(orig); ok && strings.Contains(err.Error(), "invalid decimal value \"") {
+					// MySQL's copy converts text to DECIMAL with its own
+					// messages: a leading number with junk is 1292, text
+					// without one is 1366 naming no column.
+					if decimalTextPrefix.MatchString(text) {
+						return fmt.Errorf("Truncated incorrect DECIMAL value: '%s'", text) //nolint:staticcheck // MySQL's message (1292)
+					}
+					return errors.New("Incorrect DECIMAL value: '0' for column '' at row -1") //nolint:staticcheck // MySQL's message (1366)
 				}
 				if strings.Contains(err.Error(), " at row ") {
 					return err // the conversion named it
@@ -369,7 +453,11 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			if newlyUnique && v != nil {
 				k := ValueToStringKey(v)
 				if seen[k] {
-					return fmt.Errorf("column '%s' cannot be UNIQUE: duplicate value %s", newCol.Name, k)
+					// MySQL's 1062 names the key the column's UNIQUE becomes
+					// (its name, made unique among the table's keys).
+					key := c.unusedKeyNameLocked(stmt.Table, newCol.Name)
+					return &DuplicateKeyError{Table: stmt.Table, Key: key, Value: k,
+						msg: fmt.Sprintf("UNIQUE constraint failed: %s (duplicate value '%s')", key, k)}
 				}
 				seen[k] = true
 			}
@@ -380,6 +468,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				if err != nil {
 					return fmt.Errorf("column '%s': CHECK: %w", newCol.Name, err)
 				}
+				if !ok && enumZero && DeclaredCheck(newCol) == "" && v == "" {
+					ok = true
+				}
 				if !ok && !checkIsUnknown(c, row, newTable.Columns, newCol.Check) {
 					if DeclaredCheck(newCol) != "" || newCol.CheckStr == "" {
 						return fmt.Errorf("column '%s': an existing row violates its CHECK constraint", newCol.Name)
@@ -387,7 +478,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					// The check an UNSIGNED or ENUM type implies: MySQL's
 					// 1264/1265 for the row in strict mode, the nearest
 					// value (0, '') otherwise.
-					if !lenientImpliedCheck(&newTable, row, newCol) {
+					if !lenientImpliedCheck(&newTable, row, newCol, false) {
 						checkErr := columnCheckError(newCol, false)
 						if strings.Contains(checkErr.Error(), " at row ") {
 							return checkErr
@@ -429,6 +520,16 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				}
 				if !valuesIdentical(gv, values[j]) {
 					values[j] = gv
+					changed = true
+				}
+			}
+			if copies {
+				zeroed, err := copiedZeroDateError(table, values, idx+1, len(values), idx, rowNum)
+				if err != nil {
+					return err
+				}
+				if zeroed = append(copyZeroed, zeroed...); len(zeroed) > 0 {
+					zeroDates(values, zeroed) // kept by saved (temporalColumnPositions)
 					changed = true
 				}
 			}
@@ -588,9 +689,12 @@ func (c *Catalog) MoveColumn(tableName, name string, first bool, after string) (
 	for i, old := range order {
 		newColumns[i] = table.Columns[old]
 	}
+	if err := generatedColumnOrderError(newColumns); err != nil {
+		return err // MODIFY h ... FIRST before the generated column it reads
+	}
 	// Every row is rewritten, a chunk at a time while the scan goes on
 	// (catalog_alter_row_undo.go); the undo moves the values back.
-	if tree, ok := c.tableTrees[tableName]; ok {
+	if tree, ok := c.rowStoreLocked(table); ok {
 		written, err := permuteRowColumns(tree, order, len(table.Columns), -1)
 		if err != nil {
 			if written > 0 {
@@ -664,6 +768,49 @@ func temporalBaseType(sqlType string) string {
 	return ""
 }
 
+// numberCopiedAsText reports a MODIFY from an integer, DECIMAL or
+// floating column to a DATE, DATETIME or TIMESTAMP column.
+func numberCopiedAsText(old, newCol *ColumnDef) bool {
+	from := hintBaseType(strings.ToUpper(strings.TrimSpace(old.SQLType)))
+	if !numericBaseTypes[from] || from == "BIT" {
+		return false
+	}
+	switch temporalBaseType(newCol.SQLType) {
+	case "DATE", "DATETIME", "TIMESTAMP":
+		return true
+	}
+	return false
+}
+
+// numberColumnText is a number column's value as MySQL reads it as text:
+// at a DECIMAL or FLOAT(M,D) column's scale, a FLOAT's six digits, a
+// DOUBLE's shortest form.
+func numberColumnText(col *ColumnDef, v interface{}) interface{} {
+	if text, ok := scaledNumberText(col, v); ok {
+		return text
+	}
+	floating := col.Type == "REAL"
+	switch x := v.(type) {
+	case float64:
+		if declaredLimitsFor(col.SQLType).floatSingle {
+			return query.MySQLFloatText(x)
+		}
+		return query.MySQLDoubleText(x)
+	case int64:
+		if floating {
+			// A whole FLOAT/DOUBLE value reads back as an int64: FLOAT
+			// 20240101.5 holds 20240102, which reads '20240100'.
+			return numberColumnText(col, float64(x))
+		}
+		return strconv.FormatInt(x, 10)
+	case uint64:
+		return strconv.FormatUint(x, 10)
+	case query.Decimal:
+		return string(x)
+	}
+	return v
+}
+
 // numericBaseTypes are the declared types MySQL converts a temporal value
 // to a number for.
 var numericBaseTypes = map[string]bool{
@@ -696,4 +843,49 @@ func scaledNumberText(col *ColumnDef, v interface{}) (string, bool) {
 		f = float64(float32(f))
 	}
 	return strconv.FormatFloat(f, 'f', l.floatScale, 64), true
+}
+
+// decimalTextPrefix matches text starting with a number (after spaces).
+var decimalTextPrefix = regexp.MustCompile(`^[ \t\n]*[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?`)
+
+// copyDecimalWarnings rewrites the warnings a non-strict MODIFY to DECIMAL
+// recorded for a text value as MySQL's copy words them: text without a
+// leading number is 1366 naming no column, and a leading number with junk
+// passes quietly.
+func copyDecimalWarnings(col *ColumnDef, orig interface{}, mark int) {
+	text, ok := toString(orig)
+	if !ok {
+		return
+	}
+	junk := strings.TrimSpace(text[len(decimalTextPrefix.FindString(text)):]) != ""
+	if d := declaredLimitsFor(col.SQLType); d == nil || !d.isDecimal {
+		return
+	}
+	rewriteWarningsSince(mark, func(c Condition) (Condition, bool) {
+		msg := strings.ToLower(c.Err.Error())
+		switch {
+		case strings.Contains(msg, "decimal value"):
+			return Condition{Level: "Warning", Err: errors.New("Incorrect DECIMAL value: '0' for column '' at row -1")}, true //nolint:staticcheck // MySQL's message (1366)
+		case strings.Contains(msg, "data truncated") && junk:
+			return c, false // '12x': a rounded '1.25' keeps its note
+		}
+		return c, true
+	})
+}
+
+// unusedKeyNameLocked is the name MySQL gives an unnamed key of table
+// starting with column base: base, else base_2, base_3, ... the first no
+// key of the table has.
+func (c *Catalog) unusedKeyNameLocked(table, base string) string {
+	used := map[string]bool{"primary": true}
+	for _, idx := range c.indexes {
+		if strings.EqualFold(idx.TableName, table) {
+			used[strings.ToLower(idx.DisplayName())] = true
+		}
+	}
+	name := base
+	for n := 2; used[strings.ToLower(name)]; n++ {
+		name = fmt.Sprintf("%s_%d", base, n)
+	}
+	return name
 }

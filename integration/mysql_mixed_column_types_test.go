@@ -38,7 +38,7 @@ func TestMySQLMixedTypeResultColumns(t *testing.T) {
 	defer cancel()
 
 	for _, s := range []string{
-		"CREATE TABLE t (id INTEGER PRIMARY KEY, i INTEGER, r REAL)",
+		"CREATE TABLE t (id INTEGER PRIMARY KEY, i BIGINT, r REAL)",
 		"INSERT INTO t VALUES (1, 5, 1.5), (2, 9223372036854775807, 2.25)",
 	} {
 		if _, err := db.ExecContext(ctx, s); err != nil {

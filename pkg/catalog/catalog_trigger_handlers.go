@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -239,9 +240,11 @@ func (h *handlerStack) signal(s *query.SignalStmt, eval func(query.Expression) (
 		if err != nil {
 			return err
 		}
-		if n, ok := toInt(v); ok && n > 0 && n < 65536 {
-			sig.Errno = uint16(n) // #nosec G115 -- range checked
+		n, ok := toInt(v)
+		if !ok || n <= 0 || n >= 65536 {
+			return fmt.Errorf("Variable 'MYSQL_ERRNO' can't be set to the value of '%v'", ValueToStringKey(v)) //nolint:staticcheck // MySQL's message (1231)
 		}
+		sig.Errno = uint16(n) // #nosec G115 -- range checked
 	}
 	if strings.HasPrefix(sig.SQLState, "01") {
 		noteWarning(sig) // a warning-class condition does not fail

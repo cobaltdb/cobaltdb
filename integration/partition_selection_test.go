@@ -169,8 +169,9 @@ func TestPartitionTableRowsCountsLiveRows(t *testing.T) {
 }
 
 // TestLoadDataPartition pins LOAD DATA ... INTO TABLE t PARTITION (p):
-// rows routed to the named partitions load, a row routed elsewhere fails
-// the statement with 1748 and loads nothing (it was a parse error).
+// rows routed to the named partitions load, and LOAD DATA LOCAL (IGNORE
+// implied) skips a row routed elsewhere with warning 1748, loading the
+// rest, as MySQL 8.4 does (it was a parse error).
 func TestLoadDataPartition(t *testing.T) {
 	db, err := engine.Open(filepath.Join(t.TempDir(), "ld.db"), nil)
 	if err != nil {
@@ -188,10 +189,10 @@ func TestLoadDataPartition(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustExec(t, db, ctx, "LOAD DATA LOCAL INFILE '"+good+"' INTO TABLE t PARTITION (p1)")
-	if _, err := db.Exec(ctx, "LOAD DATA LOCAL INFILE '"+bad+"' INTO TABLE t PARTITION (p1)"); err == nil || !strings.Contains(err.Error(), "Found a row not matching the given partition set") {
-		t.Errorf("LOAD DATA of a row outside PARTITION (p1): err = %v", err)
+	if _, err := db.Exec(ctx, "LOAD DATA LOCAL INFILE '"+bad+"' INTO TABLE t PARTITION (p1)"); err != nil {
+		t.Errorf("LOAD DATA LOCAL of a row outside PARTITION (p1): %v", err)
 	}
-	if got := rowsToStr(t, db, ctx, "SELECT id FROM t ORDER BY id"); got != "1;2" {
-		t.Errorf("ids = %s, want 1;2", got)
+	if got := rowsToStr(t, db, ctx, "SELECT id FROM t ORDER BY id"); got != "1;2;3" {
+		t.Errorf("ids = %s, want 1;2;3", got)
 	}
 }

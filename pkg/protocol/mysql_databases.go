@@ -243,6 +243,16 @@ func (c *MySQLClient) engineDB() *engine.DB {
 // mode it binds the connection to that database's engine and fails with
 // MySQL's 1049 for an unknown name.
 func (c *MySQLClient) selectDatabase(name string) error {
+	if name != "" && !strings.EqualFold(name, "information_schema") && c.server != nil {
+		if authenticator, enabled := c.server.authSnapshot(); enabled && authenticator != nil {
+			if !authenticator.HasAnyPrivilegeOnDatabase(c.username, name) {
+				return &mysqlCodeError{
+					code: 1044,
+					msg:  fmt.Sprintf("Access denied for user '%s'@'%%' to database '%s'", c.username, name),
+				}
+			}
+		}
+	}
 	dbs := c.server.databaseSet()
 	if dbs == nil || name == "" {
 		c.useDatabase(name)
@@ -358,7 +368,8 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 		if err := dbs.Create(s.Name); err != nil {
 			if errors.Is(err, errDatabaseExists) {
 				if s.IfNotExists {
-					return true, c.sendOKPacket(0, 0)
+					c.noteCondition(1007, fmt.Sprintf("Can't create database '%s'; database exists", s.Name))
+					return true, c.sendOKPacket(1, 0)
 				}
 				return true, c.sendErrorPacket(1007, fmt.Sprintf("Can't create database '%s'; database exists", s.Name))
 			}
@@ -426,6 +437,7 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 		}
 		if !existed {
 			if s.IfExists {
+				c.noteCondition(1008, fmt.Sprintf("Can't drop database '%s'; database doesn't exist", s.Name))
 				return true, c.sendOKPacket(0, 0)
 			}
 			return true, c.sendErrorPacket(1008, fmt.Sprintf("Can't drop database '%s'; database doesn't exist", s.Name))
@@ -468,4 +480,12 @@ func alterDatabaseCollation(ctx context.Context, dbs *Databases, name, collation
 	}
 	_, err = target.Exec(ctx, "ALTER DATABASE COLLATE "+collation)
 	return err
+}
+
+// noteCondition makes a note the statement's only condition, for a
+// statement the protocol answers itself.
+func (c *MySQLClient) noteCondition(code int, msg string) {
+	if c.session != nil {
+		c.session.RecordConditions([]engine.Diagnostic{{Level: "Note", Code: code, Message: msg}})
+	}
 }

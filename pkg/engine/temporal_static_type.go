@@ -101,6 +101,17 @@ func temporalArithmetic(base, unit string) string {
 			fsp = 6
 		}
 		return withFSP("DATETIME", fsp)
+	case "TIME":
+		// A TIME with a unit of days or more is a DATETIME on the
+		// statement's day (tm + INTERVAL 1 DAY), else a TIME.
+		u := strings.ToUpper(unit)
+		if strings.Contains(u, "MICROSECOND") {
+			fsp = 6
+		}
+		if dayOrLargerUnit(u) || strings.HasPrefix(u, "DAY_") {
+			return withFSP("DATETIME", fsp)
+		}
+		return withFSP("TIME", fsp)
 	}
 	return ""
 }
@@ -123,8 +134,40 @@ func argumentFSP(e query.Expression, lookup func(qualifier, column string) strin
 		}
 		return 0
 	}
-	_, fsp := temporalKindFSP(staticTemporalType(e, lookup, depth+1))
+	kind, fsp := temporalKindFSP(staticTemporalType(e, lookup, depth+1))
+	if kind != "" {
+		return fsp
+	}
+	// A number brings its decimals: a DOUBLE's 31, capped at 6, a
+	// DECIMAL's scale (TIMEDIFF(d, 2.125) is a TIME(3)).
+	if query.ApproximateExpr(e, nil) || doubleColumnRef(e, lookup) {
+		return 6
+	}
+	if scale, ok := decimalScale(e, lookup); ok {
+		return min(scale, 6)
+	}
 	return fsp
+}
+
+// doubleColumnRef reports a reference to a FLOAT, DOUBLE or REAL column.
+func doubleColumnRef(e query.Expression, lookup func(qualifier, column string) string) bool {
+	if lookup == nil {
+		return false
+	}
+	var t string
+	switch x := e.(type) {
+	case *query.Identifier:
+		t = lookup("", x.Name)
+	case *query.QualifiedIdentifier:
+		t = lookup(x.Table, x.Column)
+	default:
+		return false
+	}
+	switch hintBase(strings.ToUpper(strings.TrimSpace(t))) {
+	case "FLOAT", "DOUBLE", "REAL":
+		return true
+	}
+	return false
 }
 
 // staticTemporalType is the DATE, DATETIME(fsp) or TIME(fsp) type MySQL
@@ -182,7 +225,15 @@ func staticTemporalType(e query.Expression, lookup func(qualifier, column string
 		switch name {
 		case "DATE", "LAST_DAY", "MAKEDATE", "FROM_DAYS", "CURDATE", "CURRENT_DATE", "UTC_DATE":
 			return "DATE"
-		case "SEC_TO_TIME", "MAKETIME":
+		case "SEC_TO_TIME":
+			if len(x.Args) == 1 {
+				return withFSP("TIME", argumentFSP(x.Args[0], lookup, depth))
+			}
+			return "TIME"
+		case "MAKETIME":
+			if len(x.Args) == 3 {
+				return withFSP("TIME", argumentFSP(x.Args[2], lookup, depth))
+			}
 			return "TIME"
 		case "STR_TO_DATE":
 			if f, ok := arg(1).(*query.StringLiteral); ok && len(x.Args) == 2 {
@@ -195,6 +246,15 @@ func staticTemporalType(e query.Expression, lookup func(qualifier, column string
 		case "TIMESTAMP":
 			if len(x.Args) == 1 {
 				_, fsp := temporalKindFSP(staticTemporalType(x.Args[0], lookup, depth+1))
+				return withFSP("DATETIME", fsp)
+			}
+			if len(x.Args) == 2 {
+				// TIMESTAMP(d, t) has the wider argument's digits; an
+				// argument that is no temporal value or literal, six.
+				fsp := 0
+				for _, a := range x.Args {
+					fsp = maxInt(fsp, timestampArgumentFSP(a, lookup, depth))
+				}
 				return withFSP("DATETIME", fsp)
 			}
 		case "FROM_UNIXTIME":
@@ -243,4 +303,24 @@ func maxFSP(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// timestampArgumentFSP is the fractional digits TIMESTAMP(d, t) takes
+// from an argument: a literal's or a temporal value's, else six.
+func timestampArgumentFSP(e query.Expression, lookup func(qualifier, column string) string, depth int) int {
+	switch x := e.(type) {
+	case *query.StringLiteral:
+		return argumentFSP(x, lookup, depth)
+	case *query.NullLiteral:
+		return 0
+	case *query.NumberLiteral:
+		if i := strings.IndexByte(x.Raw, '.'); i >= 0 && !strings.ContainsAny(x.Raw, "eE") {
+			return min(len(x.Raw)-i-1, 6)
+		}
+		return 0
+	}
+	if kind, fsp := temporalKindFSP(staticTemporalType(e, lookup, depth+1)); kind != "" {
+		return fsp
+	}
+	return 6
 }

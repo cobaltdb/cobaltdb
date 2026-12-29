@@ -211,6 +211,7 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 		opts.NoBackslashEscapes = true
 	}
 	opts.MySQLGroupConcat = mysqlGroupConcatSession(sess, sql)
+	opts.HighNotPrecedence, opts.RealAsFloat = sess.parserModes(sql)
 	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() && !query.DefinesStoredProgram(sql) {
 		// A trigger, procedure, function or event body keeps its
 		// @variables: it reads the variables of the session running it.
@@ -225,7 +226,7 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 	}
 	var stmt query.Statement
 	var err error
-	if opts.DoubleQuotedStrings || opts.PipesAsOr || opts.NoBackslashEscapes || opts.MySQLGroupConcat || opts.Variables != nil || assigns {
+	if opts.DoubleQuotedStrings || opts.PipesAsOr || opts.NoBackslashEscapes || opts.MySQLGroupConcat || opts.HighNotPrecedence || opts.RealAsFloat || opts.Variables != nil || assigns {
 		if n := query.CountPlaceholders(sql); n > len(args) {
 			return nil, fmt.Errorf("parse error: statement has %d placeholder(s) but %d argument(s) were provided", n, len(args))
 		}
@@ -269,6 +270,7 @@ func (db *DB) ValidateSQLForSession(ctx context.Context, sql string) error {
 		opts.NoBackslashEscapes = true
 	}
 	opts.MySQLGroupConcat = mysqlGroupConcatSession(sess, sql)
+	opts.HighNotPrecedence, opts.RealAsFloat = sess.parserModes(sql)
 	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() && !query.DefinesStoredProgram(sql) {
 		opts.Variables = sess.parseVariable
 	}
@@ -528,8 +530,9 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 				return parseErr
 			}
 		}
+		stmt = db.applyAutoIsNull(ctx, sql, stmt) // sql_auto_is_null (auto_is_null.go)
 		// Feed statement to index advisor for pattern analysis
-		if db.indexAdvisor != nil {
+		if db.indexAdvisor != nil && !db.indexAdvisorDisabled.Load() {
 			db.indexAdvisor.Analyze(stmt)
 		}
 		return nil
@@ -545,6 +548,7 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 // Exec executes a SQL statement without returning rows
 
 func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result Result, err error) {
+	defer func() { err = db.qualifiedMissingTable(ctx, sql, err) }() // qualified_missing_table.go
 	defer func() {
 		if r := recover(); r != nil {
 			stack := debug.Stack()
@@ -565,7 +569,7 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	}
 	defer release()
 
-	db.status.countStatement(stmt)
+	db.status.countStatement(sessionFrom(runCtx), stmt, 1)
 	defer func() { db.status.observe(time.Since(start)) }()
 	defer func() {
 		if err == nil {
@@ -605,6 +609,12 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	if sess != nil {
 		var done bool
 		if done, after, err = db.sessionTxnPrologue(runCtx, sess, stmt); err != nil || done {
+			if err == nil {
+				// COMMIT without a transaction and the like: still a
+				// statement, which clears the diagnostics area.
+				sess.recordResult(stmt, Result{})
+				sess.recordConditions(collectWarnings())
+			}
 			return Result{}, err
 		}
 	}
@@ -613,6 +623,9 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 		// statement changes (update_target_subquery.go).
 		if t := targetTableInSubquery(stmt); t != "" {
 			return Result{}, errTargetTableInSubquery(t)
+		}
+		if err := updateSetQualifierError(stmt); err != nil {
+			return Result{}, err
 		}
 	}
 	if sess != nil && sess.safeUpdatesOn() {
@@ -640,14 +653,22 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	if del, ok := stmt.(*query.DeleteStmt); ok && err == nil && del.Truncate && !db.catalog.IsTransactionActive() {
 		db.catalog.RestartAutoIncrement(del.Table)
 	}
-	if id, ok := explicitID(); ok && err == nil {
+	if id, ok := explicitID(); ok && err == nil && result.LastInsertID == 0 {
+		// A generated id wins over LAST_INSERT_ID(expr) in the same
+		// statement, as MySQL's THD::cleanup_after_query keeps it
+		// (INSERT ... ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)
+		// that also inserted rows).
 		result.LastInsertID = id
 	}
 	if sess != nil && err == nil {
 		sess.recordResult(stmt, result)
 		if !readsDiagnostics(stmt) {
 			sess.recordConditions(collectWarnings())
+		} else {
+			sess.noteDiagnosticsRead()
 		}
+	} else if sess != nil && !readsDiagnostics(stmt) {
+		sess.recordFailureConditions(collectWarnings())
 	}
 	return result, err
 }
@@ -655,6 +676,7 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 // Query executes a SQL query and returns rows
 
 func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows *Rows, err error) {
+	defer func() { err = db.qualifiedMissingTable(ctx, sql, err) }() // qualified_missing_table.go
 	defer func() {
 		if r := recover(); r != nil {
 			stack := debug.Stack()
@@ -697,6 +719,13 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 		collectWarnings, releaseWarnings = catalog.BindWarnings()
 		defer releaseWarnings()
 		collectWarnings = withParseWarnings(sql, stmt, collectWarnings)
+		// A failing query's warnings stay ahead of its error (RecordError);
+		// a statement that is no query runs again through Exec.
+		defer func() {
+			if sess := sessionFrom(runCtx); sess != nil && err != nil && !errors.Is(err, errNotAQuery) && !readsDiagnostics(stmt) {
+				sess.recordFailureConditions(collectWarnings())
+			}
+		}()
 	}
 	if sess := sessionFrom(runCtx); sess != nil {
 		wasActive := db.catalog.IsTransactionActive()
@@ -710,7 +739,8 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 			return nil, perr
 		}
 		if done {
-			db.status.countStatement(stmt)
+			db.status.countStatement(sess, stmt, 1)
+			sess.recordConditions(collectWarnings())
 			return NewRows(nil, nil), nil
 		}
 	}
@@ -721,13 +751,16 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 		queryCtx, cancel = context.WithTimeout(runCtx, limit)
 		defer cancel()
 	}
+	// Counted before it runs, so SHOW STATUS counts itself as MySQL's
+	// does; a statement that is no query is taken back (the caller runs
+	// it again through Exec, which counts).
+	db.status.countStatement(sessionFrom(runCtx), stmt, 1)
 	rows, err = db.query(queryCtx, sql, stmt, args)
 	if err != nil && limit > 0 && errors.Is(queryCtx.Err(), context.DeadlineExceeded) && runCtx.Err() == nil {
 		err = errMaxExecutionTime
 	}
-	if !errors.Is(err, errNotAQuery) {
-		// Not a query: the caller runs it again through Exec, which counts.
-		db.status.countStatement(stmt)
+	if errors.Is(err, errNotAQuery) {
+		db.status.countStatement(sessionFrom(runCtx), stmt, -1)
 	}
 	if err == nil {
 		if sess := sessionFrom(runCtx); sess != nil {
@@ -748,6 +781,8 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 			}
 			if !readsDiagnostics(stmt) {
 				sess.recordConditions(collectWarnings())
+			} else {
+				sess.noteDiagnosticsRead()
 			}
 		}
 	}

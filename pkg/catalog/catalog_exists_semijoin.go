@@ -191,8 +191,12 @@ func (c *Catalog) planExistsSemiJoin(q *query.SelectStmt, outerColumns []ColumnD
 	}
 	inner := &query.SelectStmt{From: q.From, Columns: []query.Expression{innerCol}, Where: rest}
 	// The rest must not read the outer row: resolving it against any row
-	// changes nothing (nested subqueries count as changed).
+	// changes nothing, and it holds no nested subquery (the resolver keeps
+	// an unchanged one, but the plan stays with the plain shapes).
 	probe := make([]interface{}, len(outerColumns))
+	if rest != nil && hasSubqueriesInExpr(rest) {
+		return nil
+	}
 	if subqueryChanged(inner, c.resolveOuterRefsForSubquery(inner, probe, outerColumns)) {
 		return nil
 	}

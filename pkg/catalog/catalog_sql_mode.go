@@ -98,6 +98,18 @@ func nullToImplicitDefault(table *TableDef, row []interface{}, i int) bool {
 	return true
 }
 
+// insertNullToImplicitDefault is nullToImplicitDefault for an INSERT's
+// rows: MySQL warns once per column and statement there (its field keeps
+// the warning pushed), while UPDATE warns per row.
+func insertNullToImplicitDefault(table *TableDef, row []interface{}, i int) bool {
+	if _, toDefault := lenientWrite(); !toDefault {
+		return false
+	}
+	row[i] = lenientImplicitDefault(&table.Columns[i])
+	noteWarningOnce("1048:"+table.Name+"."+table.Columns[i].Name, fmt.Errorf("Column '%s' cannot be null", table.Columns[i].Name)) //nolint:staticcheck // MySQL's message (1048)
+	return true
+}
+
 // lenientImplicitDefault is implicitColumnDefault, with an ENUM's first
 // member (MySQL's implicit default of a NOT NULL ENUM).
 // EnumImplicitDefault is the default MySQL gives a NOT NULL ENUM column
@@ -297,7 +309,7 @@ func (l *declaredLimits) lenient(v interface{}) interface{} {
 // lenientImpliedCheck repairs a value that fails only the check its type
 // implies (outside an ENUM: ”; below an UNSIGNED column's 0: 0) when
 // writes are non-strict, reporting whether it did.
-func lenientImpliedCheck(table *TableDef, row []interface{}, col ColumnDef) bool {
+func lenientImpliedCheck(table *TableDef, row []interface{}, col ColumnDef, written bool) bool {
 	if lenient, _ := lenientWrite(); !lenient || DeclaredCheck(col) != "" {
 		return false
 	}
@@ -319,6 +331,10 @@ func lenientImpliedCheck(table *TableDef, row []interface{}, col ColumnDef) bool
 		// MySQL's 1265/1264; a row already holding the error value (an
 		// UPDATE of another column) is not reported again.
 		noteWarning(columnCheckError(col, false))
+	} else if written {
+		// A written '' (no member of the ENUM) is 1265 too; a number that
+		// is no position was repaired to '' and warned already.
+		noteRowWarningOnce(columnCheckError(col, false))
 	}
 	row[i] = repaired
 	return true
@@ -422,6 +438,9 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 	if col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
 		return outOfRange // too many bits for BIT(n), as MySQL words it (1264)
 	}
+	if err.Error() == truncated.Error() {
+		return truncated // '' into an ENUM, worded already
+	}
 	if col.SQLType != "" && declaredLimitsFor(col.SQLType).isTime {
 		switch original.(type) {
 		case int64, float64, uint64, query.Decimal:
@@ -452,6 +471,9 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 				}
 				return outOfRange
 			}
+		}
+		if isNumberValue(original) {
+			return truncated // 20240230, 1: a number naming no date is 1265
 		}
 	}
 	if s, isText := original.(string); isText {
@@ -552,4 +574,29 @@ func (l *declaredLimits) decimalLimit(negative bool) interface{} {
 	}
 	f, _ := strconv.ParseFloat(text, 64)
 	return f
+}
+
+// ColumnWriteValue is the value a write of v to col stores in this
+// statement: its type conversion, or the nearest value when lenient writes
+// are bound; ok is false when the write fails.
+func ColumnWriteValue(col *ColumnDef, v interface{}) (interface{}, bool) {
+	out, err := ColumnStoredValue(col, v)
+	if err == nil {
+		return out, true
+	}
+	if lenient, _ := lenientWrite(); lenient {
+		return lenientColumnValue(col, v)
+	}
+	return nil, false
+}
+
+// StrictWriteRefuses reports whether writing v to col fails its type
+// check in this statement (not when lenient writes are bound): MySQL
+// reports such an error before a view's CHECK OPTION.
+func StrictWriteRefuses(col *ColumnDef, v interface{}) bool {
+	if lenient, _ := lenientWrite(); lenient || v == nil {
+		return false
+	}
+	_, err := ColumnStoredValue(col, v)
+	return err != nil
 }

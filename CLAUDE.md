@@ -112,6 +112,9 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   `mysqlWeekdayOf`, `mysqlYearDay`; `parseFlexibleTime` refuses
   '0000-02-29'): never use time.Time's Weekday/YearDay in MySQL
   functions. FIELD and PERIOD_ADD/PERIOD_DIFF: `catalog_field_period.go`.
+  GTID_SUBSET/GTID_SUBTRACT parse MySQL's GTID set text (`parseGTIDSet`,
+  `catalog_gtid.go`); WAIT_FOR_EXECUTED_GTID_SET is 3062 (GTID_MODE is
+  OFF) and SOURCE_POS_WAIT NULL (no replica).
   `GET_FORMAT`'s type keyword is parsed into a string argument
   (`parseFunctionCall`).
   Integer parameters (LEFT's length, ELT's index, ROUND's digits, ...)
@@ -124,6 +127,9 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   DATE/DATETIME/TIME values as their numbers (`isBitOperator` with
   `TemporalNumber`) and DOUBLE operands half to even
   (`bitApproximateOperands`).
+  MySQL's data dictionary functions (`internalDDFunctions`) are 3566
+  when parsed; a missing function's 1305 names it as written
+  (`writtenMissingFunction`, `qualified_missing_table.go`).
   Builtins' argument counts are checked when a call is parsed
   (`checkFunctionArity`, `pkg/query/function_arity.go`: 1582, or 1064 for
   MySQL's grammar functions); CAST takes the type names in
@@ -327,7 +333,7 @@ go test ./pkg/query/ -bench=. -benchmem
   folded exactly when the column folds; no pending writes, RLS or AS OF); without WHERE, counts in place under each shard's read lock (`BTree.ForEachLocked`, no copy, no sort) and reads liveness from the row bytes (`rowLiveFast`: the JSON row format ends with the version object; other shapes are decoded). ~150 ms per million rows.
 - **SUM/AVG** - `trySimpleAggregateFastPath()`: uses `extractColumnFloat64()` byte-level extraction when no WHERE clause. Falls back to full decode per-row on failure. Every MIN/MAX of an integer PK reads the sorted keys (`primaryKeyExtreme`).
 - **Unordered scans** - `Scan(nil, nil)` copies and sorts the whole tree (over half of a full scan's time). Results that do not depend on row order use `scanUnordered` (`BTree.ScanUnordered`, one shard copied at a time): COUNT, MIN/MAX and integer SUM/AVG. Float SUM/AVG keep table order so their last bits are reproducible.
-- **DISTINCT** - a single-table DISTINCT without ORDER BY, windows or RLS drops repeated rows in the scan (`distinctScan`, `catalog_distinct_scan.go`: first row of each folded value, kept rows detached; the values met are a `keyDedupe`: an open-addressing table of 64-bit slots, 32 hash bits and the key's index, and a log of the keys, in memory up to `keyLogMemBytes` (an eighth of `unionSpillBytes`) and then in a scratch file, read only to confirm a hash match, `TestKeyDedupeFindsEveryKey`; the post-processing pass then skips it, `distinctInScan`), so LIMIT stops early and the rows may stream; `TestDistinctScanMatchesPostPass` compares it with `SetDistinctScan(false)`. Rows are keyed by `rowKeyForDedup` (`catalog_dedup_key.go`: a tag byte per value, uvarint length, the text's own bytes or a number's decimal text; text and numbers never share a key) - also set operations, window partitions and row matching; CHECKSUM TABLE hashes the older hex form, `checksumRowText`, so checksums stay the same.
+- **DISTINCT** - a single-table DISTINCT without ORDER BY, windows or RLS drops repeated rows in the scan (`distinctScan`, `catalog_distinct_scan.go`: first row of each folded value, kept rows detached; the values met are a `keyDedupe`: an open-addressing table of 64-bit slots, 32 hash bits and the key's index, and a log of the keys, in memory up to `keyLogMemBytes` (an eighth of `unionSpillBytes`) and then in a scratch file, read only to confirm a hash match, `TestKeyDedupeFindsEveryKey`; the post-processing pass then skips it, `distinctInScan`), so LIMIT stops early and the rows may stream; `TestDistinctScanMatchesPostPass` compares it with `SetDistinctScan(false)`. Rows are keyed by `rowKeyForDedup` (`catalog_dedup_key.go`: a tag byte per value, uvarint length, the text's own bytes or a number's decimal text; text and numbers never share a key) - also set operations, window partitions and row matching.
 - **LIMIT/OFFSET** - Early termination in iterate loop when no ORDER BY/window functions or DISTINCT outside the scan (full scans, index candidate lists and materialized views alike); with ORDER BY a single-table scan keeps LIMIT + OFFSET rows in a heap (`scanTopN`, `catalog_order_topn.go`, ordered by `rowOrder`, which `applyOrderBy` also uses; ties by scan position, the later first for `indexBackwardTies`; rows returned in scan order for the post-processing sort; with DISTINCT one row per value, its best so far, `topNRows.pos`, a better row replacing it; not with windows or RLS; `TestOrderLimitTopNMatchesFullSort`)
 - **Hash JOIN** - `hashJoinKey()` uses `strconv` instead of `fmt.Sprintf` for key generation; integral numbers (int64, whole doubles, integer texts) key as exact integers (`floatJoinKey`, `canonicalJoinString`); `executeJoinPass` hashes an ON equality of two columns, of the joined
   table's column and a left-side expression (`detectExprEqualityJoin`), or
@@ -391,8 +397,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`ErrLockWaitTimeout`, 1205; `SetRowLockWaitTimeout`), or after the
   session's innodb_lock_wait_timeout (`DB.lockWaitContext`,
   `catalog.WithLockWaitTimeout`). Owners are
-  identified by `lockOwner`, not the transaction ID: Tx and autocommit IDs
-  come from different counters and overlap. `SELECT ... FOR UPDATE` of a
+  identified by `lockOwner`, not the transaction ID. Implicit
+  transactions take catalog IDs from `implicitTxnIDBase` (2^62) up, Tx
+  ones the manager's from 1: `BindTransactionToCurrentGoroutine` finds a
+  transaction by ID, and an implicit one sharing a parked Tx's ID was
+  rolled back in its place. `SELECT ... FOR UPDATE` of a
   simple single-table query in a transaction locks every row it returns
   (`recordForUpdateReads`, reading the index/PK candidates of the WHERE
   like the SELECT does, `useIndexForQueryWithArgs`, and the whole table
@@ -542,18 +551,53 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   table (`logicalTreeName`). Each row of an INSERT is routed to its own
   partition (`partitionTreeForRow`: the value is `PartitionInfo.Expr`
   evaluated over the row, the column's, or the first primary key
-  column's for KEY (); `partitionForValue` routes it as MySQL does, NULL
+  column's for KEY (); `partitionForValue` routes it as MySQL does (definitions checked first, `partitionLayoutError` and `partitionColumnsError`, `catalog_partition_check.go`), NULL
   to the first RANGE partition, LIST by `ListKeys`, RANGE COLUMNS by
-  `Bound`, 1526 when no partition takes it; SELECT reads every
+  `Bound`, 1526 when no partition takes it; KEY tables with
+  `PartitionInfo.KeyHash` (every KEY partitioning since, older tables
+  keep CRC-32 until repartitioned) hash as MySQL's
+  calculate_key_hash_value, `mysqlKeyHash`,
+  `catalog_partition_key_hash.go`: integers, DATE, DATETIME, YEAR and
+  binary strings; KEY () over a composite key routes by the tuple,
+  `partitionTupleColumns`; SELECT reads every
   partition; an UPDATE whose new values route elsewhere moves the row: a
   rekey into the target tree on the buffered path, `updateEntry.targetTree`
-  and `undoEntry.newKeyTree` on the direct one; `t PARTITION (p, ...)`
+  and `undoEntry.newKeyTree` on the direct one (on both, a keyless row takes a
+  new row id, `movedRowKey`, as InnoDB; a key may still sit in two
+  partition trees, live and tombstone: read the transaction's writes of a
+  partitioned table through `pendingRowWrites`, where the live one wins;
+  ordered walks and primary key ranges read every partition's keys
+  merged, `tableKeyPager`/`partitionPager`, `catalog_partition_pager.go`,
+  joins look partitioned tables up through `joinLookupTable`, and
+  lookup candidates are put in MySQL's order, range by range and then
+  partition by partition, `orderPartitionCandidates`); `t PARTITION (p, ...)`
   becomes a condition routing each row's value,
   `Catalog.PartitionSelection`, added by the engine to WHERE, a LEFT
   JOIN's ON or a derived table, `pkg/engine/partition_selection.go`, and
   INSERT ... PARTITION is checked per row, `checkInsertPartitions`; ALTER
   TABLE ... PARTITION BY / REMOVE PARTITIONING move every row,
-  `RepartitionTable`); WAL records name the partition tree
+  `RepartitionTable`; COALESCE PARTITION, ADD PARTITION PARTITIONS n and
+  ADD PARTITION of a HASH/KEY table move every row too,
+  `repartitionLocked`; RANGE/LIST COLUMNS and KEY over several columns
+  route by the tuple of the row's values (`PartitionInfo.Columns`,
+  `PartitionDef.Bounds` with `maxValueBound`, tuple ListKeys by
+  `partitionTupleKey`; `partitionSpecFor` converts definitions; no
+  pruning), LINEAR HASH/KEY by `linearHashIndex`; COLUMNS text compares
+  under the columns' collations (`partitionFolds`); subpartitioning is
+  parsed and dropped; code rewriting or reading every row of a table
+  goes through its partition trees (`tableDataTreesLocked`, or for
+  column DDL and its undo `rowStoreLocked`, one store whose keys carry
+  the partition's position, `catalog_partition_rows.go`): the table's
+  own tree holds no rows; what a partitioning may read is
+  `partitionColumnsError` with `partitionExpressionError`
+  (`catalog_partition_expr_check.go`, MySQL sessions); EXCHANGE PARTITION swaps the partition's tree
+  with the table's and rebuilds both tables' indexes,
+  `ExchangePartition`, while `t PARTITION (p)` selection still routes
+  by value, so a row exchanged WITHOUT VALIDATION into the wrong
+  partition is not selected there; ALTER TABLE ... ANALYZE/CHECK/OPTIMIZE/REPAIR
+  PARTITION parse to a `TableMaintenanceStmt` with `OnPartitions`, and
+  the protocol sends an ALTER naming PARTITION through Query,
+  `isExecOnlyStatement`); WAL records name the partition tree
   ("table:partition:key") and replay resolves it (`replayTree`).
   Partitioned DELETEs are buffered like the other writes (applied
   directly, a checkpoint during the transaction made an uncommitted delete
@@ -709,13 +753,35 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   over a join rewrites the outer query's references to its columns
   (unqualified, or qualified by the view's name or alias) to the view's
   column expressions and keeps the view's own table aliases
-  (`rewriteViewRefs`); a view whose columns are not plain column
+  (`rewriteViewRefs`); an outer query naming a column the view leaves out
+  evaluates the view as a derived table, so it fails with 1054
+  (`outerReadsHiddenViewColumn`); a view whose columns are not plain column
   references, or an outer query with a subquery, is evaluated as a derived
   table instead.
+- **Derived ORDER BY** — a mergeable derived table's, view's or CTE's
+  ORDER BY without LIMIT holds only when its outer block takes it over
+  (no GROUP BY, aggregates, windows, DISTINCT, HAVING or ORDER BY, and
+  it is the only source); otherwise it is dropped, as MySQL drops it
+  (`catalog_derived_order.go`: `markIgnoredDerivedOrders` marks derived
+  queries from `selectLockedInternal`, `selectBlock` and
+  `eachDerivedBatch` run them without it, `viewWithoutIgnoredOrder`
+  copies a shared view before `tryViewSelect` decides to merge it; a
+  view a marked derived query reads drops its ORDER BY too,
+  `viewOrdersIgnored`, keyed by goroutine and alias since the block is
+  copied as it runs). A merged derived query runs with the plain items its
+  outer block does not read as NULLs, a star of its table expanded
+  (`narrowedDerived`, `outerReadItems`), so a covering index serves it
+  as MySQL's merge does, while a dropped ORDER BY's columns still count
+  as read (`blockExtraReads`, read by `coveringReadOrder`); the covering
+  order's keys are qualified when a select item is aliased like the
+  column (`selectAliasNamed`). A materialized derived result (DISTINCT,
+  LIMIT, ...) meets a sort-based grouping in filesort order by the group
+  key (`materializedGroupInput`, `catalog_derived_group_sort.go`).
 - **ORDER BY resolution** — an ORDER BY item that is not a plain result
   column gets a hidden result column that is stripped before returning:
   `addHiddenOrderByCols` (single table, including window functions),
-  `resolveHiddenJoinOrderByCols` (JOINs, evaluated on the joined row) and
+  `resolveHiddenJoinOrderByCols` (JOINs, evaluated on the joined row; an
+  unqualified joined table's column by name) and
   `addHiddenGroupOrderByExprs` (grouped queries, evaluated per group like a
   SELECT expression with embedded aggregates). A resolver that cannot find a
   column must never skip the item silently — that returned unsorted rows.
@@ -726,7 +792,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   A bare ORDER BY/GROUP BY name naming two different select items
   (alias or column name; stars expanded from definitions) is 1052 before
   any rewrite (`checkOrderGroupNames`, `catalog_order_name_ambiguity.go`,
-  MySQL's find_item_in_list; whole statements only).
+  MySQL's find_item_in_list; whole statements only). A SELECT DISTINCT's
+  ORDER BY reading a column the select list lacks is 3065 in MySQL
+  sessions (`checkDistinctOrderBy`, `catalog_distinct_order_check.go`,
+  on the ONLY_FULL_GROUP_BY check's `newSourceBlock`; whole statements).
   A qualified star names an aliased table by its alias only
   (`starQualifies`): `t.*` with `t AS t2` also joined is t's columns.
   A single-table `ORDER BY <cols> DESC LIMIT n` whose columns end an index
@@ -736,27 +805,84 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   are reversed before the stable sort). In MySQL sessions other
   single-table ORDER BYs over a table read in primary key order (INTEGER
   key or none, or a range of it; no index whose leading columns are the
-  sort keys, none on a WHERE column, none covering the statement) whose
+  sort keys, none on a WHERE column, none covering the statement; a
+  WHERE of primary key ranges only, without LIMIT, is read and sorted
+  even when such an index exists, unless the index covers the statement
+  and the WHERE is `id <> v`, `pkRangeRead`) whose
   sort fits MySQL's sort buffer leave ties as MySQL 8.4's filesort does (`mysqlFilesortPlan`,
   `catalog_filesort_ties.go`: ports of libstdc++'s std::sort and
   nth_element and of the Bounded_queue heap, chosen as filesort chooses,
   the estimate being the table's or the key range's rows,
-  `pkRangeRows`; `TestFilesortTiesMatchMySQL`; MySQL's own estimate lags
+  `pkRangeRows`, which reads `id <> v` as the ranges around v; a TEXT or
+  BLOB key or column read counts as max_sort_length bytes and takes no
+  bounded queue, `filesortLOB`; past 100 rows the sort algorithm needs
+  each key's kind, and an expression key has one when it is integer
+  arithmetic or a string function of a 0900-collated character column,
+  numbers allowed (`expressionSortColumn`), else MySQL's order is not
+  followed; an ORDER BY of constants only, a
+  literal select item named by position or alias included, is no sort,
+  `constantOrderBy`; `TestFilesortTiesMatchMySQL`; MySQL's own estimate lags
   after bulk changes until InnoDB's statistics catch up)
-  and substitutes SELECT aliases inside ORDER BY expressions. An ENUM
-  column sorts by declaration position and a SET column by its bit mask
-  (`selectColInfo.enum` from `orderValues`,
+  and substitutes SELECT aliases inside ORDER BY expressions. Without
+  ORDER BY, a whole single-table statement whose columns a secondary
+  index covers (primary key columns included) gets that index's key
+  order (columns, then the primary key) as an implicit ORDER BY, the
+  index chosen as find_shortest_key does (`coveringScanOrder`,
+  `catalog_covering_order.go`, `mysqlKeyPartLength`; a SELECT DISTINCT
+  of plain columns without LIMIT reads the covering index they lead,
+  in their order first, `distinctOrderIndex`; a WHERE naming a
+  column that leads another key leaves it; a merged view's statement
+  counts as whole, `markWholeStatement`, as do query blocks run on
+  their own, `selectBlock` (derived tables, CTEs and a WITH's main
+  query, set operation branches of derived results, materialized views;
+  not a derived query an outer query only counts, `markOrderFreeDerived`,
+  which skips the sort) and scalar subqueries (`EvalSubquery`; not IN/EXISTS, whose order
+  does not matter), and so does an INSERT ...
+  SELECT source, whose ORDER BY then keeps it from streaming, its rows
+  inserted at the end; a star counts when an index holds every column
+  with the primary key; the row picks of UPDATE/DELETE
+  ... LIMIT and UPDATE IGNORE, `catalog.BindRowPick`, read in
+  `rowPickOrder` instead: the one secondary index whose first column a
+  WHERE conjunct bounds by constants (MySQL's range access), else key
+  order:
+  `TestDataChangeRowPickOrder`); ungrouped order-sensitive
+  aggregates read their rows in it (`ungroupedCoveringOrder`, through
+  `filesortGroupInput`; `SetCoveringScanOrder`, `TestCoveringIndexScanOrder`).
+  GROUP BY follows the same reads (`TestGroupByIndexReadOrder`): one
+  grouped through an index (`groupReadIndex`) feeds its rows in that
+  index's order (`groupIndexRowOrder`) and a descending first part orders
+  the groups descending (`groupBySpec.desc`, honored by every group-key
+  sort: `groupOrderByKey`, spilled placement); one grouped in a temporary
+  table feeds the covering index's order (`groupedCoveringOrder`); a
+  sort-based one sorts the covering scan (`filesortPlan.inputCols`/
+  `inputDesc` from `coveringScanIndex`); and a GROUP BY of a unique key
+  without aggregates is a plain scan (`groupingRemoved`). The orderings
+  that feed rows (these and `ungroupedCoveringOrder`) read and sort every
+  row, so they apply to tables of up to `groupCoverMaxRows` (16,384)
+  rows. An ORDER BY a covering index leading with its columns serves
+  (same or all reversed directions) gets the index's other columns and
+  the primary key as tie-breakers (`coveringOrderTies`,
+  `TestOrderByCoveringIndexTies`), except one item with LIMIT, which
+  keeps the ordered index walk (`orderedLimitShape`). An ENUM
+  column sorts by declaration position and a SET column by its bit mask,
+  as MIN/MAX of an ENUM column do in a grouped ORDER BY
+  (`markEnumSelectCols`; `selectColInfo.enum` from `orderValues`,
   `catalog_enum.go`; single-table and grouped queries, not joins). In a
   number context an ENUM is its position (`query.EnumEvaluator`,
   `EvalContext.EnumOrdinal`: arithmetic, comparisons with numbers, IN
   lists of number literals (a list mixing numbers and strings compares
   per item, `enumMixedIn`), BETWEEN numbers, INTERVAL amounts and numeric
   function arguments, `enumArgsAsNumbers`/`enumNumberArgs`; SUM/AVG/STD/VARIANCE arguments are rewritten to
-  `col + 0` by `enumAggregatesAsNumbers`, `catalog_enum_aggregate.go`), and a number written to it
+  `col + 0` by `enumAggregatesAsNumbers`, `catalog_enum_aggregate.go`,
+  which also reads hex literals and IF/CASE choosing one,
+  `query.HexValued`, and outer aggregates in subqueries,
+  `FunctionCall.OuterAggregate`), and a number written to it
   stores the value at that position (`enumValueForNumber`; a numeric
   DEFAULT must name a member and stores the member at its position,
   `numericListDefault`; a whole-number
-  string that is no member too, as MySQL reads it); A SET
+  string that is no member too, as MySQL reads it; '0' stores the error
+  value '' with no error, `catalog_enum_zero.go`, its slot marked for
+  the implied check, `noteEnumZero`/`takeEnumZero`); A SET
   value in the same contexts is its bit mask (`setBitmask`), and a number
   written to a SET names members by bits (`setValueForNumber`;
   FIND_IN_SET of a constant in a SET column is the member's position in
@@ -787,6 +913,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   result columns (aggregates substituted, SELECT aliases) followed by one
   of the group's table rows (single table) or joined rows (joins), so a
   grouped column absent from the SELECT list is readable.
+- **HAVING names (MySQL sessions)** — `checkHavingNames`
+  (`catalog_having_names.go`, whole statements in `selectLockedInternal`
+  and WITH queries in `executeCTELocked`; only with `GroupByChecks`)
+  refuses a HAVING column of the block's own tables that is neither a
+  select alias, a select item (aliased or under a star), a GROUP BY
+  column nor an outer block's column (1054 'having clause'); aggregates
+  and subqueries are not entered, and blocks with sources of unknown
+  columns or USING/NATURAL joins are skipped. The embedded API keeps
+  SQLite's HAVING over any column.
 - **HAVING without grouping** — a query with HAVING but no GROUP BY and
   no aggregate filters rows: `havingAsRowFilter` (`catalog_having_filter.go`,
   at the start of `selectLockedInternal`) moves the condition, SELECT
@@ -802,7 +937,28 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   aggregates read as NULL and `GROUPING(e)` as 1/0 (`rollupSubstitute`),
   with the group values appended as hidden key columns to order the rows
   as MySQL does (ENUM keys by position, case-insensitive ones folded,
-  `rollupKeyOrder`); ORDER BY/LIMIT run over the merged result.
+  `rollupKeyOrder`); ORDER BY/LIMIT run over the merged result. Every
+  level meets its rows in MySQL's order for the whole GROUP BY list
+  (`bindRollupSort`, `rollupSortGroups`: the filesort by it, forced, or
+  key order when an index leads with it), not its own prefix's.
+  The index read is the `ordered` one of `groupIndexRead` (a WHERE on
+  other columns filters it; one leading another key sorts instead).
+  GROUPING(a, b) is a bit mask; an ORDER BY GROUPING reads each merged
+  row's level from a hidden column (`groupingByLevel`), and a GROUPING
+  inside an aggregate is 0 (`rollupGroupingOnly`); 3602 is
+  `rollupGroupingError`, 1111 the parser's `groupingUseError`. GROUP BY
+  naming an aggregate select item is 1056 (`checkGroupOnAggregate`).
+  JSON_ARRAYAGG/JSON_OBJECTAGG keep MySQL from grouping through an index
+  (`jsonAggregates` in `groupIndexRead`): it sorts, reading a covering
+  index leading with the GROUP BY columns in key order
+  (`filesortPlan.keyInput`).
+- **DISTINCT aggregates** — SUM/AVG(DISTINCT) of a DOUBLE argument add
+  the distinct values in ascending order (`sortedDistinctNumbers`), as
+  MySQL's sorted tree does; such aggregates do not stream
+  (`distinctApproxSums`; a grouped join's never). The parser refuses
+  DISTINCT where MySQL's grammar has none (`noDistinctAggregates`, 1064),
+  GROUP_CONCAT(ALL), and DISTINCT window aggregates but MIN/MAX and
+  GROUP_CONCAT windows (1235).
 - **Statistical window aggregates** — STDDEV/VARIANCE and BIT_AND/OR/XOR
   OVER (...) are computed by `evalWindowStatAgg` (explicit frame, else up
   to the last peer with ORDER BY, else the partition); BIT_* aggregates
@@ -810,14 +966,30 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   64-bit, empty input: all ones / 0). STD/VARIANCE results are DOUBLE
   (`doubleFunctions`; window functions through the `*WindowExpr` case of
   `approximateExpr`), so ROUND of them rounds half to even.
-- **Window result order** — `evaluateWindowFunctions` leaves the rows in
+- **Window result order** — windows are evaluated in MySQL's order
+  (`windowEvalOrder`, Window::reorder_and_eliminate_sorts: a later window
+  sorting like the current one is swapped next to it; the streamed stages
+  too), and `evaluateWindowFunctions` leaves the rows in
   the last sorted window's order (each window partitions the rows in the
   previous window's order; partitions by key, `windowRowOrder`,
   `permuteRows`, which also permutes fullRows in place so callers stay
-  aligned), as MySQL returns them without ORDER BY; an ORDER BY's stable
+  aligned), as MySQL returns them without ORDER BY (windows that all
+  have an empty OVER () get the rows sorted by the statement's ORDER BY
+  first, `emptyWindowsPreSort`, `catalog_window_presort.go`: not
+  grouped, no window or RAND in the ORDER BY, a join's ORDER BY of its
+  first table only; the streamed path declines them); an ORDER BY's stable
   sort then leaves tied rows in that order, as MySQL's
   (`TestWindowOrderByTiesKeepWindowOrder`); windows with an empty OVER ()
-  do not reorder.
+  do not reorder. In MySQL sessions a single-table statement MySQL reads
+  by a table scan (`filesortTablePlan`) sorts each window's rows as
+  filesort does, ties included (`windowFilesortOrder`,
+  `catalog_window_filesort.go`; a window ordered like the previous one,
+  `sameWindowOrdering`: PARTITION BY then ORDER BY keys, is not sorted
+  again), and its ORDER BY is a
+  filesort of the windowed rows without a bounded queue
+  (`windowsLeaveOrderBySort` in `mysqlFilesortPlan`), as MySQL's
+  (`TestMySQLWindowFilesortTies`); tables whose rows fit the sort buffer
+  are not streamed (`windowStreamFor`).
 - **Group order** — without ORDER BY, single-table GROUP BY groups come
   in first-appearance order (the parallel path too,
   `parallel.ParallelGroupByOrdered`), or sorted by key when MySQL's plan
@@ -828,7 +1000,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   sort-based grouping MySQL reads by a table scan feeds its rows in the
   order its filesort by the group key leaves them (`groupFilesortPlan`,
   `filesortGroupInput`, `catalog_filesort_ties.go`; the full pass, not
-  streamed), which decides a case-insensitive group's spelling and
+  streamed; a WHERE giving no key range, an OR with a side naming no key
+  column or a LIKE starting with a wildcard, is such a scan,
+  `whereReadsNoKeyRange`), which decides a case-insensitive group's spelling and
   GROUP_CONCAT's order without ORDER BY; an ORDER BY of the leading GROUP
   BY columns gives that sort its directions (`groupSortDesc`). Their
   ORDER BY then sorts the groups (key order when MySQL's plan sorts them,
@@ -865,26 +1039,44 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   ROW and value distance for `n PRECEDING/FOLLOWING` (one numeric ORDER BY
   item; a fractional n is `WindowFrameBound.Fraction`, refused for ROWS
   with 3586) and for `INTERVAL n unit PRECEDING/FOLLOWING` (`WindowFrameBound.Unit`;
-  the key is a time, kept as Unix seconds, shifted by `shiftUnixSeconds`). Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w frame)`)
+  the key is a time, kept as Unix seconds, shifted by `shiftUnixSeconds`;
+  compound units become MONTH or MICROSECOND offsets when parsed, a
+  fraction rounds except SECOND's, kept as microseconds). Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w frame)`)
+  Frame bounds are checked when parsed (`frameBoundsError`: 3584, 3585,
+  3586 for an end before the start's side).
   are expanded on the token stream before parsing (`expandNamedWindows`,
   `pkg/query/parser.go`; a window starting with another's name extends it);
-  window names are statement-wide.
+  window names are statement-wide. MySQL's window name errors
+  (3579-3583, 3591) come from `namedWindowError`
+  (`pkg/query/window_names.go`), which `Parse` returns first; FOR
+  UPDATE OF targets are checked by `lockingTargetError` (3568/3569).
+  Each SELECT block's aggregates and window functions are placed as
+  MySQL allows when it is parsed (`groupFunctionUseError`,
+  `pkg/query/group_function_use.go`: 1111 nested or in GROUP BY, 3593
+  in GROUP BY/HAVING/an aggregate's arguments; 3595 on the tokens).
 - **Warnings (diagnostics area)** — catalog code records conditions on
   the statement's goroutine (`noteWarning`/`noteNote`,
   `catalog_warnings.go`; lent to parallel workers with the clock, reset
   before a statement restarts, `catalog.ResetWarnings`; multi-row
   INSERTs set the row warnings and strict conversion errors name,
-  `setWarningRow`, UPDATE its matched row's ordinal and ALTER MODIFY its
-  scanned row's (MySQL counts rows read, so an UPDATE with a WHERE can
-  differ), LOAD DATA its batch offset, `SetWarningRowOffset`);
+  `setWarningRow`, UPDATE the rows it read up to the row, matched or
+  not, as MySQL counts them (`updateSnapshot.readRows`, the direct
+  path's `read`; a primary key range, ORs of ranges included, reads only
+  its rows, `updateReadRange`; with ORDER BY the matched row's ordinal)
+  and ALTER MODIFY its scanned row's, LOAD DATA its batch offset, `SetWarningRowOffset`);
   `DB.Exec`/`Query`
   bind a collector for session statements and store the conditions in the
   session (`pkg/engine/diagnostics.go`), except for SHOW WARNINGS/ERRORS/
   COUNT, which read them. The protocol records errors
-  (`Session.RecordError`), words conditions with its error mapping
+  (`Session.RecordError`, after the warnings the failed statement
+  raised, `recordFailureConditions`), words conditions with its error mapping
   (`SetConditionFormatter`, `mysqlErrorText`) and sends the count in OK/EOF
   packets. A new lenient path (a value changed instead of an error)
-  should call `noteWarning` with the strict error. Conversions used only
+  should call `noteWarning` with the strict error. A row's conditions
+  naming a column are put in the statement's assignment order when its
+  row number changes (`setWarningColumns`, `sortRowConditions`), as MySQL
+  stores fields one by one; an INSERT's 1048 is noted once per column
+  (`insertNullToImplicitDefault`, `noteWarningOnce`). Conversions used only
   for lookups use `quietArithmeticOperand`.
 - **MySQL sessions and dumps** — `engine.Session` (attached per MySQL
   and native-protocol connection with `engine.WithSession`) holds `FOREIGN_KEY_CHECKS` and
@@ -897,7 +1089,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   uncached, by `query.ParseWithVariables` (`runStatement`), which turns
   `@v` into its value (unset: NULL) and session-set `@@v` (e.g. the MySQL
   server's `@@version`) into theirs; other `@@v` (any `session.`/`global.`
-  scope) evaluate to the defaults in `systemVariableValue`. When every
+  scope) evaluate to the defaults in `systemVariableValue`, falling back to MySQL
+  8.4's own defaults (`mysqlVariableDefaults`, generated from a MySQL
+  server; listed by SHOW VARIABLES, in byte order of names, switches
+  ON/OFF by `mysqlBooleanVariables`). When every
   assignment of a SET parses as `name = expression`
   (`SetVarStmt.Assignments`), user variables get the evaluated value
   (`DB.setAssignmentValue`, so subqueries and functions work); other SET
@@ -907,17 +1102,34 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   session variables keep their value in `Session.systemVars`
   (`setSwitchLocked`'s default; ON/OFF are 1/0), SET GLOBAL/PERSIST
   leaves the session alone (`globalScope`), and `sessionReadOnlyVariables`
-  are 1621. sql_require_primary_key refuses CREATE TABLE without a primary
+  are 1621. Names outside MySQL 8.4's variables are 1193, read or SET
+  (`catalog.IsSystemVariable`, `mysqlVariableNames`, generated from a
+  MySQL server; removed ones old drivers read, `legacyVariableNames`,
+  still answer, read and SET), and integer variables check SET values against their
+  ranges (`catalog.IntegerVariableValue`, `mysqlIntegerVariables`: 1232,
+  clamped with 1292), switches take 0, 1, ON or OFF
+  (`catalog.BooleanVariableValue`: 1231, a fraction 1232), ENUM variables
+  their names or indexes (`EnumVariableValue`, `mysqlEnumVariables`),
+  optimizer_switch/optimizer_trace merge flag items into the current value
+  (`FlagSetVariableValue`), and block_encryption_mode, which AES_ENCRYPT
+  reads (`catalog_aes_modes.go`), only MySQL's modes; scope comes first
+  (`catalog.VariableScopeError`, the generated
+  `catalog_mysql_variable_scopes.go`: 1229/1228/1238; `variableScope`
+  needs the scope word followed by '.' or a space). sql_require_primary_key refuses CREATE TABLE without a primary
   key and DROP PRIMARY KEY (3750, `requirePrimaryKey`). `SELECT @...` is
   executed by the engine, not answered by the protocol.
   MySQL protocol sessions (`updateSetIsSequential`) refuse a subquery of
   UPDATE/DELETE/INSERT ... VALUES that reads the changed table outside a
-  derived table (1093, `targetTableInSubquery`,
+  derived table (1093 naming the table's alias when it has one,
+  `targetTableInSubquery`,
   `update_target_subquery.go`), before `checkSafeUpdate`.
   `sql_safe_updates` is checked at the top of `DB.Exec`
   (`checkSafeUpdate`, `safe_updates.go`), before ORDER BY/LIMIT rewrites.
   Sessions follow MySQL's transaction rules (`sessionTxnPrologue`,
   `session_txn.go`): COMMIT/ROLLBACK without a transaction are no-ops,
+  AND CHAIN begins the next transaction with the same access mode and
+  RELEASE closes the connection after the answer (`completeTransaction`,
+  `Session.TakeRelease`, read by the protocol's `handleCommand`),
   BEGIN inside one commits it,
   DDL and the rest of MySQL's implicit-commit list commit an open
   transaction first (`causesImplicitCommit`; temporary tables exempt and
@@ -1059,6 +1271,20 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   a new lock drains it, so no write straddles the lock. Waits end after
   50 s (1205) or with the statement's context. Other FLUSH statements, and LOCK INSTANCE FOR BACKUP /
   UNLOCK INSTANCE, are accepted (`FlushStmt`).
+  RESET PERSIST, PURGE BINARY LOGS, ALTER INSTANCE, INSTALL/UNINSTALL
+  PLUGIN|COMPONENT and CLONE are `query.ServerAdminStmt`
+  (`pkg/query/server_admin.go`), answered as a MySQL 8.4 server without a
+  binary log, keyring or clone plugin (`executeServerAdmin`,
+  `pkg/engine/server_admin.go`; RESET PERSIST knows the names SET PERSIST
+  set since start, `DB.persisted`); their errors are `engine.CodedError`,
+  sent with its code and text unchanged.
+  HANDLER statements (`query.HandlerStmt`, `pkg/query/handler.go`;
+  `pkg/engine/handler.go`): a session's open handlers
+  (`Session.handlers`) keep the index read and the order columns' values
+  of the last row (the index's columns, then the primary key's); each
+  READ is a SELECT ordered by them past that position (NULLs first, a
+  keyless table continued by count), and a dropped table's handler
+  closes at its next READ.
   XA transactions (`pkg/engine/xa.go`, parsed by `parseXA`): a session's
   branch (`Session.xa`) is an ordinary transaction while ACTIVE/IDLE;
   `xaRefusesStatement` (in `sessionTxnPrologue`) gives MySQL's 1399 for
@@ -1086,7 +1312,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   LAST_INSERT_ID() keeps generated values only; a keyless table's hidden
   row numbers are not insert ids (`reportedInsertID`).
   `LAST_INSERT_ID(expr)` records expr as the statement's insert id
-  (`catalog.BindExplicitLastInsertID`, bound in `DB.Exec`).
+  (`catalog.BindExplicitLastInsertID`, bound in `DB.Exec`) unless the
+  statement generated one (an ODKU that also inserted rows). INSERT
+  IGNORE ... ON DUPLICATE KEY UPDATE notes the error of an update it
+  skips (1062) and counts it a duplicate (`Result.ignoredUpdates`).
   `LAST_INSERT_ID()`, `ROW_COUNT()`, `FOUND_ROWS()` and
   `DATABASE()`/`SCHEMA()` are session values substituted the same way
   (the literal keeps the function in its `Session` field, typed by
@@ -1112,7 +1341,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `createTableKeyNames` over `CreateTableStmt.KeyOrder`; display and
   `indexNameOnTable` resolution go through the in-table name; DROP INDEX
   resolves through `indexToDrop`, which refuses another table's index of
-  that name with 1091). Statement
+  that name with 1091). A key repeating an earlier explicit key of its
+  kind over the same key parts (prefix and direction) warns 1831
+  (`Catalog.NoteDuplicateIndex`, `NoteDuplicateFullTextIndex`,
+  `catalog_duplicate_index.go`; after each CREATE TABLE key and in
+  `createUserIndex`). Statement
   index snapshots are sorted in MySQL's key order (`sortIndexSnapshots`);
   a UNIQUE key CREATE TABLE defines before the PRIMARY KEY that makes
   its column NOT NULL (KeyOrder's "p:"), or one an ALTER TABLE ADD
@@ -1140,7 +1373,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   for column actions (ALTER COLUMN included) naming no column of the
   table before the statement or one another action changes; a dropped
   index a foreign key needs is checked after every action,
-  `deferredForeignKeyDrop`). A statement MySQL runs as ALGORITHM=COPY
+  `deferredForeignKeyDrop`, used only when another action may give the
+  key an index; otherwise `droppedIndexUnserved` refuses it first). A
+  multi-action statement's errors follow MySQL's phases
+  (`executeAlterTable`): 1828 (`droppedForeignKeyColumn`), 1091, the key loop's 1068, 1072
+  and 1170 (`checkAlterAddedNames`), 1553, 3780 of the table's own and added
+  foreign keys over every MODIFY/CHANGE
+  (`Catalog.ForeignKeyTypesAfterModify`), 1846, 3780 of the keys
+  referencing the table, and an added
+  CHECK's 1054 or a deferred 1846 only after the actions ran, unless an
+  action fails otherwise (row errors yield to them,
+  `alterCopyPhaseError`). Foreign key errors name keys in MySQL's order
+  (`foreignKeysByName`; other tables' keys by table creation,
+  `tableNamesInKeyOrderLocked`). A statement MySQL runs as ALGORITHM=COPY
   (named, ADD FOREIGN KEY with checks on, an enforced ADD CHECK or a
   type change, `checkCopyAlgorithm`, `ColumnTypeRebuilds`) may not
   rename a foreign key's column unless it drops that key (1846,
@@ -1149,9 +1394,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `AlterTableStmt.CopyAlgorithm`); a CHECK dropped twice is dropped once
   (`dropRepeatedCheckDrops`). Generated columns make it a copy too: a
   STORED one added, a generated one changed, a VIRTUAL one added or
-  dropped with actions INSTANT cannot take (`checkCopyAlgorithm`; InnoDB's
-  choice there also depends on rows and existing VIRTUAL columns, the
-  rule is its answer for a table with rows and none).
+  dropped with actions neither INSTANT nor INPLACE takes
+  (`checkCopyAlgorithm`, `inplaceWithVirtualColumns`: non-unique indexes
+  and unvalidated CHECKs are in place, but not next to ordinary columns;
+  a dropped indexed column and a VIRTUAL drop next to only added columns
+  copy; InnoDB's choice also depends on rows, the rule is its answer for
+  a table with rows).
+  ALGORITHM=INSTANT/INPLACE and LOCK=NONE are checked against InnoDB's
+  online DDL matrix for a table with rows (`checkOnlineDDL`,
+  `onlineActionLimit`, `pkg/engine/online_ddl.go`; column changes
+  classified by `Catalog.ColumnAlterKind`), before `checkCopyAlgorithm`.
   Catalog changes a failed ALTER must undo record undo entries
   (`undoIndexAttributes` for visibility and in-table renames,
   `undoIndexOrder` for `freezeIndexOrderLocked`). MODIFY/CHANGE and
@@ -1166,8 +1418,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   DATE/DATETIME/TIMESTAMP is put on the statement's day
   (`timeOnStatementDay`); a DECIMAL/FLOAT(M,D) going to text keeps its
   scale (`scaledNumberText`), an ENUM/SET going to a number is its
-  position/bit mask, and a value becoming the zero date is marked
-  `markRefusedZeroDate`. Every
+  position/bit mask, a number going to DATE/DATETIME/TIMESTAMP is its
+  text (`numberColumnText`: INT 121 is '121', no date), and a value
+  becoming the zero date is marked
+  `markRefusedZeroDate`. A MODIFY that copies the table (a type change,
+  `columnTypeCopied`, or `CopyAlgorithm`) checks the row's other date
+  columns as MySQL's copy stores them (`copiedZeroDateError`,
+  `catalog_alter_copy_zero_dates.go`: 1292 when strict, else 1264 and a
+  zero month or day zeroed, undone through `savedColumnValues`; columns
+  the statement's other MODIFY/CHANGE actions convert are skipped,
+  `BindAlterConvertedColumns`; an enforced ADD CHECK / ALTER CHECK
+  ENFORCED copies too, `validateCheckConstraintsLocked`, and so does
+  an ADD COLUMN of a STORED generated column or of a copying statement,
+  in the backfill scan). Every
   ALTER TABLE runs in an implicit transaction, on `:memory:` databases
   too (`execute`), so a failing action undoes the earlier ones. ALTER INDEX i
   VISIBLE/INVISIBLE (action INDEX_VISIBILITY) sets `IndexDef.Invisible`
@@ -1234,6 +1497,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   sort the entries and merge them with the index while scanning it,
   deleting and writing only what differs in sorted batches
   (`TestReplaceTreeContentsMerges`).
+  DROP COLUMN of a column the statement also adds keeps its indexes
+  whole over the new column (`readdedColumns`, `IndexesOverColumn`).
+  A multi-action ALTER's generated column errors come first: 1221
+  (`catalog.AlterGeneratedDefaultError`), then after 3821 the 3108/3106
+  column walk (`Catalog.AlterGeneratedColumnError`); drops of generated
+  columns run before other drops (`dropGeneratedFirst`), and a key whose
+  columns are all dropped frees its name for an added key
+  (`checkAlterAddedNames`).
   DROP COLUMN keeps a multi-column index over the other columns
   (`Catalog.IndexesNarrowedByDrop`, recreated by the engine after
   `AlterTableDropColumn` with the index's name, options and `Seq`,
@@ -1303,7 +1574,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   character set and found under its collation (`foldedLocate`;
   LOCATE(0x62, 'ABC') is 2, no UTF-8 is 3854, `binarySubstringError`,
   which also covers REPLACE, SUBSTRING_INDEX, LPAD/RPAD, INSERT, TRIM,
-  QUOTE and FIELD of text, `fieldConversionError`), a binary string
+  QUOTE and FIELD of text, `fieldConversionError`; a comparison, IN,
+  LIKE or BETWEEN of a binary literal with text whose collation wins,
+  a character column, CAST AS CHAR or a collation-keeping function of
+  one, `winningText` with `ImplicitText`, is 3854 too,
+  `binaryLiteralConversionError`, IN/LIKE/BETWEEN only for a hex or
+  _binary literal operand, `binaryLiteralShape`), a binary string
   searched compares bytes, and the search's number is then a binary
   string in string functions (`searchedArgument` in `binaryStringExpr`:
   INSERT(LOCATE(0xC3, 0xE2), 1, 1, 0xFF) converts nothing; FIELD by its
@@ -1347,14 +1623,34 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the session's table filter (`Session.SetTableFilter`, set by both
   protocols from `Authenticator.HasAnyPrivilegeOnTable`) limits the
   tables and views it lists to those the user holds some privilege on,
-  as in MySQL. ENGINE reads `InnoDB` for compatibility; TABLE_ROWS is
+  as in MySQL. Its ENUM columns (`informationSchemaEnumColumns`) carry
+  `enumMarker` and sort by member position (`markOrderByFolds`).
+  ENGINE reads `InnoDB` for compatibility; TABLE_ROWS is
   the tree's keys less dead tuples (`estimatedTableRows`).
   COLUMNS and STATISTICS rows are ordered by name within each table,
   ignoring case (`sortInformationSchemaRows`), as MySQL 8 returns them
   without ORDER BY; SHOW COLUMNS orders by ORDINAL_POSITION. `COLLATIONS` and
-  `COLLATION_CHARACTER_SET_APPLICABILITY` list the common utf8mb4
-  collations plus every declared one (`reportedCollations`), so joins on
-  TABLE_COLLATION keep every table; `KEYWORDS` is `query.Keywords()`.
+  `COLLATION_CHARACTER_SET_APPLICABILITY` list MySQL 8.4's collations
+  (`mysqlCollations`, with `mysqlCharacterSets` for CHARACTER_SETS,
+  `catalog_mysql_charsets.go`, generated from a MySQL server) plus every
+  other declared one (`reportedCollations`), so joins on
+  TABLE_COLLATION keep every table (columns of other character sets are
+  still stored as utf8mb4); `KEYWORDS` is MySQL 8.4's list (`query.MySQLKeywords`,
+  `mysql_keywords.go`, generated from a MySQL server; not the lexer's
+  `query.Keywords()`).
+  InnoDB's tables are `innodbTableResult`
+  (`catalog_information_schema_innodb.go`, columns and INNODB_METRICS
+  rows generated from a MySQL server in `catalog_innodb_tables_data.go`;
+  ST_SPATIAL_REFERENCE_SYSTEMS from the embedded
+  `st_spatial_reference_systems.tsv.gz`, `catalog_spatial_srs_table.go`).
+  performance_schema tables without instrumentation are
+  `query.PerformanceSchemaTables` (columns only), read through
+  information_schema by `stripSchemaQualifiers`.
+  The *_EXTENSIONS tables, VIEW_ROUTINE_USAGE, USER_ATTRIBUTES,
+  INNODB_FT_DEFAULT_STOPWORD and the empty role, PROFILING and
+  OPTIMIZER_TRACE tables are `informationSchemaMoreResult`
+  (`catalog_information_schema_more.go`; the extension tables project the
+  TABLES, COLUMNS and STATISTICS rows).
   `mysql.user` (kept qualified by the parser and `stripSchemaQualifiers`)
   is served the same way from `Catalog.SetAccountLister`
   (`catalog_mysql_user.go`; the MySQL server sets the authenticator's
@@ -1372,7 +1668,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `bindStatementClock`, lent to parallel workers with the subquery cache)
   gives NOW()-family functions the statement's start time in the session's
   zone (`SET time_zone`, `Session.timeZone`, `engine.ParseTimeZone`;
-  SYSTEM is `Options.DefaultTimeZone`, UTC by default), and
+  SYSTEM is `Options.DefaultTimeZone`, UTC by default, also CONVERT_TZ's
+  'SYSTEM', `catalog.SetSystemTimeZone`), and
   UNIX_TIMESTAMP/FROM_UNIXTIME read date-times in it. Unbound code uses
   UTC. The statement clock also holds the statement's RAND(N)
   generators (`catalog_rand_seeded.go`, MySQL's my_rnd; RAND(col) is
@@ -1388,14 +1685,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   single-table SELECT over a base table or a registered result set before
   reading, with MySQL's 1054 text naming the clause; joins check
   their qualified names against base and derived tables and views with
-  named columns (`checkJoinColumnRefs`), and ORDER BY/GROUP BY positions past a
+  named columns (`checkJoinColumnRefs`; bare names in ON, WHERE and the
+  select list too when every source's columns are known), and ORDER BY/GROUP BY positions past a
   star-free select list are 1054 (`checkOrdinalRefs`, before
   `resolvePositionalRefs`; over a view or derived result,
   `applyOuterQuery` checks names and positions against its columns,
   `checkSourceColumnRefs`, `checkOrdinalRefsOver`; a SELECT alias there
   is no name for its WHERE or select list, 1054 as in MySQL, worded
   'window partition by' / 'window order by' inside a window,
-  `windowClauseNaming`); a USING
+  `windowClauseNaming`, while a nested query of a later item, HAVING or
+  ORDER BY reads it as its expression, `substituteNestedAliasRefs`); a USING
   column missing on either side of its join is 1054 'from clause'
   (`usingColumnMissing`); elsewhere names
   resolve per row (so an unknown name with no row read is not reported).
@@ -1406,7 +1705,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`jsonIntCondition` in `evalConditionOperand`: true 1, false/null/
   arrays/objects 0), while WHERE/NOT/AND/OR/IS TRUE count every JSON value
   but the number 0 as true (`JSONConditionValue`, `jsonLogicalOperand`,
-  JSON columns included). A DATE/DATETIME/TIME-typed condition is its
+  JSON columns and COALESCE/IFNULL of JSON values, `jsonChoice`,
+  included). A DATE/DATETIME/TIME-typed condition is its
   number (`temporalTruth`; WHERE through `TemporalNumber` in
   `evaluateWhere`): '00:00:05' is true. Otherwise a condition's value is true when it is a non-zero
   number; a string counts by the number at its start (`stringTruthy`:
@@ -1420,14 +1720,59 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   temporal column an integer bound that names no date is the zero date
   (`zeroDatetimeText`), and so is a text bound next to a
   DATE/DATETIME/TIMESTAMP column (`noDateBound`; index ranges skip such
-  bounds, `noDateBetweenBound`).
+  bounds, `noDateBetweenBound`; a text value BETWEEN such a column and
+  text or NULL compares date-times too, `textBetweenDateColumns`, and
+  another column's text compared with one that names no date is the zero
+  date, `noDateTextComparand`: s >= d is false for 'abc'; a character
+  column IN a list with such a column compares the list as date-times,
+  `textInDateColumnList`: s IN (d, 'x') holds for 'abc'; a string IN a
+  list mixing numbers with one compares its text as a string,
+  `mixedInWithDateColumn`, and a number its number; next to text
+  bounds a JSON extraction is its JSON text, `betweenExtractionTexts`:
+  '"v"' BETWEEN 'a' AND 'z' is false; the three operands' collations
+  aggregate, a binary or JSON column, `DeclaredBinaryColumn`, winning
+  over a folding one unless one names its collation), but only when another bound converts
+  to the column's type: with none converting (numbers naming no date, 0,
+  another column, even a DATE one) and not all bounds strings the column
+  compares as its number with doubles (`dateColumnBetweenNumbers`,
+  MySQL's convert_constant_item: d BETWEEN 0 AND 99999999999999 holds).
   GREATEST/LEAST with a DATE/DATETIME/TIMESTAMP argument
   (`query.TemporalTypeEvaluator`, `EvalContext.TemporalType`) compare
   every argument converted to that type and return one
-  (`temporalExtreme`, `pkg/query/temporal_extreme.go`; a value that is no
-  date is skipped); of TIME values only they are a TIME
-  (`temporalExprBase`, `temporalExpr`); with a DOUBLE argument they compare numbers as
-  doubles (`doubleExtremeArguments`).
+  (`temporalExtreme`, `pkg/query/temporal_extreme.go`; with an argument
+  that is no date LEAST compares the texts, while GREATEST compares the
+  dates, that argument the zero date, and writes the result with the
+  function's digits: six for a string or DOUBLE argument, a DECIMAL's
+  scale; of a date column and a non-temporal argument they are a
+  string whose number, in arithmetic, IN lists with numbers and BETWEEN
+  with a number bound, is the chosen date's DOUBLE or 0,
+  `mixedTemporalExtreme`, `mixedExtremeNumber`, the engine's
+  `mixedTemporalExtremeDecl`); of TIME values only they are a TIME
+  (`temporalExprBase`, `temporalExpr`), of a TIME and other values a
+  VARCHAR of the chosen argument's text, compared as strings
+  (`mixedTimeExtreme`: LEAST(TIME'00:00:00.0000', 0) is '0'); with a DOUBLE argument they compare numbers as
+  doubles (`doubleExtremeArguments`); with a JSON argument they compare
+  every argument as text, a JSON one as its JSON text (`jsonExtreme`:
+  LEAST(5, j->'$.k') of "v" is '"v"'). SUM/AVG/STD/BIT_* of a temporal
+  expression (DATE(d), d + INTERVAL, CAST AS DATE, GREATEST/LEAST with a
+  temporal argument, COALESCE/IFNULL of temporal values) add its number
+  as of a temporal column (`enumAggregatesAsNumbers`' `isTemporalExpr`;
+  a DISTINCT aggregate reads GREATEST/LEAST/COALESCE/IFNULL as text).
+  SUM/AVG/STD/VARIANCE(DISTINCT) key text values by the number they read
+  as (`distinctNumberKey`: SUM(DISTINCT CONCAT(d)) adds 2024 once), as
+  MySQL's DISTINCT tree holds the sum's type. A DATE/DATETIME/TIME column
+  divided is a DECIMAL of its fractional digits (`TemporalColumnFrac` in
+  `internalDecimalFrac`: d / 3 exact, 1 / d zero; its result scale too,
+  `decimalScaleOf`, next to a DECIMAL, in a division or with digits of
+  its own: CONCAT(d % b) is 1.00, d + 1 stays an integer). SUM/AVG of
+  DATE_ADD/DATE_SUB/ADDDATE/SUBDATE of a string literal read its
+  date-time number as a DOUBLE (`stringDateArithmetic`). -d of a temporal
+  column or expression is a DOUBLE (`UnaryExpr.Evaluate`,
+  `temporalOperand` in `approximateExpr`: JSON_ARRAY(-d) is
+  [-20240131000000.0]). GROUP_CONCAT writes an IF/CASE/IFNULL/COALESCE
+  of exact numbers at the expression's scale, the widest branch's
+  (`branchFieldText`, `query.WidestBranchScale`), as MySQL's field holds
+  it, while CONCAT keeps each branch's own.
 - **Text in arithmetic** — + - * with a text operand (string, StringBox,
   bytes; typed so for a string function's result or MOD() of one too,
   `approximateExpr` through `TextTypedExpression`) are DOUBLE in MySQL: no exact BIGINT/UNSIGNED result and no 1690
@@ -1448,7 +1793,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (MySQL's M_PI/180 in double), not x * Pi / 180. A time alone is no
   date (`parseFlexibleTimeAny` has no "15:04:05" layout: DATE('10:30:00')
   is NULL; CAST of a TIME-typed value to DATETIME/DATE is today's date plus
-  it, `TimeAsDatetime`; date functions' TIME-typed arguments too,
+  it, `TimeAsDatetime`; so is a TIME compared with a DATE/DATETIME or
+  beside one in GREATEST/LEAST, `timeBesideDate`, `timeAgainstDate`;
+  date functions' TIME-typed arguments too,
   `timeAsDateArguments`; a DATE-typed argument of a TIME function is midnight,
   `dateAsTimeFunctions`, while date text is its leading number, MINUTE('2024-02-29')
   is 20); TIME functions read it with `parseTimeValue`, and with
@@ -1462,7 +1809,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   "n:" key), IN subqueries and BETWEEN compare a number with a
   non-numeric string as its leading number (`predicateCompare`, with
   `arithmeticOperand`; 0 = 'abc' and 1 = '1abc' are true), as MySQL
-  does; an integer compared with an integer string compares exactly
+  does (a comparison's string literal or parameter is converted once per
+  statement and warns once, `ConstantComparand`, kept in the warning
+  sink); an integer compared with an integer string compares exactly
   (`integerComparand`), as an index lookup does: through doubles,
   BIGINT ids past 2^53 matched their neighbours on scans. Sorting, MIN/MAX and grouping keep `compareValues`. SUM/AVG
   (every path: grouped, fast path, window frames) read values through
@@ -1479,7 +1828,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     INSERT IGNORE and LOAD DATA IGNORE/LOCAL, which store NULL. The engine
     binds the mode per statement (`strictDivisionStatement` in
     `DB.execute`/`DB.query`, `catalog.BindStrictDivision`; lent to
-    parallel workers with the clock); evaluation outside a bound statement
+    parallel workers with the clock; a session whose sql_mode lacks
+    ERROR_FOR_DIVISION_BY_ZERO gets NULL with no warning or error,
+    `SQLModeFlags.NoDivisionByZeroCheck`); evaluation outside a bound statement
     (catalog-level calls) is strict, so catalog tests may still use `1/0`
     as an error guard for lazy COALESCE/CASE/IF. Engine-level tests that
     need an erroring expression in a query use `CAST(CONCAT('x', e) AS
@@ -1498,7 +1849,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     ONLY_FULL_GROUP_BY is enforced for MySQL protocol sessions whose
     sql_mode has it (`catalog_group_check.go`, `checkOnlyFullGroupBy`:
     1055/1140 from definitions and the statement only, functional
-    dependencies as MySQL proves them); embedded calls are not checked.
+    dependencies as MySQL proves them; a nullable UNIQUE key counts once
+    a WHERE, inner ON or, for its null-supplying table, outer ON rejects
+    NULL for its columns, `nullRejectedColumns`; set operation branches
+    of derived tables and CTE bodies too, `setOpBlocks`,
+    `checkCTEGroupBlocks`); embedded calls are not checked.
   - **Strict mode** — sessions are strict (STRICT_TRANS_TABLES) until
     they set sql_mode (SET x = DEFAULT restores the server's value:
     `setAssignmentValue` passes "DEFAULT"; `@@GLOBAL.x` reads the
@@ -1533,7 +1888,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `query.CharsetCastEvaluator`, `SQLModeFlags.NotStrict`, bound for
     queries too). CONVERT(x USING cs) and CAST(x AS CHAR CHARACTER SET
     cs) are a CastExpr with `Charset` (and `Using`): cs's default
-    collation (`castCharsetCollation`), characters cs lacks become '?'
+    collation (`castCharsetCollation`; COLLATION()/CHARSET() report cs's own collation,
+    `ReportedCollationName`, `namedCharsetCollation`; USING binary is CAST AS
+    BINARY), characters cs lacks become '?'
     and a binary string's bytes are read in cs (`charsetRoundTrip`,
     `pkg/charset`); storage stays UTF-8, so HEX of a latin1 or ucs2
     result shows UTF-8 bytes. Date and time functions returning NULL for an argument they
@@ -1545,7 +1902,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     functions MySQL ends at a NULL argument skip the rest
     (`nullStopFunctions`, `pkg/query/null_argument_stop.go`, MySQL 8.4's
     list function by function: ROUND, REPEAT, IN lists and DIV read
-    every argument); ELT and MAKE_SET evaluate only the strings chosen
+    every argument; JSON functions by argument position, `jsonNullStops`:
+    a NULL document or path stops, a NULL value to set does not); ELT and MAKE_SET evaluate only the strings chosen
     (`choiceArgumentSkipped`). The query package reports its conversions through
     `query.ConversionNoter` (the catalog's EvalContext): integer
     parameters read from text (`noteIntegerTruncation`). MySQL reads
@@ -1556,7 +1914,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     CAST AS DECIMAL warns DECIMAL with the text as given and reads a
     TEXT/BLOB column quietly, 1366 without a number, `decimalCastText`,
     `query.LOBColumnEvaluator`). Queries a data
-    change runs for itself (`withinDataChange`: UPDATE/DELETE ... LIMIT's
+    change runs for itself (a join's main table read whole forwards a
+    refused conversion of its own conditions to the strict binding when
+    MySQL reads it first, its filter estimate leaving at most one row,
+    `mainTableRowFilter`, `condFilter`; `withinDataChange`: UPDATE/DELETE ... LIMIT's
     row pick, INSERT's WITH query) keep its strict binding in `DB.query`. DECIMAL writes note rounded digits (`decimalRounded`, note 1265;
     `lenientDecimalText` for '2.25abc').
   - **Collations** (`catalog_collation.go`). Strings compare byte-wise
@@ -1614,7 +1975,26 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     for IN lists mixing them, `joinColumnsFold` for joins; a folded
     '-2' is no number); `BINARY x` and
     `COLLATE utf8mb4_bin` force byte-wise. Both parse to the function
-    `query.CollateFunction`. Folding is applied by `BinaryExpr`, `InExpr`
+    `query.CollateFunction`. In MySQL sessions an unknown collation is
+    1273 and a string literal of another character set than the
+    collation's (introducer, binary for hex, else the connection's) 1253
+    (`EvalContext.CheckCollate`, `catalog_collate_check.go`; columns are
+    not checked, as they are stored as utf8mb4). Comparisons whose
+    collations do not aggregate are 1267, or 1270 for three operands
+    (`checkCollationMix`, `catalog_collation_mix.go`, a port of
+    DTCollation::aggregate over the operands' collations and
+    derivations: comparison operators, LIKE, IN, BETWEEN, STRCMP, in
+    whole SELECTs and through `CheckDataChangeCollationMix` in
+    UPDATE/DELETE; MySQL sessions only; string functions' result
+    aggregation too, `stringResultOperands` over
+    `stringResultArguments`, numbers NUMERIC latin1 and NULL IGNORABLE
+    binary operands there; a converted string a character
+    set lacks characters of, `query.CharsetHolds`); a column declared in a
+    character set stored as UTF-8 (`ColumnDef.ForeignCharset`,
+    `TableDef.ForeignCharset`, `foreignCollation`) is not checked, as its
+    collation is not MySQL's. A BINARY/VARBINARY/BLOB column (or a string
+    function of one) compares bytes against any implicit collation
+    (`binaryColumnRef`; an IN list with one, `binaryItem`). Folding is applied by `BinaryExpr`, `InExpr`
     (lists), `BetweenExpr` and `LikeExpr` through the optional
     `query.CollationEvaluator` (implemented by `EvalContext`; the column
     lookup runs only once some column folds, `Catalog.foldingCollations`),
@@ -1641,16 +2021,22 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     operations, materialized CTEs) carry per-column collations
     (`cteResultSet.collations`, worked out from the statement by
     `resultCollations`, `catalog_result_collation.go`: column references,
-    COLLATE and collation-keeping string functions) into the ColumnDefs
+    COLLATE and collation-keeping string functions; a set operation's
+    NULL first branch takes a later branch's DECIMAL marker and two
+    DECIMAL markers merge, `mergedDecimalMarker`) into the ColumnDefs
     the outer query evaluates with (`columnsWithCollations`; CAST AS CHAR
     takes the default collation, recursive CTEs their anchor's,
     `executeRecursiveCTE`), and
-    `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. NULLIF compares like = (`nullIfByEquality`). INSTR,
+    `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. NULLIF compares like = (`nullIfByEquality`) and has its first argument's collation (`collationArgs`). INSTR,
     LOCATE, POSITION, FIELD, STRCMP and FIND_IN_SET fold their arguments
     when the first and another compare folded (`foldCollatedArguments`,
     `pkg/query/ast.go`; INSTR/LOCATE/POSITION compare same-byte-length
     stretches, as MySQL's my_instr_mb, `foldedLocate`); REPLACE stays case-sensitive, as in MySQL. GREATEST/LEAST of strings
-    compare folded and return the argument as given (`foldedExtreme`). Regular expression functions
+    compare folded and return the argument as given (`foldedExtreme`; next
+    to numbers every argument compares as its text under the strings'
+    collation, the numbers' positions from `mixedExtremeText`, and the
+    winner's text is returned: LEAST('€', 0) is '€' under
+    utf8mb4_0900_ai_ci). Regular expression functions
     (REGEXP/RLIKE, REGEXP_LIKE/INSTR/SUBSTR/REPLACE) are compiled
     case-insensitively when subject and pattern compare folded and
     match_type has no 'c' (`caseInsensitiveRegexp`, `pkg/query/ast.go`,
@@ -1675,10 +2061,23 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     syntax: hex and _binary literals, CAST AS BINARY, the BINARY
     operator (parsed as COLLATE 'binary'), BINARY/VARBINARY
     columns but not BLOBs, `binaryResultFunctions` and collation-keeping
-    functions of one, `catalog_regexp_charset.go`; the same test,
+    functions of one, `catalog_regexp_charset.go`; an LPAD/RPAD of a
+    constant NULL or negative length, or REPEAT of such a count, is none,
+    as MySQL folds it, `foldsToNullPad`; a string function whose
+    deciding arguments are all NULL is one, `nullStringCall`
+    (CHARSET(LEFT(NULL, 2)) is binary, REGEXP_LIKE(LOWER(NULL), 'a')
+    3995; it gives way to other arguments as a NULL does; IFNULL,
+    COALESCE, NULLIF and IF fold to a NULL constant; a search
+    function's number inside a string function takes the searched
+    string's character set, `searchedArgument`, while REGEXP_REPLACE's
+    result is neither, matched against both); the same test,
     `IsBinaryString`, makes LIKE match bytes and CHARSET()/COLLATION()
     'binary'). MySQL refuses it when
-    the statement is resolved; here only a call that runs fails. ORDER BY
+    the statement is resolved; here a SELECT without FROM is checked
+    whole before it runs (`checkConstantRegexpCharsets`,
+    `catalog_regexp_resolve_check.go`: calls a CASE, MAKE_SET or NULL
+    argument skips, subqueries without FROM), otherwise only a call that
+    runs fails. ORDER BY
     of joins, grouped queries (`markGroupOrderByFolds`, through the grouped
     resolver, so ORDER BY 1 counts; grouped joins call it from
     `executeSelectWithJoinAndGroupBy`) and derived results
@@ -1699,15 +2098,38 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (`widenSetOpDates` before keying in `unionOf` and the streamed
     chain; derived ones by `setOpDateWidening`,
     `catalog_set_op_dates.go`, which types columns from the statement:
-    column references, CAST, NULL, and temporal expressions through the
+    column references, MIN/MAX of one, CAST, NULL, and temporal
+    expressions through the
     engine's `staticTemporalType`, `catalog.SetTemporalExprTyper`; at the
     top level `commonSetOpType` reads a `temporalDecl`'s static type;
-    `TestSetOpDatesCompareAsDatetime`). Sides of DATETIME/TIME types of
+    `TestSetOpDatesCompareAsDatetime`); not when a branch anywhere in the
+    operation makes the column a string or a number, since MySQL types
+    the columns over all branches at once (a side that is itself a set
+    operation enters `commonSetOpType` with its TEXT type's length in
+    characters, `mergedSetOpSide`, and binary types merge by bytes,
+    `binarySetOpType`; a right side that is a set operation joins its
+    branches' types left to right, `foldedRightSetOpType` over
+    `Rows.setOpLeaves`/`staticSetOpLeaves`, and a parenthesized set
+    operation without ORDER BY/LIMIT is combined as the enclosing one's
+    nodes, `inlinedSetOpBranch`; `setOpTreeColumns`,
+    `catalog_set_op_text_dates.go`: `noWiden`, and `str` for a column
+    that is a string over the whole tree, whose numbers every node turns
+    into text with their own branch's digits, `branchStoredText`;
+    recorded for each inner node in the call's subquery cache by
+    `noteSetOpRoot`; the engine passes them down, `unionOfIn`,
+    `unionNode.widen`; a parenthesized branch run on its own still
+    widens; a hybrid item's TIME value there is the zero date-time with
+  1292, `HybridSetOpItems`/`HybridTimeAsDatetime`, as MySQL stores it
+  through its text). Sides of DATETIME/TIME types of
     different fractional digits are padded to the wider type's
     (`PadTemporalDigits`): DATETIME UNION DATETIME(3) keeps
     '... 00:00:00.000' once. The engine's set operation sort orders TIME
     texts as durations (`catalog.CompareTimeTexts` in
-    `compareUnionValues`). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
+    `compareUnionValues`); in MySQL sessions it leaves ties as filesort
+    of the temporary table does (`catalog.FilesortTemporaryOrder` from
+    `applyUnionOrderBy`, `unionOrder.filesortShape`: std::sort, the
+    bounded queue with a LIMIT, records within the sort buffer, text keys
+    only up to 100 rows). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
     `DB.executeUnion`, whose UNION de-duplicates through
     `distinctSetOpRows`, `set_op_dedupe.go`, and derived `executeCTEUnion`) compare and sort the
     columns that fold folded (`setOpFolds`, from the first branch's
@@ -1772,7 +2194,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `1 /*!80000+1*/` is `1 +1`), and each version not followed by
     whitespace is warning 4164, added when the statement's warnings are
     collected (`withParseWarnings`, `query.VersionCommentWarnings`), so a
-    cached parse still warns.
+    cached parse still warns. Deprecated type and character set syntax
+    (display widths, ZEROFILL, float digits, YEAR(4), utf8/utf8mb3 names
+    and collations, NATIONAL types) warns the same way, from the tokens
+    (`query.DeprecationWarnings`, `DeprecationWarning` carries the code).
   - **LIKE escapes** — the default escape character is the backslash
     (`EvalLike`; ESCAPE '' turns escaping off), and the lexer keeps `\%`
     and `\_` in string literals as two characters, as MySQL does, so
@@ -1829,16 +2254,21 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     keyword is followed by `(` in an expression. The common MySQL scalar set
     is implemented — see `integration/mysql_compat_functions_test.go`.
     Logical `a XOR b` parses (between OR and AND,
-    `parseXor`) to the function XOR. Predicates (IN, BETWEEN, LIKE, REGEXP, MEMBER OF;
+    `parseXor`) to the function XOR, which returns a Go bool like AND/OR
+    (JSON true/false). Predicates (IN, BETWEEN, LIKE, REGEXP, MEMBER OF;
     `parsePredicate`) bind tighter than comparisons: `a = b IN (0)` is
     `a = (b IN (0))`. A hex literal as a condition is its number
     (`evalConditionOperand`), and so is an IF/CASE choosing one in
-    operators, conditions and `hexNumberFunctions` (`hexBranchOperand`,
+    operators, conditions, IN lists, BETWEEN, `hexNumberFunctions` and
+    integer parameters (`hexBranchOperand`, ELT's chosen argument too,
+    `eltCall`,
     `pkg/query/chosen_branch.go`: the operand becomes the literal, or a
     copy whose conditions are the truth values they gave, so none runs
     twice; arithmetic reads the chosen literal as a DOUBLE,
     `chosenHexAsDouble`, and a bytewise bit operator, `bitOpBytewise`,
-    the IF/CASE's bytes through CAST AS BINARY, `branchAsBinary`; NULLIF
+    the IF/CASE's bytes through CAST AS BINARY, `branchAsBinary`; a hex
+    literal IN a list mixing numbers and strings compares each item by its
+    type; NULLIF
     of a hex literal is the literal when it is not NULL); date functions read an IF/CASE argument through its chosen
     branch (`chosenBranchDateArgs`, MySQL's get_date; TIME() only for a
     DATE branch, which is midnight, `isChoice`). A CTE's main query may be a set
@@ -1847,7 +2277,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     real table named dual usable in joins); `REGEXP_SUBSTR`/`REGEXP_INSTR`
     live in `catalog_eval_regexp_mysql.go` (character positions, match
     types c/i/m/n/u). Hex and bit-value literals (`0x41`, `x'41'`,
-    `b'1'`) parse to a `*query.StringLiteral` with `Hex` set: a binary
+    `b'1'`) parse to a `*query.StringLiteral` with `Hex` set (not
+    `_binary X'41'`, a binary string with `Introducer` "_binary", which
+    `exprToSQL` stores as `_binary X'..'`): a binary
     string, read as an unsigned number (`HexNumber`) only by arithmetic and
     numeric comparisons (`query.NumericHexOperands`), numeric columns
     (`hexForColumn` on INSERT/UPDATE/DEFAULT/PK keys) and numeric CASTs
@@ -1872,7 +2304,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `alias.column` references to either are rewritten. A JSON_TABLE column
     named like a column of that table is stored as `jtalias\x1fname`.
     Column values convert like MySQL (wrong type or non-scalar: ON ERROR,
-    default NULL). `[INNER] JOIN` without ON is a cross join.
+    default NULL; ERROR ON ERROR/EMPTY gives MySQL's 3156, 3665, 3666 and
+    3669, `jsonTableColumnValue`; repeated column names are 1060,
+    `duplicateJSONTableColumn`). `[INNER] JOIN` without ON is a cross join.
+    A document reading an outer query's column is substituted like any
+    outer reference (`resolveOuterRefsInDerived`; bare names through
+    `outerUnqualifiedNames`, JSON_TABLE columns counted by
+    `queryScopeColumns`).
     `LATERAL (SELECT ...) alias` (`TableRef.Lateral`) is expanded by the
     same pass (`expandOneLateral`; `mergeLateral` is shared): the subquery
     runs per row of the one earlier table it references, with that row's
@@ -1887,7 +2325,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   BIGINT 20, DATETIME(3) 23, DECIMAL(p,s) p+2), which also sets their
   wire metadata and view column types; TEXT columns count their byte
   limit as characters (TEXT 65535) and results past 16383 characters are
-  LONGTEXT, while CTAS makes an expression's VARCHAR/VARBINARY over 512
+  LONGTEXT (hinted `LONGTEXT(n)`, `longTextDecl`, so the wire length and
+  set operation merges keep n; stored types drop it, `plainLongText`;
+  text BLOB wire lengths are byte limits times the result set's longest
+  character, `blobResultLength`), while CTAS makes an expression's VARCHAR/VARBINARY over 512
   characters TEXT/BLOB (`ctasWideStringType`), as MySQL does. Predicates and integer functions
   are declared by `integerResultType` (`integer_result_type.go`): BIGINT
   on the wire, int (`intDecl`) or bigint in CTAS by MySQL's widths;
@@ -1895,8 +2336,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `doubleAggregate`; float arguments are DOUBLE params);
   integer + - * by MySQL's display lengths (`integerArithmeticLength`,
   int up to 11; temporal columns by their number's digits,
-  `arithmeticOperandLength`; BIGINT UNSIGNED with an UNSIGNED operand or
-  literal, `unsignedIntegerExpr`, `unsignedLiteral`), binary strings for CAST AS BINARY and string
+  `arithmeticOperandLength`; unsigned with an UNSIGNED operand or
+  literal, `unsignedIntegerExpr`, `unsignedLiteral`, UNSIGNED columns by
+  their digits, `unsignedColumnLength`, signed columns then without the
+  sign, `signDropped`), binary strings for CAST AS BINARY and string
   functions of a binary operand (`binaryOperand`), numeric functions and COALESCE/IF/CASE branches by
   `expression_result_types.go` (window ranking functions BIGINT UNSIGNED;
   FLOOR/CEIL of exact numbers evaluate to int64, `query.exactFloorCeil`) (`integerFunctionLength`,
@@ -1929,9 +2372,21 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `capGroupConcat`; embedded calls without a session are not cut) and
   collation_connection when set (`BindConnectionCollation`: the fold of
   literal-only comparisons, `Catalog.literalFold`) and
+  div_precision_increment (`SQLModeFlags.DivPrecisionIncrement`, read by
+  `catalog.DivPrecisionIncrement` and `query.DivPrecisionIncrement`: the
+  digits / and AVG add, never a literal 4) and
   default_week_format (`BindDefaultWeekFormat`, WEEK(date)'s mode; lent
-  to parallel workers with the clock) and the sql_mode switches the
-  evaluator reads (`BindSQLModeFlags`: NO_UNSIGNED_SUBTRACTION through
+  to parallel workers with the clock) and lc_time_names
+  (`BindLCTimeNames`, `catalog_locale.go`: the month and weekday names of
+  DATE_FORMAT, DAYNAME and MONTHNAME from `mysqlLocales`, generated from a
+  MySQL server; SET checks it by name or id, `lcTimeNamesValue`, as
+  `sqlModeValue` reads sql_mode's bit mask and `numericCharsetValue`
+  collation ids) and the sql_mode switches the
+  evaluator reads (`BindSQLModeFlags`: ALLOW_INVALID_DATES in
+  `normalizeTemporalValue`, `temporalParts.invalidDay`, date functions
+  still read such dates as no date; HIGH_NOT_PRECEDENCE and REAL_AS_FLOAT
+  reach the parser as `ParseOptions` through `Session.parserModes`, and
+  REAL is stored as FLOAT, `EngineDialectText`; NO_UNSIGNED_SUBTRACTION through
   `query.UnsignedSubtractionEvaluator`, TIME_TRUNCATE_FRACTIONAL in
   `normalizeDatetimeText`/`normalizeTimeColumnValue`). max_execution_time
   (or a `/*+ MAX_EXECUTION_TIME(n) */` hint) gives a top-level SELECT a
@@ -1943,9 +2398,28 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`systemVariableScope`), and the column keeps the text as written
   (`selectItemText`, and `parseSelectItem` for substituted session
   variables).
+- **Expression typing cost** — typing walks (`decimalScaleOf`,
+  `integerOperand`, `stringOperandLength`, `derivedResultSource`) must
+  not ask the same subtree twice per level: a nested shape then costs
+  2^depth (derived tables are memoized per select node,
+  `derivedMemoKey`; COALESCE measures each argument once), and parser
+  look-aheads that backtrack keep what they parsed (`keepLookahead`,
+  `takeLookahead`). The outer-reference resolver returns a nested
+  subquery's own node when nothing in it changed (`subqueryChanged`):
+  caches keyed by the node missed every copy, and nested IN/EXISTS ran
+  2^depth times; a CTE's collations come from its materialized result
+  before its view registration (`refColumnCollations`), and a view's
+  column origins reuse its body's (`derivedColumnOriginsOf`).
+  `TestNestedExpressionCost` covers the known shapes.
+- **CTEs naming themselves** — a CTE whose body reads its own name
+  without a UNION is 3573 under RECURSIVE; otherwise the name is the
+  table of that name, so the body is materialized before the CTE exists
+  (`ExecuteCTE`): registered as a view, it was inlined into itself until
+  the stack overflowed.
 - **Recursive CTE members** — `recursiveCTEMembers` flattens the UNION;
   members reading the CTE are recursive (`selectReadsTable`), run per
-  iteration after the anchors; LIMIT/OFFSET over the UNION cap the rows,
+  iteration after the anchors (naming the CTE once, in their FROM
+  clause: 3577, `recursiveTableReadOnce`); LIMIT/OFFSET over the UNION cap the rows,
   ORDER BY over it is 1235 and an aggregating recursive member 3575
   (`selectAggregatesOrWindows`). A recursive member's values are not
   fitted to the anchor's column widths (MySQL's 1406).
@@ -1983,19 +2457,38 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   window functions, select-list subqueries and WHERE subqueries reading
   the written table refuse writes as in MySQL (`query.ViewWriteBlockers`,
   `query.SubqueryTablesIn`);
-  `information_schema.VIEWS.IS_UPDATABLE` uses `viewUpdatableLocked`. WITH
+  `information_schema.VIEWS.IS_UPDATABLE` uses `viewUpdatableLocked`
+  (a view reading no column is NO); WITH CHECK OPTION of a view
+  `Catalog.QueryUpdatable` refuses is 1368 (`checkOptionTarget`). WITH
   CHECK OPTION (`Catalog.ViewHasCheckOption`, from the stored text) is
   checked before the write: INSERT rows by substituting their values and
   defaults into the composed WHERE, UPDATE by probing for a matched row
   that fails it after SET (`checkViewInsert`, `checkViewUpdate`; 1369;
   with IGNORE the INSERT drops such rows and the UPDATE ANDs the
-  condition into its WHERE).
+  condition into its WHERE). The condition follows MySQL's modes through
+  a chain of views (`viewCheckCondition`, `Catalog.ViewCheckOption`):
+  CASCADED checks its WHERE and every view's below, LOCAL its own, a view
+  without one only what a CASCADED view above asks; the error names the
+  view written, and a literal its column refuses in a strict statement
+  is left to the write's own error, which MySQL reports first
+  (`refusedValue`), and so is an earlier row's refused value or
+  duplicate key (`earlierRowFails`: MySQL checks each row just before
+  writing it). A REPLACE through a view that would replace a row the
+  view's WHERE hides is 3059 (`checkViewReplace`, after the check option),
+  and the check reads values as their columns store them (`storedValues`).
+  ON DUPLICATE KEY UPDATE through such a view checks the proposed row and,
+  when it meets a key, the updated row (`rowKeyMatch`); a multi-table
+  UPDATE may write a view over inner joins, whose tables are joined in its
+  place (`spliceJoinViewTarget`).
   A multi-table UPDATE/DELETE writing a view (a SET or DELETE target)
   replaces that view by its base table named by the view's name or alias
   (`rewriteMultiTableViewUpdate`/`...Delete`, `view_multi_dml.go`): view
   columns become base columns or the view's expressions
   (`requalifiedViewTarget`) and its WHERE is ANDed in; views only read
-  are left to the join. WITH CHECK OPTION is not checked there. A view with an INSTEAD OF trigger for the statement's event
+  are left to the join. A view target's check option is checked over the
+  joined rows after SET (`viewAfterCheck`, only each changed row's first
+  match, `firstJoinedRowsFail`; an ORDER BY ... LIMIT UPDATE probes the
+  rows its limit picks; IGNORE ANDs it into the WHERE). A view with an INSTEAD OF trigger for the statement's event
   keeps the trigger path (`Catalog.HasInsteadOfTrigger`).
 - **View stars** — CREATE VIEW expands `*` and `t.*` of a plain SELECT
   over base tables when the view is created, in its query and stored text
@@ -2017,6 +2510,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   OVER form with a frame always as BETWEEN, `viewWriter.windowText`) and
   the stored text for shapes it does not write (USING/NATURAL, RANGE
   INTERVAL frames, ...);
+  a view with a column list is written from its query parsed again
+  without it (`viewBodyBeforeColumnList`: MySQL keeps the items' own
+  names), the list quoted (`viewColumnListSQL`) and the check option
+  appended;
   ALGORITHM and SQL SECURITY are read back from the stored text
   (`viewAlgorithm`, `viewSecurity`, `catalog_view.go`). An inlined view's
   references by its table's name follow the alias the merge gives it
@@ -2034,7 +2531,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   clause in the error, which the protocol words as MySQL does).
   Missing-table errors are named per statement kind by
   `DB.nameMissingObject` (execute and query paths): add new statement
-  kinds there.
+  kinds there. One named through a schema qualifier is reworded by
+  `DB.qualifiedMissingTable` (`qualified_missing_table.go`, deferred in
+  `DB.Exec`/`DB.Query`): 1049 for a qualifier that names no database,
+  else 1146 naming the qualifier.
 - **Parenthesized queries** — `( query )` at the start of a statement, as
   a set operation's operand, as an INSERT source (`INSERT INTO t (a)
   (SELECT ...)`; a set operation after an INSERT source is wrapped by
@@ -2051,7 +2551,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `*query.SelectStmt`. `x op ANY|SOME|ALL (SELECT ...)` is an `InExpr`
   with `Compare`/`All` set (`= ANY` is IN, `<> ALL` is NOT IN), evaluated
   by `EvalContext.EvalQuantifiedSubquery`; code that copies an `InExpr`
-  must copy those fields. A scalar subquery of more than one column is
+  must copy those fields. A LIMIT in such a subquery's own query
+  expression (through the parser's `__derived_n` wrappers, not real
+  derived tables) is 1235 when parsed (`queryExprHasLimit`), and
+  `IN ((SELECT ...))` is an IN subquery. A scalar subquery of more than one column is
   1241 (`EvalSubquery`). `(a, b) IN (SELECT ...)` is an `InExpr` whose Expr is a
   `*query.RowExpr` (`EvalRowInSubquery`; a cached result of 32+ rows is
   keyed by its most distinct column, `rowInIndex`); `(a, b) op (SELECT x, y)`
@@ -2069,7 +2572,34 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`orderSetOpByExpressions`).
 - **Duplicate table names** — `uniqueTableNames` (`parseFromAndJoins`)
   refuses two tables/views with one alias (or name) in a FROM clause
-  (MySQL's 1066; derived tables exempt, case-sensitive).
+  (MySQL's 1066; case-sensitive), and two derived tables of one alias; a
+  derived table may share a table's alias: `expandSharedAliases`
+  (`catalog_shared_alias.go`, after `expandJoinGroups`) renames it and
+  points t.x at the table of that alias that has x (1052 when both do;
+  t.* is both), and the engine types results through the same rewrite
+  (`catalog.ExpandSharedAliases` in `declaredResultInfoWithOuter`). A derived table or CTE repeating a column name is 1060
+  (`duplicateDerivedColumn`, `cteDuplicateColumn`; the parser's
+  `__derived_n` wrappers exempt).
+- **Identifier names** — names a statement defines are checked after it
+  parses (`identifierNameError`, `pkg/query/identifier_names.go`: 1059
+  past 64 characters, 3061 for SET user variables, 1280/1103 for index and
+  dropped table names ending with a space, 1458 routine, 1102 database; a
+  renamed column past 64 characters is 1166); table names keep the
+  catalog's check (`validateTableName`). Aliases are not limited (MySQL
+  accepts 256-character select aliases and long derived table aliases).
+- **Table definition limits** — `Catalog.TableDefinitionLimitError`
+  (`catalog_table_limits.go`, after CREATE TABLE with its cleanup and
+  after ALTER TABLE in its implicit transaction; CREATE INDEX checks first,
+  `NewIndexLimitError`): 1017 columns, 64 keys, 16 key parts, comment
+  lengths (cut with a warning when lenient). Key length (1071) and row
+  size (1118) are not checked: columns of other character sets are stored
+  as utf8mb4, so their byte lengths are not known.
+- **Join table limit** — a SELECT block, multi-table UPDATE or DELETE
+  joining more than 61 tables is 1116 when parsed (`tooManyTablesError`,
+  `pkg/query/join_table_limit.go`; a parenthesized join counts its
+  tables, a view or derived table one, as MySQL merges them only when
+  they fit); query blocks nest at most 64 deep (`Parser.selectDepth`,
+  1473).
 - **Parenthesized joins** — a group first in FROM is flattened by the
   parser (left-nested groups join in order). A group elsewhere
   (`JOIN (a JOIN b ON ...) ON ...`) is `TableRef.JoinGroup`; at the start
@@ -2143,7 +2673,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   with single text primary keys keyed the same way, `textPrimaryKey`;
   rows written before keep their numbers; a DOUBLE-typed value
   (`query.ApproximateExpr`, whole ones read back as int64 too) into
-  CHAR/VARCHAR(n) is MySQL's my_gcvt text in n characters,
+  CHAR/VARCHAR(n), BINARY/VARBINARY(n) is MySQL's my_gcvt text in n characters (PI() expressions count, `doubleForText`),
   `doubleCharColumnText`, `catalog_double_text.go` (cut to n with 1265
   when lenient), and into TEXT/BLOB `doubleLOBText`: a FLOAT column's
   six digits (`gcvt` single), a DOUBLE column's my_gcvt in 24, any other
@@ -2225,7 +2755,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `restoreBinaryRowNumber`), index keys are "D:" + text, and comparisons, + - * / %, SUM/AVG,
   ROUND/TRUNCATE/FLOOR/CEIL/ABS, unary minus and CAST AS DECIMAL with a
   Decimal operand are exact (`catalog_decimal_exact.go`); CAST AS
-  DECIMAL(p,s) clamps to the type's largest value (p defaults to 10). Decimal has no
+  DECIMAL(p,s) clamps to the type's largest value (p defaults to 10;
+  1264 through `noteConversion`, naming `CastExpr.ItemName`). Decimal has no
   String method: fmt.Stringer values are read as text. Code switching on
   value types must handle Decimal (a DOUBLE column takes its float).
   A DECIMAL division (`/` of integers or DECIMAL-typed operands) is
@@ -2250,10 +2781,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `decimalArithmeticExact`, which returns the float nearest the exact
   result up to 15 significant digits, keeps the operands' own decimals
   (a quotient's) and keeps products past scale 30 truncated at 36
-  decimals, as decimal_mul's words do (shown rounded at 30); AVG of a DECIMAL is
+  decimals, as decimal_mul's words do (shown rounded at 30), and drops
+  whole low fraction words of the operands when they need more than nine
+  words, integer words by digits and fraction words by declared scale,
+  `internalDecimalFrac`, a product's capped at 31 (`mulBoundedOperands`); AVG of a DECIMAL is
   `query.DecimalAverage`, do_div_mod's digits for the argument's declared
   scale, `sumAccumulator.declScale` from `aggregateArgScale` on every
-  AVG path; TRUNCATE of a DECIMAL float is exact, `truncateDecimalFloat`,
+  AVG path; window accumulators also round each value to it first,
+  `sumAccumulator.roundArg`, as MySQL's window field stores it (not a
+  constant argument, `constantArgument`), and return a SUM at that scale,
+  `roundResult`; TRUNCATE of a DECIMAL float is exact, `truncateDecimalFloat`,
   a DOUBLE keeps math.Trunc as MySQL does; a Decimal quotient goes
   through `decimalQuotient` too; a DECIMAL float is read as its shortest
   text, never printed at a scale, `query.FloatAtScale`; a lenient
@@ -2296,13 +2833,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column or a scalar subquery is BIGINT's least value, as MySQL's
   unchecked conversion gives on x86. Interval arithmetic adds whole days
   plus the rest (`applyInterval`, `addTimeUnits`): a time.Duration
-  overflows past 292 years; out of range is NULL with 1441.
+  overflows past 292 years; out of range is NULL with 1441. Days count
+  MySQL's day numbers near year 0 (`addIntervalDays`: year 0 has 365
+  days, day numbers up to 365 are 0000-00-00 with the time kept).
   1690 messages name the expression (`errorExprText`,
   `mysql_error_expr_text.go`; + - * / errors are rewritten from the
   values by `namedRangeError`); columns are qualified `db`.`t`.`c` by
   the catalog's `EvalContext.ErrorColumnText` when the reference is
   qualified or the row is joined (`sourceTbl`), bare otherwise
-  (single-table rows carry no table name; MySQL qualifies those too).
+  (single-table rows carry no table name: the statement binds its table,
+  `bindErrorTable`, and a row evaluated over that table's own column
+  slice is named by it, `tableOwningColumns`).
   Text read as a double goes through `query.ParseDouble`: past the range
   it is +-DBL_MAX ('1e400' + 0), below it 0, as MySQL reads it
   (strconv's range error made such strings non-numeric).
@@ -2320,7 +2861,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `query.BitColumnEvaluator`) and write DECIMAL operands
   with their scale (`query.DecimalText`; the scale comes from the expression:
   DECIMAL columns via `query.DecimalColumnEvaluator`, decimal literals,
-  and MySQL's + - * / scale rules). Columns with
+  and MySQL's + - * / scale rules; the text is cut at 30 digits, `maxDecimalScale`, while arithmetic keeps the wider value). Columns with
   a recorded declared type also get its size (`declaredLimits`):
   CHAR/VARCHAR(n) characters (CHAR values lose their trailing spaces on
   write, `declaredLimits.isChar`: MySQL strips them when reading CHAR),
@@ -2368,7 +2909,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   kind, no NULL; another column's value keeps its digits:
   `query.TemporalOperandEvaluator`, `TemporalComparandOf`'s constant
   flag); TIME texts of different digits compare and join equal
-  (`padTimeFractions`, `canonicalJoinString`); a non-canonical date string ('2001-2-5',
+  (`padTimeFractions`, `canonicalJoinString`), except in comparisons
+  MySQL makes between strings: a TIME expression or column against
+  text that is no constant, or two untyped time-shaped strings
+  (`untypedTimeTexts`, `timeAgainstText`; only a TIME column converts a
+  constant); a non-canonical date string ('2001-2-5',
   '20010205') compared with a DATE/DATETIME/TIMESTAMP column is converted
   to its canonical text (`canonicalTemporalText`, `looseTemporalText`, in
   `TemporalComparand` and `datetimeSearchValue`; digit text by part
@@ -2388,7 +2933,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column's fsp (`alignFraction`; other digits kept, MySQL compares at
   full precision); a string
   date compares equal to the midnight date-time (`padDateAgainstDatetime`
-  in `compareValues`), date-times of different fractional digits compare
+  in `compareValues`; two strings neither of which is temporal compare
+  as strings, `untypedDateTexts`), date-times of different fractional digits compare
   padded (`padDatetimeFractions`), and index lookups and range bounds on such columns
   normalize their value (`datetimeSearchValue`; a number is read as
   the date it names, 0 as the zero date, in the column's digits,
@@ -2414,7 +2960,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   32-bit range). information_schema nevertheless reports declared INTEGER
   as `int`, MySQL's meaning, which ORMs (Prisma) compare against.
 - **Column definitions MySQL refuses** are refused at CREATE/ALTER TABLE
-  by `validateDeclaredType` (`catalog_type_validation.go`: lengths by
+  by `validateDeclaredType` (`catalog_type_validation.go`; ENUM/SET
+  members by `validateListMembers`: 255 characters, 64 SET members, no
+  comma, duplicates under the column's, table's or default collation,
+  `validateDeclaredTypeIn`; a non-strict CREATE TABLE converts an
+  over-long VARCHAR/VARBINARY to MEDIUM/LONG TEXT/BLOB, `lenientLOBType`,
+  note 1246, not ALTER, whose table charset is unknown; lengths by
   character set, `varcharLimit`, with the table's collation as written
   at CREATE and `unknownTableCollation` for ALTER, since tables store
   latin1 as utf8mb4; precisions, widths, duplicate ENUM/SET members) and
@@ -2467,6 +3018,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `DB.TableStoredColumns` lists the other columns (used by the CLI dump).
   ALTER TABLE ADD COLUMN of a generated column computes it for the existing
   rows in the ADD COLUMN backfill.
+  A generated column reads only ordinary columns and generated columns
+  defined before it (3107, `generatedColumnOrderError`, at CREATE, ADD,
+  MODIFY and `MoveColumn`).
   A column a generated column reads cannot be dropped or renamed (3108,
   `ensureColumnNotUsedByGenerated`), nor renamed while a declared CHECK
   reads it (3959, `ensureColumnNotRenamedUnderCheck`; type-implied checks
@@ -2839,7 +3393,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `>`/`>=`/wide `BETWEEN` with a lower bound >= 0 read the table tree's
   sorted keys (`pkRangeKeys`; zero-padded integer keys sort numerically
   only when non-negative) unless the range holds over a quarter of the
-  table. Other ranges scan: secondary index keys of integers ("I:10") are
+  table (a partitioned table read in order, `BindOrderedPartitionReads`:
+  unless it holds every row). Other ranges scan: secondary index keys of integers ("I:10") are
   not order-preserving.
   While a transaction has buffered writes to the table, index trees do
   not hold its rows (they learn them at COMMIT): a primary-key point
@@ -2976,7 +3531,35 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   traditional twelve columns from the same calls (`explain_mysql.go`);
   FORMAT=JSON / TREE and EXPLAIN ANALYZE (`ExplainStmt.Format`) are built
   from those rows (`explainAsJSON`, `explainAsTreeWithActual`, `explain_formats.go`;
-  costs estimated from the row counts).
+  costs estimated from the row counts). Keys are shown by their in-table
+  names (`explainKeyName`); an index read's leftover conjuncts give
+  Extra and filtered as MySQL's (`explainConditions`,
+  `explain_conditions.go`: conjuncts over a secondary index's columns
+  and the primary key's are "Using index condition", others "Using
+  where", filtered the product of MySQL's default selectivities over
+  columns no index starts with, at least one row).
+  Candidates of a lookup of several values or a range of a secondary
+  index (one value too for a composite index) are put in the index's
+  order before the scan reads them (`orderIndexCandidates`,
+  `catalog_index_candidate_order.go`: by the index columns' folded
+  values, DESC key parts descending, then row key; with ORDER BY only
+  for MySQL's filesort of them, `mysqlIndexFilesortPlan`: the sort's
+  ties and bounded queue follow that order, the range's rows its
+  estimate, so UPDATE/DELETE ... ORDER BY ... LIMIT pick MySQL's rows; a DELETE's
+  pick, `BindDeleteRowPick`, plans the sort of the range even when
+  another index serves the ORDER BY, with no bounded queue,
+  `mysqlFilesortPlanRead`'s rangeRead; integer ranges a secondary index
+  is scanned for still reach it in key order;
+  past `maxOrderedCandidates`,
+  for ENUM/SET key parts, when MySQL's hints keep the read off the
+  index, `TableRef.IndexHints`, or when a primary key range reads no
+  more rows, `primaryKeyRangeCheaper`; LIKE prefixes,
+  `likeLookupColumn`, and ORs bounding one column, `orLookupColumn`,
+  count), as MySQL's range read meets them: unordered results, LIMIT
+  without ORDER BY, GROUP_CONCAT and DOUBLE sums follow it (the
+  aggregate path and the SUM/AVG fast path through
+  `orderIndexCandidatesBy`); MySQL protocol sessions only
+  (`updateSetSequential`); `SetIndexOrderedCandidates`.
   Composite indexes are searched by prefix, unique ones too. AS OF queries
   never use indexes (they hold live rows only). Any change here should be
   run against `integration/index_differential_test.go`.
@@ -3034,7 +3617,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   Relations, ST_Distance and ST_Area are planar (ST_Area takes only
   (multi)polygons, 3516; ST_Length of a non-linear geometry is NULL); ST_Distance/ST_Length of
   geographic points use Andoyer's ellipsoidal formula (`andoyerDistance`,
-  MySQL's), and ST_Distance_Sphere a sphere (6370986 m, or the ellipsoid's
+  MySQL's: degrees to radians by EPSG's degree, 0.017453292519943278, and
+  correctly rounded trig), as do the discrete ST_FrechetDistance/
+  ST_HausdorffDistance (`pointDistanceFor`); their unit argument names any
+  row of information_schema.ST_UNITS_OF_MEASURE (`spatialUnits`, in
+  MySQL's row order; the result times 1 / its length, NULL for a NULL
+  unit, 3902 for an unknown one), and ST_Distance_Sphere a sphere (6370986 m, or the ellipsoid's
   mean radius for a geographic SRS). Other geographic measurements return
   `errSpatialNotSupported`. `catalog_spatial_more.go` has ST_SwapXY,
   ST_Validate, ST_ConvexHull, ST_Simplify (Boost's ring rotation),
@@ -3042,8 +3630,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   circles with correctly rounded trig, `preciseCosSin`, cached per count);
   MBROverlaps, ST_LineInterpolatePoint(s)/ST_PointAtDistance (Boost's walk,
   `interpolateAlong`: each repeated point placed from the previous one as
-  p0*(1-t) + p1*t) and the discrete ST_FrechetDistance/ST_HausdorffDistance
-  (Boost's pair rules, 3704 otherwise) are Cartesian only;
+  p0*(1-t) + p1*t) are Cartesian only, and ST_FrechetDistance/
+  ST_HausdorffDistance follow Boost's pair rules (3704 otherwise);
   the ST_Collect aggregate is `stCollect` (`catalog_spatial_collect.go`;
   its errors travel through the value-only reduce functions as an
   `aggregateFailure`, which callers that can fail turn back into the
@@ -3148,7 +3736,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   of a statement runs before its first row is written (the rows are
   validated after their triggers, before any write). BEFORE INSERT triggers run right
   after `buildInsertRow`, before validation and encoding, on a copy of the
-  row (trigger bodies reuse `ts.rowBuf`, the transaction's scratch row,
+  row (a generated AUTO_INCREMENT key reads 0 there,
+  `autoIncrementTriggerSlot`, and a key the trigger sets keys the row and
+  raises the counter, `autoIncrementAfterTriggers`,
+  `singlePrimaryKeyChanged`) (trigger bodies reuse `ts.rowBuf`, the transaction's scratch row,
   which `buildInsertRow` clears first: omitted columns kept the previous
   INSERT's values); BEFORE UPDATE triggers run after
   the scan, which then skips the row's NOT NULL/type/CHECK checks
@@ -3170,9 +3761,55 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   add new statement kinds there), CTE names shadowing. DROP TEMPORARY TABLE
   drops temporary tables only (`DropTableStmt.Temporary`);
   `ReleaseSessionLocks` drops the session's temporary tables. SHOW
-  CREATE and error messages show the given name. `query.CloneStatement`
+  CREATE and error messages show the given name, and so do generated CHECK names
+  (`catalog.GivenTableName`, `checkTableName`). `query.CloneStatement`
   keeps shared nodes shared (`astCloner`): a multi-table DELETE pairs its
   JOIN tables and USING list by pointer.
+- **Stored program definitions** are checked at CREATE PROCEDURE/
+  FUNCTION/TRIGGER by `query.RoutineDefinitionError`
+  (`pkg/query/routine_validate.go`, MySQL's sp_head checks: duplicate
+  declarations per block, declaration order, labels, RETURN, cursors,
+  SQLSTATE '00', result sets in functions and triggers); a DECLARE ...
+  CONDITION parses to a `BlockStmt` with `Condition` set, kept for the
+  order checks. Statements a stored program may not hold are refused
+  there too (`routineValidator.restricted`: 1314 anywhere, and in
+  functions and triggers 1422 for `routineImplicitCommit`, 1336, 1445,
+  1415). A session's CALL refuses a non-variable OUT/INOUT
+  argument (1414, `runCallProcedure`). Each statement of a procedure body
+  starts a new diagnostics area (`routineExec.run` resets the warnings),
+  and EXECUTE of a prepared SELECT there is a result set of the CALL.
+  CREATE TRIGGER checks NEW/OLD references against the event, timing
+  and table columns (`validateTriggerBody`, a reflection walk: 1362,
+  1363, 1054). Triggers fire by `triggerOrderKey` (creation time, or the
+  key FOLLOWS/PRECEDES gave, `newTriggerOrderKey`, persisted as
+  `persistedSQLDef.Order`), which ACTION_ORDER counts. A trigger body
+  statement writing a table whose statement fired it is 1442 in MySQL
+  sessions (`triggerTableInUse`, tables carried in the context by
+  `withTriggerTable`); the embedded API keeps SQLite's recursive
+  triggers. Stored functions refuse recursion (1424,
+  `EvalContext.routineStack`) and fit RETURN values to RETURNS
+  (`FitToDeclaredType`; ENUM non-members 1265); routine type texts keep
+  ENUM/SET members quoted (`typeTokenText`). Procedure variables whose
+  type a literal loses are bound as CAST(value AS type)
+  (`catalog.RoutineTyped`, `RoutineCastType`: DATE/TIME/DATETIME,
+  DOUBLE, FLOAT, UNSIGNED; DECIMAL keeps `RoutineDecimal`; ENUM/SET/BIT
+  variables still bind as plain values). SHOW CREATE PROCEDURE/FUNCTION
+  print MySQL's form from `CreateProcedureStmt.ParamText`/`BodyText`
+  (the parser's input text, `inputBetween`/`inputFrom`) by
+  `mysqlRoutineCreateSQL`; ALTER PROCEDURE/FUNCTION rewrites the stored
+  definition in that layout with the new characteristics
+  (`Catalog.AlterRoutineCharacteristics`; characteristics are read back
+  from the stored text). Views, triggers and routines keep the creating
+  session's character_set_client/collation_connection
+  (`Catalog.SetCreationCharset`, keyed "view:"/"trg:"/"proc:" like their
+  catalog tree entries, `catalog_creation_charset.go`; events on
+  `EventDef`), and SHOW CREATE rewrites backquoted identifiers for
+  ANSI_QUOTES and sql_quote_show_create (`requoteShowCreate`,
+  `show_create_quotes.go`: headers only for routines, triggers and
+  events; CHECKs verbatim and stored expressions backquoted in tables).
+  ROW_COUNT() lives in the session's system
+  variables (`Session.rowCount`), -1 after a failed statement
+  (`recordFailedLocked`, from `RecordError` and failed body statements).
 - **Stored programs** — compound statements (`pkg/query/routine.go`:
   DeclareVar/Cursor/Handler, Open/Fetch/Close, Block, While, Repeat, Loop,
   Leave, Iterate, Return, the CASE statement; `SelectStmt.Into`; labels
@@ -3188,12 +3825,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `callStoredFunction`). OUT/INOUT parameters write
   to the `@var` given in CALL (`CallArg.Var`; a DECIMAL keeps its scale,
   `Session.SetUserVariableScaled`, read back through `query.ScaledNumber`
-  by `Session.parseVariable`, the parser's substitution only, as `SET @v = 7.50` is; a DOUBLE assigned by SET is
+  by `Session.parseVariable`, the parser's substitution only, as `SET @v = 7.50` is; a SET
+  value keeps a quotient's digits past its scale, `setAssignmentValue`,
+  and as an operand such a literal has scale 30, `query.UserDecimalOperand`; a DOUBLE assigned by SET is
   substituted in exponent form, `Session.userVarDoubles`); a session's CALL returns no
   OUT row. Every SELECT a procedure runs is a result set of the CALL, in
   order (`Rows.NextResultSet`, `Rows.FromCall`); the MySQL protocol sends
   them with SERVER_MORE_RESULTS_EXISTS and ends the CALL with an OK packet
-  (`sendCallResults`, for clients with CLIENT_MULTI_RESULTS). Statements a body runs record
+  (`sendCallResults`, for clients with CLIENT_MULTI_RESULTS); a CALL
+  failing after its body produced result sets returns
+  `*engine.CallResultsError`, whose result sets the protocol sends
+  before the error (`sendCallResultsThenError`). Statements a body runs record
   ROW_COUNT()/LAST_INSERT_ID() in the session, and the catalog's
   niladic session functions read it through the bound user variable
   store (`catalog.SessionValues`), since bodies are parsed at CREATE. A nested
@@ -3231,9 +3873,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   same activation rules; SELECT ... INTO of no rows raises NOT FOUND,
   `errNoData`, silently ignored without a handler; errors map to MySQL codes through
   `catalog.ErrorCode`, which the engine's `SetRoutineErrorMapper` feeds). `SELECT ... INTO @v` outside a program is
-  `selectIntoUserVariables`. Loops stop after 10M iterations; a CALL of a
+  `selectIntoUserVariables`; `Parser.placeInto` (`into_placement.go`)
+  moves a parenthesized query's, WITH query's or set operation's INTO
+  onto SELECT * FROM (statement) and refuses others (3954). Loops stop after 10M iterations; a CALL of a
   procedure already running (the context's `procedureCallStackKey`) fails
-  with 1456, and calls nest at most 64 deep (unbounded recursion overflowed
+  with 1456 past the session's max_sp_recursion_depth
+  (`Session.maxSPRecursionDepth`), and calls nest at most 300 deep (unbounded recursion overflowed
   the Go stack and killed the process).
 - **Events** — `pkg/query/event.go` parses CREATE/ALTER/DROP EVENT; the
   catalog stores `EventDef` (times resolved to UTC at creation, body text)
@@ -3270,7 +3915,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `ExtraTargets` are deleted from. Every target needs the DELETE privilege
   (`query.RequiredTableAccess`).
   Never write rows from a join path directly: the single-table paths own
-  buffering, undo, constraints, triggers and RLS.
+  buffering, undo, constraints, triggers and RLS. After the join, a SET
+  target qualified by a table lacking it is 1054 'tbl.col' and a SET
+  value's bare name two tables have 1052 'field list'
+  (`checkAmbiguousSetValues`). A SET value or INSERT ... SELECT item
+  that is a plain VARCHAR (or VARBINARY) column of the target's kind and
+  character set is MySQL's field-to-field copy: too long, it is 1265
+  "Data truncated" rather than 1406 (`catalog_field_copy.go`,
+  `bindFieldCopies` from `updateLocked`, `scanUpdateEntries`,
+  `updateWithJoinLocked` and both INSERT paths, read in
+  `enforceColumnTypes`).
 - **UPDATE SET order and DEFAULT** — in a session with
   `SetSequentialUpdateSet` (the MySQL protocol's; bound per statement by
   `catalog.BindSequentialUpdateSet`) a single-table UPDATE evaluates its
@@ -3308,8 +3962,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   triggers) the scan checks unique index keys as each row's write will,
   in scan order (`updateSnapshot.scanOrder`, `statementRows`): a key an
   earlier row took or a later row still holds fails the row, as MySQL
-  writes rows one by one (MySQL's index-order scans of a range on an
-  indexed column are not followed, so its 1062 may name another value).
+  writes rows one by one. In MySQL sessions an UPDATE changing a
+  primary or unique key reads and writes its rows in MySQL's index range
+  order (`updateInReadOrder`: `rowPickOrder` as an ORDER BY marked
+  `UpdateStmt.ReadOrder`, evaluated row by row in that order with the
+  scan-order key checks, `orderedSetEvaluation`); MySQL's choice of a
+  table scan for a range holding most rows is not followed.
 - **Objects that depend on a table by name** — triggers, RLS state and
   policies, indexes, full-text indexes and foreign keys name their table.
   DROP TABLE/VIEW drops the triggers (`dropTriggersOnLocked`); RENAME
@@ -3319,6 +3977,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   calls the last two in reverse. Loading skips a trigger whose table is
   missing rather than failing the open. A new object keyed by table name
   must be handled in all three places.
+- **Histograms** — `ANALYZE TABLE t UPDATE|DROP HISTOGRAM ON ...`
+  (`TableMaintenanceStmt.Histogram`, `parseHistogramClause`;
+  `DB.histogramStatement`, `pkg/engine/table_maintenance.go`) build
+  MySQL 8.4's histograms from the column's values
+  (`catalog_histogram.go`: `BuildHistogram`, singleton when the buckets
+  hold every distinct value, else equi-height by MySQL's
+  FindBucketMaxValues port, `equiHeightBuckets`; strings base64 of their
+  first 42 characters, `HistogramColumn` for the per-column refusals)
+  and keep the JSON in `TableDef.Histograms`, persisted like DDL and read
+  by information_schema.COLUMN_STATISTICS; MODIFY/CHANGE, RENAME COLUMN,
+  DROP COLUMN and a single-column UNIQUE index drop it
+  (`dropColumnHistogram`). The optimizer does not read them.
 - **Table maintenance statements** — `ANALYZE/OPTIMIZE/CHECK/CHECKSUM/
   REPAIR TABLE` parse to `query.TableMaintenanceStmt` and run in
   `executeTableMaintenance` (`pkg/engine/table_maintenance.go`), which
@@ -3326,7 +3996,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   as an error). `Catalog.CheckTable` (`catalog_check_table.go`) rebuilds
   each index's expected entries (`expectedIndexEntries`, shared with
   REINDEX) under the catalog and all commit locks and compares them with
-  the index tree; REPAIR goes through `execute` as REINDEX so it persists.
+  the index tree; REPAIR goes through `execute` as REINDEX so it persists
+  (answered with InnoDB's "doesn't support repair" note). CHECKSUM TABLE
+  is MySQL's (`catalog_checksum.go`, `newChecksumLayout`): per row a
+  CRC-32 of the null bytes (a deleted-row bit first unless a VARCHAR,
+  BLOB-like column or ROW_FORMAT=DYNAMIC packs the record, unused bits
+  set) and of each column in InnoDB's record format (integers and floats
+  little-endian, DECIMAL as decimal2bin, DATETIME2/TIME2/TIMESTAMP2,
+  CHAR padded to n * mbmaxlen bytes) or as its string (VARCHAR, TEXT/BLOB,
+  JSON, spatial, BIT); a NULL column hashes its literal DEFAULT or the
+  type's zero value; the table's checksum is the rows' 32-bit sum.
 - **Single-process ownership** — `storage.OpenDisk` takes an exclusive lock
   (`flock` / `LockFileEx`) on the data file for the life of the handle; a
   second opener, in this or another process, fails with "database file is
@@ -3446,7 +4125,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   outer query reading a derived table row by row) takes streamed groups'
   result rows a batch at a time when nothing processes them afterwards
   (no ORDER BY, DISTINCT, LIMIT/OFFSET, windows or hidden columns;
-  `emit` in selectLockedInternal, `computeAggregatesWithGroupByTo`,
+  `emit` in selectLockedInternal, `computeAggregatesOrdered`,
   `catalog_group_emit.go`; grouped joins too, through
   `executeSelectWithJoinAndGroupBy`'s emit into `streamedJoinGroupResult`): spilled groups are put in their order by an
   external sort of each row plus its placement keys (`placementSort`;
@@ -3650,6 +4329,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   UPDATE info "Rows matched: m  Changed: c  Warnings: 0", always as a
   length-encoded string (MySQL's net_send_ok; Connector/J fails on an EOF
   string).
+  Multi-row INSERT/REPLACE, INSERT ... SELECT and DDL that copies or
+  indexes rows send "Records: n  Duplicates: d  Warnings: w"
+  (`Result.RecordsInfo`; INSERTs from `setInsertInfo` with the rows
+  `catalog.WithInsertRecords` counts, DDL from `recordsInfoFor`,
+  `records_info.go`: an ALTER `alterCopies` decides copies the table
+  reports its rows as affected).
 - MySQL `SHOW GRANTS [FOR user]` and `SHOW CREATE USER` (no password
   hash: accounts keep Argon2id hashes) are answered by the protocol from
   the authenticator's accounts (`mysql_show_grants.go`; the engine's answer,
@@ -3676,7 +4361,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   prints each row's branch with its own scale: a select-item IF/CASE,
   marked `ScaledResult` by the parser, `markScaledResult`, returns a
   DECIMAL branch's float as a Decimal with the branch's scale,
-  `scaledBranchValue`, unless a branch is DOUBLE; an IF/CASE argument of
+  `scaledBranchValue`, unless a branch is DOUBLE; in a set operation
+  branch IFNULL/COALESCE items are marked too and every such item is
+  `SetOpItem`, `markSetOpBranchItems`: a DECIMAL of its widest branch
+  (`sameScaleBranches`), its values written into a string column as
+  they are and taken back as numbers in other columns,
+  `catalog.SetOpScaledItem`/`UnscaledBranchValue`, or a UNION kept
+  -3.50 and -3.5 apart; an IF/CASE argument of
   a string function in `decimalTextFunctions` is marked too and keeps its
   branch's scale next to a DOUBLE branch, `markBranchText`, as MySQL's
   val_str reads the branch) unless every non-NULL
@@ -3699,7 +4390,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   may need CAST") when its expression is numeric by syntax
   (`refuseJSONNumber`, `catalog_json_number_write.go`: literals, numeric
   columns, arithmetic, non-JSON functions; IF/COALESCE/MIN/CASE/... pass
-  their value arguments' type, `numericResultArgs`, placeholders are accepted; a scalar subquery by its
+  their value arguments' type, `numericResultArgs`, placeholders by their bound value's Go type: numbers and booleans refused, strings accepted; a scalar subquery by its
   item, `subqueryItemColumn`), and so is a temporal function's value or
   a subquery of a temporal column (a temporal column itself is its text,
   parsed); a binary string (hex literal, _binary, CAST AS BINARY, binary
@@ -3709,7 +4400,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   JSON-returning functions give MySQL's layout too (`query.MySQLJSONLayout`
   over `jsonLayoutFunctions` in `FunctionCall.Evaluate`, and the JSON
   aggregates): separators and key order only, numbers as written.
-  JSON_VALUE's RETURNING/ON EMPTY/ON ERROR clauses parse into a
+  JSON_VALUE's path is a string literal (1064 otherwise, as MySQL's
+  grammar has it); its RETURNING/ON EMPTY/ON ERROR clauses parse into a
   seven-argument call (`pkg/query/json_value_clauses.go`, evaluated by
   `evalJSONValueClauses`; typed through `query.JSONValueReturning`), so
   walkers and stored text treat it as an ordinary call. JSON functions
@@ -3728,15 +4420,24 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`Rows.JSONStringColumns`, `formatJSONValues`); the canonical writer is
   `query.WriteMySQLJSON`. String functions (`jsonTextStringFunctions`) read
   such extractions as their JSON text (`jsonExtractionsAsText`: strings
-  quoted, as MySQL's CONCAT(j->'$.k') gives '"v"'). Comparisons, IN lists, conditions and ORDER BY
+  quoted, as MySQL's CONCAT(j->'$.k') gives '"v"'; HEX a number's text
+  too, HEX(j->'$.k') of 1 is '31'). Comparisons, IN lists, conditions and ORDER BY
   of JSON operands the syntax shows (`->`, JSON_EXTRACT, JSON functions,
   CAST AS JSON; `query.JSONOperandKind`, `pkg/query/json_compare.go`)
   follow MySQL's JSON order; a JSON column counts next to another JSON
   operand, under NOT/AND/OR/XOR (`jsonColumnKind`) and, once some table
   has a JSON column (`Catalog.jsonColumns`, `JSONColumnsInUse`), next to
-  any value in comparisons and IN lists; MIN/MAX and hash-join keys do not.
+  any value in comparisons and IN lists (an IN list with a JSON column
+  item compares every item as JSON, TRUE as JSON true: 1 IN (j, TRUE) is
+  false, `jsonColumnListItem`, `jsonCompareKinds`; a DATE/DATETIME/TIME
+  operand is a JSON temporal value ranked after every document,
+  `jsonTemporal`: d >= j holds, and a binary string an opaque one ranked
+  last, 0x41 >= j; also between the non-JSON items of a JSON IN list,
+  `jsonTemporalOperand`: d IN (j, '2024-02-29 10:00:00') is false); MIN/MAX and hash-join keys do not.
   A JSON aggregate's result substitutes as CAST(text AS JSON)
-  (`aggregateLiteral`). An IN list with a JSON item compares each item as
+  (`aggregateLiteral`; other values keep the call as their literal's
+  `Source`, so MIN/MAX of a TIME column stay TIME-typed,
+  `temporalExprBase`, `typedTemporalOperand`). An IN list with a JSON item compares each item as
   JSON (`jsonListItem`). ORDER BY and window ORDER BY of JSON values use
   MySQL's sort keys (`query.CompareJSONOperands`, `sortJSONValues`: arrays
   and objects by size only; base JSON columns via `columnJSONKind`, window
@@ -3753,7 +4454,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   JSON_EXTRACT) carries `jsonExtractMarker` instead: a JSON column whose
   values are extracted ones (`ColumnDef.jsonExtracted`; a plain
   reference to a DECIMAL column carries `decimalMarker` + its declared
-  type instead, so the derived column keeps its scale; every marker
+  type instead, so the derived column keeps its scale, and one to an
+  UNSIGNED integer column `unsignedMarker`, so it stays unsigned, and one
+  to a FLOAT/DOUBLE/REAL column or a DOUBLE expression `approxMarker`
+  (a REAL column with the declared type: sums stay floating, FLOAT prints
+  as a float); every marker
   starts with "\x00", `isResultMarker`;
   `query.JSONColumnKindEvaluator` reports kind 2), so the outer query
   compares it as JSON, and ORDER BY of such columns sorts in JSON order
@@ -3765,6 +4470,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CAST(temporal AS JSON) is the value's JSON text (`temporalJSONText`,
   dates as is, times with six fractional digits; JSON_TYPE still reads
   them as STRING, JSON values carry no temporal types).
+  JSON text nested past 100 arrays/objects is 3157 (`jsonTextTooDeep`,
+  `json_depth_limit.go`: before JSON function dispatch on
+  `jsonDocumentArgs` and JSON_VALID, in CAST AS JSON and JSON column
+  writes; a syntax error before the limit wins).
   JSON text that does not parse gets RapidJSON's reason and position
   (`jsonSyntaxError`, `json_syntax_error.go`): JSON function errors are
   reworded at dispatch by function name (`jsonDocumentArgumentError`,
@@ -3797,7 +4506,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   DATETIME/TIMESTAMP/TIME-typed values get six fractional digits
   (`EvalContext.TemporalJSONValue`, typed by `temporalExprBase`, which
   `TemporalNumber` shares; aggregates substituted in grouped rows are
-  not typed). Scanned text is `catalog.StringBox`, so anything passed to
+  not typed; GREATEST/LEAST with a non-temporal argument keep their own
+  digits, JSON_ARRAY(GREATEST(d, 0)) has none); a Go bool from CASE/IF/IFNULL/COALESCE/
+  NULLIF/GREATEST/LEAST is 1/0 there, `choosesValue`, as they are no
+  boolean functions; an IF/CASE value takes its chosen
+  DECIMAL branch's scale, `chosenBranchDecimalJSON`, and an IF/CASE/
+  IFNULL/COALESCE of JSON values is JSON-typed, `jsonTypedExpr`). Scanned text is `catalog.StringBox`, so anything passed to
   json.Marshal must handle it (it has MarshalJSON).
 - Column types: `ColumnDef.Type` is the storage class (INTEGER, TEXT, REAL,
   ...); `ColumnDef.SQLType` keeps the declared type (DATETIME(6),
@@ -3850,9 +4564,23 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   decoders turn whole doubles into int64 only strictly inside +-1e15), while
   an integer literal past BIGINT is a DECIMAL (`query.BigIntegerLiteral`)
   and keeps its digits;
-  derived set operations are typed by `setOpResultSource` (branches'
-  common type, NULL branches match any, an integer literal is BIGINT, so
-  next to a DECIMAL the column is DECIMAL; top-level ones read untyped
+  derived set operations (and CTE set operation bodies,
+  `cteResultSources`) are typed by `setOpResultSource` (branches'
+  common type, `commonSetOpType`: CHAR/VARCHAR the longer length, NULL
+  branches match any, an integer literal is BIGINT, so next to a DECIMAL
+  the column is DECIMAL, counting the literal's own digits there and its
+  text length beside a character type, `literalDigitsBesideDecimal`;
+  a TIME beside a date DATETIME(fsp), FLOAT/DOUBLE by MySQL's merge,
+  TEXT types beside character types the text type of the longest
+  length at four bytes a character, temporal types beside character
+  types strings of their display length (`temporalAsCharacter`), and
+  numbers beside them too (`numberAsCharacter`), YEAR a four-digit
+  integer (`yearBesideInteger`),
+  integers of different signedness the smallest signed type holding
+  both, `integerTypeLevel`; a TEXT column's wire length is its leaves'
+  longest length in characters, `setOpTextChars` in
+  `ColumnWireTypeHints`, a MEDIUM_BLOB in a prepare beside a string
+  function's LONGTEXT(n), `setOpLongTextLeaf`; top-level ones read untyped
   integer values the same way, `integerValues`); BIT(n) columns are sent as
   MYSQL_TYPE_BIT with big-endian bytes (`bitWidthScale` in the protocol's
   scales); `Rows.ColumnTypeHints`
@@ -3884,9 +4612,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`pkg/protocol/mysql_charset.go`). Storage is always UTF-8. An
   introduced hex literal (`_utf8mb4 0xC3A7`, `_latin1 x'E7'`) and
   `CONVERT(0x.. USING cs)` of a constant are text decoded from that set
-  (`introducedHexText`, lexer), not binary strings; `_binary` and the
+  (`introducedHexText`, lexer; the CONVERT a charset cast of the literal,
+  `parseConvert`, so it keeps cs's collation), not binary strings; `_binary` and the
   wide sets stay binary.
-- Text result columns are utf8mb4 (charset 45); declared VARCHAR/CHAR/
+- Text result columns are utf8mb4, sent with character_set_results'
+  collation as it was set (`Session.ResultsCollationID`: the handshake's,
+  SET NAMES cs COLLATE c, else the set's default, utf8mb4 255; 45 inside
+  the engine until `resultConversionFor` rewrites it); declared VARCHAR/CHAR/
   TEXT/ENUM/SET columns get typed hints (`declaredHint`: VARCHAR(n),
   CHAR(n), DECLTEXT for a declared TEXT, TINY/MEDIUM/LONGTEXT, ENUM(n)/
   SET(n) with their display length) that `mysqlColumnTypeForSQL` maps to
@@ -3896,17 +4628,74 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the engine binds before a query reads information_schema.COLUMNS
   (`DB.bindViewColumnTypes`, `catalog.BindViewColumnTypes`: typing a
   view takes c.mu, which the build already holds).
+- System variable select items (`@@v`, or the literal a session value
+  was substituted as, `NumberLiteral.SysVar`/`StringLiteral.SysVar`)
+  are typed by `catalog.SystemVariableKind` (`mysqlVariableKinds`,
+  generated from a MySQL server; `systemVariableDecl`: hints BIGINT(1),
+  BIGINT(21) [UNSIGNED], DOUBLE(23,6), VARCHAR(21845)) and nullable; a
+  computed string (`ColumnOrigin.ExprItem`) goes out with decimals 31,
+  and a SELECT's truth-valued items with MySQL's display length 1
+  (`predicateDisplayLength`, `Rows.lengths`, set by `selectResult` only,
+  so set operations and CTAS still read `intDecl`).
+- Prepare-only types: `declaredResult.holders` (`Rows.holderTypes`,
+  read by `ColumnWireTypeHints` for a prepare probe) give a window value
+  function of an integer/YEAR column its column's type
+  (`windowValueHolderType`), as MySQL's prepare response does.
+- Integer display lengths: `declaredResult.lengths`
+  (`integerDisplayLength`, `integerPrecision`, `functionDisplayLengths`,
+  `integer_result_type.go`) gives integer expression items MySQL's
+  display length (`Rows.displayLengths`, a derived table's column
+  keeping its item's, `derivedColumnLength`), written into the integer
+  hints as `BIGINT(n)`/`INT(n)` only by `Rows.ColumnWireTypeHints`, which
+  the MySQL protocol reads; `ColumnTypeHints` keeps the plain names
+  (predicates aside, BIGINT(1)); columns keep their type's length
+  (declared display widths are not reported).
+- TEXT/BLOB result metadata: only fields carry BLOB_FLAG (table columns,
+  temporary-table fields: `ColumnOrigin.Computed` false), not items;
+  MIN/MAX/ANY_VALUE and scalar subqueries of a column keep its BLOB type
+  (`ColumnOrigin.ColumnExtreme`), four times as long when hybrid; a
+  scalar subquery takes its item's GROUP_CONCAT LONG_BLOB; JSON
+  functions' text results carry BINARY (`ColumnOrigin.BinText`). CTAS
+  widens ANY_VALUE and scalar subqueries of TEXT columns
+  (`ctasHybridTextType`). LAG/LEAD with a default are typed by
+  `lagDefaultType` (in `windowValueColumnType`).
 - Result column metadata: `DB.resultColumnOrigins` (`result_origin.go`)
   gives result columns that read a base table's column (plain references
   and `*`) their table, original name and key flags
   (`Catalog.ColumnKeyInfos`); `MySQLClient.applyColumnOrigins` writes
   them into column definitions (schema = the session database), text and
-  binary. Outer-joined tables' columns lose NOT NULL.
+  binary. Outer-joined tables' columns lose NOT NULL. The BINARY flag
+  follows MySQL: computed numbers and non-hybrid temporal results
+  (`ColumnOrigin.Computed`, `Hybrid`), none for numbers read back from a
+  temporary table (`storesInTemporaryTable`); hybrid temporal results
+  (MIN/MAX, IFNULL, ANY_VALUE, scalar subqueries) go out with the result
+  character set and four bytes a character. A COM_STMT_PREPARE probe's
+  Rows (`Rows.prepareProbe`) compute origins before the temporary table
+  (`resultColumnOriginsPlanned(..., false)`), as MySQL's prepare
+  metadata does: windows and grouped items stay computed or hybrid. A WITH query
+  reads a plain CTE (not recursive, one SELECT) as a derived table of
+  its query (`cteOriginStatement`; a set operation body as SELECT * of
+  it), and a derived query's one star takes the inner query's column
+  names (`derivedColumnOrigins`). A UNION column is NOT NULL when both
+  sides' are, an INTERSECT column when either side's is, an EXCEPT
+  column when its left side's is, except a top-level result's own
+  operator chain, NOT NULL where every operand is, and below a
+  top-level INTERSECT/EXCEPT every nested operation too (`flat`), as
+  MySQL's result metadata (`setOpColumnOrigins`' topLevel; top-level results
+  through `withSetOpOrigins`, held and streamed, derived ones as a
+  source).
 - Status variables (`SHOW STATUS`, `information_schema.GLOBAL_STATUS`)
-  come from `DB.StatusVariables` (`pkg/engine/status.go`, wired into the
-  catalog with `SetStatusProvider`): `Exec` counts each statement, `Query`
-  counts unless it returns `errNotAQuery` (the caller falls back to Exec),
-  so a statement is counted once; protocol servers add their connection
+  are MySQL 8.4's list in its order (`mysqlStatusVariables`,
+  `status_mysql_vars.go`, generated from a server without the X plugin;
+  session-only ones left out of GLOBAL, `statusRows(global)`), with the
+  values the engine computes from `DB.StatusVariables` (`pkg/engine/status.go`, wired into the
+  catalog with `SetStatusProvider`; Com_* by statement kind,
+  `comCounterFor`): `Exec` counts each statement, `Query`
+  counts before it runs and takes the count back when it returns
+  `errNotAQuery` (the caller falls back to Exec), so a statement is
+  counted once; sessions keep their own Questions and Com_* counts
+  (`Session.SessionStatus`, read through `catalog.SessionStatusReader`
+  for SESSION_STATUS); protocol servers add their connection
   counters with `DB.AddStatusSource` (`pkg/protocol/mysql_status.go`;
   Aborted_clients counts connections that end without COM_QUIT,
   `MySQLClient.quit`); the catalog reports Innodb_row_lock_* and
@@ -3932,19 +4721,28 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   has no INSERT triggers), and a row refused by its column checks or a BEFORE INSERT
   trigger gives its AUTO_INCREMENT value back (`releaseAutoIncrementOnCheck`; the counter stops at the int64 maximum,
   `nextAutoIncrement`: a BIGINT key then repeats it, 1062, and a BIGINT
-  UNSIGNED one, raised there by a value past it, fails with 1467; duplicate keys
+  UNSIGNED one, raised there by a value past it, fails with 1467;
+  auto_increment_increment/_offset bound in `SQLModeFlags` give the
+  series, `autoIncrementAfter`, and the counter holds InnoDB's next value
+  less one, `autoIncrementCounterAfter`, `autoIncrementRaiseTarget`:
+  compare a counter with a generated value through them, never v - 1; duplicate keys
   and foreign keys keep it, as in InnoDB; an explicit value raises the
   counter only for a row that is stored, `explicitAutoRaise`; a row INSERT IGNORE skips gives
   it to the statement's next row, and the statement uses up one value per
   row, `ignoredAutoIncrements`, which also follows InnoDB's reservations:
   a failed multi-row VALUES uses up one value per row, INSERT/REPLACE ...
-  SELECT batches of 1, 2, 4, ..., `newAutoIncrementReservation`); 1054, 1061, 1136,
+  SELECT batches of 1, 2, 4, ..., `newAutoIncrementReservation`, covering
+  the values used, `maxGen`: a skipped row's value goes to the next row;
+  the engine's INSERT ... SELECT ... ON DUPLICATE KEY UPDATE does the
+  same, `upsertAutoIncReservation`); 1054, 1061, 1136,
   1146, 1264, 1265, 1406 and 3730 (DROP TABLE of a referenced table) get
   MySQL 8's wording from `mysqlStandardMessage` (schema changes repeated
   by upgrade scripts: 1060, 1054, 1072, 1091, 1826, 3822, which they
   skip as already applied) (bare "table/index not
   found" errors get the statement's name, `nameMissingObject`), which keeps the engine's
-  text when it has an unexpected shape. Unnamed CHECKs are t_chk_N
+  text when it has an unexpected shape. CHECK names are unique in the
+  schema, case ignored (`duplicateCheckNameLocked`,
+  `checkNameTakenLocked`: 3822; temporary tables aside). Unnamed CHECKs are t_chk_N
   among unnamed ones only, numbered in definition order and fixed at
   CREATE TABLE (`nameChecksInDefinitionOrder`, from
   `ColumnDef.CheckSeq`/`CheckConstraintDef.Seq`; `tableChecks` still
@@ -3952,7 +4750,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   name (`unnamedTableCheck`) and freezes the others' names
   (`freezeCheckNames`); a column-level check is moved to `TableDef.Checks`
   first (`detachColumnCheck`, `catalog_check_enforced.go`; the column keeps
-  the check its type implies); an unnamed ALTER TABLE ADD CHECK takes the
+  the check its type implies; a column's CHECKs after its first are
+  `ColumnDef.ExtraChecks`, table checks in CREATE TABLE and ADD CHECK
+  actions in ALTER, `columnCheckActions`); an unnamed ALTER TABLE ADD CHECK takes the
   next t_chk_N past the highest in use (`AlterTableAddCheckConstraint`).
   RENAME TABLE renames old_chk_ names (`renameGeneratedCheckNames`) and
   CREATE TABLE LIKE renames every copied CHECK, named ones too, t_chk_N in
@@ -4039,7 +4839,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   administrator (`query.RoutineAccess`): bodies run unchecked. Add new statement types there (unknown types
   are admin-only).
 - SQL user management (`pkg/auth/usersql.go`): `CREATE USER … IDENTIFIED BY
-  '…' [ADMIN]`, `DROP USER`, `ALTER USER … IDENTIFIED BY`, `GRANT/REVOKE
+  '…' [ADMIN]`, `DROP USER`, `RENAME USER`, `ALTER USER … IDENTIFIED BY`,
+  `SET PASSWORD [FOR …] = '…'` (own password: no privilege needed,
+  `UserStatement.BindCurrentUser`), `GRANT/REVOKE
   privs ON table|* TO|FROM user` are intercepted by both protocols before the
   engine, are admin-only, and persist through `Authenticator.OpenUserStore`
   (`<data>/users.json`, hashes only). The `-admin-user` account is created

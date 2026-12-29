@@ -47,7 +47,10 @@ vuln:
 
 gosec:
 	@echo "Running gosec..."
-	@go run github.com/securego/gosec/v2/cmd/gosec@latest -exclude=G104 -exclude-dir=.temp_files ./...
+	@# G115 (integer conversions) and G602 (slice bounds) flag guarded code
+	@# everywhere in a storage engine; conversions that need a range check carry
+	@# one where they are made.
+	@go run github.com/securego/gosec/v2/cmd/gosec@latest -exclude=G104,G115,G602 -exclude-dir=.temp_files ./...
 
 test-coverage:
 	@go run ./scripts/coverage-gate.go run

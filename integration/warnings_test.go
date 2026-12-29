@@ -53,7 +53,10 @@ func TestSessionWarnings(t *testing.T) {
 		}
 	}
 	// Reading the conditions keeps them; @@warning_count is read before
-	// the statement replaces them.
+	// the statement replaces them. (Under sql_mode '' a division by zero
+	// raises nothing, as in MySQL: ERROR_FOR_DIVISION_BY_ZERO is back with
+	// the default mode.)
+	run("SET sql_mode = DEFAULT")
 	run("SELECT 1/0, 2/0, 3/0")
 	for _, c := range []struct{ q, want string }{
 		{"SHOW COUNT(*) WARNINGS", "3"},

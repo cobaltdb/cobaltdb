@@ -189,6 +189,15 @@ func formatDecimals(row []interface{}, scales []int) {
 			continue
 		}
 		var f float64
+		if b, isBool := row[i].(bool); isBool {
+			// A predicate's truth value in a DECIMAL column (IFNULL(a > 0,
+			// 2.5)) is its number: 1.0 / 0.0.
+			if b {
+				row[i] = int64(1)
+			} else {
+				row[i] = int64(0)
+			}
+		}
 		switch v := row[i].(type) {
 		case int64:
 			if scale == 0 {
@@ -201,7 +210,8 @@ func formatDecimals(row []interface{}, scales []int) {
 			f = v
 		case query.Decimal:
 			// Exact: every digit, rounded to the scale as text.
-			if text, ok := query.FormatDecimalText(string(v), scale); ok {
+			text, sc := wordLimitedDecimal(string(v), scale)
+			if text, ok := query.FormatDecimalText(text, sc); ok {
 				row[i] = text
 			}
 			continue
@@ -296,4 +306,9 @@ func formatZerofill(row []interface{}, widths []int) {
 		}
 		row[i] = strings.Repeat("0", w-len(s)) + s
 	}
+}
+
+// wordLimitedDecimal is query.WordLimitedDecimal.
+func wordLimitedDecimal(text string, scale int) (string, int) {
+	return query.WordLimitedDecimal(text, scale)
 }

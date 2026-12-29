@@ -66,6 +66,64 @@ func jsonComparison(ev Evaluator, op TokenType, le, re Expression, left, right i
 	} else if rk == 0 {
 		rk = jsonColumnKind(ev, re)
 	}
+	if lk == 0 {
+		left = jsonTemporalOperand(ev, le, left)
+	}
+	if rk == 0 {
+		right = jsonTemporalOperand(ev, re, right)
+	}
+	return jsonCompareKinds(op, lk, rk, left, right)
+}
+
+// jsonTemporal is a DATE, TIME or DATETIME value compared with JSON: MySQL
+// converts it to a JSON value of its temporal type, which sorts after
+// every other JSON type but opaque ones (DATETIME > TIME > DATE >
+// BOOLEAN), so d >= j holds for any document j. Rank 9 is an opaque
+// value (a binary string), compared by its bytes.
+type jsonTemporal struct {
+	rank int
+	text string
+}
+
+// jsonTemporalOperand is v as a jsonTemporal when e is DATE/DATETIME/
+// TIMESTAMP/TIME-typed, else v.
+func jsonTemporalOperand(ev Evaluator, e Expression, v interface{}) interface{} {
+	if v == nil {
+		return v
+	}
+	// A binary string (0x41, _binary 'a', CAST AS BINARY) is an opaque
+	// JSON value, which sorts after every other type: 0x41 >= j holds.
+	_, hex := IsHexLiteral(e)
+	if be, ok := ev.(BinaryStringEvaluator); hex || ok && be.IsBinaryString(e) {
+		switch x := v.(type) {
+		case []byte:
+			return jsonTemporal{rank: 9, text: string(x)}
+		case string:
+			return jsonTemporal{rank: 9, text: x}
+		}
+	}
+	te, ok := ev.(TemporalTypeEvaluator)
+	if !ok {
+		return v
+	}
+	text, isText := textArgument(v)
+	if !isText {
+		return v
+	}
+	switch te.TemporalType(e, v) {
+	case "DATE":
+		return jsonTemporal{rank: 6, text: text}
+	case "TIME":
+		return jsonTemporal{rank: 7, text: text}
+	case "DATETIME", "TIMESTAMP":
+		return jsonTemporal{rank: 8, text: text}
+	}
+	return v
+}
+
+// jsonCompareKinds compares left and right as JSON values of kinds lk and
+// rk (0: a value converted to JSON, a boolean as true/false).
+func jsonCompareKinds(op TokenType, lk, rk int, left, right interface{}) (result interface{}, handled bool) {
 	if left == nil || right == nil {
 		if op == TokenNullSafeEq {
 			return left == nil && right == nil, true
@@ -104,6 +162,8 @@ func toJSONValue(v interface{}, kind int) (interface{}, bool) {
 		return decodeJSONForCompare(string(t))
 	}
 	switch x := v.(type) {
+	case jsonTemporal:
+		return x, true
 	case map[string]interface{}, []interface{}:
 		// Decoded documents hold JSON integers as int64 (and doubles as
 		// float64): compare numbers as float64, integers past 2^53 exactly.
@@ -240,7 +300,7 @@ type jsonNull struct{}
 
 // jsonTypeRank orders JSON types as MySQL does.
 func jsonTypeRank(v interface{}) int {
-	switch v.(type) {
+	switch x := v.(type) {
 	case nil, jsonNull:
 		return 0
 	case float64, jsonBigInt:
@@ -253,6 +313,8 @@ func jsonTypeRank(v interface{}) int {
 		return 4
 	case bool:
 		return 5
+	case jsonTemporal:
+		return x.rank
 	}
 	return -1
 }
@@ -284,6 +346,8 @@ func compareJSONValues(a, b interface{}) (int, bool) {
 		return compareJSONNumbers(a, b), true
 	case string:
 		return strings.Compare(x, b.(string)), true
+	case jsonTemporal:
+		return strings.Compare(x.text, b.(jsonTemporal).text), true
 	case bool:
 		y := b.(bool)
 		switch {
@@ -428,10 +492,39 @@ func jsonLogicalOperand(ev Evaluator, e Expression, v interface{}) (int64, bool)
 	if kind == 0 && v != nil {
 		kind = jsonColumnKind(ev, e)
 	}
+	if kind == 0 && v != nil && jsonChoice(ev, e) {
+		kind = 1
+	}
 	if t, ok := jsonConditionValueKind(kind, v); ok {
 		return t, true
 	}
 	return temporalTruth(ev, e, v)
+}
+
+// jsonChoice reports COALESCE/IFNULL whose arguments are all JSON or
+// NULL, whose result MySQL types JSON: WHERE COALESCE(j, NULL) holds for
+// any document but the number 0.
+func jsonChoice(ev Evaluator, e Expression) bool {
+	fc, ok := e.(*FunctionCall)
+	if !ok {
+		return false
+	}
+	switch strings.ToUpper(fc.Name) {
+	case "COALESCE", "IFNULL":
+	default:
+		return false
+	}
+	found := false
+	for _, a := range fc.Args {
+		if _, null := a.(*NullLiteral); null {
+			continue
+		}
+		if jsonOperandKind(a) == 0 && jsonColumnKind(ev, a) == 0 && !jsonChoice(ev, a) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // temporalTruth reads a DATE/DATETIME/TIME-typed operand of a condition
@@ -616,4 +709,9 @@ func jsonCastNumber(v interface{}) interface{} {
 		return t
 	}
 	return v
+}
+
+// JSONChoice is jsonChoice for the catalog's WHERE.
+func JSONChoice(ev Evaluator, e Expression) bool {
+	return jsonChoice(ev, e)
 }

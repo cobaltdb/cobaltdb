@@ -110,7 +110,7 @@ func TestMySQLDumpCompatibility(t *testing.T) {
 		"  KEY `c_pid` (`pid`),\n" +
 		"  CONSTRAINT `fk_p` FOREIGN KEY (`pid`) REFERENCES `p` (`id`) ON DELETE CASCADE,\n" +
 		"  CONSTRAINT `c_chk_1` CHECK ((`amount` >= 0))\n" +
-		") ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+		") ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
 	got := rows("SHOW CREATE TABLE c")
 	if got != "Table,Create Table\nc|"+wantCreate {
 		t.Errorf("SHOW CREATE TABLE c:\n%s\nwant\n%s", got, wantCreate)
@@ -124,14 +124,14 @@ func TestMySQLDumpCompatibility(t *testing.T) {
 	}
 
 	for q, want := range map[string]string{
-		"SHOW CREATE TABLE v": "View,Create View,character_set_client,collation_connection\nv|CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v` AS select `p`.`id` AS `id`,concat(`p`.`name`,_utf8mb4'!') AS `bang` from `p`|utf8mb4|utf8mb4_bin",
+		"SHOW CREATE TABLE v": "View,Create View,character_set_client,collation_connection\nv|CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v` AS select `p`.`id` AS `id`,concat(`p`.`name`,_utf8mb4'!') AS `bang` from `p`|utf8mb4|utf8mb4_general_ci",
 		"SHOW FIELDS FROM v":  "Field,Type,Null,Key,Default,Extra\nid|int|NO|||\nbang|varchar(21)|YES|||",
 		"SELECT * FROM v":     "id,bang\n1|a!",
 		"SHOW TRIGGERS LIKE 'c'": "Trigger,Event,Table,Statement,Timing,Created,sql_mode,Definer,character_set_client,collation_connection,Database Collation\n" +
-			"trg_c|INSERT|c|INSERT INTO lg VALUES (NEW.pid)|AFTER|TS|ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION|root@localhost|utf8mb4|utf8mb4_bin|utf8mb4_bin",
+			"trg_c|INSERT|c|INSERT INTO lg VALUES (NEW.pid)|AFTER|TS|ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION|root@localhost|utf8mb4|utf8mb4_general_ci|utf8mb4_0900_ai_ci",
 		"SHOW TRIGGERS LIKE 'p'":                                    "Trigger,Event,Table,Statement,Timing,Created,sql_mode,Definer,character_set_client,collation_connection,Database Collation",
-		"SHOW CREATE TRIGGER trg_c":                                 "Trigger,sql_mode,SQL Original Statement,character_set_client,collation_connection,Database Collation,Created\ntrg_c|ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION|CREATE TRIGGER trg_c AFTER INSERT ON c FOR EACH ROW INSERT INTO lg VALUES (NEW.pid)|utf8mb4|utf8mb4_bin|utf8mb4_bin|TS",
-		"SHOW CREATE DATABASE IF NOT EXISTS shop":                   "Database,Create Database\nshop|CREATE DATABASE `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin */ /*!80016 DEFAULT ENCRYPTION='N' */",
+		"SHOW CREATE TRIGGER trg_c":                                 "Trigger,sql_mode,SQL Original Statement,character_set_client,collation_connection,Database Collation,Created\ntrg_c|ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION|CREATE DEFINER=`root`@`localhost` TRIGGER `trg_c` AFTER INSERT ON `c` FOR EACH ROW INSERT INTO lg VALUES (NEW.pid)|utf8mb4|utf8mb4_general_ci|utf8mb4_0900_ai_ci|TS",
+		"SHOW CREATE DATABASE IF NOT EXISTS shop":                   "Database,Create Database\nshop|CREATE DATABASE /*!32312 IF NOT EXISTS*/ `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci */ /*!80016 DEFAULT ENCRYPTION='N' */",
 		"SELECT COUNT(*) FROM information_schema.FILES":             "COUNT(*)\n0",
 		"SELECT COUNT(*) FROM information_schema.COLUMN_STATISTICS": "COUNT(*)\n0",
 		"SHOW PROCEDURE STATUS WHERE Db = 'shop'":                   "Db,Name,Type,Language,Definer,Modified,Created,Security_type,Comment,character_set_client,collation_connection,Database Collation",

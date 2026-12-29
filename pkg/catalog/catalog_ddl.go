@@ -38,6 +38,45 @@ func validIdentifierName(name string, table bool) bool {
 	return true
 }
 
+// duplicateCheckNameLocked is MySQL's 3822 for a new table whose CHECK
+// names repeat (case ignored) or name another table's CHECK: check
+// constraint names are unique in a schema (temporary tables aside).
+func (c *Catalog) duplicateCheckNameLocked(t *TableDef) error {
+	seen := map[string]bool{}
+	for _, cc := range tableChecks(t) {
+		key := strings.ToLower(cc.name)
+		if seen[key] || (!t.Temporary && c.checkNameTakenLocked(cc.name, t)) {
+			return fmt.Errorf("Duplicate check constraint name '%s'.", cc.name) //nolint:staticcheck // MySQL's message (3822)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// checkNameTakenLocked reports a CHECK named name on a base table other
+// than self.
+func (c *Catalog) checkNameTakenLocked(name string, self *TableDef) bool {
+	for _, other := range c.tables {
+		if other == self || other.Temporary || strings.EqualFold(other.Name, self.Name) {
+			continue
+		}
+		for _, cc := range tableChecks(other) {
+			if strings.EqualFold(cc.name, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// identifierLengthError is MySQL's 1059 for a name past 64 characters.
+func identifierLengthError(name string) error {
+	if utf8.ValidString(name) && utf8.RuneCountInString(name) > 64 {
+		return fmt.Errorf("Identifier name '%s' is too long", name) //nolint:staticcheck // MySQL's message (1059)
+	}
+	return nil
+}
+
 // stripQuotes removes surrounding double quotes, backticks, or square brackets from an identifier
 func stripQuotes(name string) string {
 	if len(name) >= 2 {
@@ -56,6 +95,12 @@ func validateTableName(name string) error {
 		return fmt.Errorf("Incorrect table name ''") //nolint:staticcheck // MySQL's message (1103)
 	}
 	stripped := stripQuotes(name)
+	if err := identifierLengthError(stripped); err != nil {
+		return err
+	}
+	if strings.HasSuffix(stripped, " ") {
+		return fmt.Errorf("Incorrect table name '%s'", stripped) //nolint:staticcheck // MySQL's message (1103)
+	}
 	if !validIdentifierName(stripped, true) {
 		return fmt.Errorf("invalid table name %q: must be 1-64 characters without control characters, '/', '\\', '.' or ':'", stripped)
 	}
@@ -69,6 +114,9 @@ func validateColumnName(name string) error {
 		return fmt.Errorf("Incorrect column name '%s'", name) //nolint:staticcheck // MySQL's message (1166)
 	}
 	stripped := stripQuotes(name)
+	if err := identifierLengthError(stripped); err != nil {
+		return err
+	}
 	if !validIdentifierName(stripped, false) {
 		return fmt.Errorf("invalid column name %q: must be 1-64 characters without control characters", stripped)
 	}
@@ -116,6 +164,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		return ErrTableExists
 	}
 
+	var lobTypes map[string]string // lenientLOBType's conversions
 	if len(stmt.Columns) > 0 {
 		visible := false
 		seen := make(map[string]bool, len(stmt.Columns))
@@ -134,7 +183,16 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			} else {
 				seen[key] = true
 			}
-			if err := validateDeclaredType(col, stmt.Collation); err != nil {
+			if lob, ok := lenientLOBType(col, stmt.Collation); ok {
+				converted := *col
+				converted.SQLType = lob
+				col = &converted
+				if lobTypes == nil {
+					lobTypes = map[string]string{}
+				}
+				lobTypes[strings.ToLower(col.Name)] = lob
+			}
+			if err := validateDeclaredTypeIn(col, stmt.Collation, c.defaultCollation); err != nil {
 				return err
 			}
 		}
@@ -168,6 +226,12 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 
 	// Handle partitioning if specified
 	if stmt.Partition != nil {
+		if updateSetSequential() && len(stmt.ForeignKeys) > 0 {
+			return errForeignKeyPartitioned
+		}
+		if err := partitionColumnsError(stmt.Partition, createTablePartitionTarget(stmt)); err != nil {
+			return err
+		}
 		partitionInfo, err := c.partitionInfoFor(stmt.Partition)
 		if err != nil {
 			return err
@@ -194,7 +258,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		tableDef.Columns[i] = ColumnDef{
 			Name:              col.Name,
 			Type:              tokenTypeToColumnType(col.Type),
-			SQLType:           col.SQLType,
+			SQLType:           lobTypeOr(lobTypes, col),
 			NotNull:           col.NotNull,
 			Unique:            col.Unique,
 			PrimaryKey:        col.PrimaryKey,
@@ -245,6 +309,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 	// Dedupe: a column may appear in both col.PrimaryKey and stmt.PrimaryKey
 	// when ASTs are constructed by hand (and harmlessly in some parser
 	// edge cases). Without dedup, ["id"] + ["id"] becomes a bogus composite.
+	if err := duplicateKeyPart(stmt.PrimaryKey); err != nil {
+		return err
+	}
 	if len(stmt.PrimaryKey) > 0 {
 		if len(tableDef.PrimaryKey) == 0 {
 			tableDef.PrimaryKeyOptions = stmt.PrimaryKeyOptions
@@ -254,11 +321,16 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			seen[toLowerFast(pk)] = true
 		}
 		for _, pkCol := range stmt.PrimaryKey {
+			found := false
 			for _, col := range tableDef.Columns {
 				if strings.EqualFold(col.Name, pkCol) {
 					pkCol = col.Name // the declared spelling, as MySQL lists key parts
+					found = true
 					break
 				}
+			}
+			if !found && !query.IsFunctionalKeyPart(pkCol) {
+				return fmt.Errorf("Key column '%s' doesn't exist in table", pkCol) //nolint:staticcheck // MySQL's message (1072)
 			}
 			if !seen[toLowerFast(pkCol)] {
 				tableDef.PrimaryKey = append(tableDef.PrimaryKey, pkCol)
@@ -288,7 +360,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		// A parent that does not exist yet is accepted only with
 		// FOREIGN_KEY_CHECKS=0 (dumps create tables in any order), as in
 		// MySQL; otherwise it is 1824.
-		normalizedFK, err := c.validateForeignKeyDefLocked(tableDef, fk, c.foreignKeyChecksOff())
+		normalizedFK, err := c.validateForeignKeyDefLocked(tableDef, fk, c.foreignKeyChecksOff(), foreignKeyName(tableDef, ForeignKeyDef{}, i))
 		if err != nil {
 			return err
 		}
@@ -296,6 +368,13 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 	}
 	if err := lobKeyPartError(tableDef, tableDef.PrimaryKey, tableDef.PrimaryKeyOptions); err != nil {
 		return err // PRIMARY KEY (t) of a TEXT column (1170)
+	}
+	for _, idx := range stmt.Indexes {
+		// MySQL prepares the keys before the foreign keys: a bad prefix
+		// length (1089) is reported before a type mismatch (3780).
+		if _, err := keyPartOptions(tableDef, idx.Columns, idx.ColumnOptions); err != nil {
+			return err
+		}
 	}
 	if err := c.createdTableForeignKeyTypesLocked(tableDef); err != nil {
 		return err
@@ -309,6 +388,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		}
 	}
 	nameChecksInDefinitionOrder(tableDef, stmt)
+	if err := c.duplicateCheckNameLocked(tableDef); err != nil {
+		return err
+	}
 	if err := c.checkTableExpressionsAllowed(tableDef); err != nil {
 		return err // CHECK (d < NOW()): MySQL's 3814 and friends
 	}
@@ -318,6 +400,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 				return unknownGeneratedColumnError(bad)
 			}
 		}
+	}
+	if err := generatedColumnOrderError(tableDef.Columns); err != nil {
+		return err
 	}
 	if err := generatedAutoIncrementError(tableDef); err != nil {
 		return err
@@ -482,7 +567,9 @@ func queryForeignKeyToCatalog(fk *query.ForeignKeyDef) ForeignKeyDef {
 	}
 }
 
-func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.ForeignKeyDef, allowUnresolvedReference bool) (ForeignKeyDef, error) {
+// unnamed is the name MySQL's errors give an unnamed key (t_ibfk_N, N
+// counting the table's unnamed keys).
+func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.ForeignKeyDef, allowUnresolvedReference bool, unnamed string) (ForeignKeyDef, error) {
 	if fk == nil {
 		return ForeignKeyDef{}, fmt.Errorf("missing FOREIGN KEY definition")
 	}
@@ -517,6 +604,9 @@ func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.Foreign
 			return ForeignKeyDef{}, fmt.Errorf("Failed to open the referenced table '%s'", fk.ReferencedTable) //nolint:staticcheck // MySQL's message (1824)
 		}
 	}
+	if updateSetSequential() && (table.Partition != nil || refTable.Partition != nil) {
+		return ForeignKeyDef{}, errForeignKeyPartitioned // before the column checks, as MySQL
+	}
 	refColumns := append([]string(nil), fk.ReferencedColumns...)
 	if len(refColumns) == 0 {
 		refColumns = append([]string(nil), refTable.PrimaryKey...)
@@ -537,11 +627,44 @@ func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.Foreign
 			return ForeignKeyDef{}, fmt.Errorf("foreign key referenced column '%s' not found in table '%s'", col, fk.ReferencedTable)
 		}
 	}
+	if !c.hasUniqueKeyForColumnsLocked(refTable, refColumns) {
+		name := fk.Name
+		if name == "" {
+			name = unnamed
+		}
+		return ForeignKeyDef{}, fmt.Errorf("Failed to add the foreign key constraint. Missing unique key for constraint '%s' in the referenced table '%s'", name, refTable.Name) //nolint:staticcheck // MySQL's message (6125)
+	}
 
 	out := queryForeignKeyToCatalog(fk)
 	out.Columns = append([]string(nil), fk.Columns...)
 	out.ReferencedColumns = refColumns
 	return out, nil
+}
+
+// hasUniqueKeyForColumnsLocked reports whether refTable has a PRIMARY KEY or
+// UNIQUE constraint whose columns match refColumns in exact order (MySQL 8.4
+// restrict_fk_on_non_standard_key = ON, error 6125).
+func (c *Catalog) hasUniqueKeyForColumnsLocked(refTable *TableDef, refColumns []string) bool {
+	if sameColumnList(refTable.PrimaryKey, refColumns) {
+		return true
+	}
+	if len(refColumns) == 1 {
+		if idx := refTable.GetColumnIndex(refColumns[0]); idx >= 0 {
+			col := refTable.Columns[idx]
+			if col.Unique || col.PrimaryKey {
+				return true
+			}
+		}
+	}
+	for _, idx := range c.indexes {
+		if idx == nil || !idx.Unique || !strings.EqualFold(idx.TableName, refTable.Name) {
+			continue
+		}
+		if sameColumnList(idx.Columns, refColumns) {
+			return true
+		}
+	}
+	return false
 }
 
 // nextForeignKeyName is MySQL's name for an unnamed foreign key added to t:
@@ -607,7 +730,7 @@ func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *q
 			return fmt.Errorf("Duplicate foreign key constraint name '%s'", name) //nolint:staticcheck // MySQL's message (1826)
 		}
 	}
-	normalizedFK, err := c.validateForeignKeyDefLocked(table, stmt.ForeignKey, c.foreignKeyChecksOff())
+	normalizedFK, err := c.validateForeignKeyDefLocked(table, stmt.ForeignKey, c.foreignKeyChecksOff(), name)
 	if err != nil {
 		return err
 	}
@@ -662,7 +785,7 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 		// names of the other checks are fixed first, so a gap a dropped
 		// check left is not reused.
 		freezeCheckNames(table)
-		prefix := strings.ToLower(table.Name) + "_chk_"
+		prefix := strings.ToLower(checkTableName(table)) + "_chk_"
 		highest := 0
 		for _, cc := range tableChecks(table) {
 			if rest, ok := strings.CutPrefix(strings.ToLower(cc.name), prefix); ok {
@@ -671,10 +794,15 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 				}
 			}
 		}
-		checkName = fmt.Sprintf("%s_chk_%d", table.Name, highest+1)
+		checkName = fmt.Sprintf("%s_chk_%d", checkTableName(table), highest+1)
 	}
 	for _, existing := range table.Checks {
 		if stmt.ConstraintName != "" && strings.EqualFold(existing.Name, stmt.ConstraintName) {
+			return fmt.Errorf("Duplicate check constraint name '%s'.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (3822)
+		}
+	}
+	if stmt.ConstraintName != "" && !table.Temporary {
+		if other := c.checkNameTakenLocked(stmt.ConstraintName, table); other {
 			return fmt.Errorf("Duplicate check constraint name '%s'.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (3822)
 		}
 	}
@@ -683,6 +811,9 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 	}
 	if bad := unknownColumnIn(stmt.ConstraintCheck, table.Columns); bad != "" {
 		return fmt.Errorf("Unknown column '%s' in 'check constraint %s expression'", bad, checkName) //nolint:staticcheck // MySQL's message (1054)
+	}
+	if err := checkAutoIncrementReference(checkName, stmt.ConstraintCheck, table.Columns); err != nil {
+		return err
 	}
 	if err := storableExprText(exprToSQL(stmt.ConstraintCheck), table.Columns); err != nil {
 		return err
@@ -695,7 +826,7 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 		Check:       stmt.ConstraintCheck,
 		NotEnforced: stmt.ConstraintNotEnforced,
 	})
-	if err := c.validateCheckConstraintsLocked(table); err != nil {
+	if err := c.validateCheckConstraintsLocked(table, !stmt.ConstraintNotEnforced); err != nil {
 		table.Checks = oldChecks
 		return err
 	}
@@ -713,9 +844,20 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 	return nil
 }
 
-func (c *Catalog) validateCheckConstraintsLocked(table *TableDef) error {
-	tree := c.tableTrees[table.Name]
-	if tree != nil {
+// validateCheckConstraintsLocked checks table's rows against its CHECK
+// constraints. With copies (an enforced ADD CHECK or ALTER CHECK ...
+// ENFORCED, which MySQL runs by copying the table) a strict session's
+// copy also refuses the zero dates each row holds, row by row before its
+// checks (copiedZeroDateError).
+func (c *Catalog) validateCheckConstraintsLocked(table *TableDef, copies bool) error {
+	if lenient, _ := lenientWrite(); lenient {
+		copies = false // kept with warnings: the copy is not made here
+	}
+	rowNum := 0
+	// Every partition tree of a partitioned table (its own tree holds no
+	// rows: ADD CHECK accepted rows violating it).
+	tree, ok := c.rowStoreLocked(table)
+	if ok && tree != nil {
 		iter, err := tree.Scan(nil, nil)
 		if err != nil {
 			return err
@@ -737,13 +879,26 @@ func (c *Catalog) validateCheckConstraintsLocked(table *TableDef) error {
 			if !live {
 				continue
 			}
-			if err := c.checkRowConstraints(table, row, nil); err != nil {
+			rowNum++
+			if copies {
+				if _, err := copiedZeroDateError(table, row, 0, len(row), -1, rowNum); err != nil {
+					return err
+				}
+			}
+			// A stored value is not written again: the check its type
+			// implies (an ENUM's error value '') is skipped, as MySQL
+			// copies it (checkRowConstraintsFrom with the row as old).
+			if err := c.checkRowConstraintsFrom(table, row, row, nil); err != nil {
 				return err
 			}
 		}
 	}
 	if ts := c.getCurrentTxn(); ts != nil {
-		if pending := ts.getPendingWriteMap()[table.Name]; pending.size() > 0 {
+		for _, treeName := range table.getPartitionTreeNames() {
+			pending := ts.getPendingWriteMap()[treeName]
+			if pending.size() == 0 {
+				continue
+			}
 			for _, pw := range pending.all() {
 				pendingRow, live, err := decodeLiveRow(pw.Value, len(table.Columns))
 				if err != nil {
@@ -752,7 +907,7 @@ func (c *Catalog) validateCheckConstraintsLocked(table *TableDef) error {
 				if !live {
 					continue
 				}
-				if err := c.checkRowConstraints(table, pendingRow, nil); err != nil {
+				if err := c.checkRowConstraintsFrom(table, pendingRow, pendingRow, nil); err != nil {
 					return err
 				}
 			}
@@ -1038,18 +1193,64 @@ func (c *Catalog) ensureTableNotReferencedByForeignKeyLocked(tableName string) e
 		// (mysqldump drops and recreates parents after their children).
 		return nil
 	}
-	for refTableName, table := range c.tables {
+	for _, refTableName := range c.tableNamesInKeyOrderLocked() {
 		if strings.EqualFold(refTableName, tableName) {
 			continue
 		}
-		for i, fk := range table.ForeignKeys {
-			if strings.EqualFold(fk.ReferencedTable, tableName) {
-				constraint := foreignKeyName(table, fk, i)
-				return fmt.Errorf("cannot drop table %s: referenced by foreign key %s on table %s", tableName, constraint, refTableName)
+		table := c.tables[refTableName]
+		for _, nfk := range foreignKeysByName(table) {
+			if strings.EqualFold(nfk.fk.ReferencedTable, tableName) {
+				return fmt.Errorf("cannot drop table %s: referenced by foreign key %s on table %s", tableName, nfk.name, refTableName)
 			}
 		}
 	}
 	return nil
+}
+
+// namedForeignKey is a foreign key with the name MySQL shows for it.
+type namedForeignKey struct {
+	fk   ForeignKeyDef
+	name string
+}
+
+// foreignKeysByName lists t's foreign keys in MySQL's order, by name with
+// case ignored, as the data dictionary keeps them: the key MySQL's
+// 1828/1829/3730/3780 errors name is the first that applies.
+func foreignKeysByName(t *TableDef) []namedForeignKey {
+	out := make([]namedForeignKey, len(t.ForeignKeys))
+	for i, fk := range t.ForeignKeys {
+		out[i] = namedForeignKey{fk: fk, name: foreignKeyName(t, fk, i)}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := strings.ToLower(out[i].name), strings.ToLower(out[j].name)
+		if a != b {
+			return a < b
+		}
+		return out[i].name < out[j].name
+	})
+	return out
+}
+
+// tableNamesInKeyOrderLocked lists the catalog's tables in creation
+// order (then by name, case ignored): MySQL meets the foreign keys
+// referencing a table in the order they were made, child table by child
+// table.
+func (c *Catalog) tableNamesInKeyOrderLocked() []string {
+	names := make([]string, 0, len(c.tables))
+	for name := range c.tables {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if ci, cj := c.tables[names[i]].CreatedAt, c.tables[names[j]].CreatedAt; ci != cj {
+			return ci < cj
+		}
+		a, b := strings.ToLower(names[i]), strings.ToLower(names[j])
+		if a != b {
+			return a < b
+		}
+		return names[i] < names[j]
+	})
+	return names
 }
 
 // ensureTruncatableLocked refuses TRUNCATE of a table another table's
@@ -1074,32 +1275,79 @@ func (c *Catalog) ensureTruncatableLocked(tableName string) error {
 }
 
 func (c *Catalog) ensureColumnNotUsedByForeignKeyLocked(tableName, colName string) error {
+	return c.columnForeignKeyErrorLocked(tableName, colName, nil, true)
+}
+
+// columnForeignKeyErrorLocked returns MySQL's 1828 (a foreign key of the
+// table uses colName) or, with others, 1829 (one referencing the table
+// does), naming the first such key in MySQL's order; keys named in except
+// (lower case) are being dropped and do not count.
+func (c *Catalog) columnForeignKeyErrorLocked(tableName, colName string, except map[string]bool, others bool) error {
 	table, exists := c.tables[tableName]
 	if !exists {
 		return ErrTableNotFound
 	}
 	// MySQL's 1828 and 1829 messages, with the constraint's name (MySQL's
 	// generated t_ibfk_N for an unnamed one, foreignKeyName).
-	for i, fk := range table.ForeignKeys {
-		for _, fkCol := range fk.Columns {
+	for _, nfk := range foreignKeysByName(table) {
+		if except[strings.ToLower(nfk.name)] {
+			continue
+		}
+		for _, fkCol := range nfk.fk.Columns {
 			if strings.EqualFold(fkCol, colName) {
-				return fmt.Errorf("Cannot drop column '%s': needed in a foreign key constraint '%s'", colName, foreignKeyName(table, fk, i)) //nolint:staticcheck // MySQL's message (1828)
+				return fmt.Errorf("Cannot drop column '%s': needed in a foreign key constraint '%s'", colName, nfk.name) //nolint:staticcheck // MySQL's message (1828)
 			}
 		}
 	}
-	for refTableName, refTable := range c.tables {
-		for i, fk := range refTable.ForeignKeys {
-			if !strings.EqualFold(fk.ReferencedTable, tableName) {
+	if !others {
+		return nil
+	}
+	for _, refTableName := range c.tableNamesInKeyOrderLocked() {
+		refTable := c.tables[refTableName]
+		for _, nfk := range foreignKeysByName(refTable) {
+			if !strings.EqualFold(nfk.fk.ReferencedTable, tableName) {
 				continue
 			}
-			for _, refCol := range fk.ReferencedColumns {
+			if strings.EqualFold(refTableName, tableName) && except[strings.ToLower(nfk.name)] {
+				continue
+			}
+			for _, refCol := range nfk.fk.ReferencedColumns {
 				if strings.EqualFold(refCol, colName) {
-					return fmt.Errorf("Cannot drop column '%s': needed in a foreign key constraint '%s' of table '%s'", colName, foreignKeyName(refTable, fk, i), refTableName) //nolint:staticcheck // MySQL's message (1829)
+					return fmt.Errorf("Cannot drop column '%s': needed in a foreign key constraint '%s' of table '%s'", colName, nfk.name, refTableName) //nolint:staticcheck // MySQL's message (1829)
 				}
 			}
 		}
 	}
 	return nil
+}
+
+// OwnColumnForeignKeyError returns MySQL's 1828 when a foreign key of
+// table other than the ones named in except (lower case, dropped by the
+// same statement) uses column: MySQL reports it before missing drop
+// targets and key columns.
+func (c *Catalog) OwnColumnForeignKeyError(table, column string, except map[string]bool) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if _, ok := c.tables[table]; !ok {
+		return nil
+	}
+	return c.columnForeignKeyErrorLocked(table, column, except, false)
+}
+
+// ForeignKeyNames lists the names of table's foreign keys, as MySQL
+// shows them.
+func (c *Catalog) ForeignKeyNames(table string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, ok := c.tables[table]
+	if !ok {
+		return nil
+	}
+	var names []string
+	for _, nfk := range foreignKeysByName(t) {
+		names = append(names, nfk.name)
+	}
+	return names
 }
 
 // ColumnUsedByForeignKey returns MySQL's 1828/1829 error when a foreign
@@ -1352,6 +1600,36 @@ func ensureColumnNotUsedByCheck(table *TableDef, colName string, dropColIdx int)
 // lists them in. Checks implied by the type (ENUM, UNSIGNED) follow the
 // rename (renameCheckColumnReferences).
 func ensureColumnNotRenamedUnderCheck(table *TableDef, colName string) error {
+	return renamedUnderCheckExcept(table, colName, nil)
+}
+
+// RenamedColumnCheckError is the 3959 of an ALTER TABLE renaming column,
+// which MySQL reports before the statement's other actions' errors;
+// dropped holds the lower-case names of the CHECKs the statement drops,
+// which are left out. It is nil when a dropped name is no CHECK of the
+// table, whose own error comes first.
+func (c *Catalog) RenamedColumnCheckError(table, column string, dropped map[string]bool) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, err := c.getTableLocked(table)
+	if err != nil {
+		return nil
+	}
+	if len(dropped) > 0 {
+		have := map[string]bool{}
+		for _, n := range tableChecks(t) {
+			have[strings.ToLower(n.name)] = true
+		}
+		for n := range dropped {
+			if !have[n] {
+				return nil
+			}
+		}
+	}
+	return renamedUnderCheckExcept(t, column, dropped)
+}
+
+func renamedUnderCheckExcept(table *TableDef, colName string, skip map[string]bool) error {
 	names := tableChecks(table)
 	k := 0
 	name := func() string {
@@ -1364,6 +1642,9 @@ func ensureColumnNotRenamedUnderCheck(table *TableDef, colName string) error {
 	}
 	first := ""
 	note := func(n string) {
+		if skip[strings.ToLower(n)] {
+			return
+		}
 		if first == "" || strings.ToLower(n) < strings.ToLower(first) {
 			first = n
 		}
@@ -1528,7 +1809,7 @@ func (c *Catalog) pruneFailedCreateTableUndoLocked(tableName string, indexNames 
 }
 
 func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
-	if err := validateDeclaredType(&stmt.Column, unknownTableCollation); err != nil {
+	if err := validateDeclaredTypeIn(&stmt.Column, unknownTableCollation, c.storedTableCollation(stmt.Table)); err != nil {
 		return err
 	}
 	// Exclusive against DML statements and commits (see schemaSeq); lock
@@ -1624,20 +1905,25 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		if err := generatedAutoIncrementError(&withNew); err != nil {
 			return err
 		}
+		if err := generatedColumnOrderError(withNew.Columns); err != nil {
+			return err // ADD g INT AS (g + 1)
+		}
 		for _, fk := range table.ForeignKeys {
 			if err := storedGeneratedForeignKeyError(&withNew, fk); err != nil {
 				return err
 			}
 		}
 	}
+	newCol.ForeignCharset = foreignCollation(newCol.Collation)
 	newCol.Collation = normalizeCollation(newCol.Collation)
 	if newCol.Collation == "" && table.Collation != "" && columnTakesCollation(&newCol) {
 		newCol.Collation = table.Collation
+		newCol.ForeignCharset = table.ForeignCharset
 	}
 	c.noteCollation([]ColumnDef{newCol})
 
 	// Backfill existing rows with the default value for the new column
-	tree, treeExists := c.tableTrees[stmt.Table]
+	tree, treeExists := c.rowStoreLocked(table)
 	// Rewritten rows, written addColumnChunk at a time while the scan goes
 	// on (catalog_alter_add_rows.go). The backfill writes directly to the
 	// tree, so undoing only table.Columns would leave the stale trailing
@@ -1661,6 +1947,12 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		defaultEvaluated := false
 
 		newColCount := oldColCount + 1
+		// A STORED generated column (or a statement MySQL runs as
+		// ALGORITHM=COPY) copies the table: a strict session refuses the
+		// zero dates the rows hold (copiedZeroDateError).
+		lenientCopy, _ := lenientWrite()
+		copies := (stmt.CopyAlgorithm || stmt.Column.GeneratedStored) && !lenientCopy
+		rowNum := 0
 
 		// Scan all rows and append the default value
 		iter, err := tree.Scan(nil, nil)
@@ -1679,6 +1971,12 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 				return fmt.Errorf("failed to decode row in table %s during ALTER TABLE ADD COLUMN: %w", stmt.Table, err)
 			}
 			values := vrow.Data
+			if copies && vrow.Version.DeletedAt == 0 {
+				rowNum++
+				if _, err := copiedZeroDateError(table, values, 0, len(values), -1, rowNum); err != nil {
+					return err
+				}
+			}
 			// Only update rows that are missing the new column
 			if len(values) <= oldColCount {
 				// Materialize the default on first need. Evaluation errors must
@@ -1860,6 +2158,9 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := partitionColumnInUseError(table, colName); err != nil {
+		return err
+	}
 	if err := ensureColumnNotUsedByGenerated(table, colName); err != nil {
 		return err
 	}
@@ -1884,7 +2185,7 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	// on (catalog_alter_drop_rows.go), keeping each row's dropped value
 	// for the undo entry. Until the table definition changes, a failure
 	// puts the values back.
-	tree, exists := c.tableTrees[stmt.Table]
+	tree, exists := c.rowStoreLocked(table)
 	dropped := &droppedColumnValues{col: colIdx, n: originalColCount}
 	rowsHandedOff := false
 	defer func() {
@@ -1967,6 +2268,7 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	remaining := make([]ColumnDef, 0, len(table.Columns)-1)
 	remaining = append(remaining, table.Columns[:colIdx]...)
 	table.Columns = append(remaining, table.Columns[colIdx+1:]...)
+	dropColumnHistogram(table, colName)
 	table.buildColumnIndexCache()
 
 	// Drop any indexes on the dropped column
@@ -2217,7 +2519,7 @@ func renameTriggerTableSQL(sql, newName string) string {
 	return ""
 }
 
-func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) error {
+func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) (err error) {
 	// Exclusive against DML statements and commits (see schemaSeq); lock
 	// order forUpdateMu -> c.mu.
 	c.forUpdateMu.Lock()
@@ -2234,6 +2536,14 @@ func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) error {
 	// Validate old column name
 	if err := validateColumnName(stmt.OldName); err != nil {
 		return err
+	}
+
+	if t, ok := c.tables[stmt.Table]; ok {
+		defer func() {
+			if err == nil {
+				dropColumnHistogram(t, stmt.OldName) // MySQL drops it
+			}
+		}()
 	}
 
 	// Validate new column name
@@ -2257,6 +2567,9 @@ func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) error {
 		}
 	}
 	if !strings.EqualFold(stmt.OldName, stmt.NewName) {
+		if err := partitionColumnInUseError(table, stmt.OldName); err != nil {
+			return err
+		}
 		if err := ensureColumnNotUsedByGenerated(table, stmt.OldName); err != nil {
 			return err
 		}
@@ -2678,9 +2991,17 @@ func (c *Catalog) CreateTriggerSQL(stmt *query.CreateTriggerStmt, sql string) er
 	}
 
 	if _, exists := c.triggers[stmt.Name]; exists {
-		return fmt.Errorf("trigger %s already exists", stmt.Name)
+		return fmt.Errorf("Trigger already exists") //nolint:staticcheck // MySQL's message (1359)
 	}
-	if err := validateTriggerBody(stmt); err != nil {
+	var columns []ColumnDef
+	if t := c.tables[stmt.Table]; t != nil {
+		columns = t.Columns
+	}
+	if err := validateTriggerBody(stmt, columns); err != nil {
+		return err
+	}
+	orderKey, err := c.newTriggerOrderKey(stmt)
+	if err != nil {
 		return err
 	}
 	if c.triggerSQL == nil {
@@ -2696,6 +3017,7 @@ func (c *Catalog) CreateTriggerSQL(stmt *query.CreateTriggerStmt, sql string) er
 		c.triggerCreated = make(map[string]int64)
 	}
 	c.triggerCreated[stmt.Name] = time.Now().UnixNano()
+	c.setTriggerOrder(stmt, orderKey)
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
 			action:      undoCreateTrigger,
@@ -2771,6 +3093,7 @@ func (c *Catalog) dropTriggerLocked(name string) error {
 	}
 	delete(c.triggers, name)
 	delete(c.triggerSQL, name)
+	delete(c.triggerOrder, name)
 	return nil
 }
 
@@ -2794,9 +3117,15 @@ func (c *Catalog) getTriggersForTableLocked(tableName string, event string) []*q
 			result = append(result, cloneCreateTriggerStmt(trigger))
 		}
 	}
-	// Go map iteration is randomized; sort by trigger name so multiple triggers
-	// on the same table/event fire in a deterministic order (run-to-run stable).
-	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
+	// Triggers fire in their action order (creation order, or where
+	// FOLLOWS/PRECEDES placed them), as in MySQL; names break ties.
+	sort.Slice(result, func(i, j int) bool {
+		oi, oj := c.triggerOrderKey(result[i].Name), c.triggerOrderKey(result[j].Name)
+		if oi != oj {
+			return oi < oj
+		}
+		return result[i].Name < result[j].Name
+	})
 	return result
 }
 
@@ -2834,7 +3163,7 @@ func (c *Catalog) executeTriggers(ctx context.Context, tableName string, event s
 			}
 		}
 
-		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.SQLMode, trigger.Body, newRow, oldRow, columns); err != nil {
+		if err := c.executeTriggerBody(withTriggerTable(ctx, trigger.Table), trigger.Name, trigger.SQLMode, trigger.Body, newRow, oldRow, columns); err != nil {
 			return err
 		}
 	}
@@ -2906,7 +3235,49 @@ func (c *Catalog) rollbackTriggerBodyEffects(ts *catalogTxnState, undoStart int,
 	return rollbackErr
 }
 
+// triggerTablesKey holds, in a trigger body's context, the tables whose
+// statements fired the triggers running: MySQL refuses a body that writes
+// one of them (1442), in MySQL sessions (updateSetSequential); the
+// embedded API keeps SQLite's recursive triggers, bounded by depth.
+type triggerTablesKey struct{}
+
+func withTriggerTable(ctx context.Context, table string) context.Context {
+	if table == "" {
+		return ctx
+	}
+	tables, _ := ctx.Value(triggerTablesKey{}).([]string)
+	next := append(append([]string(nil), tables...), table)
+	return context.WithValue(ctx, triggerTablesKey{}, next)
+}
+
+// triggerTableInUse is MySQL's 1442 for a trigger body statement writing
+// a table a statement that fired the trigger uses.
+func triggerTableInUse(ctx context.Context, table string) error {
+	if !updateSetSequential() {
+		return nil
+	}
+	tables, _ := ctx.Value(triggerTablesKey{}).([]string)
+	for _, t := range tables {
+		if strings.EqualFold(t, table) {
+			return fmt.Errorf("Can't update table '%s' in stored function/trigger because it is already used by statement which invoked this stored function/trigger.", table) //nolint:staticcheck // MySQL's message (1442)
+		}
+	}
+	return nil
+}
+
 func (c *Catalog) executeTriggerStatement(ctx context.Context, stmt query.Statement) error {
+	var target string
+	switch s := stmt.(type) {
+	case *query.InsertStmt:
+		target = s.Table
+	case *query.UpdateStmt:
+		target = s.Table
+	case *query.DeleteStmt:
+		target = s.Table
+	}
+	if err := triggerTableInUse(ctx, target); err != nil {
+		return err
+	}
 	switch s := stmt.(type) {
 	case *query.InsertStmt:
 		_, _, err := c.insertLocked(ctx, s, nil)
@@ -3113,7 +3484,7 @@ func (c *Catalog) CreateProcedureSQL(stmt *query.CreateProcedureStmt, sql string
 		if stmt.IsFunction {
 			return fmt.Errorf("FUNCTION %s already exists", stmt.Name)
 		}
-		return fmt.Errorf("procedure %s already exists", stmt.Name)
+		return fmt.Errorf("PROCEDURE %s already exists", stmt.Name) //nolint:staticcheck // MySQL's message (1304)
 	}
 	if c.procedureSQL == nil {
 		c.procedureSQL = make(map[string]string)
@@ -3553,13 +3924,14 @@ func (c *Catalog) SetTableOptions(tableName, collation string, comment *string, 
 	if !ok {
 		return ErrTableNotFound
 	}
-	oldCollation, oldComment := table.Collation, table.Comment
+	oldCollation, oldComment, oldForeign := table.Collation, table.Comment, table.ForeignCharset
 	var saved *savedTableOptions
 	if len(options) > 0 {
 		saved = &savedTableOptions{rowFormat: table.RowFormat, options: cloneTableOptions(table.Options)}
 	}
 	if collation != "" {
 		table.Collation = normalizeCollation(collation)
+		table.ForeignCharset = foreignCollation(collation)
 	}
 	if comment != nil {
 		table.Comment = *comment
@@ -3571,7 +3943,7 @@ func (c *Catalog) SetTableOptions(tableName, collation string, comment *string, 
 		table.Options = setTableOptions(table.Options, options)
 	}
 	if err := c.storeTableDef(table); err != nil {
-		table.Collation, table.Comment = oldCollation, oldComment
+		table.Collation, table.Comment, table.ForeignCharset = oldCollation, oldComment, oldForeign
 		if saved != nil {
 			table.RowFormat, table.Options = saved.rowFormat, saved.options
 		}
@@ -3772,4 +4144,93 @@ func containsInt(list []int, v int) bool {
 		}
 	}
 	return false
+}
+
+// triggerOrderKey is the key triggers of one table, timing and event fire
+// in: the order FOLLOWS/PRECEDES gave, else the creation time.
+func (c *Catalog) triggerOrderKey(name string) int64 {
+	if k, ok := c.triggerOrder[name]; ok {
+		return k
+	}
+	return c.triggerCreated[name]
+}
+
+// newTriggerOrderKey places a new trigger among the triggers of its table,
+// timing and event: last, or next to the trigger FOLLOWS/PRECEDES names
+// (3011 when there is no such trigger of that timing and event).
+func (c *Catalog) newTriggerOrderKey(stmt *query.CreateTriggerStmt) (int64, error) {
+	now := time.Now().UnixNano()
+	if stmt.Order == "" {
+		return now, nil
+	}
+	var group []string
+	for name, t := range c.triggers {
+		if strings.EqualFold(t.Table, stmt.Table) && strings.EqualFold(t.Time, stmt.Time) && strings.EqualFold(t.Event, stmt.Event) {
+			group = append(group, name)
+		}
+	}
+	sort.Slice(group, func(i, j int) bool {
+		oi, oj := c.triggerOrderKey(group[i]), c.triggerOrderKey(group[j])
+		if oi != oj {
+			return oi < oj
+		}
+		return group[i] < group[j]
+	})
+	at := -1
+	for i, name := range group {
+		if strings.EqualFold(name, stmt.OrderTrigger) {
+			at = i
+		}
+	}
+	if at < 0 {
+		return 0, fmt.Errorf("Referenced trigger '%s' for the given action time and event type does not exist.", stmt.OrderTrigger) //nolint:staticcheck // MySQL's message (3011)
+	}
+	// Space the group's keys out so there is room next to every trigger.
+	const gap = int64(1) << 20
+	for i, name := range group {
+		if c.triggerOrder == nil {
+			c.triggerOrder = make(map[string]int64)
+		}
+		c.triggerOrder[name] = int64(i+1) * gap * 2
+	}
+	k := c.triggerOrder[group[at]]
+	if stmt.Order == "FOLLOWS" {
+		return k + gap, nil
+	}
+	return k - gap, nil
+}
+
+// setTriggerOrder records a trigger's order key. Triggers created without
+// FOLLOWS/PRECEDES in a group that holds none keep their creation time.
+func (c *Catalog) setTriggerOrder(stmt *query.CreateTriggerStmt, key int64) {
+	if stmt.Order == "" {
+		ordered := false
+		for name, t := range c.triggers {
+			if _, ok := c.triggerOrder[name]; ok && name != stmt.Name && strings.EqualFold(t.Table, stmt.Table) &&
+				strings.EqualFold(t.Time, stmt.Time) && strings.EqualFold(t.Event, stmt.Event) {
+				ordered = true
+				if k := c.triggerOrder[name]; k >= key {
+					key = k + 1<<21
+				}
+			}
+		}
+		if !ordered {
+			return
+		}
+	}
+	if c.triggerOrder == nil {
+		c.triggerOrder = make(map[string]int64)
+	}
+	c.triggerOrder[stmt.Name] = key
+}
+
+// storedTableCollation is table's default collation as the catalog keeps
+// it, else the catalog's default (validateDeclaredTypeIn's listCollation).
+func (c *Catalog) storedTableCollation(table string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if t := c.tables[table]; t != nil && t.Collation != "" {
+		return t.Collation
+	}
+	return c.defaultCollation
 }

@@ -90,6 +90,10 @@ func (db *DB) upsertSourcePlan(stmt *query.InsertStmt, table *catalog.TableDef) 
 				key = col
 			case isUpsertRowRef(table, alias):
 				return
+			case strings.EqualFold(table, stmt.Table) && targetCols[col] && readsUnaliased(sel, stmt.Table):
+				// The SELECT reads the target under its own name too.
+				refErr = fmt.Errorf("Column '%s.%s' in field list is ambiguous", table, column) //nolint:staticcheck // MySQL's message (1052)
+				return
 			case sources[strings.ToLower(table)] && !strings.EqualFold(table, stmt.Table):
 				key = strings.ToLower(table) + "." + col
 			default:
@@ -167,6 +171,21 @@ func (db *DB) upsertSelectSources(sel *query.SelectStmt) (map[string]bool, map[s
 		add(j.Table)
 	}
 	return sources, cols, derived
+}
+
+// readsUnaliased reports whether sel's FROM or JOINs name table without
+// an alias.
+func readsUnaliased(sel *query.SelectStmt, table string) bool {
+	refs := []*query.TableRef{sel.From}
+	for _, j := range sel.Joins {
+		refs = append(refs, j.Table)
+	}
+	for _, ref := range refs {
+		if ref != nil && ref.Alias == "" && strings.EqualFold(ref.Name, table) {
+			return true
+		}
+	}
+	return false
 }
 
 // selectedColumnPosition is the position of the select item reading the

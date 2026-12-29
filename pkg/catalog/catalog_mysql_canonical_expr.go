@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -53,6 +54,31 @@ func canonicalString(s string) string {
 	return "_utf8mb4'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(s) + "'"
 }
 
+// canonicalBinaryString is a _binary string as MySQL's SHOW CREATE TABLE
+// prints it: bytes that are no UTF-8 as '?', NUL as \0.
+func canonicalBinaryString(s string) string {
+	var b strings.Builder
+	b.WriteString("_binary'")
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size <= 1:
+			b.WriteByte('?')
+		case r == 0:
+			b.WriteString(`\0`)
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '\'':
+			b.WriteString(`\'`)
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	b.WriteByte('\'')
+	return b.String()
+}
+
 func writeCanonicalListCtx(b *strings.Builder, ctx *viewWriter, list []query.Expression) bool {
 	for i, e := range list {
 		if i > 0 {
@@ -90,6 +116,8 @@ func writeCanonicalExprCtx(b *strings.Builder, ctx *viewWriter, expr query.Expre
 		if ctx != nil {
 			b.WriteString(e.Introducer)                                                           // as written: 'x' or _utf8mb4'x'
 			b.WriteString("'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(e.Value) + "'") // views print no introducer
+		} else if strings.EqualFold(e.Introducer, "_binary") {
+			b.WriteString(canonicalBinaryString(e.Value))
 		} else {
 			b.WriteString(canonicalString(e.Value))
 		}
@@ -320,6 +348,14 @@ func writeCanonicalExprCtx(b *strings.Builder, ctx *viewWriter, expr query.Expre
 			return false
 		}
 		name := strings.ToLower(e.Name)
+		if e.Extract && len(e.Args) == 1 {
+			b.WriteString("extract(" + name + " from ")
+			if !writeCanonicalExprCtx(b, ctx, e.Args[0]) {
+				return false
+			}
+			b.WriteByte(')')
+			return true
+		}
 		if name == "intdiv" && len(e.Args) == 2 {
 			b.WriteByte('(')
 			if !writeCanonicalExprCtx(b, ctx, e.Args[0]) {

@@ -86,15 +86,41 @@ type resultConversion struct {
 // else nil. Their definitions are rewritten to that set (its default
 // collation's id, and byte lengths of its longest character).
 func (c *MySQLClient) resultConversionFor(defs []mysqlColumnDefinition) *resultConversion {
+	// Text columns name character_set_results' collation as it was set,
+	// as MySQL's metadata does (255 after a utf8mb4_0900_ai_ci
+	// handshake or SET NAMES utf8mb4, 46 after SET NAMES utf8mb4 COLLATE
+	// utf8mb4_bin).
+	var resultsID uint16
+	if c.session != nil {
+		resultsID = c.session.ResultsCollationID()
+	}
 	rc := c.resultsCodec()
 	if rc == nil {
+		if resultsID != 0 {
+			for i := range defs {
+				if defs[i].charset == mysqlCharsetUTF8GeneralCI {
+					defs[i].charset = resultsID
+				}
+			}
+		}
 		return nil
+	}
+	if resultsID == 0 {
+		resultsID = rc.CollationID()
 	}
 	conv := &resultConversion{codec: rc, cols: make([]bool, len(defs))}
 	for i := range defs {
 		if defs[i].charset == mysqlCharsetUTF8GeneralCI {
 			conv.cols[i] = true
-			defs[i].charset = rc.CollationID()
+			defs[i].charset = resultsID
+			if defs[i].typ == MySQLTypeBlob {
+				// A text BLOB's length is its byte limit times the longest
+				// character (mysqlColumnTypeForSQL); a capped one stays capped.
+				if defs[i].length != 4294967295 {
+					defs[i].length = blobResultLength(uint64(defs[i].length/4), rc.MaxLen())
+				}
+				continue
+			}
 			defs[i].length = defs[i].length / 4 * uint32(rc.MaxLen()) // utf8mb4 lengths count 4 bytes a character
 		}
 	}
@@ -138,4 +164,15 @@ func (c *MySQLClient) clientParams(args []interface{}, types []byte) {
 			args[i] = cc.Decode(str)
 		}
 	}
+}
+
+// blobResultLength is a text BLOB result's column length: its byte
+// limit times the result character set's longest character, capped at
+// 2^32-1, as MySQL sends it (TEXT in latin1 results 65,535, in utf8mb4
+// 262,140).
+func blobResultLength(bytes uint64, maxLen int) uint32 {
+	if n := bytes * uint64(maxLen); n < 4294967295 {
+		return uint32(n)
+	}
+	return 4294967295
 }

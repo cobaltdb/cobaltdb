@@ -224,3 +224,110 @@ func generatedAutoIncrementError(table *TableDef) error {
 	}
 	return nil
 }
+
+// AlterGeneratedDefaultError returns MySQL's 1221 for a DEFAULT on a
+// generated column an ALTER TABLE adds or changes, which MySQL refuses
+// before it looks at the table.
+func AlterGeneratedDefaultError(actions []*query.AlterTableStmt) error {
+	for _, a := range actions {
+		switch a.Action {
+		case "ADD", "MODIFY", "CHANGE":
+			if a.Column.Generated != nil && a.Column.Default != nil {
+				return errGeneratedColumnDefault
+			}
+		}
+	}
+	return nil
+}
+
+// AlterGeneratedColumnError returns the errors MySQL raises about
+// generated columns once a multi-action ALTER TABLE's CHECK names are
+// resolved (3821), walking the table's columns in order: a dropped or
+// renamed column a generated column the statement keeps reads (3108) and
+// a MODIFY/CHANGE that changes a column's STORED status (3106), then a
+// dropped or renamed column a functional index the statement keeps reads
+// (3837).
+func (c *Catalog) AlterGeneratedColumnError(table string, actions []*query.AlterTableStmt) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, ok := c.tables[table]
+	if !ok {
+		return nil
+	}
+	gone := map[string]bool{}    // dropped or renamed
+	dropped := map[string]bool{} // dropped
+	changes := map[string]*query.ColumnDef{}
+	for _, a := range actions {
+		switch a.Action {
+		case "DROP":
+			name := a.Column.Name
+			if name == "" {
+				name = a.NewName
+			}
+			gone[strings.ToLower(name)] = true
+			dropped[strings.ToLower(name)] = true
+		case "RENAME_COLUMN":
+			if !strings.EqualFold(a.OldName, a.NewName) {
+				gone[strings.ToLower(a.OldName)] = true
+			}
+		case "CHANGE":
+			if !strings.EqualFold(a.OldName, a.Column.Name) {
+				gone[strings.ToLower(a.OldName)] = true
+			}
+			changes[strings.ToLower(a.OldName)] = &a.Column
+		case "MODIFY":
+			changes[strings.ToLower(a.Column.Name)] = &a.Column
+		}
+	}
+	// The hidden columns of functional indexes the statement drops go
+	// with them.
+	droppedKeys := map[string]bool{}
+	for _, a := range actions {
+		if a.Action == "DROP_INDEX" {
+			droppedKeys[strings.ToLower(a.ConstraintName)] = true
+		}
+	}
+	for _, idx := range c.indexes {
+		if idx.TableName == table && droppedKeys[strings.ToLower(idx.DisplayName())] {
+			for _, col := range idx.Columns {
+				dropped[strings.ToLower(col)] = true
+			}
+		}
+	}
+	readBy := func(col *ColumnDef, hidden bool) bool {
+		for j := range t.Columns {
+			g := &t.Columns[j]
+			gl := strings.ToLower(g.Name)
+			if g.generatedExpr == nil || g == col || g.Hidden != hidden || dropped[gl] || changes[gl] != nil {
+				continue
+			}
+			if expressionReadsColumn(g.generatedExpr, col.Name) {
+				return true
+			}
+		}
+		return false
+	}
+	for i := range t.Columns {
+		col := &t.Columns[i]
+		lower := strings.ToLower(col.Name)
+		if gone[lower] && readBy(col, false) {
+			return fmt.Errorf("Column '%s' has a generated column dependency.", col.Name) //nolint:staticcheck // MySQL's message (3108)
+		}
+		if m := changes[lower]; m != nil && !dropped[lower] {
+			toGenerated, fromGenerated := m.Generated != nil, col.generatedExpr != nil
+			if (toGenerated && fromGenerated && generatedKind(m) != col.GeneratedKind && col.GeneratedKind != "") ||
+				(toGenerated && !fromGenerated && generatedKind(m) != "STORED") ||
+				(!toGenerated && fromGenerated && col.GeneratedKind != "STORED") {
+				return fmt.Errorf("'Changing the STORED status' is not supported for generated columns.") //nolint:staticcheck // MySQL's message (3106)
+			}
+		}
+	}
+	// Functional indexes' dependencies are checked after every column.
+	for i := range t.Columns {
+		col := &t.Columns[i]
+		if gone[strings.ToLower(col.Name)] && readBy(col, true) {
+			return fmt.Errorf("Column '%s' has a functional index dependency and cannot be dropped or renamed.", col.Name) //nolint:staticcheck // MySQL's message (3837)
+		}
+	}
+	return nil
+}

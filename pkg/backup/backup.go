@@ -2309,7 +2309,7 @@ func prepareSecureDir(path string, create bool, label string) error {
 		if err := os.MkdirAll(path, backupDirPerm); err != nil {
 			return err
 		}
-		if err := os.Chmod(path, backupDirPerm); err != nil {
+		if err := os.Chmod(path, backupDirPerm); err != nil { // #nosec G302 -- a directory needs its execute bit
 			return err
 		}
 	}

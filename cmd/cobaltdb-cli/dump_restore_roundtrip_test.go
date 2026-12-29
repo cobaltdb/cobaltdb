@@ -81,7 +81,7 @@ func TestDumpRestoreRoundTripPreservesTablesAndRows(t *testing.T) {
 	defer src.Close()
 	ctx := context.Background()
 
-	if _, err := src.Exec(ctx, "CREATE TABLE vals (id INTEGER PRIMARY KEY, i INTEGER, r REAL, b BOOLEAN, t TEXT, n TEXT)"); err != nil {
+	if _, err := src.Exec(ctx, "CREATE TABLE vals (id INTEGER PRIMARY KEY, i BIGINT, r REAL, b BOOLEAN, t TEXT, n TEXT)"); err != nil {
 		t.Fatalf("create vals: %v", err)
 	}
 	valRows := []struct {

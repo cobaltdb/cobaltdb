@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -57,7 +58,7 @@ func TestSessionForeignKeyChecks(t *testing.T) {
 		{"SET SESSION FOREIGN_KEY_CHECKS = OFF", false},
 		{"SET @@session.foreign_key_checks = 1", true},
 		{"SET foreign_key_checks = 0", false},
-		{"SET FOREIGN_KEY_CHECKS = @unset", true},
+		{"SET FOREIGN_KEY_CHECKS = ON", true},
 	} {
 		if err := exec(tc.set); err != nil {
 			t.Fatalf("%s: %v", tc.set, err)
@@ -65,6 +66,10 @@ func TestSessionForeignKeyChecks(t *testing.T) {
 		if got := sess.ForeignKeyChecks(); got != tc.want {
 			t.Errorf("%s: checks = %v, want %v", tc.set, got, tc.want)
 		}
+	}
+	// NULL, an unset variable's value, is refused (1231), as in MySQL.
+	if err := exec("SET FOREIGN_KEY_CHECKS = @unset"); err == nil || !strings.Contains(err.Error(), "can't be set to the value of 'NULL'") {
+		t.Errorf("SET FOREIGN_KEY_CHECKS = @unset: %v", err)
 	}
 }
 

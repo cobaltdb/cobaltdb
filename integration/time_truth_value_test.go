@@ -15,7 +15,7 @@ func TestTimeValuesAsConditions(t *testing.T) {
 		{"SELECT COUNT(*) FROM tt WHERE SEC_TO_TIME(id)", "3"},
 		{"SELECT id FROM tt WHERE NOT c", "2"},
 		{"SELECT MICROSECOND(TRUE) OR TIME(3.14159), IF(TIME('00:00:03'), 'y', 'n'), IF(SEC_TO_TIME(45), 'y', 'n')", "true|y|y"},
-		{"SELECT CASE WHEN SEC_TO_TIME(0) THEN 'y' ELSE 'n' END, TIME('00:00:00.5') IS TRUE, TIME('00:00:00.5') XOR 0", "n|true|1"},
+		{"SELECT CASE WHEN SEC_TO_TIME(0) THEN 'y' ELSE 'n' END, TIME('00:00:00.5') IS TRUE, TIME('00:00:00.5') XOR 0", "n|true|true"},
 	} {
 		if got := rowsToStr(t, db, ctx, c.sql); got != c.want {
 			t.Errorf("%s = %q, want %q", c.sql, got, c.want)

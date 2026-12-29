@@ -58,6 +58,15 @@ func BindGroupConcatMaxLen(n int) func() {
 	}
 }
 
+// BoundGroupConcatMaxLen is the group_concat_max_len bound to the calling
+// goroutine's statement (BindGroupConcatMaxLen), else MySQL's default 1024.
+func BoundGroupConcatMaxLen() int {
+	if v, ok := groupConcatMaxLens.Load(goroutineID()); ok {
+		return v.(int)
+	}
+	return 1024
+}
+
 // capGroupConcat joins a GROUP_CONCAT's parts and cuts the result to the
 // bound group_concat_max_len bytes, at a character boundary, warning as
 // MySQL does: 1260 "Row n was cut by GROUP_CONCAT()", n the row whose
@@ -104,13 +113,18 @@ func cteMaxRecursionDepth() int {
 // the produced column count: a mismatch is left unchanged so the query keeps
 // the inner aliases rather than silently renaming a subset of columns or
 // inventing names for columns that do not exist.
-func applyCTEColumnAliases(cols, cteColumns []string) []string {
-	if len(cteColumns) == 0 || len(cteColumns) != len(cols) {
-		return cols
+func applyCTEColumnAliases(cols, cteColumns []string) ([]string, error) {
+	if len(cteColumns) == 0 {
+		return cols, nil
+	}
+	if len(cteColumns) != len(cols) {
+		// MySQL's 1353 (a select list with *, which the parser could not
+		// count: WITH c(a) AS (SELECT * FROM t2)).
+		return nil, fmt.Errorf("In definition of view, derived table or common table expression, SELECT list and column names list have different column counts") //nolint:staticcheck // MySQL's message (1353)
 	}
 	renamed := make([]string, len(cols))
 	copy(renamed, cteColumns)
-	return renamed
+	return renamed, nil
 }
 
 // ExecuteCTEWithContext executes a query with CTEs under the caller's
@@ -137,6 +151,14 @@ func (c *Catalog) ExecuteCTE(stmt *query.SelectStmtWithCTE, args []interface{}) 
 
 // executeCTELocked is ExecuteCTE's body. Must be called with c.mu held.
 func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
+	// A HAVING column outside the SELECT and GROUP BY lists is 1054
+	// (catalog_having_names.go): the CTE bodies and the main query.
+	if err := c.checkHavingNamesIn(stmt); err != nil {
+		return nil, nil, err
+	}
+	if err := c.checkCTEGroupBlocks(stmt); err != nil {
+		return nil, nil, err
+	}
 	// Store original views temporarily
 	originalViews := make(map[string]*query.SelectStmt)
 	seenCTENames := make(map[string]bool)
@@ -169,9 +191,12 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 
 		// Check for duplicates
 		if seenCTENames[cteName] {
-			return nil, nil, fmt.Errorf("duplicate CTE name: %s", cte.Name)
+			return nil, nil, fmt.Errorf("Not unique table/alias: '%s'", cte.Name) //nolint:staticcheck // MySQL's message (1066)
 		}
 		seenCTENames[cteName] = true
+		if err := c.cteDuplicateColumn(cte); err != nil {
+			return nil, nil, err
+		}
 
 		// Save original view if exists
 		if orig, exists := c.views[cte.Name]; exists {
@@ -186,7 +211,7 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 				if err != nil {
 					// Clean up on error
 					delete(c.cteResults, cteName)
-					return nil, nil, fmt.Errorf("recursive CTE %s: %w", cte.Name, err)
+					return nil, nil, err
 				}
 				createdCTEResults = append(createdCTEResults, cteName)
 				continue
@@ -194,7 +219,24 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 		}
 
 		// Non-recursive CTE: register as a view or execute as union
-		if selectQuery, ok := cte.Query.(*query.SelectStmt); ok {
+		if selectQuery, ok := cte.Query.(*query.SelectStmt); ok && selectReadsTable(selectQuery, strings.ToLower(cte.Name)) {
+			// A CTE naming itself without a UNION: under RECURSIVE MySQL's
+			// 3573; otherwise the name in its body is the table of that
+			// name, so the body runs before the CTE exists (registered as
+			// a view, it was inlined into itself until the stack overflowed).
+			if stmt.IsRecursive {
+				return nil, nil, fmt.Errorf("Recursive Common Table Expression '%s' should contain a UNION", cte.Name) //nolint:staticcheck // MySQL's message (3573)
+			}
+			cols, rows, err := c.selectBlock(selectQuery, args)
+			if err != nil {
+				return nil, nil, err
+			}
+			if cols, err = applyCTEColumnAliases(derivedColumnNames(selectQuery, cols), cte.Columns); err != nil {
+				return nil, nil, err
+			}
+			c.cteResults[cteName] = &cteResultSet{columns: cols, rows: rows, collations: c.resultCollations(selectQuery)}
+			createdCTEResults = append(createdCTEResults, cteName)
+		} else if selectQuery, ok := cte.Query.(*query.SelectStmt); ok {
 			createdCTEViews = append(createdCTEViews, cte.Name)
 			// Register the view with the DECLARED column names applied. The view
 			// is inlined by tryViewSelect (catalog_core.go) whenever the main
@@ -234,11 +276,13 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 			// view lookup) consume the renamed result, and also lets later CTEs
 			// reference the declared names.
 			if len(stmt.CTEs) > 1 || len(cte.Columns) > 0 {
-				cols, rows, err := c.selectLocked(selectQuery, args)
+				cols, rows, err := c.selectBlock(selectQuery, args)
 				if err != nil {
 					return nil, nil, fmt.Errorf("CTE %s: %w", cte.Name, err)
 				}
-				cols = applyCTEColumnAliases(derivedColumnNames(selectQuery, cols), cte.Columns)
+				if cols, err = applyCTEColumnAliases(derivedColumnNames(selectQuery, cols), cte.Columns); err != nil {
+					return nil, nil, err
+				}
 				c.cteResults[cteName] = &cteResultSet{columns: cols, rows: rows, collations: c.resultCollations(selectQuery)}
 				createdCTEResults = append(createdCTEResults, cteName)
 			}
@@ -248,7 +292,9 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 			if err != nil {
 				return nil, nil, fmt.Errorf("CTE %s: %w", cte.Name, err)
 			}
-			cols = applyCTEColumnAliases(derivedColumnNames(unionQuery, cols), cte.Columns)
+			if cols, err = applyCTEColumnAliases(derivedColumnNames(unionQuery, cols), cte.Columns); err != nil {
+				return nil, nil, err
+			}
 			c.cteResults[cteName] = &cteResultSet{
 				columns:    cols,
 				rows:       rows,
@@ -259,7 +305,7 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 	}
 
 	// Execute the main query (already holding lock)
-	columns, rows, err := c.selectLocked(stmt.Select, args)
+	columns, rows, err := c.selectBlock(stmt.Select, args)
 
 	return columns, rows, err
 }
@@ -272,8 +318,99 @@ func (c *Catalog) executeDerivedTable(ref *query.TableRef, args []interface{}) (
 			stmt = ref.SubqueryStmt
 		}
 		cols = derivedColumnNames(stmt, cols)
+		err = duplicateDerivedColumn(ref, cols)
 	}
 	return cols, rows, err
+}
+
+// cteDuplicateColumn is MySQL's 1060 for a CTE two of whose columns have
+// one name, as its column list or select items name them (a star over
+// base tables and joins without USING/NATURAL by their visible columns;
+// other stars are left to the read).
+func (c *Catalog) cteDuplicateColumn(cte *query.CTEDef) error {
+	names := cte.Columns
+	if len(names) == 0 {
+		sel := firstSetOpBranch(cte.Query)
+		if sel == nil {
+			return nil
+		}
+		for i, item := range sel.Columns {
+			switch x := item.(type) {
+			case *query.AliasExpr:
+				names = append(names, x.Alias)
+			case *query.Identifier:
+				names = append(names, x.Name)
+			case *query.QualifiedIdentifier:
+				names = append(names, x.Column)
+			case *query.StarExpr:
+				cols, ok := c.starColumnNames(sel, x.Table)
+				if !ok {
+					return nil
+				}
+				names = append(names, cols...)
+			default:
+				if len(sel.ColumnText) == len(sel.Columns) && sel.ColumnText[i] != "" {
+					names = append(names, sel.ColumnText[i])
+				}
+			}
+		}
+	}
+	return duplicateDerivedColumn(&query.TableRef{Alias: cte.Name}, names)
+}
+
+// starColumnNames lists the visible columns a star (qualified by
+// qualifier, or not) of sel names when every table it reads is a base
+// table joined without USING or NATURAL; ok false otherwise.
+func (c *Catalog) starColumnNames(sel *query.SelectStmt, qualifier string) ([]string, bool) {
+	if sel.From == nil {
+		return nil, false
+	}
+	refs := []*query.TableRef{sel.From}
+	for _, j := range sel.Joins {
+		if j == nil || j.Table == nil || j.Natural || len(j.Using) > 0 {
+			return nil, false
+		}
+		refs = append(refs, j.Table)
+	}
+	var names []string
+	for _, ref := range refs {
+		if ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil || ref.Lateral {
+			return nil, false
+		}
+		if qualifier != "" && refAlias(ref) != qualifier {
+			continue
+		}
+		table, err := c.getTableLocked(ref.Name)
+		if err != nil {
+			return nil, false
+		}
+		for _, col := range table.Columns {
+			if !col.Invisible && !col.Hidden {
+				names = append(names, col.Name)
+			}
+		}
+	}
+	return names, true
+}
+
+// duplicateDerivedColumn is MySQL's 1060 for a derived table two of whose
+// columns have one name (any case: SELECT * FROM (SELECT 1 a, 2 A) t,
+// a star over a join, a column list (x, x)). The parser's own wrappers of
+// parenthesized queries (__derived_n) are no derived tables of the
+// statement, nor are join groups, whose columns carry their table.
+func duplicateDerivedColumn(ref *query.TableRef, cols []string) error {
+	if len(cols) < 2 || strings.HasPrefix(ref.Alias, "__derived_") || ref.JoinGroup != nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(cols))
+	for _, col := range cols {
+		key := strings.ToLower(col)
+		if seen[key] {
+			return fmt.Errorf("Duplicate column name '%s'", col) //nolint:staticcheck // MySQL's message (1060)
+		}
+		seen[key] = true
+	}
+	return nil
 }
 
 // derivedColumnNames names the unaliased expression columns of a derived
@@ -310,7 +447,7 @@ func (c *Catalog) executeDerivedTableRows(ref *query.TableRef, args []interface{
 		case *query.UnionStmt:
 			return c.executeCTEUnion(s, args)
 		case *query.SelectStmt:
-			return c.selectLocked(s, args)
+			return c.selectBlock(s, args)
 		case *query.SelectStmtWithCTE:
 			return c.executeNestedCTE(s, args)
 		default:
@@ -318,12 +455,13 @@ func (c *Catalog) executeDerivedTableRows(ref *query.TableRef, args []interface{
 		}
 	}
 	if ref.Subquery != nil {
-		return c.selectLocked(ref.Subquery, args)
+		return c.selectBlock(ref.Subquery, args)
 	}
 	return nil, nil, fmt.Errorf("derived table has no subquery")
 }
 
 func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]string, [][]interface{}, error) {
+	c.noteSetOpRoot(stmt)
 	// INTERSECT and EXCEPT hold the right side's keys, not its rows
 	// (catalog_set_op_stream.go).
 	if (stmt.Op == query.SetOpIntersect || stmt.Op == query.SetOpExcept) && !unionStreamOff.Load() {
@@ -348,7 +486,7 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 	var err error
 	switch l := stmt.Left.(type) {
 	case *query.SelectStmt:
-		leftCols, leftRows, err = c.selectLocked(l, args)
+		leftCols, leftRows, err = c.selectBlock(l, args)
 	case *query.UnionStmt:
 		leftCols, leftRows, err = c.executeCTEUnion(l, args)
 	default:
@@ -380,7 +518,7 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 	var rightRows [][]interface{}
 	switch r := stmt.Right.(type) {
 	case *query.SelectStmt:
-		rightCols, rightRows, err = c.selectLocked(r, args)
+		rightCols, rightRows, err = c.selectBlock(r, args)
 	case *query.UnionStmt:
 		rightCols, rightRows, err = c.executeCTEUnion(r, args)
 	default:
@@ -395,8 +533,16 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 	leftRows, rightRows = c.textSetOpSides(stmt, len(leftCols), leftRows, rightRows)
 	if widen := c.setOpDateWidening(stmt); widen != nil {
 		// DATE values of a DATETIME column (catalog_set_op_dates.go).
-		for _, side := range [][][]interface{}{leftRows, rightRows} {
+		hybridLeft, hybridRight := HybridSetOpItems(stmt.Left), HybridSetOpItems(stmt.Right)
+		for s, side := range [][][]interface{}{leftRows, rightRows} {
+			hybrid, base := hybridLeft, 0
+			if s == 1 {
+				hybrid, base = hybridRight, len(leftRows)
+			}
 			for i, row := range side {
+				if hybrid != nil {
+					row = zeroHybridDates(row, widen, hybrid, stmt, base+i+1)
+				}
 				side[i] = widenDates(row, widen)
 			}
 		}
@@ -523,6 +669,9 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 			if selectAggregatesOrWindows(m) {
 				return errCTERecursiveAggregation(name)
 			}
+			if !recursiveTableReadOnce(m, nameLower) {
+				return fmt.Errorf("In recursive query block of Recursive Common Table Expression '%s', the recursive table must be referenced only once, and not in any subquery", name) //nolint:staticcheck // MySQL's message (3577)
+			}
 			recursives = append(recursives, m)
 		} else {
 			if len(recursives) > 0 {
@@ -554,12 +703,12 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 	anchorStmt := anchors[0]
 
 	// Step 1: Execute the anchor members
-	anchorCols, anchorRows, err := c.selectLocked(anchorStmt, args)
+	anchorCols, anchorRows, err := c.selectBlock(anchorStmt, args)
 	if err != nil {
 		return fmt.Errorf("anchor member: %w", err)
 	}
 	for _, a := range anchors[1:] {
-		_, more, err := c.selectLocked(a, args)
+		_, more, err := c.selectBlock(a, args)
 		if err != nil {
 			return fmt.Errorf("anchor member: %w", err)
 		}
@@ -628,7 +777,7 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 		for _, rs := range recursives {
 			_, more, err := c.selectLocked(rs, args)
 			if err != nil {
-				return fmt.Errorf("recursive member (depth %d): %w", depth, err)
+				return err // as MySQL words it (1690, 3636, ...), no CTE prefix
 			}
 			newRows = append(newRows, more...)
 		}
@@ -876,6 +1025,47 @@ func selectReadsTable(sel *query.SelectStmt, nameLower string) bool {
 		}
 	}
 	return false
+}
+
+// recursiveTableReadOnce reports a recursive member that names the CTE
+// once in its FROM clause and nowhere else (MySQL's 3577 otherwise: a
+// second reference, a derived table or another subquery reading it).
+func recursiveTableReadOnce(sel *query.SelectStmt, nameLower string) bool {
+	direct := 0
+	refs := []*query.TableRef{sel.From}
+	for _, j := range sel.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	for _, r := range refs {
+		if r == nil {
+			continue
+		}
+		switch {
+		case r.Subquery != nil:
+			if selectReadsTable(r.Subquery, nameLower) {
+				return false
+			}
+		case r.SubqueryStmt != nil:
+			for _, t := range query.TablesReadBy(r.SubqueryStmt) {
+				if strings.EqualFold(t, nameLower) {
+					return false
+				}
+			}
+		case r.JoinGroup != nil:
+			if selectReadsTable(r.JoinGroup, nameLower) {
+				return false
+			}
+		case strings.EqualFold(r.Name, nameLower):
+			direct++
+		}
+	}
+	// Expressions: the statement without its FROM clause reads the CTE
+	// only through subqueries.
+	rest := *sel
+	rest.From, rest.Joins = nil, nil
+	return direct == 1 && !selectReadsTable(&rest, nameLower)
 }
 
 // selectAggregatesOrWindows reports a SELECT that aggregates or has a

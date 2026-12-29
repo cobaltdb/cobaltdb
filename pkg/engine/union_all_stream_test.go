@@ -42,7 +42,7 @@ func TestUnionAllStreamsLargeResults(t *testing.T) {
 	}{
 		{"SELECT * FROM big UNION ALL SELECT * FROM big", true},
 		{"SELECT id, s FROM big UNION ALL SELECT id, s FROM big WHERE id < 5000 UNION ALL SELECT v, s FROM big WHERE id < 10", true},
-		{"SELECT id, s FROM big UNION ALL SELECT id, name FROM other UNION ALL SELECT v, s FROM big WHERE id < 10", false}, // VARCHAR(20) with (10): typed by values above
+		{"SELECT id, s FROM big UNION ALL SELECT id, name FROM other UNION ALL SELECT v, s FROM big WHERE id < 10", true}, // VARCHAR(20) with (10) is VARCHAR(20)
 		{"SELECT id, s FROM big UNION ALL SELECT id, name FROM other LIMIT 3000 OFFSET 9000", true},
 		{"SELECT id FROM big UNION ALL SELECT id FROM other LIMIT 5", true},
 		{"SELECT s FROM big UNION ALL SELECT m FROM other", true},     // DECIMAL side as text
@@ -51,7 +51,8 @@ func TestUnionAllStreamsLargeResults(t *testing.T) {
 		{"SELECT id, NULL FROM big UNION ALL SELECT id, dt FROM other", true},
 		{"SELECT v, COUNT(*) FROM big GROUP BY v UNION ALL SELECT id, 1 FROM big", true}, // a branch the catalog does not stream
 		{"SELECT id FROM big WHERE id < 100 UNION ALL SELECT id FROM other WHERE id < 100", false},
-		{"SELECT ELT(1, s) FROM big UNION ALL SELECT m FROM other", false}, // an untyped side: typed by its values
+		{"SELECT IF(v > 1, s, 1e0) FROM big UNION ALL SELECT m FROM other", false}, // an untyped side: typed by its values
+		{"SELECT COALESCE(s, id) FROM big UNION ALL SELECT m FROM other", true},    // VARCHAR(20), as MySQL types it
 		{"SELECT id FROM big UNION SELECT id FROM other", true},
 		{"SELECT v, s FROM big UNION SELECT v, s FROM big", true},
 		{"SELECT id FROM big UNION ALL SELECT id FROM other UNION SELECT id FROM big WHERE id < 50", true},

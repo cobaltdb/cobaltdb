@@ -43,10 +43,7 @@ func (c *MySQLClient) handleShowCreateUser(sql string) (bool, error) {
 	if err != nil {
 		return true, c.sendErrorPacket(1396, fmt.Sprintf("Operation SHOW CREATE USER failed for '%s'@'%%'", target))
 	}
-	plugin := c.server.authPlugin
-	if plugin == "" {
-		plugin = mysqlNativePassword
-	}
+	plugin := c.server.announcedAuthPlugin()
 	stmt := "CREATE USER `" + user.Username + "`@`%` IDENTIFIED WITH '" + plugin + "' REQUIRE NONE PASSWORD EXPIRE DEFAULT ACCOUNT UNLOCK PASSWORD HISTORY DEFAULT PASSWORD REUSE INTERVAL DEFAULT PASSWORD REQUIRE CURRENT DEFAULT"
 	return true, c.sendResultSetFromRows(engine.NewRows([]string{"CREATE USER for " + user.Username + "@%"}, [][]interface{}{{stmt}}))
 }

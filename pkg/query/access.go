@@ -99,6 +99,14 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		for _, more := range s.More {
 			add(more.Table, "ALTER")
 		}
+		if s.ExchangeTable != "" {
+			// MySQL wants ALTER, INSERT, CREATE and DROP on both tables.
+			for _, t := range []string{s.Table, s.ExchangeTable} {
+				add(t, "ALTER")
+				add(t, "INSERT")
+				add(t, "DROP")
+			}
+		}
 	case *LoadDataStmt:
 		add(s.Table, "INSERT")
 		if s.Replace {
@@ -150,12 +158,21 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		return nil, false, true
 	case *DeallocatePrepareStmt:
 		return nil, false, true
+	case *HelpStmt:
+		return nil, false, true
+	case *HandlerStmt:
+		// HANDLER OPEN needs SELECT on the table; READ and CLOSE name the
+		// session's handler, checked when it was opened.
+		if s.Op != "OPEN" {
+			return nil, false, true
+		}
+		add(s.Table, "SELECT")
 	case *TableMaintenanceStmt:
 		// MySQL: CHECK and CHECKSUM need SELECT; ANALYZE, OPTIMIZE and
 		// REPAIR need SELECT and INSERT.
 		for _, t := range s.Tables {
 			add(t, "SELECT")
-			if s.Op != "CHECK" && s.Op != "CHECKSUM" {
+			if s.Op != "CHECK" && s.Op != "CHECKSUM" && s.Op != "ASSIGN_TO_KEYCACHE" && s.Op != "PRELOAD_KEYS" {
 				add(t, "INSERT")
 			}
 		}

@@ -466,6 +466,7 @@ func (c *Catalog) deleteLocked(ctx context.Context, stmt *query.DeleteStmt, args
 	if table.Type == "foreign" {
 		return 0, 0, fmt.Errorf("cannot delete from foreign table '%s'", stmt.Table)
 	}
+	defer bindErrorTable(table)()
 
 	// Handle DELETE with USING/JOIN or target alias. The USING path models
 	// the target table as a SELECT source, which lets qualified alias

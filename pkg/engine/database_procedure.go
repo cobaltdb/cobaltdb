@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
@@ -28,17 +29,57 @@ func (db *DB) queryCallProcedure(ctx context.Context, stmt *query.CallProcedureS
 	// A MySQL session reads OUT parameters through the user variables
 	// given for them; MySQL's CALL returns no result set for them. The
 	// embedded API (no session) gets them as one row.
-	if len(columns) == 0 || sessionFrom(ctx) != nil {
-		return &Rows{columns: []string{}, rows: [][]interface{}{}, call: true}, nil
+	if sess := sessionFrom(ctx); len(columns) == 0 || sess != nil {
+		// The OK packet reports the last body statement's row count, as
+		// MySQL's CALL does.
+		var affected int64
+		if sess != nil {
+			if n := sess.lastRowCount(); n > 0 {
+				affected = n
+			}
+		}
+		return &Rows{columns: []string{}, rows: [][]interface{}{}, call: true, affected: affected}, nil
 	}
 	return &Rows{columns: columns, rows: [][]interface{}{values}, call: true}, nil
 }
 
+// CallResultsError is the error a CALL failed with after its body had
+// produced result sets (Rows, chained by NextResultSet), which MySQL sends
+// to the client before the error. It unwraps to the error; whoever gets
+// it owns Rows.
+type CallResultsError struct {
+	Err  error
+	Rows *Rows
+}
+
+func (e *CallResultsError) Error() string { return e.Err.Error() }
+func (e *CallResultsError) Unwrap() error { return e.Err }
+
 // procedureCallStackKey holds the names of the procedures a CALL runs in.
 type procedureCallStackKey struct{}
 
-// maxProcedureCallDepth bounds procedures calling other procedures.
-const maxProcedureCallDepth = 64
+// maxProcedureCallDepth bounds procedures calling other procedures
+// (max_sp_recursion_depth allows 255 recursive calls).
+const maxProcedureCallDepth = 300
+
+// maxSPRecursionDepth is the session's max_sp_recursion_depth (0 without
+// a session, MySQL's default).
+func (s *Session) maxSPRecursionDepth() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	v, ok := s.systemVars["MAX_SP_RECURSION_DEPTH"]
+	s.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(fmt.Sprint(v))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return min(n, 255)
+}
 
 func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStmt, args []interface{}, captureResultRows bool) (Result, *Rows, []string, []interface{}, error) {
 	// Get the procedure from catalog
@@ -46,13 +87,28 @@ func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStm
 	if err != nil {
 		return Result{}, nil, nil, nil, err
 	}
-	// MySQL refuses recursive procedure calls by default
-	// (max_sp_recursion_depth = 0); a procedure calling itself overflowed
-	// the Go stack and killed the server.
+	// MySQL refuses recursive procedure calls past the session's
+	// max_sp_recursion_depth (0 by default: none); a procedure calling
+	// itself overflowed the Go stack and killed the server.
 	callers, _ := ctx.Value(procedureCallStackKey{}).([]string)
+	recursion := 0
 	for _, name := range callers {
 		if strings.EqualFold(name, proc.Name) {
-			return Result{}, nil, nil, nil, fmt.Errorf("Recursive limit 0 (as set by the max_sp_recursion_depth variable) was exceeded for routine %s", proc.Name) //nolint:staticcheck // MySQL's message (1456)
+			recursion++
+		}
+	}
+	if limit := sessionFrom(ctx).maxSPRecursionDepth(); recursion > limit {
+		return Result{}, nil, nil, nil, fmt.Errorf("Recursive limit %d (as set by the max_sp_recursion_depth variable) was exceeded for routine %s", limit, proc.Name) //nolint:staticcheck // MySQL's message (1456)
+	}
+	if len(callers) == 0 && sessionFrom(ctx) != nil {
+		// A session's CALL gives an OUT or INOUT parameter a user
+		// variable (1414 otherwise, as in MySQL; the embedded API returns
+		// OUT values as a row instead).
+		for i, param := range proc.Params {
+			if param != nil && (param.Mode == query.TokenOut || param.Mode == query.TokenInout) && i < len(stmt.Args) &&
+				stmt.Args[i].Var == "" && stmt.Args[i].Name == "" {
+				return Result{}, nil, nil, nil, fmt.Errorf("OUT or INOUT argument %d for routine %s.%s is not a variable or NEW pseudo-variable in BEFORE trigger", i+1, schemaName(ctx), proc.Name) //nolint:staticcheck // MySQL's message (1414)
+			}
 		}
 	}
 	if len(callers) >= maxProcedureCallDepth {
@@ -103,12 +159,18 @@ func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStm
 	exec.scopes = []*routineScope{params}
 	err = exec.runBlock(proc.Body, "")
 	if err != nil {
-		if exec.rows != nil {
-			_ = exec.rows.Close()
-		}
 		var ret *routineReturn
 		if errors.As(err, &ret) {
 			err = fmt.Errorf("RETURN is only allowed in a FUNCTION")
+		}
+		if exec.rows != nil {
+			if captureResultRows && len(callers) == 0 {
+				// The result sets sent before the error go to the client
+				// first, as MySQL sends them (CallResultsError).
+				exec.rows.call = true
+				return Result{}, nil, nil, nil, &CallResultsError{Err: err, Rows: exec.rows}
+			}
+			_ = exec.rows.Close()
 		}
 		return Result{}, nil, nil, nil, err
 	}

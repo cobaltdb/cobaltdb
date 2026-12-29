@@ -76,3 +76,45 @@ func TestCreatedDatabasesAreListed(t *testing.T) {
 	defer crashed.Close()
 	check(crashed, "after a crash")
 }
+
+func TestCreateAndAlterDatabaseRowsAffected(t *testing.T) {
+	db, err := engine.Open(":memory:", &engine.Options{InMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := engine.WithSession(context.Background(), engine.NewSession())
+
+	res, err := db.Exec(ctx, "CREATE DATABASE parity_second")
+	if err != nil {
+		t.Fatalf("CREATE DATABASE: %v", err)
+	}
+	if res.RowsAffected != 1 {
+		t.Fatalf("CREATE DATABASE RowsAffected = %d, want 1", res.RowsAffected)
+	}
+
+	res, err = db.Exec(ctx, "CREATE DATABASE IF NOT EXISTS parity_second")
+	if err != nil {
+		t.Fatalf("CREATE DATABASE IF NOT EXISTS existing: %v", err)
+	}
+	// MySQL 8.4 counts the row and notes 1007 ("1 row affected, 1 warning").
+	if res.RowsAffected != 1 {
+		t.Fatalf("CREATE DATABASE IF NOT EXISTS existing RowsAffected = %d, want 1", res.RowsAffected)
+	}
+
+	res, err = db.Exec(ctx, "CREATE DATABASE IF NOT EXISTS parity_third")
+	if err != nil {
+		t.Fatalf("CREATE DATABASE IF NOT EXISTS new: %v", err)
+	}
+	if res.RowsAffected != 1 {
+		t.Fatalf("CREATE DATABASE IF NOT EXISTS new RowsAffected = %d, want 1", res.RowsAffected)
+	}
+
+	res, err = db.Exec(ctx, "ALTER DATABASE parity_second COLLATE utf8mb4_0900_ai_ci")
+	if err != nil {
+		t.Fatalf("ALTER DATABASE: %v", err)
+	}
+	if res.RowsAffected != 1 {
+		t.Fatalf("ALTER DATABASE RowsAffected = %d, want 1", res.RowsAffected)
+	}
+}

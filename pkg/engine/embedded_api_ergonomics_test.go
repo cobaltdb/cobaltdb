@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -17,13 +18,17 @@ func TestEmbeddedOptionsAndIdiomaticScanHelpers(t *testing.T) {
 		t.Fatal("EmbeddedOptions should disable background scheduler by default")
 	}
 
-	// Non-":memory:" path with InMemory: true must not start disk flusher or fail.
+	// Non-":memory:" path with InMemory: true must not start disk flusher, fail, or write auto.cnf.
+	t.Chdir(t.TempDir())
 	opts.CoreStorage.InMemory = true
 	db, err := Open("virtual-embedded-name", opts)
 	if err != nil {
 		t.Fatalf("Open(InMemory=true): %v", err)
 	}
 	defer func() { _ = db.Close() }()
+	if _, err := os.Stat("auto.cnf"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("InMemory=true must not write auto.cnf, stat err=%v", err)
+	}
 
 	ctx := context.Background()
 	if _, err := db.Exec(ctx, "CREATE TABLE nums (id INTEGER PRIMARY KEY, u INTEGER, f REAL, label TEXT)"); err != nil {

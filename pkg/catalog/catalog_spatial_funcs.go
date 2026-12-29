@@ -603,18 +603,23 @@ const (
 // longitude/latitude points on the WGS 84 ellipsoid, by Andoyer's
 // formula (Boost.Geometry's default geographic strategy, MySQL's).
 func andoyerDistance(p, q [2]float64) float64 {
-	rad := math.Pi / 180
+	// MySQL converts each coordinate to radians by the SRS's angular unit,
+	// EPSG's degree (0.017453292519943278, not pi/180), before Boost
+	// computes the distance.
+	const rad = 0.017453292519943278
 	lat1, lat2 := p[1]*rad, q[1]*rad
-	dlon := (q[0] - p[0]) * rad
-	sin1, cos1 := math.Sin(lat1), math.Cos(lat1)
-	sin2, cos2 := math.Sin(lat2), math.Cos(lat2)
-	cosD := sin1*sin2 + cos1*cos2*math.Cos(dlon)
+	dlon := q[0]*rad - p[0]*rad
+	// Correctly rounded sin/cos/acos, as glibc's: Go's math package is
+	// an ulp off where MySQL's digits are not.
+	sin1, cos1 := preciseSin(lat1), preciseCos(lat1)
+	sin2, cos2 := preciseSin(lat2), preciseCos(lat2)
+	cosD := sin1*sin2 + cos1*cos2*preciseCos(dlon)
 	cosD = math.Max(-1, math.Min(1, cosD))
-	d := math.Acos(cosD)
+	d := preciseAcos(cosD)
 	if d == 0 {
 		return 0
 	}
-	sinD := math.Sin(d)
+	sinD := preciseSin(d)
 	k := (sin1 - sin2) * (sin1 - sin2)
 	l := (sin1 + sin2) * (sin1 + sin2)
 	var hh, gg float64
@@ -627,25 +632,26 @@ func andoyerDistance(p, q [2]float64) float64 {
 	return wgs84A * (d - wgs84F/4*(hh*k+gg*l))
 }
 
-// lengthUnit converts metres to the unit an ST_Distance/ST_Length
-// argument names.
-func lengthUnit(fn string, g *geometry, args []interface{}, i int) (float64, error) {
+// lengthUnit is the multiplier converting metres to the unit an
+// ST_Distance/ST_Length/ST_FrechetDistance/ST_HausdorffDistance argument
+// names (1 without one; MySQL multiplies by 1 / the unit's length), and
+// null for a NULL unit, which makes the result NULL.
+func lengthUnit(fn string, g *geometry, args []interface{}, i int) (scale float64, null bool, err error) {
 	if i >= len(args) {
-		return 1, nil
+		return 1, false, nil
+	}
+	if args[i] == nil {
+		return 0, true, nil
 	}
 	name, _ := toString(args[i])
 	if !geographicSRID(g.srid) && g.srid != 3857 && g.srid != 3395 {
-		return 0, fmt.Errorf("The geometry passed to function %s is in SRID %d, which doesn't specify a length unit. Can't convert to '%s'.", strings.ToLower(fn), g.srid, name) //nolint:staticcheck // MySQL's message (3882)
+		return 0, false, fmt.Errorf("The geometry passed to function %s is in SRID %d, which doesn't specify a length unit. Can't convert to '%s'.", strings.ToLower(fn), g.srid, name) //nolint:staticcheck // MySQL's message (3882)
 	}
-	switch strings.ToLower(name) {
-	case "metre", "meter":
-		return 1, nil
-	case "foot":
-		return 0.3048, nil
-	case "kilometre", "kilometer":
-		return 1000, nil
+	factor, ok := spatialUnitFactor(name)
+	if !ok {
+		return 0, false, errUnknownUnit(name)
 	}
-	return 0, fmt.Errorf("There's no unit of measure named '%s'.", name) //nolint:staticcheck // MySQL's message (3881)
+	return 1 / factor, false, nil
 }
 
 func stLength(args []interface{}) (interface{}, error) {
@@ -660,8 +666,8 @@ func stLength(args []interface{}) (interface{}, error) {
 	if g.kind != geomLineString && g.kind != geomMultiLineString {
 		return nil, nil // MySQL: the length of a point or polygon is NULL
 	}
-	unit, err := lengthUnit(fn, g, args, 1)
-	if err != nil {
+	unit, null, err := lengthUnit(fn, g, args, 1)
+	if null || err != nil {
 		return nil, err
 	}
 	total := 0.0
@@ -672,7 +678,7 @@ func stLength(args []interface{}) (interface{}, error) {
 			total += math.Hypot(q[0]-p[0], q[1]-p[1])
 		}
 	}, false)
-	return total / unit, nil
+	return total * unit, nil
 }
 
 func stDistance(args []interface{}) (interface{}, error) {
@@ -687,8 +693,8 @@ func stDistance(args []interface{}) (interface{}, error) {
 	if a.isEmpty() || b.isEmpty() {
 		return nil, nil
 	}
-	unit, err := lengthUnit(fn, a, args, 2)
-	if err != nil {
+	unit, null, err := lengthUnit(fn, a, args, 2)
+	if null || err != nil {
 		return nil, err
 	}
 	if geographicSRID(a.srid) {
@@ -702,9 +708,9 @@ func stDistance(args []interface{}) (interface{}, error) {
 				best = math.Min(best, andoyerDistance(p, q))
 			}
 		}
-		return best / unit, nil
+		return best * unit, nil
 	}
-	return cartesianDistance(a, b) / unit, nil
+	return cartesianDistance(a, b) * unit, nil
 }
 
 // sphereRadius is ST_Distance_Sphere's default radius: MySQL's 6370986 m

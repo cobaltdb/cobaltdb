@@ -2,6 +2,7 @@ package query
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -12,9 +13,18 @@ import (
 
 // Parser parses SQL tokens into an AST
 type Parser struct {
-	tokens                 []Token
-	pos                    int
-	placeholderCount       int // Counter for auto-assigning placeholder indices
+	tokens           []Token
+	pos              int
+	placeholderCount int // Counter for auto-assigning placeholder indices
+	// selectDepth is the nesting of the query blocks being parsed
+	// (parseSelect), held to MySQL's limit (maxSelectNesting).
+	selectDepth int
+	// lookahead keeps an expression a keyword-form look-ahead (TRIM ...
+	// FROM, SUBSTRING ... FROM) parsed before backtracking, by its start
+	// position, for the plain argument list to reuse: parsed again, each
+	// nested call doubled the work (SUBSTRING(SUBSTRING(...), 1, 2) 18
+	// deep took 0.4 s).
+	lookahead              map[int]lookaheadParse
 	derivedAliasCount      int // Counter for generated aliases on anonymous derived tables
 	depth                  int
 	strict                 bool // When true, expect() errors instead of silently advancing on known-token mismatches
@@ -24,6 +34,7 @@ type Parser struct {
 	input                  string                                // the SQL text, for result column names
 	noBackslashEscapes     bool                                  // ParseOptions.NoBackslashEscapes
 	mysqlGroupConcat       bool                                  // ParseOptions.MySQLGroupConcat
+	highNotPrecedence      bool                                  // ParseOptions.HighNotPrecedence
 	// conditions maps the names of DECLARE ... CONDITION to the handler
 	// conditions they stand for ("ERRNO:1136", "SQLSTATE:42S98").
 	conditions map[string]string
@@ -36,15 +47,29 @@ type Parser struct {
 	indexComment   string
 	indexInvisible bool
 	indexParser    string
+	// windowErr is the statement's named window error (namedWindowError),
+	// which Parse returns.
+	windowErr error
 }
 
 // NewParser creates a new parser for the given tokens
 func NewParser(tokens []Token) *Parser {
 	return &Parser{
-		tokens:   stripSchemaQualifiers(expandNamedWindows(tokens)),
-		pos:      0,
-		userVars: newUserVariablesFor(tokens),
+		tokens:    stripSchemaQualifiers(expandNamedWindows(tokens)),
+		pos:       0,
+		userVars:  newUserVariablesFor(tokens),
+		windowErr: windowErrorOf(tokens),
 	}
+}
+
+// windowErrorOf is namedWindowError for statements that name a window.
+func windowErrorOf(tokens []Token) error {
+	for i, t := range tokens {
+		if (t.Type == TokenWindow || t.Type == TokenOver) && i+1 < len(tokens) {
+			return namedWindowError(tokens)
+		}
+	}
+	return nil
 }
 
 // NewParserStrict creates a parser in strict mode that errors on malformed token sequences
@@ -54,10 +79,11 @@ func NewParser(tokens []Token) *Parser {
 // names such as INSERT INTO `app`.`User` (every Prisma write).
 func NewParserStrict(tokens []Token) *Parser {
 	return &Parser{
-		tokens:   stripSchemaQualifiers(expandNamedWindows(tokens)),
-		pos:      0,
-		strict:   true,
-		userVars: newUserVariablesFor(tokens),
+		tokens:    stripSchemaQualifiers(expandNamedWindows(tokens)),
+		pos:       0,
+		strict:    true,
+		userVars:  newUserVariablesFor(tokens),
+		windowErr: windowErrorOf(tokens),
 	}
 }
 
@@ -86,6 +112,9 @@ func (p *Parser) leaveDepth() {
 // previously trailing garbage (e.g. `DELETE FROM t WHERE id = 1 SOME GARBAGE`)
 // was silently ignored and the truncated statement executed.
 func (p *Parser) Parse() (Statement, error) {
+	if p.windowErr != nil {
+		return nil, p.windowErr
+	}
 	stmt, err := p.parseStatement()
 	if err != nil {
 		return nil, syntaxErrorAt(err, p.input, p.current())
@@ -93,7 +122,10 @@ func (p *Parser) Parse() (Statement, error) {
 	if err := p.expectStatementEnd(); err != nil {
 		return nil, syntaxErrorAt(err, p.input, p.current())
 	}
-	return stmt, nil
+	if err := identifierNameError(stmt); err != nil {
+		return nil, err
+	}
+	return p.placeInto(stmt) // into_placement.go
 }
 
 // parseStatement parses a single statement starting at the current token and
@@ -125,6 +157,21 @@ func (p *Parser) parseStatement() (Statement, error) {
 	}
 	if op, ok := p.tableMaintenanceOp(); ok {
 		return p.parseTableMaintenance(op)
+	}
+	if p.serverAdminAhead() {
+		return p.parseServerAdmin() // server_admin.go
+	}
+	if isKeywordIdentifier(p.current(), "HELP") && p.peek().Type == TokenString {
+		return p.parseHelp()
+	}
+	if isKeywordIdentifier(p.current(), "HANDLER") && p.peek().Type == TokenIdentifier {
+		return p.parseHandler()
+	}
+	if isKeywordIdentifier(p.current(), "CACHE") && p.peek().Type == TokenIndex {
+		return p.parseKeyCacheStmt("ASSIGN_TO_KEYCACHE")
+	}
+	if isKeywordIdentifier(p.current(), "LOAD") && p.peek().Type == TokenIndex {
+		return p.parseKeyCacheStmt("PRELOAD_KEYS")
 	}
 	if stmt, ok, err := p.parsePreparedSQLStatement(); ok {
 		return stmt, err
@@ -180,9 +227,9 @@ func (p *Parser) parseStatement() (Statement, error) {
 	case TokenReplace:
 		return p.parseReplace()
 	case TokenUpdate:
-		return p.parseUpdate()
+		return withTableLimit(p.parseUpdate())
 	case TokenDelete:
-		return p.parseDelete()
+		return withTableLimit(p.parseDelete())
 	case TokenTruncate:
 		return p.parseTruncate()
 	case TokenCreate:
@@ -231,8 +278,25 @@ func (p *Parser) parseStatement() (Statement, error) {
 					return nil, err
 				}
 			}
+			start, startPos := p.current(), p.pos
 			p.skipRoutineCharacteristics()
-			return &AlterRoutineStmt{Name: name.Literal, IsFunction: isFunction}, nil
+			for i := startPos; i < p.pos; i++ {
+				if t := p.tokens[i]; routineWord(t, "DETERMINISTIC") || (t.Type == TokenNot && i+1 < p.pos && routineWord(p.tokens[i+1], "DETERMINISTIC")) {
+					// MySQL's ALTER takes every characteristic but this one.
+					return nil, syntaxErrorAt(fmt.Errorf("ALTER %s does not take DETERMINISTIC", name.Literal), p.input, t)
+				}
+			}
+			stmt := &AlterRoutineStmt{Name: name.Literal, IsFunction: isFunction}
+			if p.pos > 0 && p.tokens[p.pos-1].End > 0 && start.End > 0 && p.tokens[p.pos-1].End >= start.Pos {
+				stmt.Characteristics = p.inputFrom(start)
+			}
+			if t := p.current(); t.Type != TokenEOF && t.Type != TokenSemicolon {
+				return nil, syntaxErrorAt(fmt.Errorf("unexpected %s in ALTER %s", t.Literal, name.Literal), p.input, t)
+			}
+			return stmt, nil
+		}
+		if stmt, ok, err := p.parsePartitionMaintenance(); ok {
+			return stmt, err
 		}
 		return p.parseAlterTable()
 	case TokenRename:
@@ -272,7 +336,7 @@ func (p *Parser) parseStatement() (Statement, error) {
 			for p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
 				p.advance()
 			}
-			return &FlushStmt{}, nil
+			return &FlushStmt{Instance: true}, nil
 		}
 		return nil, fmt.Errorf("unexpected token: %s", p.current().Literal)
 	}
@@ -881,8 +945,7 @@ func (p *Parser) parseBegin() (*BeginStmt, error) {
 	if !p.match(TokenTransaction) && isKeywordIdentifier(p.current(), "WORK") {
 		p.advance()
 	}
-
-	for {
+	for first := true; ; first = false {
 		switch {
 		case isKeywordIdentifier(p.current(), "READ"):
 			p.advance()
@@ -904,7 +967,15 @@ func (p *Parser) parseBegin() (*BeginStmt, error) {
 			p.advance()
 			stmt.ConsistentSnapshot = true
 		default:
+			if !first {
+				// START TRANSACTION READ ONLY, (a comma before nothing)
+				return nil, syntaxErrorAt(fmt.Errorf("expected a transaction characteristic, got %s", p.current().Literal), p.input, p.current())
+			}
 			return stmt, nil
+		}
+		if stmt.ReadOnly && stmt.ReadWrite {
+			// READ ONLY and READ WRITE together: MySQL's 1064 near the end.
+			return nil, syntaxErrorAt(errors.New("READ ONLY and READ WRITE in one START TRANSACTION"), p.input, Token{Type: TokenEOF})
 		}
 		if !p.match(TokenComma) {
 			return stmt, nil
@@ -912,37 +983,43 @@ func (p *Parser) parseBegin() (*BeginStmt, error) {
 	}
 }
 
-// skipCompletionType skips WORK and AND NO CHAIN / NO RELEASE after
-// COMMIT or ROLLBACK. AND CHAIN and RELEASE are not supported.
-func (p *Parser) skipCompletionType() error {
+// parseCompletionType reads WORK and MySQL's completion type after
+// COMMIT or ROLLBACK: [AND [NO] CHAIN] [[NO] RELEASE] (AND CHAIN with
+// RELEASE is a syntax error, as in MySQL's grammar).
+func (p *Parser) parseCompletionType() (chain, release bool, err error) {
 	if !p.match(TokenTransaction) && isKeywordIdentifier(p.current(), "WORK") {
 		p.advance()
 	}
 	if p.current().Type == TokenAnd {
 		p.advance()
-		if p.current().Type != TokenNo {
-			return fmt.Errorf("AND CHAIN is not supported")
-		}
-		p.advance()
+		no := p.match(TokenNo)
 		if !isKeywordIdentifier(p.current(), "CHAIN") {
-			return fmt.Errorf("expected CHAIN, got %s", p.current().Literal)
+			return false, false, syntaxErrorAt(fmt.Errorf("expected CHAIN, got %s", p.current().Literal), p.input, p.current())
 		}
 		p.advance()
+		chain = !no
 	}
 	if p.current().Type == TokenNo && p.peek().Type == TokenRelease {
 		p.advance()
 		p.advance()
+	} else if p.current().Type == TokenRelease {
+		if chain {
+			return false, false, syntaxErrorAt(fmt.Errorf("syntax error near RELEASE"), p.input, p.current())
+		}
+		p.advance()
+		release = true
 	}
-	return nil
+	return chain, release, nil
 }
 
 // parseCommit parses COMMIT
 func (p *Parser) parseCommit() (*CommitStmt, error) {
 	p.advance() // consume COMMIT
-	if err := p.skipCompletionType(); err != nil {
+	chain, release, err := p.parseCompletionType()
+	if err != nil {
 		return nil, err
 	}
-	return &CommitStmt{}, nil
+	return &CommitStmt{Chain: chain, Release: release}, nil
 }
 
 // parseRollback parses ROLLBACK
@@ -960,10 +1037,11 @@ func (p *Parser) parseRollback() (Statement, error) {
 		}
 		return &RollbackStmt{ToSavepoint: name}, nil
 	}
-	if err := p.skipCompletionType(); err != nil {
+	chain, release, err := p.parseCompletionType()
+	if err != nil {
 		return nil, err
 	}
-	return &RollbackStmt{}, nil
+	return &RollbackStmt{Chain: chain, Release: release}, nil
 }
 
 func (p *Parser) parseSavepointName() (string, error) {
@@ -1047,6 +1125,12 @@ type ParseOptions struct {
 	// expression (AssignsUserVariables), is where its @variables are read
 	// and written at evaluation time; nil gives it a store of its own.
 	UserVariables UserVariables
+	// HighNotPrecedence binds NOT as tightly as !, as MySQL does with
+	// sql_mode HIGH_NOT_PRECEDENCE: NOT 1 BETWEEN -5 AND 5 is
+	// (NOT 1) BETWEEN -5 AND 5.
+	HighNotPrecedence bool
+	// RealAsFloat reads the type REAL as FLOAT (sql_mode REAL_AS_FLOAT).
+	RealAsFloat bool
 }
 
 // ParseWith parses sql with opts.
@@ -1069,6 +1153,13 @@ func ParseWith(sql string, opts ParseOptions) (Statement, error) {
 			}
 		}
 	}
+	if opts.RealAsFloat {
+		for i := range tokens {
+			if tokens[i].Type == TokenReal && strings.EqualFold(tokens[i].Literal, "REAL") {
+				tokens[i].Literal = "FLOAT"
+			}
+		}
+	}
 	parser := NewParser(tokens)
 	if opts.Strict {
 		parser = NewParserStrict(tokens)
@@ -1076,6 +1167,7 @@ func ParseWith(sql string, opts ParseOptions) (Statement, error) {
 	parser.variables = opts.Variables
 	parser.noBackslashEscapes = opts.NoBackslashEscapes
 	parser.mysqlGroupConcat = opts.MySQLGroupConcat
+	parser.highNotPrecedence = opts.HighNotPrecedence
 	if parser.userVars != nil && opts.UserVariables != nil {
 		parser.userVars = opts.UserVariables
 	}
@@ -1272,12 +1364,102 @@ func (p *Parser) parseTableMaintenance(op string) (Statement, error) {
 			break
 		}
 	}
+	if op == "ANALYZE" && (p.current().Type == TokenUpdate || p.current().Type == TokenDrop) && isKeywordIdentifier(p.peek(), "HISTOGRAM") {
+		return stmt, p.parseHistogramClause(stmt)
+	}
 	for p.current().Type == TokenIdentifier || p.current().Type == TokenFor {
 		switch toUpperFast(p.current().Literal) {
 		case "QUICK", "FAST", "MEDIUM", "EXTENDED", "CHANGED", "USE_FRM", "FOR", "UPGRADE":
+			if toUpperFast(p.current().Literal) == "QUICK" {
+				stmt.Quick = true
+			}
 			p.advance()
 		default:
 			return nil, fmt.Errorf("unexpected %s TABLE option %s", op, p.current().Literal)
+		}
+	}
+	return stmt, nil
+}
+
+// parseKeyCacheStmt parses MyISAM's key cache statements, which InnoDB
+// tables answer with a note: CACHE INDEX t [[INDEX | KEY] (i, ...)]
+// [PARTITION (p, ...)] [, ...] IN cache, and LOAD INDEX INTO CACHE t
+// [PARTITION (p, ...)] [[INDEX | KEY] (i, ...)] [IGNORE LEAVES] [, ...].
+func (p *Parser) parseKeyCacheStmt(op string) (Statement, error) {
+	p.advance() // CACHE | LOAD
+	p.advance() // INDEX
+	if op == "PRELOAD_KEYS" {
+		if p.current().Type != TokenInto || !isKeywordIdentifier(p.peek(), "CACHE") {
+			return nil, syntaxErrorAt(fmt.Errorf("expected INTO CACHE"), p.input, p.current())
+		}
+		p.advance()
+		p.advance()
+	}
+	skipList := func() error { // (name, ...)
+		if _, err := p.expect(TokenLParen); err != nil {
+			return err
+		}
+		for p.current().Type != TokenRParen {
+			if p.current().Type == TokenEOF {
+				return syntaxErrorAt(fmt.Errorf("unterminated list"), p.input, p.current())
+			}
+			p.advance()
+		}
+		p.advance()
+		return nil
+	}
+	stmt := &TableMaintenanceStmt{Op: op}
+	for {
+		name, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		table := name.Literal
+		if p.match(TokenDot) {
+			if name, err = p.expect(TokenIdentifier); err != nil {
+				return nil, err
+			}
+			table = name.Literal
+		}
+		stmt.Tables = append(stmt.Tables, table)
+		for {
+			t := p.current()
+			switch {
+			case t.Type == TokenIndex || t.Type == TokenKey:
+				p.advance()
+				if err := skipList(); err != nil {
+					return nil, err
+				}
+				continue
+			case t.Type == TokenPartition:
+				p.advance()
+				if err := skipList(); err != nil {
+					return nil, err
+				}
+				continue
+			case op == "PRELOAD_KEYS" && t.Type == TokenIgnore && isKeywordIdentifier(p.peek(), "LEAVES"):
+				p.advance()
+				p.advance()
+				continue
+			}
+			break
+		}
+		if !p.match(TokenComma) {
+			break
+		}
+	}
+	if op == "ASSIGN_TO_KEYCACHE" {
+		if p.current().Type != TokenIn {
+			return nil, syntaxErrorAt(fmt.Errorf("expected IN"), p.input, p.current())
+		}
+		p.advance()
+		cache := p.current()
+		if cache.Literal == "" || cache.Type == TokenEOF {
+			return nil, syntaxErrorAt(fmt.Errorf("expected a key cache name"), p.input, cache)
+		}
+		p.advance()
+		if !strings.EqualFold(cache.Literal, "default") {
+			return nil, fmt.Errorf("Unknown key cache '%s'", cache.Literal) //nolint:staticcheck // MySQL's message (1284)
 		}
 	}
 	return stmt, nil
@@ -1518,6 +1700,10 @@ func stripSchemaQualifiers(tokens []Token) []Token {
 				"processlist", "events_statements_summary_global_by_event_name", "setup_consumers",
 				"session_connect_attrs", "session_account_connect_attrs":
 				tokens[i].Literal = "information_schema"
+			default:
+				if _, ok := PerformanceSchemaTables[strings.ToLower(tokens[i+2].Literal)]; ok {
+					tokens[i].Literal = "information_schema"
+				}
 			}
 		}
 	}
@@ -1695,4 +1881,104 @@ func (p *Parser) parseFlush() (Statement, error) {
 		return &LockTablesStmt{Global: true}, nil
 	}
 	return &FlushStmt{}, nil
+}
+
+// parseHistogramClause parses ANALYZE TABLE's {UPDATE | DROP} HISTOGRAM ON
+// col [, col] [WITH n BUCKETS] [MANUAL UPDATE | AUTO UPDATE] [USING DATA
+// 'json'].
+func (p *Parser) parseHistogramClause(stmt *TableMaintenanceStmt) error {
+	stmt.Histogram = "UPDATE"
+	if p.current().Type == TokenDrop {
+		stmt.Histogram = "DROP"
+	}
+	p.advance() // UPDATE | DROP
+	p.advance() // HISTOGRAM
+	if _, err := p.expect(TokenOn); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for {
+		name, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return err
+		}
+		if seen[strings.ToLower(name.Literal)] && stmt.DuplicateColumn == "" {
+			stmt.DuplicateColumn = name.Literal // 1060 when it runs
+		}
+		seen[strings.ToLower(name.Literal)] = true
+		stmt.Columns = append(stmt.Columns, name.Literal)
+		if !p.match(TokenComma) {
+			break
+		}
+	}
+	stmt.Buckets = 100
+	if stmt.Histogram == "UPDATE" {
+		if p.match(TokenWith) {
+			tok := p.current()
+			if tok.Type != TokenNumber {
+				return syntaxErrorAt(fmt.Errorf("expected a bucket count"), p.input, tok)
+			}
+			p.advance()
+			if strings.ContainsAny(tok.Literal, ".eE") {
+				return syntaxErrorAt(fmt.Errorf("expected an integer bucket count"), p.input, tok)
+			}
+			n, err := strconv.ParseInt(tok.Literal, 10, 64)
+			if err != nil || n < 1 || n > 1024 {
+				n = 0 // out of range: 1690 when it runs
+			}
+			stmt.Buckets = int(n)
+			if !isKeywordIdentifier(p.current(), "BUCKETS") {
+				return syntaxErrorAt(fmt.Errorf("expected BUCKETS"), p.input, p.current())
+			}
+			p.advance()
+		}
+		if (isKeywordIdentifier(p.current(), "MANUAL") || isKeywordIdentifier(p.current(), "AUTO")) && p.peek().Type == TokenUpdate {
+			stmt.AutoUpdate = isKeywordIdentifier(p.current(), "AUTO")
+			p.advance()
+			p.advance()
+		}
+		if isKeywordIdentifier(p.current(), "USING") || p.current().Type == TokenUsing {
+			p.advance()
+			if !isKeywordIdentifier(p.current(), "DATA") {
+				return syntaxErrorAt(fmt.Errorf("expected DATA"), p.input, p.current())
+			}
+			p.advance()
+			tok, err := p.expect(TokenString)
+			if err != nil {
+				return err
+			}
+			data := tok.Literal
+			stmt.UsingData = &data
+		}
+	}
+	if t := p.current(); t.Type != TokenEOF && t.Type != TokenSemicolon {
+		return syntaxErrorAt(fmt.Errorf("unexpected %s", t.Literal), p.input, t)
+	}
+	return nil
+}
+
+type lookaheadParse struct {
+	expr    Expression
+	end, ph int
+}
+
+// keepLookahead records expr, parsed from start up to the current
+// position, before a look-ahead backtracks to start.
+func (p *Parser) keepLookahead(start int, expr Expression) {
+	if p.lookahead == nil {
+		p.lookahead = map[int]lookaheadParse{}
+	}
+	p.lookahead[start] = lookaheadParse{expr: expr, end: p.pos, ph: p.placeholderCount}
+}
+
+// takeLookahead returns the expression a look-ahead parsed at the current
+// position, moving past it.
+func (p *Parser) takeLookahead() (Expression, bool) {
+	l, ok := p.lookahead[p.pos]
+	if !ok {
+		return nil, false
+	}
+	delete(p.lookahead, p.pos)
+	p.pos, p.placeholderCount = l.end, l.ph
+	return l.expr, true
 }

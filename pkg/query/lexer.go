@@ -219,6 +219,55 @@ func VersionCommentWarnings(sql string) int {
 	}
 }
 
+// NoCacheDeprecated is MySQL's warning 1681 for the SQL_NO_CACHE select
+// modifier.
+var NoCacheDeprecated = errors.New("'SQL_NO_CACHE' is deprecated and will be removed in a future release.") //nolint:staticcheck // MySQL's message (1681)
+
+// NoCacheModifiers counts the SQL_NO_CACHE select modifiers of sql (an
+// unquoted SQL_NO_CACHE after SELECT, DISTINCT, ALL or another modifier
+// and not before ',' or FROM, as skipSelectModifiers reads them): MySQL
+// warns once for each.
+func NoCacheModifiers(sql string) int {
+	if len(sql) > maxSQLInputBytes || !strings.Contains(strings.ToUpper(sql), "SQL_NO_CACHE") {
+		return 0
+	}
+	toks, err := Tokenize(sql)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for i := 1; i+1 < len(toks); i++ {
+		t := toks[i]
+		if t.Type != TokenIdentifier || t.Quoted || !strings.EqualFold(t.Literal, "SQL_NO_CACHE") {
+			continue
+		}
+		if next := toks[i+1].Type; next == TokenComma || next == TokenFrom {
+			continue
+		}
+		for j := i - 1; j >= 0; j-- {
+			prev := toks[j]
+			if prev.Type == TokenSelect {
+				n++
+				break
+			}
+			if prev.Type == TokenDistinct || prev.Type == TokenAll || (prev.Type == TokenIdentifier && !prev.Quoted && selectModifierWord(prev.Literal)) {
+				continue
+			}
+			break
+		}
+	}
+	return n
+}
+
+func selectModifierWord(w string) bool {
+	switch strings.ToUpper(w) {
+	case "SQL_CALC_FOUND_ROWS", "SQL_NO_CACHE", "SQL_CACHE", "HIGH_PRIORITY", "STRAIGHT_JOIN",
+		"SQL_SMALL_RESULT", "SQL_BIG_RESULT", "SQL_BUFFER_RESULT", "DISTINCTROW":
+		return true
+	}
+	return false
+}
+
 // NextToken returns the next token from the input, with its offsets.
 func (l *Lexer) NextToken() Token {
 	tok := l.nextToken()
@@ -523,12 +572,26 @@ func (l *Lexer) nextToken() Token {
 		}
 		if isLetter(l.ch) {
 			literal := l.readIdentifier()
+			if len(literal) > 1 && literal[0] == '$' && strings.IndexByte(literal[1:], '$') >= 0 {
+				// MySQL 8.1+ / 8.4 rejects unquoted identifiers starting with '$'
+				// that contain another '$' (e.g. $a$, $$) with a syntax error (1064).
+				return Token{
+					Type:    TokenIllegal,
+					Literal: literal,
+					Line:    l.line,
+					Column:  l.column - len(literal) + 1,
+				}
+			}
 			if literal[0] == '_' && isCharsetIntroducer(literal[1:]) && l.introducesLiteral() {
 				// _utf8mb4'text', _binary 'x', _latin1 0x41: the character
 				// set introducer is dropped (mysqldump writes them in
 				// generated column and view definitions and binary data).
 				// The string keeps it for MySQL's canonical view text.
+				start := l.tokStart
 				next := l.NextToken()
+				// The item text keeps the introducer: _binary X'41' + 1 is
+				// named as written, as MySQL names it.
+				defer func() { l.tokStart = start }()
 				if next.Type == TokenNumber && len(next.Literal) > 2 && next.Literal[0] == '0' && next.Literal[1]|0x20 == 'x' {
 					// _utf8mb4 0xC3A7: the hex number form as a string.
 					digits := next.Literal[2:]
@@ -544,8 +607,12 @@ func (l *Lexer) nextToken() Token {
 					if next.Hex {
 						// _utf8mb4 0xC3A7 is the text 'ç', not a binary
 						// string: its bytes read in the introduced
-						// character set (_binary keeps them binary).
-						if text, ok := introducedHexText(literal[1:], next.Literal); ok {
+						// character set. _binary X'31' is a binary string,
+						// no hex literal: + 1 is 2, | 0 reads it as text and
+						// ~ inverts its bytes, as in MySQL.
+						if strings.EqualFold(literal, "_binary") {
+							next.Hex, next.Bit = false, false
+						} else if text, ok := introducedHexText(literal[1:], next.Literal); ok {
 							next.Literal, next.Hex = text, false
 						}
 					}
@@ -566,6 +633,9 @@ func (l *Lexer) nextToken() Token {
 			tok.Column = l.column - len(literal) + 1
 			return tok
 		} else if isDigit(l.ch) {
+			if lit, ok := l.readZeroBLiteral(); ok {
+				return Token{Type: TokenString, Literal: lit, Line: l.line, Column: l.column, Hex: true, Bit: true}
+			}
 			tok.Type = TokenNumber
 			tok.Literal = l.readNumber()
 			tok.Line = l.line
@@ -860,6 +930,35 @@ func tokenize(input string, noBackslashEscapes bool) ([]Token, error) {
 	}
 
 	return tokens, nil
+}
+
+// readZeroBLiteral reads MySQL's 0b101 bit-value literal (lower-case b,
+// binary digits, nothing of a name after them: 0b12 and 0B1 are names);
+// ok is false, nothing consumed, otherwise.
+func (l *Lexer) readZeroBLiteral() (string, bool) {
+	if l.ch != '0' || l.peekChar() != 'b' {
+		return "", false
+	}
+	j := l.pos + 2
+	for j < len(l.input) && (l.input[j] == '0' || l.input[j] == '1') {
+		j++
+	}
+	if j == l.pos+2 || (j < len(l.input) && (isLetter(l.input[j]) || isDigit(l.input[j]))) {
+		return "", false
+	}
+	digits := l.input[l.pos+2 : j]
+	for len(digits)%8 != 0 {
+		digits = "0" + digits
+	}
+	var out []byte
+	for i := 0; i < len(digits); i += 8 {
+		v, _ := strconv.ParseUint(digits[i:i+8], 2, 8)
+		out = append(out, byte(v))
+	}
+	for l.pos < j {
+		l.readChar()
+	}
+	return string(out), true
 }
 
 // readBinaryLiteral reads x'hex' or b'bits' at the current position and

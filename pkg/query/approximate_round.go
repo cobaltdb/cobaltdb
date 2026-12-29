@@ -31,6 +31,11 @@ var doubleFunctions = map[string]bool{
 	// The statistical aggregates are DOUBLE in MySQL.
 	"STD": true, "STDDEV": true, "STDDEV_POP": true, "STDDEV_SAMP": true,
 	"VARIANCE": true, "VAR_POP": true, "VAR_SAMP": true,
+	// Spatial measurements and coordinates (one-argument ST_X ...).
+	"ST_X": true, "ST_Y": true, "ST_LATITUDE": true, "ST_LONGITUDE": true,
+	"ST_DISTANCE": true, "ST_DISTANCE_SPHERE": true, "ST_LENGTH": true, "ST_AREA": true,
+	"ST_LATFROMGEOHASH": true, "ST_LONGFROMGEOHASH": true,
+	"ST_FRECHETDISTANCE": true, "ST_HAUSDORFFDISTANCE": true,
 }
 
 // approximateExpr reports whether e has an approximate (DOUBLE) value.
@@ -52,8 +57,8 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 	case *CastExpr:
 		return !x.Array && isDoubleCastType(x.TypeName) // CAST(2.5 AS DOUBLE)
 	case *UnaryExpr:
-		if x.Operator == TokenMinus && hexLiteral(x.Expr) {
-			return true // -(0x41) is a DOUBLE in MySQL, as a string's negation
+		if x.Operator == TokenMinus && (hexLiteral(x.Expr) || TextTypedExpression(x.Expr) || characterColumn(x.Expr, ev) || temporalOperand(x.Expr, ev)) {
+			return true // -(0x41), -CONCAT(d), -s and -d are DOUBLEs in MySQL
 		}
 		return approximateExpr(x.Expr, ev, depth+1)
 	case *BinaryExpr:
@@ -67,7 +72,7 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 		}
 	case *FunctionCall:
 		name := strings.ToUpper(x.Name)
-		if doubleFunctions[name] || untypedAddTime(x) {
+		if doubleFunctions[name] && !geometrySetter(name, len(x.Args)) || untypedAddTime(x) {
 			return true // ADDTIME(0, 100) is a string, read as a DOUBLE
 		}
 		if name == "MOD" && len(x.Args) == 2 {
@@ -93,6 +98,9 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 				args = args[1:]
 			}
 			if name != "GREATEST" && name != "LEAST" && stringTypedBranches(args, ev) {
+				return true
+			}
+			if (name == "GREATEST" || name == "LEAST") && mixedTemporalExtreme(args, ev) {
 				return true
 			}
 			for _, a := range args {
@@ -384,13 +392,18 @@ func leadingDouble(s string) float64 {
 // false for other operands.
 func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{}) (interface{}, bool, error) {
 	stringTyped := false
+	_, ld := left.(Decimal)
+	_, rd := right.(Decimal)
+	decimalOperand := ld || rd
 	switch e.Operator {
 	case TokenPlus, TokenMinus, TokenStar, TokenPercent:
 		stringTyped = stringTypedOperand(e.Left, ev) || stringTypedOperand(e.Right, ev)
 	case TokenSlash:
-		// Only an IF or CASE typed as a string by its branches: other
-		// quotients are the evaluator's (DECIMAL division).
-		if stringTyped = stringTypedOperand(e.Left, ev) || stringTypedOperand(e.Right, ev); !stringTyped {
+		// Only an IF or CASE typed as a string by its branches, or an
+		// exact Decimal value next to a DOUBLE (1e0 / d is a DOUBLE, it
+		// was DECIMAL division's four digits): other quotients are the
+		// evaluator's (DECIMAL division).
+		if stringTyped = stringTypedOperand(e.Left, ev) || stringTypedOperand(e.Right, ev); !stringTyped && !decimalOperand {
 			return nil, false, nil
 		}
 	default:
@@ -404,7 +417,7 @@ func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{})
 	_, lf := left.(float64)
 	_, rf := right.(float64)
 	jsonOperand := jsonOperandKind(e.Left) != 0 || jsonOperandKind(e.Right) != 0
-	if !lf && !rf && !jsonOperand && !stringTyped {
+	if !lf && !rf && !jsonOperand && !stringTyped && !decimalOperand {
 		return nil, false, nil // integers: exact either way
 	}
 	if !approximateExpr(e.Left, ev, 0) && !approximateExpr(e.Right, ev, 0) {
@@ -443,6 +456,20 @@ func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{})
 	return v, true, nil
 }
 
+// temporalOperand reports a DATE/DATETIME/TIME column or a temporal
+// expression MySQL types DATE or DATETIME (CURDATE(), DATE(d)).
+func temporalOperand(e Expression, ev Evaluator) bool {
+	if tf, ok := ev.(TemporalFracEvaluator); ok {
+		if _, ok := tf.TemporalColumnFrac(e); ok {
+			return true
+		}
+	}
+	if st, ok := ev.(StaticTemporalEvaluator); ok && !isColumnRef(e) {
+		return st.StaticTemporalType(e) != ""
+	}
+	return false
+}
+
 // plainFloat is v as a float64 when it is an int64 or float64.
 func plainFloat(v interface{}) (float64, bool) {
 	switch x := v.(type) {
@@ -467,4 +494,14 @@ func plainFloat(v interface{}) (float64, bool) {
 func hexLiteral(e Expression) bool {
 	sl, ok := e.(*StringLiteral)
 	return ok && sl.Hex
+}
+
+// geometrySetter reports the two-argument ST_X, ST_Y, ST_LATITUDE and
+// ST_LONGITUDE, which set the coordinate and return the geometry.
+func geometrySetter(name string, args int) bool {
+	switch name {
+	case "ST_X", "ST_Y", "ST_LATITUDE", "ST_LONGITUDE":
+		return args == 2
+	}
+	return false
 }

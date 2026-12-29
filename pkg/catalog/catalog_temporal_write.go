@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -80,6 +81,16 @@ func (p temporalParts) zeroInDate() bool {
 		return false
 	}
 	return p.day <= 31 && (p.month == 0 || p.day == 0 || p.day <= daysIn(p.year, time.Month(p.month)))
+}
+
+// invalidDay reports a date whose day passes its month's last but not 31
+// ('2024-02-31'), which DATE and DATETIME columns store as written under
+// sql_mode ALLOW_INVALID_DATES.
+func (p temporalParts) invalidDay() bool {
+	if !boundSQLModeFlags().AllowInvalidDates || p.month < 1 || p.month > 12 || p.day < 1 || p.day > 31 {
+		return false
+	}
+	return p.hour <= 23 && p.min <= 59 && p.sec <= 59
 }
 
 func daysIn(year int, m time.Month) int {
@@ -252,7 +263,7 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 		// DATE column too, as MySQL does: it was 1292 there.
 		p, ok = temporalWithOffset(text)
 	}
-	if !ok || (!p.valid() && !(p.zeroInDate() && k != temporalTimestamp && zeroInDateKept())) {
+	if !ok || (!p.valid() && !(p.zeroInDate() && k != temporalTimestamp && zeroInDateKept()) && !(k != temporalTimestamp && p.invalidDay())) {
 		return nil, incorrectTemporal(k, text)
 	}
 	if k == temporalTimestamp && p.zero() && (p.hour != 0 || p.min != 0 || p.sec != 0 || strings.Trim(p.frac, "0") != "") {
@@ -485,9 +496,40 @@ func daysInMonth(y, m int) int {
 
 func incorrectTemporal(k temporalKind, text string) error {
 	if k == temporalDate {
-		return fmt.Errorf("incorrect date value: '%s'", text)
+		return fmt.Errorf("incorrect date value: '%s'", printableValueText(text))
 	}
-	return fmt.Errorf("incorrect datetime value: '%s'", text)
+	return fmt.Errorf("incorrect datetime value: '%s'", printableValueText(text))
+}
+
+// printableValueText is a value as MySQL's error messages show it
+// (convert_to_printable): control characters and bytes that are no UTF-8
+// as \xHH, so INSERT of b'101' into a DATE column is "Incorrect date
+// value: '\x05'" (the raw byte went into the message).
+func printableValueText(s string) string {
+	clean := true
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 && c != '\t' && c != '\n' && c != '\r' || c == 0x7F || c >= 0x80 {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		c := s[i]
+		switch {
+		case r == utf8.RuneError && size <= 1, c < 0x20 && c != '\t' && c != '\n' && c != '\r', c == 0x7F:
+			fmt.Fprintf(&b, "\\x%02X", c)
+			size = 1
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
 }
 
 // yearColumnValue fits n into a YEAR column: 1-69 are 2001-2069, 70-99
@@ -566,11 +608,11 @@ func normalizeTimeColumnValue(v interface{}, fsp int) (interface{}, error) {
 	case trimmed == "" || exponentNumberRe.MatchString(trimmed):
 		text = "00:00:00"
 	case dateOnlyRe.MatchString(trimmed):
-		return nil, fmt.Errorf("incorrect time value: '%s'", text)
+		return nil, fmt.Errorf("incorrect time value: '%s'", printableValueText(text))
 	}
 	d, ok := parseTimeValue(text)
 	if !ok {
-		return nil, fmt.Errorf("incorrect time value: '%s'", text)
+		return nil, fmt.Errorf("incorrect time value: '%s'", printableValueText(text))
 	}
 	unit := time.Duration(math.Pow10(9 - fsp))
 	if boundSQLModeFlags().TimeTruncateFractional {
@@ -579,7 +621,7 @@ func normalizeTimeColumnValue(v interface{}, fsp int) (interface{}, error) {
 		d = d.Round(unit)
 	}
 	if d > maxTimeValue || d < -maxTimeValue {
-		return nil, fmt.Errorf("incorrect time value: '%s'", text)
+		return nil, fmt.Errorf("incorrect time value: '%s'", printableValueText(text))
 	}
 	return formatTimeColumn(d, fsp), nil
 }
@@ -635,7 +677,7 @@ func formatTimeColumn(d time.Duration, fsp int) string {
 
 // exponentNumberRe is a number written with an exponent ('1e3', '1.5e1'),
 // which a TIME column stores as 00:00:00, as MySQL does.
-var exponentNumberRe = regexp.MustCompile(`^[+-]?\d+(\.\d*)?[eE][+-]?\d+$`)
+var exponentNumberRe = regexp.MustCompile(`^[+-]?\d+(\.\d+)?[eE][+-]?\d+$`)
 
 // dateOnlyRe is a date without a time, which a TIME column refuses.
 var dateOnlyRe = regexp.MustCompile(`^\d{4}-\d{1,2}-\d{1,2}$`)
@@ -643,7 +685,14 @@ var dateOnlyRe = regexp.MustCompile(`^\d{4}-\d{1,2}-\d{1,2}$`)
 // lenientTimeValue is the TIME a non-strict write stores for a value the
 // column refuses: the range's end for a time past it, else 00:00:00.
 // timePrefixRe is the leading part of a value MySQL reads as a time.
-var timePrefixRe = regexp.MustCompile(`^-?\d+(:\d{1,2}(:\d{1,2}(\.\d+)?)?)?`)
+// A fraction may follow any of its forms ('1.5x' is 00:00:01.5,
+// '12:30.5x' 12:30:00.5), and an exponent right after a digit makes
+// the value no time at all ('12e5x', '12:30:15e1' are 00:00:00, while
+// '12e' and '1.e1' keep their time), as MySQL's str_to_time reads them.
+var timePrefixRe = regexp.MustCompile(`^-?\d+(:\d{1,2}(:\d{1,2})?)?(\.\d*)?`)
+
+// timeExponentRe is an exponent after a time's digits.
+var timeExponentRe = regexp.MustCompile(`^[eE][+-]?\d`)
 
 func lenientTimeValue(v interface{}, fsp int) string {
 	if f, ok := timeNumberPastRange(v); ok {
@@ -661,11 +710,22 @@ func lenientTimeValue(v interface{}, fsp int) string {
 	}
 	if _, ok := parseTimeValue(text); !ok {
 		// MySQL keeps the time a value starts with: '12abc' is 00:00:12.
-		if prefix := timePrefixRe.FindString(strings.TrimSpace(text)); prefix != "" {
-			text = prefix
+		trimmed := strings.TrimSpace(text)
+		if prefix := timePrefixRe.FindString(trimmed); prefix != "" {
+			last := prefix[len(prefix)-1]
+			if last >= '0' && last <= '9' && timeExponentRe.MatchString(trimmed[len(prefix):]) {
+				return formatTimeColumn(0, fsp)
+			}
+			text = strings.TrimSuffix(prefix, ".")
 		}
 	}
 	if d, ok := parseTimeValue(text); ok {
+		unit := time.Duration(math.Pow10(9 - fsp))
+		if boundSQLModeFlags().TimeTruncateFractional {
+			d = d.Truncate(unit)
+		} else {
+			d = d.Round(unit) // '3.25e' into TIME(1) is 00:00:03.3
+		}
 		if d > maxTimeValue {
 			d = maxTimeValue
 		} else if d < -maxTimeValue {

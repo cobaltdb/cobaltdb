@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -27,8 +28,10 @@ func TestParseUserStatement(t *testing.T) {
 			t.Errorf("%s: %v", tc.sql, err)
 			continue
 		}
-		if !reflect.DeepEqual(*got, tc.want) {
-			t.Errorf("%s:\n got %+v\nwant %+v", tc.sql, *got, tc.want)
+		g := *got
+		g.Usernames, g.Hosts, g.NewUsernames = nil, nil, nil // checked by TestUserStatementsAsMySQL
+		if !reflect.DeepEqual(g, tc.want) {
+			t.Errorf("%s:\n got %+v\nwant %+v", tc.sql, g, tc.want)
 		}
 	}
 	for _, bad := range []string{
@@ -103,5 +106,107 @@ func TestUserStorePersistsUsersAndGrants(t *testing.T) {
 	}
 	if c.UserExists("app") {
 		t.Fatal("dropped user came back after reload")
+	}
+}
+
+// DROP USER takes several accounts and is atomic, RENAME USER moves an
+// account, and the IF [NOT] EXISTS forms and failures read as MySQL's
+// (notes 3162/3163, "Operation ... failed for 'u'@'h'").
+func TestUserStatementsAsMySQL(t *testing.T) {
+	a := NewAuthenticator()
+	defer a.Stop()
+	a.Enable()
+	run := func(sql string) (*UserStatement, error) {
+		st, err := ParseUserStatement(sql)
+		if err != nil {
+			return nil, err
+		}
+		return st, a.ExecUserStatement(st)
+	}
+	for _, sql := range []string{
+		"CREATE USER u1@'%' IDENTIFIED BY 'Fir5t-Pass!'",
+		"CREATE USER 'u2'@'localhost' IDENTIFIED BY 'Fir5t-Pass!'",
+		"GRANT SELECT ON orders TO u1",
+	} {
+		if _, err := run(sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	if st, err := run("CREATE USER IF NOT EXISTS u1 IDENTIFIED BY 'Fir5t-Pass!'"); err != nil || len(st.Notes) != 1 || st.Notes[0].Code != 3163 || st.Notes[0].Message != "Authorization ID 'u1'@'%' already exists." {
+		t.Errorf("CREATE USER IF NOT EXISTS: %v %+v", err, st)
+	}
+	if _, err := run("CREATE USER u1@'%' IDENTIFIED BY 'Fir5t-Pass!'"); err == nil || err.Error() != "Operation CREATE USER failed for 'u1'@'%'" {
+		t.Errorf("CREATE USER of an existing account: %v", err)
+	}
+	if _, err := run("DROP USER u1, nope@'h', u2"); err == nil || err.Error() != "Operation DROP USER failed for 'nope'@'h'" {
+		t.Errorf("DROP USER with a missing account: %v", err)
+	}
+	if _, err := a.GetUser("u1"); err != nil {
+		t.Errorf("a failed DROP USER dropped u1: %v", err)
+	}
+	if _, err := run("RENAME USER u1 TO u3"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.HasPermission("u3", "", "orders", "SELECT") {
+		t.Error("RENAME USER lost the grants")
+	}
+	if _, err := run("RENAME USER u3 TO u2"); err == nil || err.Error() != "Operation RENAME USER failed for 'u3'@'%'" {
+		t.Errorf("RENAME USER onto an existing account: %v", err)
+	}
+	if st, err := run("DROP USER IF EXISTS u3, nope, u2"); err != nil || len(st.Notes) != 1 || st.Notes[0].Message != "Authorization ID 'nope'@'%' does not exist." {
+		t.Errorf("DROP USER IF EXISTS: %v %+v", err, st)
+	}
+	for _, name := range []string{"u2", "u3"} {
+		if _, err := a.GetUser(name); err == nil {
+			t.Errorf("%s not dropped", name)
+		}
+	}
+}
+
+// TestSetPassword: SET PASSWORD [FOR user] = 'pw' changes the password
+// (it was parsed as a session variable and did nothing); without FOR it
+// names the session's account; an unknown account is MySQL's 1133.
+func TestSetPassword(t *testing.T) {
+	a := NewAuthenticator()
+	defer a.Stop()
+	a.Enable()
+	if err := a.CreateUser("pu", "Fir5t-Pass!", false); err != nil {
+		t.Fatal(err)
+	}
+	if !IsUserStatement("SET PASSWORD='Sec0nd-Pass!'") || IsUserStatement("SET password_history = 5") {
+		t.Fatal("IsUserStatement")
+	}
+	st, err := ParseUserStatement("SET PASSWORD='Sec0nd-Pass!'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.BindCurrentUser("pu") || st.Username != "pu" {
+		t.Fatalf("BindCurrentUser: %+v", st)
+	}
+	if err := a.ExecUserStatement(st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Authenticate("pu", "Sec0nd-Pass!"); err != nil {
+		t.Errorf("new password refused: %v", err)
+	}
+	st, err = ParseUserStatement("SET PASSWORD FOR 'pu'@'%' = 'Th1rd-Pass!' REPLACE 'Sec0nd-Pass!' RETAIN CURRENT PASSWORD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.BindCurrentUser("other") {
+		t.Error("FOR pu is not other's own password")
+	}
+	if err := a.ExecUserStatement(st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Authenticate("pu", "Th1rd-Pass!"); err != nil {
+		t.Errorf("third password refused: %v", err)
+	}
+	st, err = ParseUserStatement("SET PASSWORD FOR nouser = 'x'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ExecUserStatement(st); !errors.Is(err, ErrNoMatchingUser) {
+		t.Errorf("unknown account: %v", err)
 	}
 }

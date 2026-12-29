@@ -24,6 +24,29 @@ func DecimalScale(e Expression, ev Evaluator) (int, bool) { return decimalScaleO
 
 // decimalScaleOf returns the DECIMAL scale of e, when e is a DECIMAL column
 // or a decimal literal.
+// maxDecimalScale is MySQL's DECIMAL_MAX_SCALE: a result scale past it
+// (d / 1.5 of a DECIMAL(65,30) d) is shown at 30 digits in string
+// contexts (DecimalText), while arithmetic keeps the wider value.
+const maxDecimalScale = 30
+
+// UserDecimalOperand reports a DECIMAL user variable's value (a literal
+// the parser substituted for @v): as an operand its scale is MySQL's
+// DECIMAL_MAX_SCALE, since Item_func_get_user_var types a DECIMAL
+// variable with 30 decimals (SET @p = 1.50; @p + 1 is
+// 2.500000000000000000000000000000), while @p alone keeps its digits.
+func UserDecimalOperand(e Expression) bool {
+	x, ok := e.(*NumberLiteral)
+	return ok && x.UserVar != "" && strings.IndexByte(x.Raw, '.') >= 0 && !strings.ContainsAny(x.Raw, "eE")
+}
+
+// operandDecimalScale is decimalScaleOf of an operator's operand.
+func operandDecimalScale(e Expression, ev Evaluator) (int, bool) {
+	if UserDecimalOperand(e) {
+		return maxDecimalScale, true
+	}
+	return decimalScaleOf(e, ev)
+}
+
 func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 	switch x := e.(type) {
 	case *NumberLiteral:
@@ -43,16 +66,30 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 		// MySQL's result scale: the larger for + and -, the sum for *, the
 		// dividend's plus 4 for /. An
 		// integer literal has scale 0; at least one side must be DECIMAL.
-		ls, lok := decimalScaleOf(x.Left, ev)
-		rs, rok := decimalScaleOf(x.Right, ev)
-		if !lok && integerOperand(x.Left, ev) && rok {
+		ls, lok := operandDecimalScale(x.Left, ev)
+		rs, rok := operandDecimalScale(x.Right, ev)
+		// A DATE/DATETIME/TIME column is a DECIMAL of its fractional
+		// digits next to a DECIMAL, in a division or with digits of its
+		// own: d % b is 1.00 and d / 1 20240131000000.0000 (d + 1 stays
+		// an integer).
+		if tf, ok := ev.(TemporalFracEvaluator); ok && (x.Operator == TokenPlus || x.Operator == TokenMinus || x.Operator == TokenStar || x.Operator == TokenSlash || x.Operator == TokenPercent) {
+			if f, isTemporal := tf.TemporalColumnFrac(x.Left); !lok && isTemporal && (rok || f > 0 || x.Operator == TokenSlash) {
+				ls, lok = f, true
+			}
+			if f, isTemporal := tf.TemporalColumnFrac(x.Right); !rok && isTemporal && (lok || f > 0 || x.Operator == TokenSlash) {
+				rs, rok = f, true
+			}
+		}
+		// (rok/lok first: integerOperand walks the operand, and a chain
+		// of integer + took cubic time in its length.)
+		if !lok && rok && integerOperand(x.Left, ev) {
 			ls, lok = 0, true
 		}
-		if !rok && integerOperand(x.Right, ev) && lok {
+		if !rok && lok && integerOperand(x.Right, ev) {
 			rs, rok = 0, true
 		}
 		if x.Operator == TokenSlash && (lok || integerOperand(x.Left, ev)) && (rok || integerOperand(x.Right, ev)) {
-			return ls + 4, true // 10/4 is DECIMAL 2.5000, even of integers (columns too)
+			return ls + DivPrecisionIncrement(), true // 10/4 is DECIMAL 2.5000, even of integers (columns too)
 		}
 		if !lok || !rok {
 			return 0, false
@@ -63,12 +100,12 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 		case TokenStar:
 			return ls + rs, true
 		case TokenSlash:
-			return ls + 4, true // div_precision_increment
+			return ls + DivPrecisionIncrement(), true
 		}
 		return 0, false
 	case *UnaryExpr:
 		if x.Operator == TokenMinus {
-			return decimalScaleOf(x.Expr, ev)
+			return operandDecimalScale(x.Expr, ev)
 		}
 	case *CastExpr:
 		switch strings.ToUpper(x.TypeName) {
@@ -85,15 +122,15 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 		switch strings.ToUpper(x.Name) {
 		case "MIN", "MAX", "SUM", "ABS", "ANY_VALUE":
 			if len(x.Args) == 1 {
-				return decimalScaleOf(x.Args[0], ev)
+				return operandDecimalScale(x.Args[0], ev)
 			}
 		case "AVG":
 			if len(x.Args) == 1 {
 				if sc, ok := decimalScaleOf(x.Args[0], ev); ok {
-					return sc + 4, true
+					return sc + DivPrecisionIncrement(), true
 				}
 				if integerOperand(x.Args[0], ev) {
-					return 4, true // AVG of integers is a DECIMAL: AVG(LENGTH(s)) is 0.8636
+					return DivPrecisionIncrement(), true // AVG of integers is a DECIMAL: AVG(LENGTH(s)) is 0.8636
 				}
 			}
 		case "UNIX_TIMESTAMP":
@@ -108,6 +145,16 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 				}
 				if sc := widestBranchScale(x.Args[0], ev); sc > 0 {
 					return min(sc, 6), true // UNIX_TIMESTAMP(IF(c, 1, 2.5)) is 0.0
+				}
+				if sl, isText := x.Args[0].(*StringLiteral); isText && !sl.Hex {
+					// A string constant's digits, six when it names no
+					// date-time: CONCAT(UNIX_TIMESTAMP('abc')) is
+					// '0.000000'.
+					if us, isScaler := ev.(UnixTimestampScaler); isScaler {
+						if sc := us.UnixTimestampScale(sl.Value); sc > 0 {
+							return sc, true
+						}
+					}
 				}
 			}
 		case "ROUND", "TRUNCATE":
@@ -124,6 +171,9 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 			// The larger scale of DECIMAL and integer arguments:
 			// MD5(GREATEST(-0.75, 2.5)) hashes '2.50'.
 			best, any := 0, false
+			if mixedTemporalExtreme(x.Args, ev) {
+				return 0, false // a string of the chosen argument
+			}
 			for _, a := range x.Args {
 				if sl, ok := a.(*StringLiteral); ok && sl.Hex {
 					// A hex literal is a binary string here: the
@@ -132,6 +182,12 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 					return 0, false
 				}
 				if sc, ok := decimalScaleOf(a, ev); ok {
+					any = true
+					best = max(best, sc)
+				} else if sc := widestBranchScale(a, ev); sc > 0 {
+					// An IF/CASE of integers and DECIMALs has its widest
+					// branch's scale: GREATEST(IF(c, 100, 1.0000), -1) is
+					// 100.0000.
 					any = true
 					best = max(best, sc)
 				} else if !integerOperand(a, ev) {
@@ -188,9 +244,10 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 		// An integer is exact at any scale: CONCAT(IFNULL(123456789012345678,
 		// 2.5)) is '123456789012345678.0' (through a float64, ...680.0).
 		scale, ok := decimalScaleOf(e, ev)
-		if !ok || scale > 30 {
+		if !ok {
 			return v
 		}
+		scale = min(scale, maxDecimalScale)
 		var text string
 		switch n := x.(type) {
 		case int64:
@@ -212,9 +269,10 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 		}
 	case Decimal:
 		scale, ok := decimalScaleOf(e, ev)
-		if !ok || scale > 30 {
+		if !ok {
 			return string(x)
 		}
+		scale = min(scale, maxDecimalScale)
 		if text, ok := FormatDecimalText(string(x), scale); ok {
 			return text
 		}
@@ -223,9 +281,10 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 		return v
 	}
 	scale, ok := decimalScaleOf(e, ev)
-	if !ok || scale > 30 {
+	if !ok {
 		return v
 	}
+	scale = min(scale, maxDecimalScale)
 	if text, ok := DecimalFloatText(f, scale); ok {
 		return text
 	}
@@ -416,6 +475,10 @@ func integerOperand(e Expression, ev Evaluator) bool {
 		case TokenBitAnd, TokenBitOr, TokenBitXor, TokenShiftLeft, TokenShiftRight,
 			TokenAnd, TokenOr, TokenEq, TokenNeq, TokenLt, TokenGt, TokenLte, TokenGte, TokenNullSafeEq:
 			return true
+		case TokenPlus, TokenMinus, TokenStar, TokenPercent:
+			// Integer arithmetic stays an integer: (100 * 100) % b is an
+			// exact DECIMAL remainder, not fmod of doubles.
+			return integerOperand(x.Left, ev) && integerOperand(x.Right, ev)
 		}
 		return false
 	case *FunctionCall:
@@ -425,6 +488,11 @@ func integerOperand(e Expression, ev Evaluator) bool {
 		switch strings.ToUpper(x.Name) {
 		case "COUNT":
 			return true
+		case "ROUND", "TRUNCATE", "ABS":
+			// Of an integer, an integer: ROUND(100 * 100, 2) % b is exact.
+			return len(x.Args) >= 1 && integerOperand(x.Args[0], ev)
+		case "MOD":
+			return len(x.Args) == 2 && integerOperand(x.Args[0], ev) && integerOperand(x.Args[1], ev)
 		case "FLOOR", "CEIL", "CEILING":
 			// FLOOR/CEIL of an exact number is an integer in MySQL
 			// (FLOOR(price) / 100 is a DECIMAL of scale 4).
@@ -449,7 +517,8 @@ func integerOperand(e Expression, ev Evaluator) bool {
 	case *UnaryExpr:
 		// ~x is BIGINT UNSIGNED and NOT x an integer: ~1 * 2.0 is the
 		// DECIMAL 36893488147419103228.0, no BIGINT UNSIGNED overflow.
-		return x.Operator == TokenBitNot || x.Operator == TokenNot
+		return x.Operator == TokenBitNot || x.Operator == TokenNot ||
+			x.Operator == TokenMinus && integerOperand(x.Expr, ev)
 	}
 	return false
 }
@@ -619,6 +688,43 @@ func markScaledResult(e Expression) {
 	}
 }
 
+// markSetOpBranchItems marks the IFNULL and COALESCE select items of a
+// set operation branch (IF and CASE are marked as every select item is):
+// MySQL writes such an item's value into a string column as the chosen
+// argument's own text (IFNULL(d, 0) is '0' or '-3.50'). The set
+// operation turns the values back into numbers for other columns
+// (catalog.SetOpScaledItem).
+func markSetOpBranchItems(s Statement) {
+	sel, ok := s.(*SelectStmt)
+	if !ok || sel == nil {
+		return
+	}
+	if len(sel.Columns) == 1 && sel.From != nil && strings.HasPrefix(sel.From.Alias, "__derived_") {
+		if star, ok := sel.Columns[0].(*StarExpr); ok && star.Table == "" {
+			if sel.From.Subquery != nil {
+				markSetOpBranchItems(sel.From.Subquery) // (SELECT ... LIMIT n)
+			}
+			return
+		}
+	}
+	for _, item := range sel.Columns {
+		if a, ok := item.(*AliasExpr); ok {
+			item = a.Expr
+		}
+		switch x := item.(type) {
+		case *CaseExpr:
+			x.SetOpItem = true
+		case *FunctionCall:
+			switch strings.ToUpper(x.Name) {
+			case "IFNULL", "COALESCE":
+				x.ScaledResult, x.SetOpItem = true, true
+			case "IF":
+				x.SetOpItem = true
+			}
+		}
+	}
+}
+
 func isNumberValue(v interface{}) bool {
 	switch v.(type) {
 	case float64, int64, int, Decimal:
@@ -654,11 +760,55 @@ func stringTypedBranch(b Expression, ev Evaluator) bool {
 	if b == nil {
 		return false
 	}
-	if textTypedBranch(b, 0) {
+	if textTypedBranch(b, 0) || mixedTimeExtremeBranch(b, ev) {
 		return true
 	}
 	tc, ok := ev.(TextColumnEvaluator)
 	return ok && tc.IsTextColumn(b)
+}
+
+// timeResultFunctions return a TIME.
+var timeResultFunctions = map[string]bool{
+	"TIMEDIFF": true, "SEC_TO_TIME": true, "MAKETIME": true, "TIME": true,
+	"CURTIME": true, "CURRENT_TIME": true, "UTC_TIME": true,
+}
+
+// mixedTimeExtremeBranch reports GREATEST/LEAST of a TIME and other
+// values, no DATE/DATETIME/TIMESTAMP among them: MySQL compares them as
+// strings and returns a VARCHAR, so COALESCE(1.50, LEAST(0.1, t)) is the
+// string '1.50'.
+func mixedTimeExtremeBranch(b Expression, ev Evaluator) bool {
+	fc, ok := b.(*FunctionCall)
+	if !ok || !strings.EqualFold(fc.Name, "GREATEST") && !strings.EqualFold(fc.Name, "LEAST") {
+		return false
+	}
+	st, ok := ev.(StaticTemporalEvaluator)
+	if !ok {
+		return false
+	}
+	timeArg, other := false, false
+	for _, a := range fc.Args {
+		if _, null := a.(*NullLiteral); null {
+			continue
+		}
+		typ := ""
+		if kind, _, isCast := temporalCastKind(a); isCast {
+			typ = kind
+		} else if f, isCall := a.(*FunctionCall); isCall && timeResultFunctions[strings.ToUpper(f.Name)] {
+			typ = "TIME"
+		} else {
+			typ = st.StaticTemporalType(a)
+		}
+		switch typ {
+		case "TIME":
+			timeArg = true
+		case "DATE", "DATETIME", "TIMESTAMP", "YEAR":
+			return false
+		default:
+			other = true
+		}
+	}
+	return timeArg && other
 }
 
 // TextTypedExpression reports an expression MySQL types as a string by
@@ -777,4 +927,17 @@ func NumberResultExpr(e Expression, ev Evaluator) bool {
 		return integerFunctions[up] || doubleFunctions[up]
 	}
 	return false
+}
+
+// WidestBranchScale is widestBranchScale for the catalog: the DECIMAL
+// scale of an IF or CASE as a whole.
+func WidestBranchScale(e Expression, ev Evaluator) int {
+	return widestBranchScale(e, ev)
+}
+
+// UnixTimestampScaler is implemented by evaluators that know the
+// fractional digits MySQL gives UNIX_TIMESTAMP of a string constant (six
+// for one naming no date-time).
+type UnixTimestampScaler interface {
+	UnixTimestampScale(text string) int
 }

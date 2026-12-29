@@ -359,7 +359,14 @@ func recoverJournal(file diskFile, path string) error {
 		return fmt.Errorf("%w: negative epoch size", ErrJournalCorrupt)
 	}
 
-	var recs []pendingWrite
+	type journalRecLoc struct {
+		journalOffset int64
+		dbOffset      int64
+		length        uint32
+	}
+	var locs []journalRecLoc
+	var buf []byte
+	journalPos := int64(journalHeaderSize)
 	for {
 		var rh [journalRecHeader]byte
 		if _, err := io.ReadFull(r, rh[:]); err != nil {
@@ -370,7 +377,10 @@ func recoverJournal(file diskFile, path string) error {
 		if offset < 0 || length > maxJournalRecord || offset+int64(length) > epochSize {
 			break
 		}
-		data := make([]byte, length)
+		if uint32(cap(buf)) < length { // #nosec G115 -- cap(buf) is bounded by maxJournalRecord.
+			buf = make([]byte, length)
+		}
+		data := buf[:length]
 		if _, err := io.ReadFull(r, data); err != nil {
 			break
 		}
@@ -382,14 +392,27 @@ func recoverJournal(file diskFile, path string) error {
 		if crc != binary.LittleEndian.Uint32(tail[:]) {
 			break
 		}
-		recs = append(recs, pendingWrite{offset: offset, data: data})
+		payloadOff := journalPos + journalRecHeader
+		locs = append(locs, journalRecLoc{
+			journalOffset: payloadOff,
+			dbOffset:      offset,
+			length:        length,
+		})
+		journalPos = payloadOff + int64(length) + 4
 	}
 
 	// Newest first, so a byte saved by several records ends with the oldest
-	// (epoch-start) copy.
-	for i := len(recs) - 1; i >= 0; i-- {
-		if _, err := writeDiskFullAt(file, recs[i].data, recs[i].offset); err != nil {
-			return fmt.Errorf("journal: restore %d bytes at %d: %w", len(recs[i].data), recs[i].offset, err)
+	// (epoch-start) copy. Read each payload back from the journal on demand
+	// into the single reusable buffer rather than holding the whole journal
+	// in memory during recovery.
+	for i := len(locs) - 1; i >= 0; i-- {
+		loc := locs[i]
+		data := buf[:loc.length]
+		if _, err := jf.ReadAt(data, loc.journalOffset); err != nil {
+			return fmt.Errorf("journal: read %d bytes at journal offset %d: %w", loc.length, loc.journalOffset, err)
+		}
+		if _, err := writeDiskFullAt(file, data, loc.dbOffset); err != nil {
+			return fmt.Errorf("journal: restore %d bytes at %d: %w", len(data), loc.dbOffset, err)
 		}
 	}
 	stat, err := file.Stat()

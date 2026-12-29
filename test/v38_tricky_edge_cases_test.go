@@ -680,7 +680,7 @@ func TestV38TrickyEdgeCases(t *testing.T) {
 	afExec(t, db, ctx, `CREATE TABLE v38_constraint_test (
 		id    INTEGER PRIMARY KEY,
 		label TEXT    NOT NULL,
-		score INTEGER UNIQUE
+		score BIGINT UNIQUE
 	)`)
 	afExec(t, db, ctx, "INSERT INTO v38_constraint_test VALUES (1, 'first',  100)")
 	afExec(t, db, ctx, "INSERT INTO v38_constraint_test VALUES (2, 'second', 200)")

@@ -232,7 +232,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 	// CREATE TABLE name AS SELECT ... (CTAS). The AS keyword is optional.
 	if p.current().Type == TokenAs || p.current().Type == TokenSelect || p.current().Type == TokenWith {
 		p.match(TokenAs)
-		sel, err := p.parseSubquerySelect() // a set operation is wrapped
+		sel, err := p.ctasQuery()
 		if err != nil {
 			return nil, err
 		}
@@ -246,6 +246,13 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 
 	// Column definitions and table constraints
 	checkSeq := 0 // checks declared so far (CheckSeq)
+	primarySeen := false
+	notePrimary := func() {
+		if primarySeen && !stmt.MultiplePrimaryKey {
+			stmt.MultiplePrimaryKey, stmt.MultiplePrimaryKeyAt = true, len(stmt.KeyOrder)
+		}
+		primarySeen = true
+	}
 	for {
 		constraintName := ""
 		if isKeywordIdentifier(p.current(), "CONSTRAINT") {
@@ -303,12 +310,12 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			if err != nil {
 				return nil, err
 			}
-			if len(stmt.PrimaryKey) > 0 {
-				return nil, errMultiplePrimaryKey // PRIMARY KEY (a), PRIMARY KEY (b)
+			notePrimary() // PRIMARY KEY (a), PRIMARY KEY (b): 1068 in key order
+			if !stmt.MultiplePrimaryKey {
+				stmt.PrimaryKey = append(stmt.PrimaryKey, cols...)
+				stmt.PrimaryKeyOptions = p.indexColumnOptions
+				stmt.KeyOrder = append(stmt.KeyOrder, "p:")
 			}
-			stmt.PrimaryKey = append(stmt.PrimaryKey, cols...)
-			stmt.PrimaryKeyOptions = p.indexColumnOptions
-			stmt.KeyOrder = append(stmt.KeyOrder, "p:")
 			if _, err := p.expect(TokenRParen); err != nil {
 				return nil, err
 			}
@@ -403,6 +410,14 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			col.UnenforcedCheck.Seq = checkSeq
 			stmt.CheckConstraints = append(stmt.CheckConstraints, *col.UnenforcedCheck)
 		}
+		for _, extra := range col.ExtraChecks {
+			checkSeq++
+			extra.Seq = checkSeq
+			stmt.CheckConstraints = append(stmt.CheckConstraints, extra)
+		}
+		if col.PrimaryKey {
+			notePrimary()
+		}
 		if col.Unique || col.UniqueName != "" {
 			stmt.KeyOrder = append(stmt.KeyOrder, "c:"+col.Name)
 		}
@@ -449,7 +464,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			keyed++
 		}
 	}
-	if keyed > 1 {
+	if keyed > 1 && !stmt.MultiplePrimaryKey {
 		return nil, errMultiplePrimaryKey
 	}
 
@@ -458,7 +473,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 	// them).
 	if p.current().Type == TokenAs || p.current().Type == TokenSelect || p.current().Type == TokenWith {
 		p.match(TokenAs)
-		sel, err := p.parseSubquerySelect() // a set operation is wrapped
+		sel, err := p.ctasQuery()
 		if err != nil {
 			return nil, err
 		}
@@ -466,6 +481,21 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 	}
 
 	return stmt, nil
+}
+
+// ctasQuery parses the query of CREATE TABLE ... AS: a SELECT or WITH
+// query (a set operation wrapped), or a parenthesized query, which may
+// start a set operation (CREATE TABLE t AS (SELECT ... LIMIT 2) UNION
+// SELECT ..., as MySQL takes it; it was 1064).
+func (p *Parser) ctasQuery() (*SelectStmt, error) {
+	if p.current().Type == TokenLParen && p.isParenthesizedQuery() {
+		sel, err := p.parseParenthesizedQuery()
+		if err != nil {
+			return nil, err
+		}
+		return p.wrapSetOpSource(sel)
+	}
+	return p.parseSubquerySelect() // a set operation is wrapped
 }
 
 // parseCreateForeignTable parses CREATE FOREIGN TABLE
@@ -543,6 +573,78 @@ func (p *Parser) parseCreateForeignTable() (*CreateForeignTableStmt, error) {
 }
 
 // partitionNameList reads p1[, p2 ...].
+// partitionCountLiteral reads the integer of COALESCE PARTITION n and
+// ADD PARTITION PARTITIONS n.
+func (p *Parser) partitionCountLiteral() (int, error) {
+	tok := p.current()
+	if tok.Type != TokenNumber || strings.ContainsAny(tok.Literal, ".eE") {
+		return 0, syntaxErrorAt(fmt.Errorf("expected a partition count, got %s", tok.Literal), p.input, tok)
+	}
+	n, err := strconv.ParseUint(tok.Literal, 10, 31)
+	if err != nil {
+		return 0, syntaxErrorAt(fmt.Errorf("partition count %s out of range", tok.Literal), p.input, tok)
+	}
+	p.advance()
+	return int(n), nil
+}
+
+// parsePartitionMaintenance parses ALTER TABLE t ANALYZE | CHECK |
+// OPTIMIZE | REPAIR PARTITION {p[, ...] | ALL} [options] into a
+// TableMaintenanceStmt; ok is false (nothing consumed) for other ALTER
+// TABLE statements. MySQL takes no other action with them.
+func (p *Parser) parsePartitionMaintenance() (Statement, bool, error) {
+	at := func(i int) Token {
+		if p.pos+i < len(p.tokens) {
+			return p.tokens[p.pos+i]
+		}
+		return Token{Type: TokenEOF}
+	}
+	if at(1).Type != TokenTable || at(4).Type != TokenPartition {
+		return nil, false, nil
+	}
+	var op string
+	switch word := at(3); {
+	case word.Type == TokenCheck:
+		op = "CHECK"
+	case word.Type == TokenAnalyze:
+		op = "ANALYZE"
+	case isKeywordIdentifier(word, "OPTIMIZE"), isKeywordIdentifier(word, "REPAIR"):
+		op = strings.ToUpper(word.Literal)
+	default:
+		return nil, false, nil
+	}
+	table := at(2)
+	if table.Type != TokenIdentifier && (table.Literal == "" || table.Type == TokenEOF) {
+		return nil, false, nil
+	}
+	p.pos += 5
+	stmt := &TableMaintenanceStmt{Op: op, Tables: []string{table.Literal}, OnPartitions: true}
+	if !p.match(TokenAll) {
+		names, err := p.partitionNameList()
+		if err != nil {
+			return nil, true, err
+		}
+		stmt.Partitions = names
+	}
+	for {
+		t := p.current()
+		w := strings.ToUpper(t.Literal)
+		if t.Type == TokenEOF || t.Type == TokenSemicolon {
+			return stmt, true, nil
+		}
+		switch {
+		case op == "CHECK" && (w == "QUICK" || w == "FAST" || w == "MEDIUM" || w == "EXTENDED" || w == "CHANGED"),
+			op == "REPAIR" && (w == "QUICK" || w == "EXTENDED" || w == "USE_FRM"):
+			p.advance()
+		case op == "CHECK" && w == "FOR" && isKeywordIdentifier(p.peek(), "UPGRADE"):
+			p.advance()
+			p.advance()
+		default:
+			return nil, true, syntaxErrorAt(fmt.Errorf("unexpected %s after %s PARTITION", t.Literal, op), p.input, t)
+		}
+	}
+}
+
 func (p *Parser) partitionNameList() ([]string, error) {
 	var names []string
 	for {
@@ -582,6 +684,10 @@ func (p *Parser) parsePartitionBy() (*PartitionDef, error) {
 	def := &PartitionDef{}
 	if p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "LINEAR") {
 		p.advance()
+		def.Linear = true
+		if t := p.current().Type; t != TokenHash && t != TokenKey {
+			return nil, syntaxErrorAt(fmt.Errorf("LINEAR takes HASH or KEY"), p.input, p.current())
+		}
 	}
 	switch p.current().Type {
 	case TokenRange:
@@ -600,6 +706,11 @@ func (p *Parser) parsePartitionBy() (*PartitionDef, error) {
 		if p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "ALGORITHM") {
 			p.advance()
 			p.match(TokenEq)
+			alg := p.current()
+			if alg.Literal != "1" && alg.Literal != "2" {
+				return nil, syntaxErrorAt(fmt.Errorf("KEY ALGORITHM is 1 or 2"), p.input, alg)
+			}
+			def.Algorithm = int(alg.Literal[0] - '0')
 			p.advance()
 		}
 	default:
@@ -613,8 +724,18 @@ func (p *Parser) parsePartitionBy() (*PartitionDef, error) {
 		return nil, err
 	}
 	if p.current().Type != TokenRParen { // KEY () partitions by the primary key
+		exprStart := p.current()
 		expr, err := p.parseExpression()
 		if err != nil {
+			return nil, err
+		}
+		if partitionReadsRandom(expr) {
+			// MySQL's grammar refuses them while parsing (1064 with its
+			// own message, near the expression).
+			err := syntaxErrorAt(errRandomPartitionExpr, p.input, exprStart)
+			if se, ok := err.(*SyntaxError); ok {
+				se.Message = errRandomPartitionExpr.Error()
+			}
 			return nil, err
 		}
 		if id, ok := expr.(*Identifier); ok {
@@ -623,9 +744,18 @@ func (p *Parser) parsePartitionBy() (*PartitionDef, error) {
 			def.Expression = expr
 		}
 		for p.match(TokenComma) { // further COLUMNS / KEY columns
-			if _, err := p.parseExpression(); err != nil {
+			more, err := p.parseExpression()
+			if err != nil {
 				return nil, err
 			}
+			id, ok := more.(*Identifier)
+			if !ok || def.Column == "" {
+				return nil, syntaxErrorAt(fmt.Errorf("a partitioning column list takes column names"), p.input, p.current())
+			}
+			if def.ColumnList == nil {
+				def.ColumnList = []string{def.Column}
+			}
+			def.ColumnList = append(def.ColumnList, id.Name)
 		}
 	}
 	if _, err := p.expect(TokenRParen); err != nil {
@@ -656,11 +786,34 @@ func (p *Parser) skipParenthesized() error {
 	return nil
 }
 
-// skipPartitionOptions skips a partition's options (ENGINE = InnoDB,
-// COMMENT 'x', DATA DIRECTORY '...', MAX_ROWS n, a subpartition list) up
-// to the ',' or ')' ending its definition.
-func (p *Parser) skipPartitionOptions() error {
+// skipPartitionOptions reads a partition's options up to the ',' or ')'
+// ending its definition: COMMENT, MAX_ROWS and MIN_ROWS are kept on part,
+// the rest (ENGINE = InnoDB, DATA DIRECTORY '...', a subpartition list)
+// skipped.
+func (p *Parser) skipPartitionOptions(part *SinglePartition) error {
 	for {
+		if p.current().Type == TokenIdentifier {
+			name := strings.ToUpper(p.current().Literal)
+			if name == "COMMENT" || name == "MAX_ROWS" || name == "MIN_ROWS" {
+				p.advance()
+				p.match(TokenEq)
+				tok := p.current()
+				switch {
+				case name == "COMMENT" && tok.Type == TokenString:
+					part.Comment = tok.Literal
+				case name != "COMMENT" && tok.Type == TokenNumber:
+					if name == "MAX_ROWS" {
+						part.MaxRows = tok.Literal
+					} else {
+						part.MinRows = tok.Literal
+					}
+				default:
+					return fmt.Errorf("unexpected %q after %s", tok.Literal, name)
+				}
+				p.advance()
+				continue
+			}
+		}
 		switch p.current().Type {
 		case TokenComma, TokenRParen, TokenEOF, TokenSemicolon:
 			return nil
@@ -682,6 +835,9 @@ func (p *Parser) parsePartitionDefs(def *PartitionDef) error {
 			return err
 		}
 		num, err := strconv.Atoi(count.Literal)
+		if err == nil && num == 0 {
+			return fmt.Errorf("Number of partitions = 0 is not an allowed value") //nolint:staticcheck // MySQL's message (1504)
+		}
 		if err != nil || num <= 0 {
 			return fmt.Errorf("invalid partition count: %s", count.Literal)
 		}
@@ -740,10 +896,12 @@ func (p *Parser) parsePartitionDefs(def *PartitionDef) error {
 					return err
 				}
 				part.Values = append(part.Values, valExpr)
-				for p.match(TokenComma) { // RANGE COLUMNS bounds: routed by the first
-					if _, err := p.parseExpression(); err != nil {
+				for p.match(TokenComma) { // RANGE COLUMNS (a, b) bounds
+					more, err := p.parseExpression()
+					if err != nil {
 						return err
 					}
+					part.Values = append(part.Values, more)
 				}
 				if _, err := p.expect(TokenRParen); err != nil {
 					return err
@@ -760,10 +918,7 @@ func (p *Parser) parsePartitionDefs(def *PartitionDef) error {
 					if err != nil {
 						return err
 					}
-					if row, isRow := v.(*RowExpr); isRow && len(row.Items) > 0 {
-						v = row.Items[0] // LIST COLUMNS (a, b): routed by the first
-					}
-					part.Values = append(part.Values, v)
+					part.Values = append(part.Values, v) // a RowExpr for LIST COLUMNS (a, b)
 					if !p.match(TokenComma) {
 						break
 					}
@@ -785,7 +940,7 @@ func (p *Parser) parsePartitionDefs(def *PartitionDef) error {
 				}
 			}
 		}
-		if err := p.skipPartitionOptions(); err != nil {
+		if err := p.skipPartitionOptions(part); err != nil {
 			return err
 		}
 
@@ -990,9 +1145,10 @@ func renderTypeTokens(toks []Token) string {
 }
 
 func (p *Parser) parseColumnDef() (*ColumnDef, error) {
-	// Allow keywords as column names (e.g., "key", "value", "text", "name")
+	// Allow non-reserved keywords as column names (e.g., "key", "value", "text", "name"),
+	// while refusing MySQL 8.4 reserved words (#32) and illegal tokens when unquoted.
 	name := p.current()
-	if name.Type == TokenIdentifier || (name.Literal != "" && name.Type != TokenEOF && name.Type != TokenLParen && name.Type != TokenRParen && name.Type != TokenComma) {
+	if name.Type == TokenIdentifier || (name.Literal != "" && name.Type != TokenEOF && name.Type != TokenLParen && name.Type != TokenRParen && name.Type != TokenComma && name.Type != TokenQualify && name.Type != TokenTablesample && name.Type != TokenIllegal) {
 		p.advance()
 	} else {
 		return nil, fmt.Errorf("expected column name, got %s", name.Literal)
@@ -1327,11 +1483,15 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			if _, err := p.expect(TokenRParen); err != nil {
 				return nil, err
 			}
-			if p.checkEnforced() {
+			enforced := p.checkEnforced()
+			switch {
+			case col.CheckSeq != 0 || col.UnenforcedCheck != nil:
+				col.ExtraChecks = append(col.ExtraChecks, CheckConstraintDef{Name: pendingConstraintName, Expr: checkExpr, NotEnforced: !enforced})
+			case enforced:
 				col.Check = checkExpr
 				col.CheckName = pendingConstraintName
 				col.CheckSeq = 1 // numbered by CREATE TABLE
-			} else {
+			default:
 				col.UnenforcedCheck = &CheckConstraintDef{Name: pendingConstraintName, Expr: checkExpr, NotEnforced: true}
 			}
 			pendingConstraintName = ""
@@ -1697,6 +1857,8 @@ func (p *Parser) parseTableOptions(stmt *CreateTableStmt) error {
 			stmt.AutoIncrementStart = n
 		case "COLLATE":
 			stmt.Collation = strings.ToLower(p.current().Literal)
+		case "ENGINE":
+			stmt.Engine = p.current().Literal
 		case "COMMENT":
 			stmt.Comment = p.current().Literal
 		case "ROW_FORMAT":
@@ -1729,6 +1891,10 @@ func (p *Parser) parseTableOptions(stmt *CreateTableStmt) error {
 
 // errMultiplePrimaryKey is MySQL's 1068.
 var errMultiplePrimaryKey = errors.New("Multiple primary key defined") //nolint:staticcheck // MySQL's message (1068)
+
+// ErrMultiplePrimaryKey is MySQL's 1068, which the engine reports for a
+// CREATE TABLE marked MultiplePrimaryKey.
+var ErrMultiplePrimaryKey = errMultiplePrimaryKey
 
 // CharsetDefaultCollation is MySQL 8's default collation of a character
 // set, which a table declaring only DEFAULT CHARSET=x gets.
@@ -1914,7 +2080,7 @@ func (p *Parser) parseCreateView() (*CreateViewStmt, error) {
 		p.advance()
 	}
 	if len(stmt.Columns) > 0 && len(stmt.Columns) != len(first.Columns) {
-		return nil, fmt.Errorf("view column list has %d columns but query returns %d columns", len(stmt.Columns), len(first.Columns))
+		return nil, errColumnListCount
 	}
 	applyViewColumnAliases(first, stmt.Columns)
 	if len(stmt.Columns) == 0 {
@@ -2049,6 +2215,16 @@ func (p *Parser) parseCreateTrigger() (*CreateTriggerStmt, error) {
 			return nil, err
 		}
 	}
+	// FOLLOWS | PRECEDES other_trigger
+	if isKeywordIdentifier(p.current(), "FOLLOWS") || isKeywordIdentifier(p.current(), "PRECEDES") {
+		stmt.Order = strings.ToUpper(p.current().Literal)
+		p.advance()
+		other, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		stmt.OrderTrigger = other.Literal
+	}
 
 	// WHEN condition (optional)
 	if p.match(TokenWhen) {
@@ -2117,9 +2293,15 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.match(TokenDot) { // db.name
+		if name, err = p.expect(TokenIdentifier); err != nil {
+			return nil, err
+		}
+	}
 	stmt.Name = name.Literal
 
 	// (parameters)
+	open := p.current()
 	if p.match(TokenLParen) {
 		for !p.match(TokenRParen) {
 			param := &ParamDef{Mode: TokenIn}
@@ -2154,9 +2336,17 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 				break
 			}
 		}
+		if p.pos > 0 && p.tokens[p.pos-1].Type == TokenRParen {
+			stmt.ParamText = p.inputBetween(open, p.tokens[p.pos-1])
+		}
+	}
+	if err := duplicateRoutineParam(stmt.Params); err != nil {
+		return nil, err
 	}
 
 	p.skipRoutineCharacteristics()
+	bodyStart := p.current()
+	defer func() { stmt.BodyText = p.inputFrom(bodyStart) }()
 
 	// Parse procedure body: BEGIN ... END, or (MySQL) a single statement.
 	if p.current().Type == TokenBegin || p.isRoutineLabel() {
@@ -2180,6 +2370,54 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 // lexer gave it (LANGUAGE, SQL and NO are keywords).
 func routineWord(tok Token, word string) bool {
 	return strings.EqualFold(tok.Literal, word)
+}
+
+// mysqlFunctionTokens are the names MySQL's lexer returns as function
+// tokens when '(' follows (lex.h's sql_functions).
+var mysqlFunctionTokens = map[string]bool{
+	"ADDDATE": true, "BIT_AND": true, "BIT_OR": true, "BIT_XOR": true, "CAST": true, "COUNT": true,
+	"CURDATE": true, "CURTIME": true, "DATE_ADD": true, "DATE_SUB": true, "EXTRACT": true,
+	"GROUP_CONCAT": true, "JSON_OBJECTAGG": true, "JSON_ARRAYAGG": true, "MAX": true, "MID": true,
+	"MIN": true, "NOW": true, "POSITION": true, "SESSION_USER": true, "STD": true, "STDDEV": true,
+	"STDDEV_POP": true, "STDDEV_SAMP": true, "ST_COLLECT": true, "SUBDATE": true, "SUBSTR": true,
+	"SUBSTRING": true, "SUM": true, "SYSDATE": true, "SYSTEM_USER": true, "TRIM": true,
+	"VARIANCE": true, "VAR_POP": true, "VAR_SAMP": true,
+}
+
+// duplicateRoutineParam is MySQL's 1330 for a parameter list naming one
+// parameter twice (names compare case-insensitively).
+func duplicateRoutineParam(params []*ParamDef) error {
+	seen := make(map[string]bool, len(params))
+	for _, prm := range params {
+		k := strings.ToLower(prm.Name)
+		if seen[k] {
+			return fmt.Errorf("Duplicate parameter: %s", prm.Name) //nolint:staticcheck // MySQL's message (1330)
+		}
+		seen[k] = true
+	}
+	return nil
+}
+
+// inputBetween is the input text strictly between tokens open and
+// closing, "" when the parser has no input or the tokens no offsets.
+func (p *Parser) inputBetween(open, closing Token) string {
+	if p.input == "" || open.End == 0 || closing.End == 0 || closing.Pos < open.End || closing.Pos > len(p.input) {
+		return ""
+	}
+	return p.input[open.End:closing.Pos]
+}
+
+// inputFrom is the input text from token start through the last token
+// read, "" when the parser has no input or the tokens no offsets.
+func (p *Parser) inputFrom(start Token) string {
+	if p.input == "" || start.End == 0 || p.pos == 0 {
+		return ""
+	}
+	last := p.tokens[p.pos-1]
+	if last.End == 0 || last.End < start.Pos || last.End > len(p.input) {
+		return ""
+	}
+	return p.input[start.Pos:last.End]
 }
 
 // skipRoutineCharacteristics skips the characteristics MySQL allows
@@ -2357,7 +2595,15 @@ func (p *Parser) parseDrop() (Statement, error) {
 		}
 		return stmt, err
 	case TokenIndex:
-		return p.parseDropIndex()
+		stmt, err := p.parseDropIndex()
+		if err != nil {
+			return nil, err
+		}
+		if stmt.Table != "" && strings.EqualFold(stmt.Index, "PRIMARY") {
+			// DROP INDEX `PRIMARY` ON t drops the primary key, as in MySQL.
+			return &AlterTableStmt{Table: stmt.Table, Action: "DROP_PRIMARY_KEY"}, nil
+		}
+		return stmt, nil
 	case TokenView:
 		return p.parseDropView()
 	case TokenCollection:
@@ -2549,6 +2795,10 @@ func (p *Parser) parseAlterTable() (*AlterTableStmt, error) {
 // alterName accepts an identifier or a keyword used as a name.
 func (p *Parser) alterName(what string) (string, error) {
 	tok := p.current()
+	if tok.Type != TokenIdentifier && !tok.Quoted && mysqlKeywords[strings.ToUpper(tok.Literal)] {
+		// A reserved word names nothing unquoted (DROP INDEX IF EXISTS i).
+		return "", syntaxErrorAt(fmt.Errorf("expected %s, got %s", what, tok.Literal), p.input, tok)
+	}
 	if tok.Type == TokenIdentifier || (tok.Literal != "" && tok.Type != TokenEOF && tok.Type != TokenComma &&
 		tok.Type != TokenLParen && tok.Type != TokenSemicolon) {
 		p.advance()
@@ -2628,6 +2878,19 @@ func (p *Parser) parseParenthesizedIndexColumns() ([]string, error) {
 
 func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 	switch p.current().Type {
+	case TokenCoalesce:
+		// COALESCE PARTITION n (HASH/KEY tables)
+		p.advance()
+		if _, err := p.expect(TokenPartition); err != nil {
+			return err
+		}
+		n, err := p.partitionCountLiteral()
+		if err != nil {
+			return err
+		}
+		stmt.Action = "COALESCE_PARTITION"
+		stmt.PartitionCount = n
+		return nil
 	case TokenTruncate:
 		// TRUNCATE PARTITION p1[, p2 ...] | ALL
 		p.advance()
@@ -2646,83 +2909,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 		return nil
 	case TokenAdd:
 		p.advance()
-		switch {
-		case isKeywordIdentifier(p.current(), "CONSTRAINT"):
-			if err := p.parseAlterTableAddConstraint(stmt); err != nil {
-				return err
-			}
-		case p.current().Type == TokenForeign || p.current().Type == TokenCheck:
-			stmt.Action = "ADD_CONSTRAINT"
-			if err := p.parseAlterConstraintBody(stmt); err != nil {
-				return err
-			}
-		case p.current().Type == TokenUnique:
-			p.advance()
-			p.parseIndexKeyword()
-			stmt.Action = "ADD_INDEX"
-			stmt.ConstraintType = "UNIQUE"
-			return p.parseAlterIndexDef(stmt)
-		case p.current().Type == TokenIndex || p.current().Type == TokenKey:
-			p.advance()
-			stmt.Action = "ADD_INDEX"
-			stmt.ConstraintType = "INDEX"
-			return p.parseAlterIndexDef(stmt)
-		case isKeywordIdentifier(p.current(), "FULLTEXT") || p.current().Type == TokenFulltext:
-			p.advance()
-			p.parseIndexKeyword()
-			stmt.Action = "ADD_FULLTEXT"
-			return p.parseAlterIndexDef(stmt)
-		case isKeywordIdentifier(p.current(), "SPATIAL"):
-			// An ordinary index shown as SPATIAL, like SPATIAL keys in
-			// CREATE TABLE.
-			p.advance()
-			p.parseIndexKeyword()
-			stmt.Action = "ADD_INDEX"
-			stmt.ConstraintType = "INDEX"
-			stmt.Spatial = true
-			return p.parseAlterIndexDef(stmt)
-		case p.current().Type == TokenPrimary:
-			p.advance()
-			if _, err := p.expect(TokenKey); err != nil {
-				return err
-			}
-			stmt.Action = "ADD_PRIMARY_KEY"
-			return p.parseAlterIndexDef(stmt)
-		case p.current().Type == TokenPartition:
-			// ADD PARTITION (PARTITION p VALUES LESS THAN (...), ...)
-			p.advance()
-			stmt.Action = "ADD_PARTITION"
-			stmt.NewPartitions = &PartitionDef{}
-			return p.parsePartitionDefs(stmt.NewPartitions)
-		default:
-			p.match(TokenColumn) // COLUMN keyword is optional
-			stmt.Action = "ADD"
-			if p.match(TokenLParen) {
-				// ADD [COLUMN] (c1 def, c2 def, ...): one ADD per column.
-				for i := 0; ; i++ {
-					col, err := p.parseColumnDef()
-					if err != nil {
-						return err
-					}
-					if i == 0 {
-						stmt.Column = *col
-					} else {
-						stmt.More = append(stmt.More, &AlterTableStmt{Table: stmt.Table, Action: "ADD", Column: *col})
-					}
-					if !p.match(TokenComma) {
-						break
-					}
-				}
-				_, err := p.expect(TokenRParen)
-				return err
-			}
-			col, err := p.parseColumnDef()
-			if err != nil {
-				return err
-			}
-			stmt.Column = *col
-			return p.parseColumnPosition(stmt)
-		}
+		return p.parseAlterAdd(stmt)
 
 	case TokenDrop:
 		p.advance()
@@ -2892,9 +3079,20 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			if _, err := p.expect(TokenDefault); err != nil {
 				return err
 			}
+			// SET DEFAULT (expr) is an expression default, as in CREATE
+			// TABLE, but MySQL's ALTER reads a parenthesized plain literal
+			// as the literal: SET DEFAULT (5) is '5', (-2) an expression.
+			parenthesized := p.current().Type == TokenLParen
+			unsignedLiteral := p.peek().Type == TokenNumber || p.peek().Type == TokenString
 			def, err := p.parseExpression()
 			if err != nil {
 				return err
+			}
+			switch def.(type) {
+			case *NumberLiteral, *StringLiteral:
+				stmt.Column.DefaultParenthesized = parenthesized && !unsignedLiteral
+			default:
+				stmt.Column.DefaultParenthesized = parenthesized
 			}
 			stmt.Action = "SET_DEFAULT"
 			stmt.Column.Default = def
@@ -2934,6 +3132,21 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			p.advance()
 			stmt.Action = "REMOVE_PARTITIONING"
 			return nil
+		case word == "REBUILD" && p.peek().Type == TokenPartition:
+			// REBUILD PARTITION p[, ...] | ALL: InnoDB rebuilds them; here
+			// the names are only checked.
+			p.advance()
+			p.advance()
+			stmt.Action = "REBUILD_PARTITION"
+			if p.match(TokenAll) {
+				return nil
+			}
+			names, err := p.partitionNameList()
+			if err != nil {
+				return err
+			}
+			stmt.PartitionNames = names
+			return nil
 		case word == "REORGANIZE":
 			// REORGANIZE PARTITION p[, ...] INTO (PARTITION ..., ...)
 			p.advance()
@@ -2961,6 +3174,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			}
 			stmt.Action = "MODIFY"
 			stmt.Column = *col
+			stmt.More = append(stmt.More, columnCheckActions(stmt.Table, col)...)
 			return p.parseColumnPosition(stmt)
 		case word == "CHANGE":
 			p.advance()
@@ -2976,6 +3190,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			stmt.Action = "CHANGE"
 			stmt.OldName = oldName
 			stmt.Column = *col
+			stmt.More = append(stmt.More, columnCheckActions(stmt.Table, col)...)
 			return p.parseColumnPosition(stmt)
 		case (word == "ENABLE" || word == "DISABLE") && isKeywordIdentifier(p.peek(), "KEYS"):
 			// MySQL's ALTER TABLE ... DISABLE|ENABLE KEYS (mysqldump wraps
@@ -2984,6 +3199,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			p.advance()
 			p.advance()
 			stmt.Action = "KEYS_HINT"
+			stmt.KeysToggle = true
 		case word == "ENABLE":
 			p.advance()
 			for _, want := range []string{"ROW", "LEVEL", "SECURITY"} {
@@ -3024,13 +3240,61 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			}
 			stmt.Action = "CONVERT_CHARSET"
 			stmt.TableCollation = collation
+		case word == "WITHOUT" && isKeywordIdentifier(p.peek(), "VALIDATION"):
+			// Only EXCHANGE PARTITION takes it; MySQL's message names WITH.
+			return fmt.Errorf("Incorrect usage of ALTER and WITH VALIDATION") //nolint:staticcheck // MySQL's message (1221)
+		case word == "EXCHANGE" && p.peek().Type == TokenPartition:
+			// EXCHANGE PARTITION p WITH TABLE t [{WITH | WITHOUT} VALIDATION]
+			p.advance()
+			p.advance()
+			part, err := p.expect(TokenIdentifier)
+			if err != nil {
+				return err
+			}
+			if _, err := p.expect(TokenWith); err != nil {
+				return err
+			}
+			if _, err := p.expect(TokenTable); err != nil {
+				return err
+			}
+			table, err := p.alterName("table name")
+			if err != nil {
+				return err
+			}
+			stmt.Action = "EXCHANGE_PARTITION"
+			stmt.PartitionNames = []string{part.Literal}
+			stmt.ExchangeTable = table
+			switch {
+			case p.current().Type == TokenWith && isKeywordIdentifier(p.peek(), "VALIDATION"):
+				p.advance()
+				p.advance()
+			case isKeywordIdentifier(p.current(), "WITHOUT") && isKeywordIdentifier(p.peek(), "VALIDATION"):
+				p.advance()
+				p.advance()
+				stmt.WithoutValidation = true
+			}
+			return nil
 		case word == "ALGORITHM" || word == "LOCK" || word == "FORCE":
 			// Online DDL hints: ALGORITHM [=] INPLACE, LOCK [=] NONE, FORCE.
 			p.advance()
+			stmt.Force = word == "FORCE"
 			if word != "FORCE" {
 				p.match(TokenEq)
+				value := strings.ToUpper(p.current().Literal)
 				if word == "ALGORITHM" {
-					stmt.Algorithm = strings.ToUpper(p.current().Literal)
+					switch value {
+					case "DEFAULT", "INSTANT", "INPLACE", "COPY":
+					default:
+						return fmt.Errorf("Unknown ALGORITHM '%s'", p.current().Literal) //nolint:staticcheck // MySQL's message (1800)
+					}
+					stmt.Algorithm = value
+				} else {
+					switch value {
+					case "DEFAULT", "NONE", "SHARED", "EXCLUSIVE":
+					default:
+						return fmt.Errorf("Unknown LOCK type '%s'", p.current().Literal) //nolint:staticcheck // MySQL's message (1801)
+					}
+					stmt.Lock = value
 				}
 				p.advance()
 			}
@@ -3055,6 +3319,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 				stmt.Action = "AUTO_INCREMENT"
 			}
 			stmt.AutoIncrement = opts.AutoIncrementStart
+			stmt.Engine = opts.Engine
 			for _, tok := range p.tokens[start:p.pos] {
 				if isKeywordIdentifier(tok, "COMMENT") {
 					comment := opts.Comment
@@ -3074,6 +3339,12 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			}
 		}
 
+	case TokenWith:
+		if !isKeywordIdentifier(p.peek(), "VALIDATION") {
+			return syntaxErrorAt(fmt.Errorf("unexpected WITH in ALTER TABLE"), p.input, p.current())
+		}
+		// Only EXCHANGE PARTITION takes it.
+		return fmt.Errorf("Incorrect usage of ALTER and WITH VALIDATION") //nolint:staticcheck // MySQL's message (1221)
 	case TokenOrder:
 		// ALTER TABLE t ORDER BY col [ASC | DESC], ...: MySQL reorders the
 		// rows once (InnoDB ignores it for a table with a primary key).
@@ -3084,10 +3355,29 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 		if _, err := p.expect(TokenBy); err != nil {
 			return err
 		}
-		if _, err := p.parseOrderByList(); err != nil {
-			return err
+		for {
+			// MySQL's alter_order_list: [table.]column [ASC | DESC], ...
+			if _, err := p.alterName("column name"); err != nil {
+				return err
+			}
+			for p.current().Type == TokenDot {
+				p.advance()
+				if _, err := p.alterName("column name"); err != nil {
+					return err
+				}
+			}
+			if p.current().Type == TokenAsc || p.current().Type == TokenDesc {
+				p.advance()
+			}
+			if !p.match(TokenComma) {
+				break
+			}
+		}
+		if t := p.current(); t.Type != TokenEOF && t.Type != TokenSemicolon {
+			return syntaxErrorAt(fmt.Errorf("ORDER BY must be ALTER TABLE's last action"), p.input, t)
 		}
 		stmt.Action = "KEYS_HINT"
+		stmt.Reorder = true
 	default:
 		return fmt.Errorf("expected ADD, DROP, MODIFY, CHANGE, ALTER, RENAME, ORDER BY or a table option, got %s", p.current().Literal)
 	}
@@ -3186,6 +3476,11 @@ func (p *Parser) parseCall() (*CallProcedureStmt, error) {
 	name, err := p.expect(TokenIdentifier)
 	if err != nil {
 		return nil, err
+	}
+	if p.match(TokenDot) { // db.name
+		if name, err = p.expect(TokenIdentifier); err != nil {
+			return nil, err
+		}
 	}
 
 	stmt := &CallProcedureStmt{
@@ -3526,7 +3821,7 @@ func (p *Parser) parseRenameTable() (*AlterTableStmt, error) {
 		if err != nil {
 			return nil, err
 		}
-		stmt := &AlterTableStmt{Table: from, Action: "RENAME_TABLE", NewName: to}
+		stmt := &AlterTableStmt{Table: from, Action: "RENAME_TABLE", NewName: to, RenameStatement: true}
 		if first == nil {
 			first = stmt
 		} else {
@@ -3549,15 +3844,33 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 	if name.Literal == "" || name.Type == TokenEOF || name.Type == TokenLParen {
 		return nil, fmt.Errorf("expected a function name")
 	}
+	if !name.Quoted && p.peek().Type == TokenLParen && (mysqlKeywords[strings.ToUpper(name.Literal)] || mysqlFunctionTokens[strings.ToUpper(name.Literal)]) {
+		// A reserved word, or a name MySQL's lexer reads as a function
+		// token before '(' (SUM, NOW, TRIM, ...), is no function name.
+		return nil, syntaxErrorAt(fmt.Errorf("%s is no function name", name.Literal), p.input, name)
+	}
 	p.advance()
+	if p.current().Type == TokenDot { // db.name
+		p.advance()
+		name = p.current()
+		if name.Literal == "" || name.Type == TokenEOF || name.Type == TokenLParen {
+			return nil, fmt.Errorf("expected a function name")
+		}
+		p.advance()
+	}
 	stmt.Name = name.Literal
-	if _, err := p.expect(TokenLParen); err != nil {
+	open, err := p.expect(TokenLParen)
+	if err != nil {
 		return nil, err
 	}
 	for p.current().Type != TokenRParen {
 		paramName := p.current()
 		if paramName.Literal == "" || paramName.Type == TokenEOF {
 			return nil, fmt.Errorf("expected a parameter name")
+		}
+		if paramName.Type == TokenIn || paramName.Type == TokenOut || paramName.Type == TokenInout {
+			// A function's parameters take no mode (MySQL's grammar).
+			return nil, syntaxErrorAt(fmt.Errorf("a function parameter takes no %s", paramName.Literal), p.input, paramName)
 		}
 		p.advance()
 		param := &ParamDef{Mode: TokenIn, Name: paramName.Literal, Type: p.current().Type}
@@ -3569,7 +3882,12 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 			break
 		}
 	}
-	if _, err := p.expect(TokenRParen); err != nil {
+	closing, err := p.expect(TokenRParen)
+	if err != nil {
+		return nil, err
+	}
+	stmt.ParamText = p.inputBetween(open, closing)
+	if err := duplicateRoutineParam(stmt.Params); err != nil {
 		return nil, err
 	}
 	if !routineWord(p.current(), "RETURNS") {
@@ -3580,11 +3898,12 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 	p.skipTypeText()
 	stmt.ReturnType = p.typeTextFrom(start)
 	p.skipRoutineCharacteristics()
+	bodyStart := p.current()
+	defer func() { stmt.BodyText = p.inputFrom(bodyStart) }()
 	// The body: RETURN expr, or a compound statement (BEGIN ... END with
 	// DECLARE, SET, IF, loops, SELECT ... INTO and RETURN). A body that is
 	// one RETURN keeps it as Return, evaluated directly.
 	var body []Statement
-	var err error
 	if p.current().Type == TokenBegin || p.isRoutineLabel() {
 		body, err = p.parseProcedureBody()
 	} else {
@@ -3609,10 +3928,19 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 func (p *Parser) typeTextFrom(start int) string {
 	parts := make([]string, 0, p.pos-start)
 	for _, tok := range p.tokens[start:p.pos] {
-		parts = append(parts, tok.Literal)
+		parts = append(parts, typeTokenText(tok))
 	}
 	text := strings.ReplaceAll(strings.ReplaceAll(strings.Join(parts, " "), "( ", "("), " )", ")")
 	return strings.ReplaceAll(strings.ReplaceAll(text, " , ", ","), " (", "(")
+}
+
+// typeTokenText is a type token as written: ENUM/SET members and
+// CHARSET names keep their quotes (ENUM('a','b'), not ENUM(a,b)).
+func typeTokenText(tok Token) string {
+	if tok.Type == TokenString {
+		return "'" + strings.ReplaceAll(tok.Literal, "'", "''") + "'"
+	}
+	return tok.Literal
 }
 
 // skipTypeText consumes a column type: its name, a parenthesized size and
@@ -3694,4 +4022,184 @@ func (p *Parser) nationalCharType() bool {
 	tok.Type, tok.Literal = TokenText, typ
 	p.tokens[p.pos] = tok
 	return true
+}
+
+// parseAlterAdd parses an ALTER TABLE ... ADD action after ADD.
+func (p *Parser) parseAlterAdd(stmt *AlterTableStmt) error {
+	switch {
+	case isKeywordIdentifier(p.current(), "CONSTRAINT"):
+		if err := p.parseAlterTableAddConstraint(stmt); err != nil {
+			return err
+		}
+	case p.current().Type == TokenForeign || p.current().Type == TokenCheck:
+		stmt.Action = "ADD_CONSTRAINT"
+		if err := p.parseAlterConstraintBody(stmt); err != nil {
+			return err
+		}
+	case p.current().Type == TokenUnique:
+		p.advance()
+		p.parseIndexKeyword()
+		stmt.Action = "ADD_INDEX"
+		stmt.ConstraintType = "UNIQUE"
+		return p.parseAlterIndexDef(stmt)
+	case p.current().Type == TokenIndex || p.current().Type == TokenKey:
+		p.advance()
+		stmt.Action = "ADD_INDEX"
+		stmt.ConstraintType = "INDEX"
+		return p.parseAlterIndexDef(stmt)
+	case isKeywordIdentifier(p.current(), "FULLTEXT") || p.current().Type == TokenFulltext:
+		p.advance()
+		p.parseIndexKeyword()
+		stmt.Action = "ADD_FULLTEXT"
+		return p.parseAlterIndexDef(stmt)
+	case isKeywordIdentifier(p.current(), "SPATIAL"):
+		// An ordinary index shown as SPATIAL, like SPATIAL keys in
+		// CREATE TABLE.
+		p.advance()
+		p.parseIndexKeyword()
+		stmt.Action = "ADD_INDEX"
+		stmt.ConstraintType = "INDEX"
+		stmt.Spatial = true
+		return p.parseAlterIndexDef(stmt)
+	case p.current().Type == TokenPrimary:
+		p.advance()
+		if _, err := p.expect(TokenKey); err != nil {
+			return err
+		}
+		stmt.Action = "ADD_PRIMARY_KEY"
+		return p.parseAlterIndexDef(stmt)
+	case p.current().Type == TokenPartition && p.peek().Type == TokenPartitions:
+		// ADD PARTITION PARTITIONS n (HASH/KEY tables)
+		p.advance()
+		p.advance()
+		n, err := p.partitionCountLiteral()
+		if err != nil {
+			return err
+		}
+		stmt.Action = "ADD_PARTITION_COUNT"
+		stmt.PartitionCount = n
+		return nil
+	case p.current().Type == TokenPartition:
+		// ADD PARTITION (PARTITION p VALUES LESS THAN (...), ...)
+		p.advance()
+		stmt.Action = "ADD_PARTITION"
+		stmt.NewPartitions = &PartitionDef{}
+		return p.parsePartitionDefs(stmt.NewPartitions)
+	default:
+		p.match(TokenColumn) // COLUMN keyword is optional
+		stmt.Action = "ADD"
+		if p.match(TokenLParen) {
+			// ADD [COLUMN] (c1 def, INDEX i (c1), ...): one action per
+			// element, columns, keys and constraints alike, as MySQL's
+			// table_element_list (the keys were a syntax error).
+			var actions []*AlterTableStmt
+			for {
+				var action *AlterTableStmt
+				if p.alterAddElementAhead() {
+					action = &AlterTableStmt{Table: stmt.Table}
+					if err := p.parseAlterAdd(action); err != nil {
+						return err
+					}
+				} else {
+					col, err := p.parseColumnDef()
+					if err != nil {
+						return err
+					}
+					action = &AlterTableStmt{Table: stmt.Table, Action: "ADD", Column: *col, More: columnCheckActions(stmt.Table, col)}
+				}
+				// Flat: the element's own further actions follow it.
+				more := action.More
+				action.More = nil
+				actions = append(append(actions, action), more...)
+				if !p.match(TokenComma) {
+					break
+				}
+			}
+			if _, err := p.expect(TokenRParen); err != nil {
+				return err
+			}
+			*stmt = *actions[0]
+			stmt.More = actions[1:]
+			return nil
+		}
+		col, err := p.parseColumnDef()
+		if err != nil {
+			return err
+		}
+		stmt.Column = *col
+		stmt.More = append(stmt.More, columnCheckActions(stmt.Table, col)...)
+		return p.parseColumnPosition(stmt)
+	}
+	return nil
+}
+
+// alterAddElementAhead reports whether the next element of an ADD (...)
+// list is a key or constraint rather than a column.
+func (p *Parser) alterAddElementAhead() bool {
+	t := p.current()
+	switch t.Type {
+	case TokenForeign, TokenCheck, TokenUnique, TokenIndex, TokenKey, TokenPrimary, TokenFulltext:
+		return true
+	}
+	return isKeywordIdentifier(t, "CONSTRAINT") || isKeywordIdentifier(t, "FULLTEXT") || isKeywordIdentifier(t, "SPATIAL")
+}
+
+// columnCheckActions are the ADD CHECK actions an ALTER TABLE column
+// definition implies besides the column's own enforced CHECK: a NOT
+// ENFORCED first check and every later one, which MySQL adds as table
+// checks (they were dropped).
+func columnCheckActions(table string, col *ColumnDef) []*AlterTableStmt {
+	var actions []*AlterTableStmt
+	add := func(c CheckConstraintDef) {
+		actions = append(actions, &AlterTableStmt{Table: table, Action: "ADD_CONSTRAINT", ConstraintType: "CHECK",
+			ConstraintName: c.Name, ConstraintCheck: c.Expr, ConstraintNotEnforced: c.NotEnforced})
+	}
+	if col.UnenforcedCheck != nil {
+		add(*col.UnenforcedCheck)
+	}
+	for _, c := range col.ExtraChecks {
+		add(c)
+	}
+	return actions
+}
+
+// errRandomPartitionExpr is the 1064 MySQL's grammar gives a partitioning
+// expression calling a random or time function.
+var errRandomPartitionExpr = errors.New("Constant, random or timezone-dependent expressions in (sub)partitioning function are not allowed") //nolint:staticcheck // MySQL's message (1064)
+
+// randomPartitionFunctions are the functions MySQL's grammar refuses in a
+// partitioning expression.
+var randomPartitionFunctions = map[string]bool{
+	"RAND": true, "UUID": true, "UUID_SHORT": true, "NOW": true, "CURRENT_TIMESTAMP": true,
+	"LOCALTIME": true, "LOCALTIMESTAMP": true, "SYSDATE": true, "CURDATE": true, "CURRENT_DATE": true,
+	"CURTIME": true, "CURRENT_TIME": true, "UTC_DATE": true, "UTC_TIME": true, "UTC_TIMESTAMP": true,
+	"CONNECTION_ID": true, "LAST_INSERT_ID": true, "FOUND_ROWS": true, "ROW_COUNT": true,
+	"SLEEP": true, "BENCHMARK": true, "GET_LOCK": true, "RELEASE_LOCK": true, "USER": true,
+	"CURRENT_USER": true, "SESSION_USER": true, "SYSTEM_USER": true, "DATABASE": true, "SCHEMA": true,
+}
+
+// partitionReadsRandom reports a call of randomPartitionFunctions (or
+// UNIX_TIMESTAMP without arguments) in a partitioning expression.
+func partitionReadsRandom(e Expression) bool {
+	switch x := e.(type) {
+	case *FunctionCall:
+		name := strings.ToUpper(x.Name)
+		if randomPartitionFunctions[name] || (name == "UNIX_TIMESTAMP" && len(x.Args) == 0) {
+			return true
+		}
+		for _, a := range x.Args {
+			if partitionReadsRandom(a) {
+				return true
+			}
+		}
+	case *BinaryExpr:
+		return partitionReadsRandom(x.Left) || partitionReadsRandom(x.Right)
+	case *UnaryExpr:
+		return partitionReadsRandom(x.Expr)
+	case *StringLiteral:
+		return x.Session != ""
+	case *NumberLiteral:
+		return x.Session != ""
+	}
+	return false
 }

@@ -42,6 +42,7 @@ func TestTemporalColumnComparedWithBadString(t *testing.T) {
 		"SELECT id FROM t WHERE d BETWEEN 'abc' AND '2030-01-01' ORDER BY id": "1 2",
 		"SELECT id FROM t WHERE d IN ('121', '2000-01-21')":                   "2",
 		"SELECT id FROM t WHERE tm = 'abc'":                                   "",
+		"SELECT id FROM t WHERE d = 0x323031322D31322D3031":                   "1",
 	} {
 		if got := queryRowsText(t, db, ctx, q); got != want {
 			t.Errorf("%s: got %q, want %q", q, got, want)
@@ -57,6 +58,10 @@ func TestTemporalColumnComparedWithBadString(t *testing.T) {
 		"SELECT id FROM t WHERE dt <> '12121x'":        "Incorrect DATETIME value: '12121x'",
 		"SELECT d = 'abc' FROM t":                      "Incorrect DATE value: 'abc'",
 		"SELECT id FROM t WHERE d > CONCAT('ab', 'c')": "Incorrect DATE value: 'abc'",
+		// Hex literals are their bytes, alone or inside constants.
+		"SELECT id FROM t WHERE d = 0x31":                "Incorrect DATE value: '1'",
+		"SELECT d = CONCAT(0x31) FROM t":                 "Incorrect DATE value: '1'",
+		"SELECT DATE('2024-01-01') = CONCAT_WS(0x41, 1)": "Incorrect DATE value: '1'",
 	} {
 		rows, err := db.Query(ctx, q)
 		if err == nil {

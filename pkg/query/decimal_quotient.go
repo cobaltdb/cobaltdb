@@ -51,11 +51,23 @@ func DecimalAverage(sum *big.Rat, count int64, frac int) interface{} {
 	return ExactFraction(truncateRat(q, divisionFrac(frac, 0)))
 }
 
+// divPrecisionIncrement gives the statement's div_precision_increment
+// (the catalog binds it per statement; MySQL's default 4 otherwise).
+var divPrecisionIncrement = func() int { return 4 }
+
+// SetDivPrecisionIncrementSource sets where DivPrecisionIncrement reads
+// the statement's div_precision_increment (the catalog's binding).
+func SetDivPrecisionIncrementSource(f func() int) { divPrecisionIncrement = f }
+
+// DivPrecisionIncrement is the statement's div_precision_increment: the
+// digits a division and AVG add to their scale.
+func DivPrecisionIncrement() int { return divPrecisionIncrement() }
+
 // divisionFrac is the number of fraction digits do_div_mod keeps for
 // operands with fa and fb fraction digits.
 func divisionFrac(fa, fb int) int {
 	f1, f2 := roundUpWords(fa)*9, roundUpWords(fb)*9
-	incr := max(0, 4-(f1-fa)-(f2-fb))
+	incr := max(0, DivPrecisionIncrement()-(f1-fa)-(f2-fb))
 	return roundUpWords(f1+f2+incr) * 9
 }
 
@@ -92,6 +104,49 @@ func internalDecimalFrac(e Expression, ev Evaluator, depth int) (int, bool) {
 			}
 			return divisionFrac(fa, fb), true
 		}
+	case *FunctionCall:
+		// ABS and the functions returning one of their arguments pass
+		// its decimal value on as it is (1/ABS(1/3) divides by
+		// 0.333333333, not by the shown 0.3333).
+		switch strings.ToUpper(x.Name) {
+		case "ABS":
+			if len(x.Args) == 1 {
+				if f, ok := internalDecimalFrac(x.Args[0], ev, depth+1); ok {
+					return f, true
+				}
+			}
+		case "IFNULL", "COALESCE", "GREATEST", "LEAST", "NULLIF":
+			args := x.Args
+			if strings.EqualFold(x.Name, "NULLIF") && len(args) > 0 {
+				args = args[:1]
+			}
+			if f, ok := maxInternalFrac(args, ev, depth); ok {
+				return f, true
+			}
+		case "IF":
+			if len(x.Args) == 3 {
+				if f, ok := maxInternalFrac(x.Args[1:], ev, depth); ok {
+					return f, true
+				}
+			}
+		}
+	case *CaseExpr:
+		branches := make([]Expression, 0, len(x.Whens)+1)
+		for _, w := range x.Whens {
+			branches = append(branches, w.Result)
+		}
+		if x.Else != nil {
+			branches = append(branches, x.Else)
+		}
+		if f, ok := maxInternalFrac(branches, ev, depth); ok {
+			return f, true
+		}
+	case *SubqueryExpr:
+		if x.Query != nil && len(x.Query.Columns) == 1 && x.Query.From == nil {
+			if f, ok := internalDecimalFrac(x.Query.Columns[0], ev, depth+1); ok {
+				return f, true
+			}
+		}
 	}
 	if s, ok := decimalScaleOf(e, ev); ok {
 		return s, true
@@ -99,7 +154,40 @@ func internalDecimalFrac(e Expression, ev Evaluator, depth int) (int, bool) {
 	if isIntegerLiteral(e) || integerOperand(e, ev) {
 		return 0, true
 	}
+	if tf, ok := ev.(TemporalFracEvaluator); ok {
+		// A DATE/DATETIME/TIME column is its number, a DECIMAL of its
+		// fractional digits: d / 3 is exact, and 1 / d is 0.000000000.
+		if f, ok := tf.TemporalColumnFrac(e); ok {
+			return f, true
+		}
+	}
 	return 0, false
+}
+
+// TemporalFracEvaluator reports the fractional digits of a DATE,
+// DATETIME, TIMESTAMP or TIME column reference, whose number MySQL reads
+// as a DECIMAL of that scale in arithmetic.
+type TemporalFracEvaluator interface {
+	TemporalColumnFrac(e Expression) (int, bool)
+}
+
+// maxInternalFrac is the most internal fraction digits of the values a
+// function may return (NULL literals aside). MySQL uses the digits of
+// the value returned, known per row only; the most digits keep every
+// returned value whole (IFNULL(a / b, 0) divides by a / b's digits).
+func maxInternalFrac(args []Expression, ev Evaluator, depth int) (int, bool) {
+	frac, found := 0, false
+	for _, a := range args {
+		if _, isNull := a.(*NullLiteral); isNull {
+			continue
+		}
+		f, ok := internalDecimalFrac(a, ev, depth+1)
+		if !ok {
+			return 0, false
+		}
+		frac, found = max(frac, f), true
+	}
+	return frac, found
 }
 
 // exactOperandRat is an operand value as an exact number with frac
@@ -279,11 +367,6 @@ func decimalIntegerOverflow(ev Evaluator, e *BinaryExpr, left, right interface{}
 	if !aok || !bok {
 		return nil, false
 	}
-	_, ldec := decimalScaleOf(e.Left, ev)
-	_, rdec := decimalScaleOf(e.Right, ev)
-	if !ldec && !rdec {
-		return nil, false
-	}
 	x, y := big.NewInt(a), big.NewInt(b)
 	r := new(big.Int)
 	switch e.Operator {
@@ -295,6 +378,13 @@ func decimalIntegerOverflow(ev Evaluator, e *BinaryExpr, left, right interface{}
 		r.Mul(x, y)
 	}
 	if r.IsInt64() {
+		return nil, false
+	}
+	// Typed last: decimalScaleOf walks the operands, and every level of a
+	// long + chain asked it before.
+	_, ldec := decimalScaleOf(e.Left, ev)
+	_, rdec := decimalScaleOf(e.Right, ev)
+	if !ldec && !rdec {
 		return nil, false
 	}
 	return Decimal(r.String()), true
@@ -394,6 +484,71 @@ func fastDecimalArithmetic(op TokenType, left, right interface{}) (float64, bool
 		return 0, false // past 15 digits: the exact path decides
 	}
 	return float64(res) / pow10Float[scale], true // both exact: one rounding
+}
+
+// mulBoundedOperands returns a and b as MySQL's decimal_mul reads them:
+// the product has room for nine nine-digit words, and when the operands'
+// integer words (from their digits) and fraction words (from their
+// declared scales: a column's, a literal's digits) need more, decimal_mul
+// drops whole low fraction words, half of the excess from the operand
+// with fewer fraction words and the rest from the other, so their digits
+// never reach the product (d * 1234567890.000000000000000001 of a
+// DECIMAL(65,30) d of 35 integer digits loses the literal's 1e-18).
+func mulBoundedOperands(ev Evaluator, e *BinaryExpr, a, b *big.Rat) (*big.Rat, *big.Rat) {
+	const words, digits = 9, 9
+	roundUp := func(n int) int { return (n + digits - 1) / digits }
+	intDigits := func(r *big.Rat) int {
+		q := new(big.Int).Quo(new(big.Int).Abs(r.Num()), r.Denom())
+		if q.Sign() == 0 {
+			return 0
+		}
+		return len(q.String())
+	}
+	fracDigits := func(r *big.Rat, x Expression) int {
+		n := ratFracDigits(r)
+		s, ok := internalDecimalFrac(x, ev, 0)
+		if !ok {
+			s, ok = decimalScaleOf(x, ev)
+		}
+		if b, isBin := x.(*BinaryExpr); isBin && b.Operator == TokenStar {
+			s = min(s, 31) // decimal_mul's NOT_FIXED_DEC: d * d holds 31 decimals
+		}
+		if ok && s > n {
+			n = s
+		}
+		return n
+	}
+	frac1, frac2 := roundUp(fracDigits(a, e.Left)), roundUp(fracDigits(b, e.Right))
+	intg0 := roundUp(intDigits(a) + intDigits(b))
+	frac0 := frac1 + frac2
+	if intg0+frac0 <= words || intg0 > words {
+		return a, b // fits, or an integer overflow MySQL reports otherwise
+	}
+	j := frac0 - (words - intg0)
+	i := j / 2
+	if frac1 <= frac2 {
+		frac1 -= i
+		frac2 -= j - i
+	} else {
+		frac2 -= i
+		frac1 -= j - i
+	}
+	return truncateToWords(a, frac1*digits), truncateToWords(b, frac2*digits)
+}
+
+// truncateToWords truncates r toward zero to frac decimals; a negative
+// frac drops integer digits (a multiple of 10^-frac).
+func truncateToWords(r *big.Rat, frac int) *big.Rat {
+	if frac >= 0 {
+		if ratFracDigits(r) <= frac {
+			return r
+		}
+		return truncateRat(r, frac)
+	}
+	unit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(-frac)), nil)
+	q := new(big.Int).Quo(r.Num(), r.Denom())
+	q.Quo(q, unit)
+	return new(big.Rat).SetInt(q.Mul(q, unit))
 }
 
 // ratFracDigits is the number of decimals of r, a terminating decimal.
@@ -498,7 +653,8 @@ func decimalArithmeticExact(ev Evaluator, e *BinaryExpr, left, right interface{}
 		trunc := new(big.Rat).SetInt(new(big.Int).Quo(q.Num(), q.Denom()))
 		r.Sub(a, trunc.Mul(trunc, b))
 	default:
-		r.Mul(a, b)
+		ta, tb := mulBoundedOperands(ev, e, a, b)
+		r.Mul(ta, tb)
 	}
 	limit := new(big.Rat).SetInt64(1 << 53)
 	big53 := func(x *big.Rat) bool { return new(big.Rat).Abs(x).Cmp(limit) >= 0 }

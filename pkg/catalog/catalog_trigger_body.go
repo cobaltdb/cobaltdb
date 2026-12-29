@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -311,34 +312,103 @@ func (f *triggerFrame) selectInto(s *query.SelectStmt) error {
 	return fmt.Errorf("Result consisted of more than one row") //nolint:staticcheck // MySQL's message (1172)
 }
 
-// validateTriggerBody rejects SET NEW where MySQL does: outside BEFORE
-// triggers and in DELETE triggers.
-func validateTriggerBody(stmt *query.CreateTriggerStmt) error {
-	var check func(body []query.Statement) error
-	check = func(body []query.Statement) error {
-		for _, s := range body {
-			switch b := s.(type) {
-			case *query.SetNewStmt:
-				if !strings.EqualFold(stmt.Event, "INSERT") && !strings.EqualFold(stmt.Event, "UPDATE") {
-					return fmt.Errorf("there is no NEW row in on %s trigger", strings.ToUpper(stmt.Event))
-				}
-				if !strings.EqualFold(stmt.Time, "BEFORE") {
-					return fmt.Errorf("updating of NEW row is not allowed in after trigger")
-				}
-			case *query.IfStmt:
-				for _, body := range b.Bodies {
-					if err := check(body); err != nil {
-						return err
-					}
-				}
-				if err := check(b.Else); err != nil {
-					return err
+// validateTriggerBody checks a trigger's NEW and OLD references as MySQL
+// does when it is created: SET NEW outside BEFORE triggers and any SET OLD
+// is 1362, NEW in a DELETE trigger or OLD in an INSERT trigger 1363, a
+// column the table lacks 1054. columns is nil when the table's columns are
+// unknown (a view).
+func validateTriggerBody(stmt *query.CreateTriggerStmt, columns []ColumnDef) error {
+	event := strings.ToUpper(stmt.Event)
+	before := strings.EqualFold(stmt.Time, "BEFORE")
+	row := func(name, col string, set bool) error {
+		upper := strings.ToUpper(name)
+		if set {
+			if upper == "OLD" {
+				return fmt.Errorf("Updating of OLD row is not allowed in trigger") //nolint:staticcheck // MySQL's message (1362)
+			}
+			if event == "DELETE" {
+				return fmt.Errorf("There is no NEW row in on DELETE trigger") //nolint:staticcheck // MySQL's message (1363)
+			}
+			if !before {
+				return fmt.Errorf("Updating of NEW row is not allowed in after trigger") //nolint:staticcheck // MySQL's message (1362)
+			}
+		}
+		if (upper == "OLD" && event == "INSERT") || (upper == "NEW" && event == "DELETE") {
+			return fmt.Errorf("There is no %s row in on %s trigger", upper, event) //nolint:staticcheck // MySQL's message (1363)
+		}
+		if columns != nil {
+			for _, c := range columns {
+				if strings.EqualFold(c.Name, col) {
+					return nil
 				}
 			}
+			return fmt.Errorf("Unknown column '%s' in '%s'", col, upper) //nolint:staticcheck // MySQL's message (1054)
 		}
 		return nil
 	}
-	return check(stmt.Body)
+	var firstErr error
+	note := func(err error) {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	seen := map[uintptr]bool{}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if firstErr != nil || !v.IsValid() {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Pointer:
+			if v.IsNil() || seen[v.Pointer()] {
+				return
+			}
+			seen[v.Pointer()] = true
+			switch n := v.Interface().(type) {
+			case *query.QualifiedIdentifier:
+				if strings.EqualFold(n.Table, "NEW") || strings.EqualFold(n.Table, "OLD") {
+					note(row(n.Table, n.Column, false))
+				}
+				return
+			case *query.SetNewStmt:
+				for i, col := range n.Columns {
+					if i < len(n.Values) {
+						walk(reflect.ValueOf(n.Values[i]))
+					}
+					note(row("NEW", col, true))
+				}
+				return
+			case *query.SetVarStmt:
+				for _, a := range n.Assignments {
+					walk(reflect.ValueOf(a.Value))
+					name := strings.ReplaceAll(a.Name, " ", "") // "OLD . b"
+					if dot := strings.IndexByte(name, '.'); dot > 0 && !strings.HasPrefix(name, "@") {
+						if q := name[:dot]; strings.EqualFold(q, "NEW") || strings.EqualFold(q, "OLD") {
+							note(row(q, name[dot+1:], true))
+						}
+					}
+				}
+				return
+			}
+			walk(v.Elem())
+		case reflect.Interface:
+			walk(v.Elem())
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice, reflect.Array:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	for _, st := range stmt.Body {
+		walk(reflect.ValueOf(st))
+	}
+	return firstErr
 }
 
 // rowChanged reports whether a BEFORE trigger changed the row.

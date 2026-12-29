@@ -295,6 +295,15 @@ func (db *DB) buildJoinPlan(join *query.JoinClause, leftID int, pb *planBuilder,
 
 // estimateTableRows estimates the row count for a table
 func (db *DB) estimateTableRows(tableName string) int64 {
+	if db.catalog != nil {
+		if stats, err := db.catalog.GetTableStats(tableName); err == nil && stats != nil && stats.RowCount > 0 {
+			const maxInt64 = uint64(1<<63 - 1)
+			if stats.RowCount > maxInt64 {
+				return int64(maxInt64)
+			}
+			return int64(stats.RowCount) // #nosec G115 -- clamped to maxInt64 above.
+		}
+	}
 	if db.optimizer != nil {
 		stats := db.optimizer.GetTableStatistics(tableName)
 		if stats != nil && stats.RowCount > 0 {

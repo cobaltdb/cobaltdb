@@ -15,7 +15,16 @@ import (
 	"time"
 )
 
-const maxStringResultLen = 10 * 1024 * 1024 // 10 MB cap for string functions
+// maxStringResultLen caps string function results at MySQL's default
+// max_allowed_packet (64 MiB, @@max_allowed_packet): past it a function
+// returns NULL with warning 1301 (packetOverflow), as in MySQL.
+const maxStringResultLen = 64 << 20
+
+// packetOverflow records MySQL's warning 1301 for fn's result past
+// max_allowed_packet; the result is NULL.
+func packetOverflow(fn string) {
+	noteWarning(fmt.Errorf("Result of %s() was larger than max_allowed_packet (%d) - truncated", strings.ToLower(fn), maxStringResultLen)) //nolint:staticcheck // MySQL's message (1301)
+}
 
 // functionHandler is a helper type for function dispatch
 type functionHandler func(args []interface{}) (interface{}, error)
@@ -328,11 +337,28 @@ const (
 var intervalOverflow = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // addIntervalDays adds n days to t, out of range past maxIntervalDays.
+// It counts MySQL's day numbers (calc_daynr), whose year 0 has 365 days,
+// not Go's calendar, whose year 0 is a leap year: '0000-01-01' + INTERVAL
+// 365 DAY is '0001-01-01'. A day number of year 0 (up to 365) is a date
+// in year 0, which yearZeroDayResult writes as 0000-00-00, and day 0 is
+// one too ('0000-01-01' - INTERVAL 1 DAY is '0000-00-00'); below it the
+// result is out of range.
 func addIntervalDays(t time.Time, n int64) time.Time {
 	if n > maxIntervalDays || n < -maxIntervalDays || dateOutOfRange(t) {
 		return intervalOverflow
 	}
-	return t.AddDate(0, 0, int(n))
+	if t.Year() > 0 && t.Year()+int(n/366) > 1 && t.Year()+int(n/365) > 1 {
+		return t.AddDate(0, 0, int(n)) // the calendars agree from year 1
+	}
+	dn := int64(mysqlDayNumber(t.Year(), int(t.Month()), t.Day())) + n
+	h, m, sec := t.Clock()
+	switch {
+	case dn < 0:
+		return intervalOverflow
+	case dn <= 365:
+		return time.Date(0, 1, 1, h, m, sec, t.Nanosecond(), t.Location())
+	}
+	return time.Date(1, 1, 1, h, m, sec, t.Nanosecond(), t.Location()).AddDate(0, 0, int(dn-366))
 }
 
 // addIntervalMonths adds n months to t, out of range past
@@ -347,11 +373,26 @@ func addIntervalMonths(t time.Time, n int64) time.Time {
 // addTimeUnits adds n units of length unit (perDay of them in a day) as
 // whole days plus the rest, so no time.Duration overflows.
 func addTimeUnits(t time.Time, n, perDay int64, unit time.Duration) time.Time {
-	t = addIntervalDays(t, n/perDay)
-	if dateOutOfRange(t) {
-		return t
+	// The rest of a day moves the time of day, carrying into the days, so
+	// the day arithmetic stays on MySQL's day numbers: '0000-01-01
+	// 10:00:00' - INTERVAL 11 HOUR is '0000-00-00 23:00:00'.
+	days := n / perDay
+	h, m, sec := t.Clock()
+	tod := time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(sec)*time.Second + time.Duration(t.Nanosecond())
+	tod += time.Duration(n%perDay) * unit
+	for tod < 0 {
+		tod += 24 * time.Hour
+		days--
 	}
-	return t.Add(time.Duration(n%perDay) * unit)
+	for tod >= 24*time.Hour {
+		tod -= 24 * time.Hour
+		days++
+	}
+	base := addIntervalDays(time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location()), days)
+	if dateOutOfRange(base) {
+		return base
+	}
+	return base.Add(tod)
 }
 
 // dateOutOfRange reports a result MySQL cannot hold (year past 9999 or
@@ -670,6 +711,13 @@ func parseFlexibleTime(s string) (time.Time, bool) {
 }
 
 func parseFlexibleTimeAny(s string) (time.Time, bool) {
+	return parseFlexibleTimeDigits(s, false)
+}
+
+// parseFlexibleTimeDigits is parseFlexibleTimeAny, keeping a fraction's
+// digits past microseconds when keepNanos is set (TIME() rounds the time
+// of day alone: TIME('2024-01-01 23:59:59.9999995') is 24:00:00.000000).
+func parseFlexibleTimeDigits(s string, keepNanos bool) (time.Time, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return time.Time{}, false
@@ -699,6 +747,12 @@ func parseFlexibleTimeAny(s string) (time.Time, bool) {
 	}
 	for _, f := range formats {
 		if t, err := time.Parse(f, s); err == nil {
+			if t.Nanosecond()%1000 != 0 && !keepNanos {
+				// Past six digits a fraction rounds to microseconds, as
+				// MySQL's str_to_datetime does: DATE('2024-01-01
+				// 23:59:59.9999995') is 2024-01-02.
+				t = t.Round(time.Microsecond)
+			}
 			return t, true
 		}
 	}
@@ -1017,6 +1071,9 @@ type EvalContext struct {
 	// routineDepth counts the stored function calls this evaluation is
 	// nested in (callStoredFunction).
 	routineDepth int
+	// routineStack names the stored functions this evaluation runs in:
+	// MySQL refuses a recursive call (1424).
+	routineStack []string
 }
 
 func scalarMinMax(args []interface{}, max bool) interface{} {
@@ -1146,6 +1203,12 @@ func (ctx *EvalContext) EvalUnaryExpr(val interface{}, op query.TokenType) (inte
 func (ctx *EvalContext) EvalIdentifier(name string) (interface{}, error) {
 	// System (@@name) and user (@name) variables resolve outside the row.
 	if strings.HasPrefix(name, "@") {
+		if strings.HasPrefix(name, "@@") && !IsSystemVariable(name) {
+			return nil, UnknownSystemVariableError(name)
+		}
+		if err := VariableReadScopeError(name); err != nil {
+			return nil, err
+		}
 		return ctx.Catalog.systemVariable(name), nil
 	}
 	for i, col := range ctx.Columns {
@@ -1275,6 +1338,9 @@ func systemVariableValue(name string) interface{} {
 		return int64(math.MaxInt64)
 	}
 	if v, ok := serverInfoVariable(n); ok {
+		return v
+	}
+	if v, ok := mysqlVariableDefaults[n]; ok {
 		return v
 	}
 	return nil
@@ -1891,6 +1957,14 @@ func (ctx *EvalContext) EvalIsNull(val interface{}, not bool) (bool, error) {
 }
 
 func (ctx *EvalContext) EvalFunctionCall(name string, args []interface{}, distinct bool) (interface{}, error) {
+	v, err := ctx.evalFunctionCall(name, args, distinct)
+	if err == nil && v != nil {
+		v = packetCappedResult(name, args, v)
+	}
+	return v, err
+}
+
+func (ctx *EvalContext) evalFunctionCall(name string, args []interface{}, distinct bool) (interface{}, error) {
 	funcName := name
 
 	if val, handled := evalBooleanTestFunction(funcName, args); handled {
@@ -1941,6 +2015,9 @@ func (ctx *EvalContext) EvalFunctionCall(name string, args []interface{}, distin
 
 	// Dispatch from the scalar function table (covers NULLIF, TYPEOF, DATE/TIME, etc.)
 	if handler, ok := scalarFunctionHandlers[funcName]; ok {
+		if err := jsonDepthArgumentError(funcName, args); err != nil {
+			return nil, err
+		}
 		v, err := handler(args)
 		if err != nil {
 			err = jsonDocumentArgumentError(funcName, args, err)
@@ -1958,6 +2035,9 @@ func (ctx *EvalContext) EvalFunctionCall(name string, args []interface{}, distin
 	}
 
 	// Check for JSON functions
+	if err := jsonDepthArgumentError(funcName, args); err != nil {
+		return nil, err
+	}
 	v, err := evaluateJSONFunction(funcName, args)
 	if err != nil {
 		err = jsonDocumentArgumentError(funcName, args, err)
@@ -1985,6 +2065,10 @@ func storageClassOf(sqlType string) string {
 	return "TEXT"
 }
 
+// errRecursiveRoutine is MySQL's 1424: a stored function may not call
+// itself, directly or through others.
+var errRecursiveRoutine = errors.New("Recursive stored functions and triggers are not allowed.") //nolint:staticcheck // MySQL's message
+
 // maxRoutineDepth bounds stored function calls nested in each other (a
 // function calling itself).
 const maxRoutineDepth = 64
@@ -1998,6 +2082,11 @@ func (ctx *EvalContext) callStoredFunction(fn *query.CreateProcedureStmt, args [
 	}
 	if ctx.routineDepth >= maxRoutineDepth {
 		return nil, fmt.Errorf("recursive stored function call too deep: %s", fn.Name)
+	}
+	for _, name := range ctx.routineStack {
+		if strings.EqualFold(name, fn.Name) {
+			return nil, errRecursiveRoutine
+		}
 	}
 	cols := make([]ColumnDef, len(fn.Params))
 	row := append([]interface{}(nil), args...)
@@ -2018,7 +2107,8 @@ func (ctx *EvalContext) callStoredFunction(fn *query.CreateProcedureStmt, args [
 			row[i] = fitted
 		}
 	}
-	sub := &EvalContext{Catalog: ctx.Catalog, Row: row, Columns: cols, routineDepth: ctx.routineDepth + 1, Args: ctx.Args}
+	sub := &EvalContext{Catalog: ctx.Catalog, Row: row, Columns: cols, routineDepth: ctx.routineDepth + 1, Args: ctx.Args,
+		routineStack: append(ctx.routineStack[:len(ctx.routineStack):len(ctx.routineStack)], fn.Name)}
 	// The body groups under the function's creation sql_mode; its
 	// arguments were evaluated under the caller's.
 	defer bindRoutineGroupMode(fn.SQLMode)()
@@ -2032,12 +2122,7 @@ func (ctx *EvalContext) callStoredFunction(fn *query.CreateProcedureStmt, args [
 	if err != nil || v == nil || fn.ReturnType == "" {
 		return v, err
 	}
-	ret := &TableDef{Name: fn.Name, Columns: []ColumnDef{{Name: "return", Type: storageClassOf(fn.ReturnType), SQLType: fn.ReturnType}}}
-	out := []interface{}{v}
-	if err := enforceColumnTypes(ret, out); err != nil {
-		return nil, err
-	}
-	return out[0], nil
+	return FitToDeclaredType(v, fn.ReturnType, "return")
 }
 
 func (ctx *EvalContext) EvalAlias(inner interface{}) (interface{}, error) {
@@ -2107,6 +2192,9 @@ func (ctx *EvalContext) EvalCast(val interface{}, dataType query.TokenType) (int
 		// Text must be a JSON document (MySQL's 3141); it was returned as
 		// given, so CAST('x' AS JSON) stored invalid JSON.
 		if s, ok := toString(val); ok && val != nil {
+			if jsonTextTooDeep(s) {
+				return nil, errJSONTooDeep
+			}
 			if !json.Valid([]byte(s)) {
 				return nil, invalidJSONTextError("cast_as_json", 1, s, errors.New("invalid JSON text"))
 			}
@@ -2257,7 +2345,11 @@ func padLooseDatetime(s string) string {
 
 func (ctx *EvalContext) EvalSubquery(q *query.SelectStmt) (interface{}, error) {
 	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
+	// A scalar subquery's rows come in a covering index's order, which
+	// decides its LIMIT's row and GROUP_CONCAT's order.
+	unmark := markWholeStatement(subq)
 	cols, rows, err := ctx.Catalog.runSubquery(q, subq, ctx.Args)
+	unmark()
 	if err != nil {
 		return nil, err
 	}
@@ -2320,13 +2412,17 @@ func (ctx *EvalContext) JSONNumberText(doc interface{}, path string) (string, bo
 }
 
 func (ctx *EvalContext) EvalJSONPath(jsonVal interface{}, path string, asText bool) (interface{}, error) {
+	if t, isJSON := jsonVal.(query.JSONText); isJSON {
+		jsonVal = string(t) // a JSON-typed result column (COLUMN_STATISTICS.HISTOGRAM)
+	}
 	jsonStr, ok := toString(jsonVal)
 	if !ok {
 		return nil, nil
 	}
 	result, err := JSONExtract(jsonStr, path)
 	if err != nil {
-		return nil, err
+		// s->'$' of text that is no JSON is MySQL's 3141 for json_extract.
+		return nil, jsonDocumentArgumentError("JSON_EXTRACT", []interface{}{jsonStr, path}, err)
 	}
 	if result == nil {
 		return nil, nil
@@ -2888,6 +2984,14 @@ var stringNumberMathFunctions = map[string]bool{
 func evaluateMathFunction(funcName string, evalArgs []interface{}) (interface{}, bool, error) {
 	if funcName == "ATAN" && len(evalArgs) == 2 {
 		funcName = "ATAN2" // ATAN(y, x) is MySQL's two-argument arctangent
+	}
+	for i, a := range evalArgs {
+		if b, isBool := a.(bool); isBool {
+			// TRUE and a predicate's value are the integers 1/0, as in
+			// MySQL: ABS(TRUE) and ROUND(1 = 1) are BIGINT 1, not DOUBLE.
+			evalArgs = append([]interface{}(nil), evalArgs...)
+			evalArgs[i] = boolInt(b)
+		}
 	}
 	if stringNumberMathFunctions[funcName] {
 		// A string argument is its leading number, as in MySQL
@@ -3924,7 +4028,8 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 			}
 			sb.WriteString(ValueToStringKey(a))
 			if sb.Len() > maxStringResultLen {
-				return nil, fmt.Errorf("CONCAT result exceeds maximum length")
+				packetOverflow("concat")
+				return nil, nil
 			}
 		}
 		return sb.String(), nil
@@ -3977,11 +4082,11 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 			return str, nil
 		}
 		newStr := ValueToStringKey(evalArgs[2])
-		result := strings.ReplaceAll(str, old, newStr)
-		if len(result) > maxStringResultLen {
-			return nil, fmt.Errorf("REPLACE result exceeds maximum length")
+		if replacedLen(str, old, newStr) > maxStringResultLen {
+			packetOverflow("replace")
+			return nil, nil
 		}
-		return result, nil
+		return strings.ReplaceAll(str, old, newStr), nil
 	case "INSTR":
 		if len(evalArgs) >= 2 && evalArgs[0] != nil && evalArgs[1] != nil {
 			str := ValueToStringKey(evalArgs[0])
@@ -4116,7 +4221,8 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 			}
 			n, err := boundedStringSizeArg(evalArgs[1], "REPEAT", maxCount)
 			if err != nil {
-				return nil, nil // past the size limit: NULL, as MySQL past max_allowed_packet
+				packetOverflow("repeat")
+				return nil, nil // past max_allowed_packet: NULL, as in MySQL
 			}
 			if n <= 0 {
 				return "", nil
@@ -4177,6 +4283,11 @@ func evaluateWhere(c *Catalog, row []interface{}, columns []ColumnDef, where que
 			return t != 0, nil // WHERE j: a JSON document is true unless the number 0
 		}
 	}
+	if result != nil && query.JSONChoice(ctx, where) {
+		if t, ok := query.JSONDocumentConditionValue(result); ok {
+			return t != 0, nil // WHERE COALESCE(j, NULL): its JSON document
+		}
+	}
 
 	// Convert result to boolean
 	// Note: result can be nil for IS NULL expressions - this is handled below
@@ -4208,6 +4319,10 @@ func evaluateWhere(c *Catalog, row []interface{}, columns []ColumnDef, where que
 			return toBool(n), nil // WHERE enum_col: its position
 		}
 		return toBool(v), nil // by the leading number, as MySQL (stringTruthy)
+	case uint64, query.Decimal, int32, float32:
+		// An exact DECIMAL (20240131000000 / 1.50) or a BIGINT UNSIGNED
+		// past BIGINT is true when non-zero; it read as false.
+		return toBool(v), nil
 	}
 
 	return false, nil

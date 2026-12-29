@@ -202,12 +202,12 @@ func TestEvalExpressionBranches(t *testing.T) {
 	for i := range longStr {
 		longStr[i] = 'a'
 	}
-	_, err = EvalExpression(&query.FunctionCall{Name: "REPLACE", Args: []query.Expression{
+	val, err = EvalExpression(&query.FunctionCall{Name: "REPLACE", Args: []query.Expression{
 		&query.StringLiteral{Value: string(longStr)},
 		&query.StringLiteral{Value: "a"},
 		&query.StringLiteral{Value: "bb"},
 	}}, nil)
-	if err == nil {
-		t.Error("Expected REPLACE max length error")
+	if err != nil || val != nil {
+		t.Errorf("REPLACE past max_allowed_packet: got %v, %v; want NULL", val, err) // MySQL's 1301
 	}
 }

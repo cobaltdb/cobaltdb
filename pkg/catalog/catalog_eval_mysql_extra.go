@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"crypto/aes"
 	"crypto/rand"
 	"fmt"
 	"math"
@@ -36,52 +35,8 @@ func init() {
 }
 
 var mysqlExtraHandlers = map[string]func([]interface{}) (interface{}, error){
-	"AES_ENCRYPT": func(args []interface{}) (interface{}, error) {
-		if len(args) < 2 || len(args) > 3 {
-			return nil, fmt.Errorf("AES_ENCRYPT requires 2 or 3 arguments")
-		}
-		if args[0] == nil || args[1] == nil {
-			return nil, nil
-		}
-		block, _ := aes.NewCipher(mysqlAESKey(ValueToStringKey(args[1])))
-		data := []byte(ValueToStringKey(args[0]))
-		pad := aes.BlockSize - len(data)%aes.BlockSize
-		for i := 0; i < pad; i++ {
-			data = append(data, byte(pad))
-		}
-		out := make([]byte, len(data))
-		for i := 0; i < len(data); i += aes.BlockSize {
-			block.Encrypt(out[i:i+aes.BlockSize], data[i:i+aes.BlockSize])
-		}
-		return string(out), nil
-	},
-	"AES_DECRYPT": func(args []interface{}) (interface{}, error) {
-		if len(args) < 2 || len(args) > 3 {
-			return nil, fmt.Errorf("AES_DECRYPT requires 2 or 3 arguments")
-		}
-		if args[0] == nil || args[1] == nil {
-			return nil, nil
-		}
-		data := []byte(ValueToStringKey(args[0]))
-		if len(data) == 0 || len(data)%aes.BlockSize != 0 {
-			return nil, nil
-		}
-		block, _ := aes.NewCipher(mysqlAESKey(ValueToStringKey(args[1])))
-		out := make([]byte, len(data))
-		for i := 0; i < len(data); i += aes.BlockSize {
-			block.Decrypt(out[i:i+aes.BlockSize], data[i:i+aes.BlockSize])
-		}
-		pad := int(out[len(out)-1])
-		if pad == 0 || pad > aes.BlockSize {
-			return nil, nil
-		}
-		for _, b := range out[len(out)-pad:] {
-			if int(b) != pad {
-				return nil, nil
-			}
-		}
-		return string(out[:len(out)-pad]), nil
-	},
+	"AES_ENCRYPT": mysqlAESHandler(true),
+	"AES_DECRYPT": mysqlAESHandler(false),
 	"RANDOM_BYTES": func(args []interface{}) (interface{}, error) {
 		if len(args) != 1 {
 			return nil, fmt.Errorf("RANDOM_BYTES requires 1 argument")
@@ -103,7 +58,7 @@ var mysqlExtraHandlers = map[string]func([]interface{}) (interface{}, error){
 		if len(args) != 1 || args[0] == nil {
 			return nil, nil
 		}
-		s := strings.TrimSpace(ValueToStringKey(args[0]))
+		s := ValueToStringKey(args[0]) // spaces make no address: INET6_ATON(' 1.2.3.4') is NULL
 		ip := net.ParseIP(s)
 		if ip == nil {
 			return nil, nil
@@ -202,7 +157,7 @@ var mysqlExtraHandlers = map[string]func([]interface{}) (interface{}, error){
 			f /= 1024
 			i++
 		}
-		return fmt.Sprintf("%.2f %s", f, units[i]), nil
+		return formatScaledUnit(f, units[i]), nil
 	},
 	"FORMAT_PICO_TIME": func(args []interface{}) (interface{}, error) {
 		if len(args) != 1 || args[0] == nil {
@@ -227,7 +182,7 @@ var mysqlExtraHandlers = map[string]func([]interface{}) (interface{}, error){
 			f /= s.div
 			unit = s.unit
 		}
-		return fmt.Sprintf("%.2f %s", f, unit), nil
+		return formatScaledUnit(f, unit), nil
 	},
 	"NAME_CONST": func(args []interface{}) (interface{}, error) {
 		if len(args) != 2 {
@@ -298,16 +253,6 @@ var mysqlExtraHandlers = map[string]func([]interface{}) (interface{}, error){
 	},
 }
 
-// mysqlAESKey folds key into AES-128's 16 bytes as MySQL does (each byte
-// XORed into position i mod 16).
-func mysqlAESKey(key string) []byte {
-	k := make([]byte, 16)
-	for i := 0; i < len(key); i++ {
-		k[i%16] ^= key[i]
-	}
-	return k
-}
-
 // mysqlIPv6Text writes a 16-byte address as MySQL's INET6_NTOA does:
 // IPv4-mapped and IPv4-compatible addresses end in dotted form.
 func mysqlIPv6Text(b []byte) string {
@@ -327,4 +272,13 @@ func allZero(b []byte) bool {
 		}
 	}
 	return true
+}
+
+// formatScaledUnit writes FORMAT_BYTES/FORMAT_PICO_TIME's scaled value as
+// MySQL does: two decimals, in exponent form from 100000 units up.
+func formatScaledUnit(f float64, unit string) string {
+	if math.Abs(f) >= 100000 {
+		return fmt.Sprintf("%4.2e %s", f, unit)
+	}
+	return fmt.Sprintf("%4.2f %s", f, unit)
 }

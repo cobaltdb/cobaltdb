@@ -66,6 +66,18 @@ type PartitionInfo struct {
 	Expr string `json:"expr,omitempty"`
 	// ColumnsForm: declared RANGE COLUMNS / LIST COLUMNS (SHOW CREATE).
 	ColumnsForm bool `json:"columns_form,omitempty"`
+	// Columns are the columns of RANGE/LIST COLUMNS (a, b) and KEY (a, b)
+	// when there are several (Column is the first): rows are partitioned
+	// by the tuple of their values.
+	Columns []string `json:"column_list,omitempty"`
+	// Linear: LINEAR HASH / LINEAR KEY (MySQL's powers-of-two routing);
+	// Algorithm: KEY ALGORITHM = 1 (2 is the default, kept as 0).
+	Linear    bool `json:"linear,omitempty"`
+	Algorithm int  `json:"algorithm,omitempty"`
+	// KeyHash: KEY partitions route rows by MySQL's hash of the key
+	// columns (mysqlKeyHash, keyHashVersion); 0 keeps the CRC-32
+	// placement of KEY tables partitioned before it.
+	KeyHash int `json:"key_hash,omitempty"`
 }
 
 // partitionExprs caches parsed partitioning expressions by their text
@@ -84,8 +96,16 @@ type PartitionDef struct {
 	Bound string `json:"bound,omitempty"`
 	IsMax bool   `json:"is_max,omitempty"`
 	// ListKeys are a LIST partition's values (partitionValueKey; "NULL"
-	// for NULL).
+	// for NULL; a tuple's keys joined by \x1f, partitionTupleKey).
 	ListKeys []string `json:"list_keys,omitempty"`
+	// Bounds is a multi-column RANGE COLUMNS partition's upper bound, one
+	// value per column (maxValueBound for MAXVALUE).
+	Bounds []interface{} `json:"bounds,omitempty"`
+	// Comment, MaxRows and MinRows are the partition's display options
+	// (query.SinglePartition).
+	Comment string `json:"comment,omitempty"`
+	MaxRows string `json:"max_rows,omitempty"`
+	MinRows string `json:"min_rows,omitempty"`
 }
 
 // TableDef holds the schema definition for a table or collection.
@@ -95,7 +115,11 @@ type TableDef struct {
 	RowFormat string `json:"row_format,omitempty"` // ROW_FORMAT table option, display only
 	// Options are the other display-only table options (MAX_ROWS,
 	// PACK_KEYS, KEY_BLOCK_SIZE, ...; catalog_table_options.go).
-	Options    map[string]string `json:"table_options,omitempty"`
+	Options map[string]string `json:"table_options,omitempty"`
+	// Histograms are the columns' histogram statistics as MySQL's JSON,
+	// by column name (ANALYZE TABLE ... UPDATE HISTOGRAM,
+	// catalog_histogram.go).
+	Histograms map[string]string `json:"histograms,omitempty"`
 	Type       string            `json:"type"` // "table" or "collection"
 	Columns    []ColumnDef       `json:"columns"`
 	PrimaryKey []string          `json:"primary_key"` // Supports composite PK
@@ -110,7 +134,10 @@ type TableDef struct {
 	AutoIncSeq        int64           `json:"auto_inc_seq"`        // Per-table auto-increment counter
 	Partition         *PartitionInfo  `json:"partition,omitempty"` // Table partitioning info
 	Collation         string          `json:"collation,omitempty"` // default collation of text columns (COLLATE= table option)
-	Temporary         bool            `json:"-"`                   // Session-local table, not persisted
+	// ForeignCharset: the default collation was declared in a character
+	// set other than utf8mb4/utf8mb3 (ColumnDef.ForeignCharset).
+	ForeignCharset bool `json:"foreign_charset,omitempty"`
+	Temporary      bool `json:"-"` // Session-local table, not persisted
 	// Performance: cache column indices (not persisted)
 	columnIndices map[string]int `json:"-"`
 }
@@ -219,9 +246,14 @@ type ColumnDef struct {
 	// ExplicitCollation marks a collation the column declared (COLLATE),
 	// not one taken from its table: SHOW CREATE TABLE writes it with its
 	// CHARACTER SET, as MySQL 8 does. Unset for columns of older tables.
-	ExplicitCollation bool   `json:"explicit_collation,omitempty"`
-	Comment           string `json:"comment,omitempty"`    // COMMENT 'text'
-	Dimensions        int    `json:"dimensions,omitempty"` // For VECTOR type: number of dimensions
+	ExplicitCollation bool `json:"explicit_collation,omitempty"`
+	// ForeignCharset: the column was declared in a character set other
+	// than utf8mb4/utf8mb3 (latin1, ascii, ...), which it stores as UTF-8
+	// under the normalized collation (normalizeCollation), so its
+	// collation is not MySQL's (catalog_collation_mix.go leaves it alone).
+	ForeignCharset bool   `json:"foreign_charset,omitempty"`
+	Comment        string `json:"comment,omitempty"`    // COMMENT 'text'
+	Dimensions     int    `json:"dimensions,omitempty"` // For VECTOR type: number of dimensions
 	// Invisible: MySQL's INVISIBLE column (catalog_invisible.go). Hidden
 	// columns hold functional index parts; they are invisible and absent
 	// from every metadata view.
@@ -331,17 +363,24 @@ type selectColInfo struct {
 	// item's per-row sort key (labelled __orderby_N), 0 for every other
 	// column. Generated keys are found by it, never by their label, which
 	// a select alias can spell (audit #546 of #65).
-	orderByKey       int
-	name             string
-	tableName        string // table name for JOINs
-	index            int
-	isAggregate      bool
-	aggregateType    string           // COUNT, SUM, AVG, MIN, MAX
-	aggregateCol     string           // column name for SUM, AVG, MIN, MAX
-	aggregateExpr    query.Expression // full expression for SUM(expr), AVG(expr), etc.
-	approxArg        bool             // SUM/AVG of a DOUBLE: float arithmetic (sumAccumulator.approx)
-	argScale         int              // SUM/AVG argument's declared DECIMAL scale, when argScaleOK
-	argScaleOK       bool
+	orderByKey    int
+	name          string
+	tableName     string // table name for JOINs
+	index         int
+	isAggregate   bool
+	aggregateType string           // COUNT, SUM, AVG, MIN, MAX
+	aggregateCol  string           // column name for SUM, AVG, MIN, MAX
+	aggregateExpr query.Expression // full expression for SUM(expr), AVG(expr), etc.
+	approxArg     bool             // SUM/AVG of a DOUBLE: float arithmetic (sumAccumulator.approx)
+	bitBinary     bool             // BIT_* of a binary string: bytewise (catalog_bit_aggregate_binary.go)
+	bitBytes      int              // the binary argument's length in bytes, 0 unknown
+	quietArg      *quietArg        // SUM/AVG of a column read quietly (sumAccumulator.quiet)
+	argScale      int              // SUM/AVG argument's declared DECIMAL scale, when argScaleOK
+	argScaleOK    bool
+	// roundArg: the SUM/AVG argument is rounded to argScale before it is
+	// added, as MySQL grouping through a temporary table stores it in a
+	// field of its type (computeAggregatesOrdered).
+	roundArg         bool
 	aggregateArgs    []query.Expression
 	aggregateSep     string           // GROUP_CONCAT separator
 	aggregateSepOK   bool             // true when GROUP_CONCAT separator was explicit
@@ -657,6 +696,39 @@ func (ts *catalogTxnState) pendingWriteMapsFor(table *TableDef) []*pendingTreeWr
 	return maps
 }
 
+// pendingRowWrites yields the transaction's final write of each key of
+// table. A partitioned table's key may be written in two partition trees
+// (a keyless row, or one whose primary key leaves out the partitioning
+// columns, moved by an UPDATE and maybe back): its write is then the live
+// row, else a tombstone. Read in partition order, a later partition's
+// tombstone deleted the row (COUNT(*) missed it).
+func (ts *catalogTxnState) pendingRowWrites(table *TableDef) func(yield func(string, PendingWrite) bool) {
+	maps := ts.pendingWriteMapsFor(table)
+	return func(yield func(string, PendingWrite) bool) {
+		if len(maps) == 1 {
+			for k, pw := range maps[0].all() {
+				if !yield(k, pw) {
+					return
+				}
+			}
+			return
+		}
+		final := map[string]PendingWrite{}
+		for _, m := range maps {
+			for k, pw := range m.all() {
+				if cur, ok := final[k]; !ok || !storedRowLive(cur.Value, len(table.Columns)) {
+					final[k] = pw
+				}
+			}
+		}
+		for k, pw := range final {
+			if !yield(k, pw) {
+				return
+			}
+		}
+	}
+}
+
 // PendingWrite buffers a DML operation for commit-time application when the
 // txn.Manager bridge is active. This avoids holding Catalog.mu during DML.
 type PendingWrite struct {
@@ -741,6 +813,8 @@ type Catalog struct {
 	triggers             map[string]*query.CreateTriggerStmt                   // Triggers store their definition
 	triggerSQL           map[string]string                                     // Original CREATE TRIGGER SQL for persistence
 	triggerCreated       map[string]int64                                      // creation time (Unix nanoseconds) of each trigger, by name
+	triggerOrder         map[string]int64                                      // firing order key of each trigger, by name (triggerOrderKey)
+	creationCharsets     map[string][2]string                                  // character_set_client and collation_connection a view ("view:"), trigger ("trg:") or routine ("proc:") was created under
 	procedures           map[string]*query.CreateProcedureStmt                 // Procedures store their definition
 	storedFunctions      atomic.Pointer[map[string]*query.CreateProcedureStmt] // functions among procedures, for evaluation (refreshStoredFunctions)
 	procedureSQL         map[string]string                                     // Original CREATE PROCEDURE SQL for persistence
@@ -1032,11 +1106,17 @@ func hasViewStar(cols []query.Expression, from *query.TableRef) bool {
 	return false
 }
 
-func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (bool, []string, [][]interface{}, func(), error) {
+// whole: stmt is a whole statement (coveringScanOrder).
+func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}, whole bool) (bool, []string, [][]interface{}, func(), error) {
 	view, viewErr := cat.getViewLocked(stmt.From.Name)
 	if viewErr != nil {
 		return false, nil, nil, nil, nil
 	}
+	// Without the view's ORDER BY when the outer query ignores it, as
+	// MySQL does (catalog_derived_order.go); the view may then merge. A
+	// copy: views are shared.
+	origView := view
+	view = viewWithoutIgnoredOrder(stmt, view)
 
 	// A view that carries its own ORDER BY / LIMIT / OFFSET must be evaluated as
 	// a derived table (the "complex" path), not inlined: the merge path copies
@@ -1068,6 +1148,13 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 		}
 	}
 
+	// A view hides its table's other columns: an outer reference to one
+	// is evaluated over the view's result instead, which fails it with
+	// 1054 as MySQL does (inlined, it read the table's column).
+	if !viewIsComplex && outerReadsHiddenViewColumn(stmt, view) {
+		viewIsComplex = true
+	}
+
 	// A view over a join is inlined only when its outer references can be
 	// rewritten to the view's own column expressions: an unqualified `id`
 	// in the outer WHERE or ORDER BY is ambiguous in the view's join (both
@@ -1093,7 +1180,7 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 				return true, cols, rows, nil, err
 			}
 		}
-		viewCols, viewRows, err := cat.selectLocked(view, args)
+		viewCols, viewRows, err := cat.selectBlock(view, args)
 		if err != nil {
 			return true, nil, nil, nil, err
 		}
@@ -1210,8 +1297,93 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 			}
 		}
 	}
+	if whole {
+		// The merged statement stands for the whole statement: MySQL
+		// merges the view and reads its table through a covering index
+		// in its order (catalog_covering_order.go).
+		defer markWholeStatement(mergedStmt)()
+	}
+	if len(origView.OrderBy) > 0 && len(view.OrderBy) == 0 {
+		// The view's dropped ORDER BY columns still count as read
+		// (blockExtraReads).
+		defer noteBlockExtraReads(mergedStmt, orderByColumnNames(origView.OrderBy))()
+	}
 	cols, rows, err := cat.selectLocked(mergedStmt, args)
 	return true, cols, rows, nil, err
+}
+
+// outerReadsHiddenViewColumn reports whether stmt, reading view, names a
+// column (unqualified, or qualified by the view's name or alias) that is
+// none of the view's columns nor a select alias of stmt.
+func outerReadsHiddenViewColumn(stmt, view *query.SelectStmt) bool {
+	names := make(map[string]bool, len(view.Columns))
+	for _, col := range view.Columns {
+		switch x := col.(type) {
+		case *query.Identifier:
+			names[strings.ToLower(x.Name)] = true
+		case *query.QualifiedIdentifier:
+			names[strings.ToLower(x.Column)] = true
+		case *query.AliasExpr:
+			names[strings.ToLower(x.Alias)] = true
+		default:
+			return false // a star or an unnamed expression: not checked here
+		}
+	}
+	aliases := map[string]bool{}
+	for _, col := range stmt.Columns {
+		if a, ok := col.(*query.AliasExpr); ok {
+			aliases[strings.ToLower(a.Alias)] = true
+		}
+	}
+	hidden := false
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if hidden {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if v.IsNil() {
+				return
+			}
+			switch x := v.Interface().(type) {
+			case *query.SelectStmt, *query.UnionStmt, *query.SelectStmtWithCTE:
+				return // a subquery's names are resolved in its own scope first
+			case *query.Identifier:
+				n := strings.ToLower(x.Name)
+				hidden = !names[n] && !aliases[n] && !strings.HasPrefix(n, "@")
+				return
+			case *query.QualifiedIdentifier:
+				if strings.EqualFold(x.Table, stmt.From.Name) || stmt.From.Alias != "" && strings.EqualFold(x.Table, stmt.From.Alias) {
+					hidden = !names[strings.ToLower(x.Column)]
+				}
+				return
+			}
+			walk(v.Elem())
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	for _, col := range stmt.Columns {
+		walk(reflect.ValueOf(&col).Elem())
+	}
+	walk(reflect.ValueOf(&stmt.Where).Elem())
+	walk(reflect.ValueOf(&stmt.Having).Elem())
+	for i := range stmt.GroupBy {
+		walk(reflect.ValueOf(&stmt.GroupBy[i]).Elem())
+	}
+	for _, ob := range stmt.OrderBy {
+		walk(reflect.ValueOf(&ob.Expr).Elem())
+	}
+	return hidden
 }
 
 // expressionType is the reflect type of query.Expression, for rewrites
@@ -1515,9 +1687,24 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// too: the catalog's own consumers (a derived UNION's right side,
 	// catalog_union_stream.go), which scan with the lock held.
 	sink := cat.boundRowSink(stmt)
+	// whole: the statement a client sent, or one standing for it (a merged
+	// view), whose rows follow a covering index's order. An INSERT ...
+	// SELECT source is one too (MySQL inserts its rows in that order): the
+	// ORDER BY standing for the order keeps it from streaming, and its rows
+	// are inserted at the end (streamInsertSelect).
+	whole := canReleaseLock || isWholeStatement(stmt)
+	// SELECT aliases read by nested queries (catalog_nested_alias_refs.go).
+	if replaced, err := cat.substituteNestedAliasRefs(stmt); err != nil {
+		return nil, nil, err
+	} else {
+		stmt = replaced
+	}
 	// The source a qualified reference of a nested query may name to read
 	// this statement's row (catalog_qualified_outer.go).
 	defer cat.pushOuterSource(stmt)()
+	// Derived queries whose ORDER BY this block ignores, as MySQL does
+	// (catalog_derived_order.go).
+	defer cat.markIgnoredDerivedOrders(stmt)()
 	// Names nested subqueries read from an outer scope are resolved before
 	// any rewrite or shortcut reads rows (catalog_outer_ambiguity.go).
 	if err := cat.checkNestedOuterAmbiguity(stmt); err != nil {
@@ -1527,6 +1714,22 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		// The whole statement: a qualifier no scope has is 1054
 		// (catalog_unknown_qualifier.go).
 		if err := checkUnknownQualifiers(stmt); err != nil {
+			return nil, nil, err
+		}
+		// A HAVING column outside the SELECT and GROUP BY lists is 1054
+		// (catalog_having_names.go).
+		if err := cat.checkHavingNames(stmt); err != nil {
+			return nil, nil, err
+		}
+		// Comparisons of collations MySQL cannot aggregate are 1267
+		// (catalog_collation_mix.go); nested statements see outer
+		// references as literals, so only the whole one is checked.
+		if err := cat.checkCollationMix(stmt); err != nil {
+			return nil, nil, err
+		}
+		// A regular expression call MySQL resolves but never runs is
+		// still 3995 (catalog_regexp_resolve_check.go).
+		if err := cat.checkConstantRegexpCharsets(stmt); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1545,6 +1748,16 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 	// ONLY_FULL_GROUP_BY, before rollup, fast paths, LIMIT 0 and streams
 	// (catalog_group_check.go); off for the statement's nested selects.
+	if canReleaseLock {
+		if err := cat.checkGroupOnAggregate(written); err != nil {
+			return nil, nil, err
+		}
+	}
+	if stmt.Rollup && len(stmt.GroupBy) > 0 {
+		if err := cat.rollupGroupingError(written); err != nil {
+			return nil, nil, err
+		}
+	}
 	restoreGroupCheck, err := cat.checkOnlyFullGroupBy(stmt)
 	if err != nil {
 		return nil, nil, err
@@ -1568,6 +1781,13 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		}
 		stmt = expanded
 	}
+	if len(stmt.Joins) > 0 && len(sharedAliasRefs(stmt)) > 0 {
+		expanded, err := cat.expandSharedAliases(stmt)
+		if err != nil {
+			return nil, nil, err
+		}
+		stmt = expanded
+	}
 	// Before resolvePositionalRefs, which turns ORDER BY 1 over SELECT 5
 	// into the literal 5.
 	if err := checkOrdinalRefs(stmt); err != nil {
@@ -1575,6 +1795,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 	if canReleaseLock {
 		if err := cat.checkOrderGroupNames(stmt); err != nil {
+			return nil, nil, err
+		}
+		if err := cat.checkDistinctOrderBy(stmt); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1659,7 +1882,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 
 	// Fast path: SELECT SUM/AVG/MIN/MAX/COUNT(col) FROM table — streaming aggregates
 	if !rlsNeedsBaseRows && !isLockingRead(stmt) {
-		if cols, rows, ok, err := cat.trySimpleAggregateFastPath(stmt, args); err != nil {
+		if cols, rows, ok, err := cat.trySimpleAggregateFastPath(stmt, args, whole); err != nil {
 			return nil, nil, err
 		} else if ok {
 			return cols, rows, nil
@@ -1672,9 +1895,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			// The outer query reads the derived rows as they come when it
 			// can (catalog_derived_stream.go).
 			from := stmt.From
+			unmark := markOrderFreeDerived(stmt, from)
 			cols, rows, handled, innerErr, err := cat.streamOuterQuery(stmt, args, cat.refCollations(from), sink, !canReleaseLock, func(fn batchFunc) error {
 				return cat.eachDerivedBatch(from, args, fn)
 			})
+			unmark()
 			if innerErr != nil {
 				return nil, nil, fmt.Errorf("error in derived table '%s': %w", from.Alias, innerErr)
 			}
@@ -1708,7 +1933,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 
 	// Check if it's a view first
-	handled, viewCols, viewRows, viewCleanup, viewErr := cat.tryViewSelect(stmt, args)
+	handled, viewCols, viewRows, viewCleanup, viewErr := cat.tryViewSelect(stmt, args, whole)
 	if viewCleanup != nil {
 		defer viewCleanup()
 	}
@@ -1724,6 +1949,8 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if err != nil {
 		return nil, nil, err
 	}
+	// Errors name the scanned rows' columns by their table (`db`.`t`.`c`).
+	defer bindErrorTable(table)()
 
 	mainTableRef := stmt.From.Name
 	if stmt.From.Alias != "" {
@@ -1942,7 +2169,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 				return nil, nil, err
 			}
 		}
-		cols, rows, err := cat.computeAggregatesWithGroupByTo(table, groupStmt, args, augSelectCols, returnColumns, emit)
+		var coverOrder []*query.OrderByExpr
+		if whole {
+			coverOrder = cat.ungroupedCoveringOrder(table, groupStmt)
+		}
+		cols, rows, err := cat.computeAggregatesOrdered(table, groupStmt, args, augSelectCols, returnColumns, emit, coverOrder)
 		keepGroupSpool(sink, spool, err)
 		if err != nil {
 			return nil, nil, err
@@ -1980,6 +2211,30 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			}
 		}
 		return cols, rows, nil
+	}
+
+	// Without ORDER BY, MySQL returns rows read through a covering
+	// secondary index in its order (catalog_covering_order.go).
+	windows := false
+	for _, ci := range selectCols {
+		if ci.isWindow || len(ci.embeddedWindows) > 0 {
+			windows = true
+			break
+		}
+	}
+	if len(stmt.OrderBy) == 0 && stmt.AsOf == nil && whole {
+		if order := cat.coveringScanOrder(table, stmt, windows); order != nil {
+			cp := *stmt
+			cp.OrderBy = order
+			stmt = &cp
+		}
+	} else if len(stmt.OrderBy) > 0 && stmt.AsOf == nil && whole && len(stmt.GroupBy) == 0 && !windows {
+		// An ORDER BY a covering index serves leaves ties in its order.
+		if order := cat.coveringOrderTies(table, stmt, false); order != nil {
+			cp := *stmt
+			cp.OrderBy = order
+			stmt = &cp
+		}
 	}
 
 	// Add hidden ORDER BY columns not in SELECT list
@@ -2104,7 +2359,14 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		cat.selectScans.Add(1)
 	}
 	if !tableSnapshot.BackwardTies {
-		tableSnapshot.filesort = cat.mysqlFilesortPlan(table, stmt, args, selectCols, hasWindowFuncs, useCovering, isMV)
+		if useIndex && !useCovering && !isMV && table.Partition == nil {
+			// Rows read through a secondary index's range reach the sort
+			// in its order (catalog_index_candidate_order.go).
+			tableSnapshot.filesort = cat.mysqlIndexFilesortPlan(table, stmt, args, selectCols, hasWindowFuncs, len(indexMatches))
+		}
+		if tableSnapshot.filesort == nil {
+			tableSnapshot.filesort = cat.mysqlFilesortPlan(table, stmt, args, selectCols, hasWindowFuncs, useCovering, isMV)
+		}
 	}
 	canUnlock := canReleaseLock && !hasSubqueries(stmt)
 	// A statement whose rows need only OFFSET and LIMIT after the scan
@@ -2346,6 +2608,11 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			}
 		}
 	} else if useIndex {
+		if table.Partition != nil && len(stmt.OrderBy) == 0 {
+			indexMatches = cat.orderPartitionCandidates(table, stmt, args, append([]string(nil), indexMatches...))
+		} else if (len(stmt.OrderBy) == 0 || fs != nil && fs.indexRead) && len(trees) == 1 {
+			indexMatches = cat.orderIndexCandidates(table, stmt, args, append([]string(nil), indexMatches...), trees[0])
+		}
 		// A single tree reads the candidates a chunk at a time (GetMany: a
 		// paged tree reads neighbors in one leaf without a descent each).
 		var many multiGetter
@@ -2374,22 +2641,30 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 					valueData, found = v, true
 				}
 			} else {
+				// A partitioned table's key may be in two trees: a keyless
+				// row an UPDATE moved leaves its tombstone in the first
+				// partition, which hid the live row.
 				for _, tree := range trees {
 					data, err := tree.Get([]byte(pk))
 					if err == nil {
 						valueData = data
 						found = true
-						break
+						if len(trees) == 1 || storedRowLive(data, len(table.Columns)) {
+							break
+						}
 					}
 				}
 			}
 			// Read-your-writes: pending writes override committed data.
 			if ts := cat.getCurrentTxn(); ts != nil {
-				for _, m := range ts.pendingWriteMapsFor(table) {
+				maps := ts.pendingWriteMapsFor(table)
+				for _, m := range maps {
 					if pw, ok2 := m.get(pk); ok2 {
 						valueData = pw.Value
 						found = true
-						break
+						if len(maps) == 1 || storedRowLive(pw.Value, len(table.Columns)) {
+							break
+						}
 					}
 				}
 			}
@@ -2410,9 +2685,11 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				windowFullRows = append(windowFullRows, fullRowCopy)
 			}
 			// LIMIT without ORDER BY stops at the rows it needs, as the
-			// full scan does: index candidates are in key order, so the
-			// result is the same, without reading and decoding every
-			// candidate row (WHERE s = ? LIMIT 5 read all of s's rows).
+			// full scan does: index candidates are in the order the read
+			// gives them (key order, or a secondary index's range order,
+			// orderIndexCandidates), so the result is the same, without
+			// reading and decoding every candidate row (WHERE s = ? LIMIT
+			// 5 read all of s's rows).
 			if stop || (earlyLimit > 0 && len(rows) >= earlyLimit) {
 				break
 			}
@@ -2590,8 +2867,58 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			for _, tree := range trees {
 				totalSize += tree.Size()
 			}
+			if !hasPending && !(canParallel && totalSize >= parallelThreshold) {
+				// A partitioned table without the transaction's writes:
+				// its partitions are read in order, each in key order, and
+				// a LIMIT stops the read (every partition was read first:
+				// LIMIT 5 of 200,000 rows took 45 ms).
+				done := false
+				for _, tree := range trees {
+					if done {
+						break
+					}
+					iter, err := tree.Scan(nil, nil)
+					if err != nil {
+						return nil, nil, fmt.Errorf("select: failed to scan table %s: %w", table.Name, err)
+					}
+					for iter.HasNext() {
+						if cc.canceled() {
+							iter.Close()
+							return nil, nil, cc.err()
+						}
+						_, valueData, err := iter.NextString()
+						if err != nil {
+							iter.Close()
+							return nil, nil, fmt.Errorf("select: failed to read table %s: %w", table.Name, err)
+						}
+						selectedRow, fullRow, ok, err := cat.filterAndProjectRow(valueData, table, stmt, selectCols, args, queryTime, hasWindowFuncs, readCols)
+						if err != nil {
+							iter.Close()
+							return nil, nil, err
+						}
+						if !ok {
+							continue
+						}
+						stop := keep(selectedRow, fullRow)
+						if hasWindowFuncs && sorted == nil {
+							fullRowCopy := make([]interface{}, len(fullRow))
+							copy(fullRowCopy, fullRow)
+							windowFullRows = append(windowFullRows, fullRowCopy)
+						}
+						if stop || (earlyLimit > 0 && len(rows) >= earlyLimit) {
+							done = true
+							break
+						}
+					}
+					iter.Close()
+				}
+				goto scanned
+			}
 			pairs := make([]kvPair, 0, totalSize)
 			seen := make(map[string]int, totalSize)
+			// A key in more than one partition tree (a keyless row an UPDATE
+			// moved leaves its tombstone behind): every position.
+			var dups map[string][]int
 
 			for _, tree := range trees {
 				iter, err := tree.Scan(nil, nil)
@@ -2609,6 +2936,15 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 						return nil, nil, fmt.Errorf("select: failed to read table %s: %w", table.Name, err)
 					}
 					pairs = append(pairs, kvPair{k, valueData})
+					if prev, dup := seen[k]; dup {
+						if dups == nil {
+							dups = map[string][]int{}
+						}
+						if len(dups[k]) == 0 {
+							dups[k] = []int{prev}
+						}
+						dups[k] = append(dups[k], len(pairs)-1)
+					}
 					seen[k] = len(pairs) - 1
 				}
 				iter.Close()
@@ -2617,13 +2953,38 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			// Read-your-writes: overlay buffered writes (INSERT, UPDATE, DELETE).
 			if hasPending {
 				added := false
-				for _, m := range ts.pendingWriteMapsFor(table) {
+				maps := ts.pendingWriteMapsFor(table)
+				var final map[string][]byte
+				if len(maps) > 1 {
+					// A key written in two partitions (a row moved): a live
+					// row wins over the tombstone it left; otherwise the row
+					// was deleted.
+					final = map[string][]byte{}
+					for _, m := range maps {
+						for _, pw := range m.all() {
+							k := string(pw.Key)
+							if cur, ok := final[k]; !ok || !storedRowLive(cur, len(table.Columns)) {
+								final[k] = pw.Value
+							}
+						}
+					}
+				}
+				for _, m := range maps {
 					for _, pw := range m.all() {
 						k := string(pw.Key)
+						value := pw.Value
+						if final != nil {
+							value = final[k]
+						}
 						if idx, ok := seen[k]; ok {
-							pairs[idx].value = pw.Value
+							pairs[idx].value = value
+							for _, j := range dups[k] {
+								if j != idx {
+									pairs[j].value = nil // the key's other copies
+								}
+							}
 						} else {
-							pairs = append(pairs, kvPair{k, pw.Value})
+							pairs = append(pairs, kvPair{k, value})
 							seen[k] = len(pairs) - 1
 							added = true
 						}
@@ -2639,6 +3000,15 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				}
 			}
 
+			if dups != nil && hasPending {
+				kept := pairs[:0]
+				for _, p := range pairs {
+					if p.value != nil {
+						kept = append(kept, p)
+					}
+				}
+				pairs = kept
+			}
 			canParallel = canParallel && len(pairs) >= parallelThreshold
 
 			if canParallel {
@@ -2698,6 +3068,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			}
 		}
 	}
+scanned:
 
 	for _, next := range chain {
 		if sorted == nil || streamErr != nil {
@@ -2789,14 +3160,32 @@ func (cat *Catalog) filterAndProjectRow(valueData []byte, table *TableDef, stmt 
 // otherwise: SELECT k % 10, COUNT(*) ... WHERE id BETWEEN ... took 270 ms
 // on 100,000 rows.
 func (c *Catalog) effectiveTableDataForWhere(table *TableDef, stmt *query.SelectStmt, args []interface{}) (map[string][]byte, bool, error) {
-	if stmt.Where == nil || stmt.AsOf != nil || table.Partition != nil || table.Type == "foreign" {
+	if stmt.Where == nil || stmt.AsOf != nil || table.Type == "foreign" {
 		return nil, false, nil
 	}
-	tree, exists := c.tableTrees[table.Name]
-	if !exists {
-		return nil, false, nil
+	// A partitioned table's rows are in its partition trees (read only
+	// while the transaction has no writes to them: those are keyed by
+	// partition tree).
+	var trees []btree.TreeStore
+	if table.Partition != nil {
+		ts := c.getCurrentTxn()
+		for _, name := range table.getPartitionTreeNames() {
+			if ts != nil && ts.pendingLen() > 0 {
+				if _, has := ts.getPendingWriteMap()[name]; has {
+					return nil, false, nil
+				}
+			}
+			if t, ok := c.tableTrees[name]; ok {
+				trees = append(trees, c.tableTreeForRead(name, t))
+			}
+		}
+	} else {
+		tree, exists := c.tableTrees[table.Name]
+		if !exists {
+			return nil, false, nil
+		}
+		trees = []btree.TreeStore{c.tableTreeForRead(table.Name, tree)}
 	}
-	tree = c.tableTreeForRead(table.Name, tree)
 	alias := ""
 	if stmt.From != nil {
 		alias = stmt.From.Alias
@@ -2811,7 +3200,14 @@ func (c *Catalog) effectiveTableDataForWhere(table *TableDef, stmt *query.Select
 	}
 	result := make(map[string][]byte, len(keys))
 	for _, k := range keys {
-		value, err := tree.Get([]byte(k))
+		var value []byte
+		var err error
+		for _, tree := range trees {
+			// A moved keyless row's tombstone may share its key.
+			if value, err = tree.Get([]byte(k)); err == nil && (len(trees) == 1 || storedRowLive(value, len(table.Columns))) {
+				break
+			}
+		}
 		if pw, ok := pending.get(k); ok {
 			value, err = pw.Value, nil
 		}
@@ -2882,18 +3278,15 @@ func (c *Catalog) getEffectiveTableData(table *TableDef) (map[string][]byte, err
 		// deliberately still nil (appendPendingWriteTs materializes it only
 		// from the second write on), so reading the raw field here silently
 		// skipped read-your-writes for aggregates and joins.
-		for _, m := range ts.pendingWriteMapsFor(table) {
-			for _, pw := range m.all() {
-				k := string(pw.Key)
-				vrow, err := decodeVersionedRow(pw.Value, len(table.Columns))
-				if err != nil {
-					return nil, fmt.Errorf("select: failed to decode pending row in join table %s: %w", table.Name, err)
-				}
-				if vrow.Version.DeletedAt > 0 {
-					delete(result, k)
-				} else {
-					result[k] = pw.Value
-				}
+		for k, pw := range ts.pendingRowWrites(table) {
+			vrow, err := decodeVersionedRow(pw.Value, len(table.Columns))
+			if err != nil {
+				return nil, fmt.Errorf("select: failed to decode pending row in join table %s: %w", table.Name, err)
+			}
+			if vrow.Version.DeletedAt > 0 {
+				delete(result, k)
+			} else {
+				result[k] = pw.Value
 			}
 		}
 	}
@@ -3335,6 +3728,12 @@ func (c *Catalog) queryScopeColumns(q *query.SelectStmt) (map[string]bool, bool)
 		if ref == nil {
 			return false
 		}
+		if ref.JSONTable != nil {
+			for _, n := range ref.JSONTable.Names() {
+				inner[toLowerFast(n)] = true // its COLUMNS, nested ones too
+			}
+			return true
+		}
 		if ref.Subquery == nil && ref.SubqueryStmt == nil {
 			if view, ok := c.views[ref.Name]; ok {
 				names, ok := derivedSelectColumnNames(view)
@@ -3449,6 +3848,26 @@ func (c *Catalog) outerUnqualifiedNames(subquery *query.SelectStmt, outerColumns
 					} else {
 						names[prefix+lower] = outerResolutionClauses[i]
 					}
+				}
+			}
+		}
+		// A JSON_TABLE document may read an outer column by its bare name
+		// (JSON_TABLE(doc, ...) in a subquery of the table holding doc).
+		// Names two outer columns have are left alone.
+		for _, ref := range append([]*query.TableRef{q.From}, joinTables(q)...) {
+			if ref == nil || ref.JSONTable == nil || ref.JSONTable.Expr == nil {
+				continue
+			}
+			for _, name := range unqualifiedColumnNames(ref.JSONTable.Expr) {
+				lower := toLowerFast(name)
+				if inner[lower] || blocked[lower] || outerCount[lower] != 1 {
+					continue
+				}
+				if names == nil {
+					names = map[string]string{}
+				}
+				if _, seen := names[prefix+lower]; !seen {
+					names[prefix+lower] = ""
 				}
 			}
 		}
@@ -3621,6 +4040,19 @@ func derivedQueriesOf(q *query.SelectStmt) []derivedQuery {
 func resolveOuterRefsInDerived(ref *query.TableRef, outerRow []interface{}, outerColumns []ColumnDef, innerTables map[string]bool) *query.TableRef {
 	if ref == nil {
 		return nil
+	}
+	if jt := ref.JSONTable; jt != nil && jt.Expr != nil {
+		// JSON_TABLE's document may read the outer query's row (MySQL's
+		// outer references): JSON_TABLE(o.doc, ...) in a subquery failed
+		// with "unknown column in the document argument".
+		if doc := resolveOuterRefsInExpr(jt.Expr, outerRow, outerColumns, innerTables); doc != jt.Expr {
+			copiedJT := *jt
+			copiedJT.Expr = doc
+			copied := *ref
+			copied.JSONTable = &copiedJT
+			return &copied
+		}
+		return ref
 	}
 	if ref.Subquery != nil {
 		resolved := resolveOuterRefsInNestedQuery(ref.Subquery, outerRow, outerColumns, innerTables)
@@ -3945,17 +4377,29 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 		}
 		sub := e.Subquery
 		if sub != nil {
-			sub = resolveOuterRefsInNestedQuery(sub, outerRow, outerColumns, innerTables)
-			changed = true
+			// An unchanged subquery keeps its node: a copy made per
+			// resolution missed the subquery caches keyed by it, so
+			// nested IN subqueries ran 2^depth times.
+			if resolved := resolveOuterRefsInNestedQuery(sub, outerRow, outerColumns, innerTables); subqueryChanged(sub, resolved) {
+				sub, changed = resolved, true
+			}
 		}
 		if changed {
 			return &query.InExpr{Expr: left, List: newList, Not: e.Not, Subquery: sub, Compare: e.Compare, All: e.All}
 		}
 		return e
 	case *query.SubqueryExpr:
-		return &query.SubqueryExpr{Query: resolveOuterRefsInNestedQuery(e.Query, outerRow, outerColumns, innerTables)}
+		resolved := resolveOuterRefsInNestedQuery(e.Query, outerRow, outerColumns, innerTables)
+		if e.Query != nil && !subqueryChanged(e.Query, resolved) {
+			return e
+		}
+		return &query.SubqueryExpr{Query: resolved}
 	case *query.ExistsExpr:
-		return &query.ExistsExpr{Subquery: resolveOuterRefsInNestedQuery(e.Subquery, outerRow, outerColumns, innerTables), Not: e.Not}
+		resolved := resolveOuterRefsInNestedQuery(e.Subquery, outerRow, outerColumns, innerTables)
+		if e.Subquery != nil && !subqueryChanged(e.Subquery, resolved) {
+			return e
+		}
+		return &query.ExistsExpr{Subquery: resolved, Not: e.Not}
 	case *query.BetweenExpr:
 		expr := resolveOuterRefsInExpr(e.Expr, outerRow, outerColumns, innerTables)
 		lower := resolveOuterRefsInExpr(e.Lower, outerRow, outerColumns, innerTables)
@@ -4130,6 +4574,42 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 		return "", errNoPartition(v)
 	}
 	name := func(i int) string { return t.Name + ":" + parts[i].Name }
+	// COLUMNS partitioning compares text under the columns' collations, as
+	// MySQL does ('M' is not below 'm' under a _ci collation).
+	folds := t.partitionFolds()
+	if tuple, ok := v.([]interface{}); ok {
+		// Several COLUMNS / KEY columns: the tuple of their values.
+		switch t.Partition.Type {
+		case query.PartitionTypeRange:
+			tuple = foldPartitionTuple(folds, tuple)
+			for i := range parts {
+				if parts[i].IsMax || tupleBelowBound(tuple, foldPartitionTuple(folds, parts[i].Bounds)) {
+					return name(i), nil
+				}
+			}
+		case query.PartitionTypeList:
+			key := partitionTupleKey(tuple)
+			for i := range parts {
+				for _, k := range parts[i].ListKeys {
+					if k == key || (folds != nil && foldedTupleKeysEqual(folds, k, key)) {
+						return name(i), nil
+					}
+				}
+			}
+		case query.PartitionTypeKey:
+			h := int64(crc32.ChecksumIEEE([]byte(partitionTupleKey(tuple))))
+			if t.Partition.KeyHash > 0 {
+				if mh, ok := t.mysqlKeyHash(tuple); ok {
+					h = int64(mh)
+				}
+			}
+			if t.Partition.Linear {
+				return name(linearHashIndex(h, len(parts))), nil
+			}
+			return name(int(h % int64(len(parts)))), nil
+		}
+		return "", errNoPartition(nil)
+	}
 	switch t.Partition.Type {
 	case query.PartitionTypeRange:
 		if v == nil {
@@ -4142,7 +4622,11 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 			case p.IsMax:
 				return name(i), nil
 			case p.Bound != "":
-				if compareValues(v, p.Bound) < 0 {
+				if folds != nil {
+					if compareValues(foldPartitionText(folds[0], v), foldPartitionText(folds[0], p.Bound)) < 0 {
+						return name(i), nil
+					}
+				} else if compareValues(v, p.Bound) < 0 {
 					return name(i), nil
 				}
 			case numeric:
@@ -4160,7 +4644,7 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 				listed = true
 			}
 			for _, k := range parts[i].ListKeys {
-				if k == key {
+				if k == key || (folds != nil && foldedListKeyEqual(folds[0], k, key)) {
 					return name(i), nil
 				}
 			}
@@ -4171,13 +4655,20 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 		// A LIST table created before its values were kept: by number.
 		fallthrough
 	case query.PartitionTypeHash:
-		var n int64
-		if v != nil {
+		// NULL is LLONG_MIN, as MySQL's part_val_int gives it: p0 for a
+		// power-of-two count, else |LLONG_MIN % n|.
+		n := int64(math.MinInt64)
+		if i, ok := v.(int64); ok {
+			n = i
+		} else if v != nil {
 			f, ok := toFloat64(v)
 			if !ok {
 				f, _ = toFloat64(quietArithmeticOperand(v))
 			}
 			n = int64(f)
+		}
+		if t.Partition.Linear {
+			return name(linearHashIndex(n, len(parts))), nil
 		}
 		idx := n % int64(len(parts))
 		if idx < 0 {
@@ -4185,10 +4676,21 @@ func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 		}
 		return name(int(idx)), nil
 	case query.PartitionTypeKey:
+		if t.Partition.KeyHash > 0 {
+			if mh, ok := t.mysqlKeyHash([]interface{}{v}); ok {
+				if t.Partition.Linear {
+					return name(linearHashIndex(int64(mh), len(parts))), nil
+				}
+				return name(int(mh % uint32(len(parts)))), nil
+			}
+		}
 		if v == nil {
 			return name(0), nil
 		}
 		h := crc32.ChecksumIEEE([]byte(ValueToStringKey(v)))
+		if t.Partition.Linear {
+			return name(linearHashIndex(int64(h), len(parts))), nil
+		}
 		return name(int(h % uint32(len(parts)))), nil
 	}
 	return "", errNoPartition(v)
@@ -4209,6 +4711,17 @@ func (c *Catalog) partitionValue(t *TableDef, row []interface{}) (interface{}, e
 			cached, _ = partitionExprs.LoadOrStore(info.Expr, e)
 		}
 		return evaluateExpression(c, row, t.Columns, cached.(query.Expression), nil)
+	}
+	if cols := t.partitionTupleColumns(); cols != nil {
+		tuple := make([]interface{}, len(cols))
+		for i, name := range cols {
+			idx := t.GetColumnIndex(name)
+			if idx < 0 || idx >= len(row) {
+				return nil, fmt.Errorf("partition column '%s' not found in table '%s'", name, t.Name)
+			}
+			tuple[i] = row[idx]
+		}
+		return tuple, nil
 	}
 	col := info.Column
 	if col == "" && len(t.PrimaryKey) > 0 {
@@ -4535,6 +5048,11 @@ func exprToSQL(expr query.Expression) string {
 		if e.Hex {
 			return fmt.Sprintf("X'%X'", e.Value)
 		}
+		if strings.EqualFold(e.Introducer, "_binary") {
+			// A binary string's bytes need not be UTF-8: written in hex,
+			// it stays a binary string (no hex literal) when read back.
+			return fmt.Sprintf("_binary X'%X'", e.Value)
+		}
 		// Backslashes are escaped: the text is parsed again (stored
 		// DEFAULT, CHECK and generated expressions), and a DEFAULT
 		// 'OCA\\Work' (Nextcloud) read back as 'OCAWork' after a restart.
@@ -4649,6 +5167,9 @@ func exprToSQL(expr query.Expression) string {
 				return "BINARY " + exprToSQL(e.Args[0])
 			}
 			return exprToSQL(e.Args[0]) + " COLLATE " + collation
+		}
+		if e.Extract && len(e.Args) == 1 {
+			return "EXTRACT(" + strings.ToUpper(e.Name) + " FROM " + exprToSQL(e.Args[0]) + ")"
 		}
 		var args []string
 		for _, arg := range e.Args {
@@ -5777,4 +6298,92 @@ func (cat *Catalog) expandUsingStar(columns []query.Expression, sources []*query
 	out = append(out, columns[:starAt]...)
 	out = append(out, expanded...)
 	return append(out, columns[starAt+1:]...)
+}
+
+// joinTables is the tables q joins after its FROM.
+func joinTables(q *query.SelectStmt) []*query.TableRef {
+	out := make([]*query.TableRef, 0, len(q.Joins))
+	for _, j := range q.Joins {
+		if j != nil {
+			out = append(out, j.Table)
+		}
+	}
+	return out
+}
+
+// partitionFolds are the folds of a COLUMNS partitioning's columns, nil
+// when none folds.
+func (t *TableDef) partitionFolds() []foldKind {
+	info := t.Partition
+	if info == nil || !info.ColumnsForm {
+		return nil
+	}
+	cols := info.Columns
+	if len(cols) == 0 && info.Column != "" {
+		cols = []string{info.Column}
+	}
+	var folds []foldKind
+	any := false
+	for _, name := range cols {
+		k := foldNone
+		if idx := t.GetColumnIndex(name); idx >= 0 {
+			k = columnFoldKind(&t.Columns[idx])
+		}
+		any = any || k != foldNone
+		folds = append(folds, k)
+	}
+	if !any {
+		return nil
+	}
+	return folds
+}
+
+// foldPartitionText folds a text value; other values are kept.
+func foldPartitionText(k foldKind, v interface{}) interface{} {
+	switch v.(type) {
+	case string, StringBox, []byte:
+		if s, ok := v.(string); ok && s == maxValueBound {
+			return v
+		}
+		return k.fold(v)
+	}
+	return v
+}
+
+func foldPartitionTuple(folds []foldKind, vals []interface{}) []interface{} {
+	if folds == nil {
+		return vals
+	}
+	out := make([]interface{}, len(vals))
+	for i, v := range vals {
+		out[i] = v
+		if i < len(folds) {
+			out[i] = foldPartitionText(folds[i], v)
+		}
+	}
+	return out
+}
+
+// foldedListKeyEqual compares two text partitionValueKeys folded.
+func foldedListKeyEqual(k foldKind, a, b string) bool {
+	if k == foldNone || !strings.HasPrefix(a, "S:") || !strings.HasPrefix(b, "S:") {
+		return false
+	}
+	return k.foldString(a[2:]) == k.foldString(b[2:])
+}
+
+func foldedTupleKeysEqual(folds []foldKind, a, b string) bool {
+	as, bs := strings.Split(a, "\x1f"), strings.Split(b, "\x1f")
+	if len(as) != len(bs) {
+		return false
+	}
+	for i := range as {
+		if as[i] == bs[i] {
+			continue
+		}
+		if i >= len(folds) || !foldedListKeyEqual(folds[i], as[i], bs[i]) {
+			return false
+		}
+	}
+	return true
 }

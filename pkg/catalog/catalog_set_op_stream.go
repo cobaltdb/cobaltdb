@@ -35,6 +35,7 @@ import (
 // fn a batch at a time with the left side's columns; fn is called at
 // least once.
 func (c *Catalog) eachSetOpBatch(stmt *query.UnionStmt, args []interface{}, fn batchFunc) error {
+	c.noteSetOpRoot(stmt)
 	keys := newKeyDedupe(c, c.setOpFolds(stmt))
 	defer keys.close()
 	var counts []int64 // per key: the right copies not used up

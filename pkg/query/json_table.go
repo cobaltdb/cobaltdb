@@ -69,7 +69,32 @@ func (p *Parser) parseJSONTable() (*JSONTable, error) {
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, fmt.Errorf("JSON_TABLE: expected ')'")
 	}
+	if name := duplicateJSONTableColumn(jt, map[string]string{}); name != "" {
+		return nil, fmt.Errorf("Duplicate column name '%s'", name) //nolint:staticcheck // MySQL's message (1060)
+	}
 	return jt, nil
+}
+
+// duplicateJSONTableColumn is the first column name a JSON_TABLE repeats,
+// nested columns included and case ignored, as MySQL refuses it (1060).
+func duplicateJSONTableColumn(jt *JSONTable, seen map[string]string) string {
+	for _, col := range jt.Columns {
+		if col == nil {
+			continue
+		}
+		if col.Nested != nil {
+			if name := duplicateJSONTableColumn(col.Nested, seen); name != "" {
+				return name
+			}
+			continue
+		}
+		key := strings.ToLower(col.Name)
+		if first, ok := seen[key]; ok {
+			return first // MySQL names the first spelling
+		}
+		seen[key] = col.Name
+	}
+	return ""
 }
 
 // parseJSONTableBody parses 'path' COLUMNS (...).

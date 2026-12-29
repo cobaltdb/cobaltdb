@@ -153,7 +153,7 @@ func numericStringParams(stmt query.Statement, args []interface{}) []interface{}
 		case *query.CastExpr:
 			switch strings.ToUpper(x.TypeName) {
 			case "SIGNED", "UNSIGNED", "INTEGER":
-				convertAs(x.Expr, decimalParam) // CAST('3.7' AS SIGNED) of a parameter rounds: 4
+				convertAs(x.Expr, wholeDecimalParam) // CAST('3.7' AS SIGNED) of a parameter rounds: 4
 			}
 		}
 	})
@@ -176,6 +176,17 @@ func decimalLiteral(e query.Expression) bool {
 func decimalParam(s string) (interface{}, bool) {
 	d, ok := decimalParamText(s)
 	return d, ok
+}
+
+// wholeDecimalParam is decimalParam for a text that is a number whole
+// (spaces around it aside): CAST(? AS SIGNED) of '3.7x' reads the text
+// as a string, 3 with warning 1292, as MySQL does.
+func wholeDecimalParam(s string) (interface{}, bool) {
+	t := strings.TrimSpace(s)
+	if paramNumberPrefix.FindString(t) != t {
+		return nil, false
+	}
+	return decimalParam(s)
 }
 
 // doubleParam reads a parameter MySQL types DOUBLE: its leading number.

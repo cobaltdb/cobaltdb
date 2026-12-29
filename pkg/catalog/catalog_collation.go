@@ -133,6 +133,18 @@ func (ctx *EvalContext) comparisonFoldKind(a, b query.Expression) foldKind {
 	case explicitB:
 		return foldB
 	}
+	if ctx.binaryColumnRef(a) || ctx.binaryColumnRef(b) {
+		// A BINARY/VARBINARY/BLOB column's binary charset wins over an
+		// implicit collation: s = b compares bytes ('ABC' = 'abc' is 0).
+		return foldNone
+	}
+	if foldA == foldNone && foldB == foldNone && ctx.Catalog != nil &&
+		(ctx.implicitCharOperand(a) && ctx.binaryLiteralOperand(b) || ctx.implicitCharOperand(b) && ctx.binaryLiteralOperand(a)) {
+		// A binary literal is coercible: CAST(x AS CHAR) (implicit)
+		// decides, so CAST('St' AS CHAR) = 0x7374 holds under a _ci
+		// connection collation while 'St' = 0x7374 compares bytes.
+		return ctx.Catalog.literalFold()
+	}
 	if foldA == foldNone && foldB == foldNone && ctx.Catalog != nil && ctx.isLiteralOperand(a) && ctx.isLiteralOperand(b) {
 		// Two literals (or bound values) compare under the default
 		// collation, MySQL's connection collation: 'a' = 'A' is true
@@ -145,6 +157,30 @@ func (ctx *EvalContext) comparisonFoldKind(a, b query.Expression) foldKind {
 		return foldNone
 	}
 	return foldA.orFold(foldB)
+}
+
+// binaryColumnRef reports a reference to a BINARY, VARBINARY or BLOB
+// column.
+func (ctx *EvalContext) binaryColumnRef(e query.Expression) bool {
+	return ctx.binaryColumnRefAt(e, 0)
+}
+
+func (ctx *EvalContext) binaryColumnRefAt(e query.Expression, depth int) bool {
+	switch x := e.(type) {
+	case *query.Identifier, *query.QualifiedIdentifier:
+		return ctx.IsBinaryStringColumn(e)
+	case *query.FunctionCall:
+		// UPPER(b), CONCAT(b, 'x'): a binary column's string.
+		if depth > 8 || !collationKeepingFunctions[strings.ToUpper(x.Name)] || !ctx.IsBinaryString(x) {
+			return false
+		}
+		for _, a := range collationArgs(x) {
+			if ctx.binaryColumnRefAt(a, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // literalFold is the fold literals compare under: the session's
@@ -252,6 +288,56 @@ func (ctx *EvalContext) isLiteralOperand(e query.Expression) bool {
 	return false
 }
 
+// binaryLiteralOperand reports a hex or bit literal or a _binary
+// literal, or a collation-keeping function of literals one of which is
+// such (ELT(2, 'abc', 0x61FF62)): a binary string of coercible derivation.
+func (ctx *EvalContext) binaryLiteralOperand(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.StringLiteral:
+		return x.Hex || strings.EqualFold(x.Introducer, "_binary")
+	case *query.FunctionCall:
+		name := strings.ToUpper(x.Name)
+		if !literalStringFunctions[name] && (!collationKeepingFunctions[name] || name == "MIN" || name == "MAX" || name == "ANY_VALUE") {
+			return false
+		}
+		binary := false
+		for _, a := range collationArgs(x) {
+			switch {
+			case ctx.binaryLiteralOperand(a):
+				binary = true
+			case ctx.isLiteralOperand(a):
+			default:
+				if _, isNumber := a.(*query.NumberLiteral); !isNumber {
+					return false
+				}
+			}
+		}
+		return binary
+	}
+	return false
+}
+
+// implicitCharOperand reports a character string of implicit derivation
+// that takes the connection's collation: CAST(x AS CHAR), or a
+// collation-keeping function of one (LOWER(CAST(x AS CHAR))).
+func (ctx *EvalContext) implicitCharOperand(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.CastExpr:
+		return query.IsCharCast(x) && x.Charset == ""
+	case *query.FunctionCall:
+		name := strings.ToUpper(x.Name)
+		if !collationKeepingFunctions[name] || name == "MIN" || name == "MAX" || name == "ANY_VALUE" {
+			return false
+		}
+		for _, a := range collationArgs(x) {
+			if ctx.implicitCharOperand(a) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // nonStringColumn reports a column of a declared type that holds no
 // strings (numbers, temporal values): a string built from it has the
 // connection's collation.
@@ -294,6 +380,9 @@ var fixedResultCollations = map[string]string{
 	"UTC_DATE": "binary", "UTC_TIME": "binary", "UTC_TIMESTAMP": "binary", "LOCALTIME": "binary",
 	"LOCALTIMESTAMP": "binary", "SEC_TO_TIME": "binary", "MAKETIME": "binary", "MAKEDATE": "binary",
 	"FROM_DAYS": "binary", "LAST_DAY": "binary", "TIMEDIFF": "binary", "STR_TO_DATE": "binary",
+	// A JSON value's text: JSON_UNQUOTE (and ->>) is utf8mb4_bin,
+	// JSON_VALUE utf8mb4_0900_bin.
+	"JSON_UNQUOTE": "utf8mb4_bin", "JSON_VALUE": "utf8mb4_0900_bin",
 }
 
 // literalStringFunctions build a string in the connection's collation
@@ -307,6 +396,11 @@ var literalStringFunctions = map[string]bool{
 
 // declaredBinaryColumn reports whether e is a column whose declared
 // collation compares byte-wise (utf8mb4_bin, binary).
+// DeclaredBinaryColumn implements query.BinaryCollationColumnEvaluator.
+func (ctx *EvalContext) DeclaredBinaryColumn(e query.Expression) bool {
+	return ctx.declaredBinaryColumn(e)
+}
+
 func (ctx *EvalContext) declaredBinaryColumn(e query.Expression) bool {
 	var col *ColumnDef
 	switch x := e.(type) {
@@ -314,6 +408,9 @@ func (ctx *EvalContext) declaredBinaryColumn(e query.Expression) bool {
 		col = ctx.columnNamed("", x.Name)
 	case *query.QualifiedIdentifier:
 		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	if col != nil && strings.EqualFold(col.Type, "JSON") {
+		return true // JSON text is utf8mb4_bin: s BETWEEN j AND ... compares bytes
 	}
 	return col != nil && col.Collation != "" && !collationFolds(col.Collation)
 }
@@ -328,8 +425,9 @@ func (ctx *EvalContext) operandCollation(e query.Expression) (explicit bool, fol
 		}
 		// LEFT(s, 3), UPPER(s), CONCAT(s, ...) keep their string argument's
 		// collation (MySQL's derivation): grouping or comparing them on a
-		// case-insensitive column folds too.
-		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
+		// case-insensitive column folds too, and so do SUBSTRING_INDEX,
+		// QUOTE, ELT, INSERT, REPEAT, ... of one (literalStringFunctions).
+		if n := strings.ToUpper(x.Name); collationKeepingFunctions[n] || literalStringFunctions[n] {
 			for _, arg := range collationArgs(x) {
 				if explicit, folds := ctx.operandCollation(arg); explicit || folds.on() {
 					return explicit, folds
@@ -419,6 +517,7 @@ func applyTableCollation(t *TableDef) {
 	for i := range t.Columns {
 		if t.Columns[i].Collation == "" && columnTakesCollation(&t.Columns[i]) {
 			t.Columns[i].Collation = t.Collation
+			t.Columns[i].ForeignCharset = t.ForeignCharset
 		}
 	}
 }
@@ -492,7 +591,15 @@ func normalizeCollation(name string) string {
 	case collationFolds(n):
 		return "utf8mb4_general_ci"
 	}
-	return DefaultCollation
+	return "utf8mb4_bin"
+}
+
+// foreignCollation reports a declared collation of a character set the
+// engine does not keep (latin1_swedish_ci, ascii_bin, NOCASE): stored as
+// UTF-8 under a utf8mb4 collation (normalizeCollation).
+func foreignCollation(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	return n != "" && n != "binary" && !strings.HasPrefix(n, "utf8mb4_") && !strings.HasPrefix(n, "utf8mb3_") && !strings.HasPrefix(n, "utf8_")
 }
 
 // collationCharset is the character set a collation belongs to:
@@ -519,8 +626,14 @@ func tableCollation(t *TableDef) string {
 // normalizeTableCollations normalizes the collations of a table and its
 // columns.
 func normalizeTableCollations(t *TableDef) {
+	if foreignCollation(t.Collation) {
+		t.ForeignCharset = true
+	}
 	t.Collation = normalizeCollation(t.Collation)
 	for i := range t.Columns {
+		if foreignCollation(t.Columns[i].Collation) {
+			t.Columns[i].ForeignCharset = true
+		}
 		t.Columns[i].Collation = normalizeCollation(t.Columns[i].Collation)
 		if t.Columns[i].Collation != "" && t.Columns[i].SQLType != "" {
 			// A BLOB/BINARY column given the table's collation (CobaltDB
@@ -655,8 +768,35 @@ func (c *Catalog) markOrderByFolds(stmt *query.SelectStmt, selectCols []selectCo
 		expr := ob.Expr
 		if idx < len(exprs) {
 			expr = exprs[idx]
+		} else if _, positional := expr.(*query.NumberLiteral); positional {
+			// ORDER BY n of a column a star expanded into: that column
+			// (a derived set operation's text column folds by its
+			// collation, as ORDER BY name does).
+			switch {
+			case ci.sourceExpr != nil:
+				expr = ci.sourceExpr
+			case ci.tableName != "":
+				expr = &query.QualifiedIdentifier{Table: ci.tableName, Column: ci.name}
+			default:
+				expr = &query.Identifier{Name: ci.name}
+			}
 		}
 		_, ci.folds = ctx.operandCollation(expr)
+		// An ENUM column of the derived result (information_schema's,
+		// enumMarker) sorts by member position.
+		name := ""
+		switch x := expr.(type) {
+		case *query.Identifier:
+			name = x.Name
+		case *query.QualifiedIdentifier:
+			name = x.Column
+		}
+		for j := range columns {
+			if name != "" && strings.EqualFold(columns[j].Name, name) && enumValues(columns[j].SQLType) != nil {
+				ci.enum = orderValues(columns[j].SQLType)
+				break
+			}
+		}
 	}
 }
 
@@ -1026,6 +1166,60 @@ func (ctx *EvalContext) LOBColumn(e query.Expression) bool {
 	return strings.Contains(t, "TEXT") || strings.Contains(t, "BLOB")
 }
 
+// ReportedCollationName is the collation COLLATION() reports for e: a
+// character set e names (CONVERT(x USING latin1), CAST(x AS CHAR
+// CHARACTER SET utf8mb3), _latin1'a', x COLLATE latin1_bin, and
+// collation-keeping functions of them) keeps its own collation, which
+// ExprCollationName normalizes to utf8mb4's for comparisons.
+func (ctx *EvalContext) ReportedCollationName(e query.Expression) (string, bool) {
+	if name, ok := namedCharsetCollation(e); ok {
+		return name, true
+	}
+	return ctx.ExprCollationName(e)
+}
+
+// namedCharsetCollation is the collation of an expression that names its
+// character set or collation by syntax, ok false otherwise.
+func namedCharsetCollation(e query.Expression) (string, bool) {
+	switch x := e.(type) {
+	case *query.AliasExpr:
+		return namedCharsetCollation(x.Expr)
+	case *query.CastExpr:
+		if x.Charset == "" || !query.IsCharCast(x) && x.Charset != "binary" {
+			return "", false
+		}
+		return query.CharsetDefaultCollation(x.Charset), true
+	case *query.StringLiteral:
+		cs := strings.ToLower(strings.TrimPrefix(x.Introducer, "_"))
+		if cs == "" || x.Hex && cs == "binary" {
+			return "", false
+		}
+		return query.CharsetDefaultCollation(cs), true
+	case *query.FunctionCall:
+		if strings.EqualFold(x.Name, query.CollateFunction) && len(x.Args) == 2 {
+			if lit, ok := x.Args[1].(*query.StringLiteral); ok && lit.Value != "binary" {
+				name := strings.ToLower(lit.Value)
+				if rest, ok := strings.CutPrefix(name, "utf8_"); ok {
+					name = "utf8mb3_" + rest
+				}
+				return name, true
+			}
+			return "", false
+		}
+		if n := strings.ToUpper(x.Name); collationKeepingFunctions[n] || literalStringFunctions[n] {
+			for _, arg := range collationArgs(x) {
+				// A binary argument decides only when the call is a binary
+				// string (IsBinaryString, asked first): CONCAT(CAST('a' AS
+				// CHAR), _binary 'x') is the connection's collation.
+				if name, ok := namedCharsetCollation(arg); ok && name != "binary" {
+					return name, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
 func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 	switch x := e.(type) {
 	case *query.Identifier, *query.QualifiedIdentifier:
@@ -1039,6 +1233,15 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 		if col == nil {
 			return "", false
 		}
+		if col.Type == "" && col.SQLType == "" {
+			// A derived result's column of unknown type: the collation it
+			// carries (COLLATION(a) FROM (SELECT a FROM t) d is a's), else
+			// unknown, not binary.
+			if col.Collation != "" && !isResultMarker(col.Collation) {
+				return col.Collation, true
+			}
+			return "", false
+		}
 		if !columnTakesCollation(col) {
 			return "binary", true
 		}
@@ -1046,6 +1249,10 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 			return col.Collation, true
 		}
 		return ctx.Catalog.DatabaseCollation(), true
+	case *query.JSONPathExpr:
+		if x.AsText {
+			return "utf8mb4_bin", true // j->>'$.k' is JSON_UNQUOTE(JSON_EXTRACT())
+		}
 	case *query.FunctionCall:
 		if name, ok := explicitCollation(x); ok {
 			return normalizeCollation(name), true
@@ -1056,12 +1263,36 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 		if name, ok := fixedResultCollations[strings.ToUpper(x.Name)]; ok {
 			return name, true
 		}
+		if n := strings.ToUpper(x.Name); (n == "ADDTIME" || n == "SUBTIME") && len(x.Args) == 2 {
+			// A temporal first argument makes a TIME/DATETIME (binary);
+			// a string or number one MySQL's string result, in the
+			// connection's collation: 0x41 REGEXP ADDTIME(1, 0) is 3995.
+			a := unaliased(x.Args[0])
+			if ctx.StaticTemporalType(a) != "" {
+				return "binary", true
+			}
+			switch y := a.(type) {
+			case *query.CastExpr:
+				if t := strings.ToUpper(y.TypeName); t == "TIME" || t == "DATE" || t == "DATETIME" || t == "TIMESTAMP" {
+					return "binary", true
+				}
+			case *query.FunctionCall:
+				if fixedResultCollations[strings.ToUpper(y.Name)] == "binary" {
+					return "binary", true // ADDTIME(CURTIME(), 1)
+				}
+			case *query.BooleanLiteral:
+				return ctx.Catalog.literalCollation(), true
+			}
+			if query.UntypedAddTime(x) {
+				return ctx.Catalog.literalCollation(), true
+			}
+		}
 		if literalStringFunctions[strings.ToUpper(x.Name)] && ctx.isLiteralOperand(x) {
 			// MAKE_SET(3, 'a', 'b'), ELT(1, 2.5): the connection's
 			// collation, as MySQL reports it (it read utf8mb4_bin).
 			return ctx.Catalog.literalCollation(), true
 		}
-		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
+		if n := strings.ToUpper(x.Name); collationKeepingFunctions[n] || literalStringFunctions[n] {
 			// UPPER(col), LEFT(col, 2): the string argument's collation.
 			for _, arg := range collationArgs(x) {
 				if name, ok := ctx.ExprCollationName(arg); ok && name != "binary" {
@@ -1084,9 +1315,11 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 					allNull = false
 				}
 			}
-			if allNull {
-				return "binary", true // CONCAT(NULL)
+			if allNull || nullStringCall(x, 0) {
+				return "binary", true // CONCAT(NULL), LEFT(NULL, 2)
 			}
+		} else if nullStringCall(x, 0) {
+			return "binary", true // REPEAT(NULL, 2)
 		}
 	case *query.CastExpr:
 		if query.IsCharCast(x) {
@@ -1187,4 +1420,40 @@ func (ctx *EvalContext) IsBinaryStringColumn(e query.Expression) bool {
 // engine names it.
 func castCharsetCollation(cs string) string {
 	return normalizeCollation(query.CharsetDefaultCollation(cs))
+}
+
+// ColumnCoercibility implements query.ColumnCoercibilityEvaluator: a
+// numeric or temporal column is MySQL's DERIVATION_NUMERIC (5), a
+// character, binary, JSON, ENUM/SET, BIT or spatial one a column (2).
+// A derived column of unknown type is left to its value.
+func (ctx *EvalContext) ColumnCoercibility(e query.Expression) (int64, bool) {
+	var col *ColumnDef
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	if col == nil {
+		return 0, false
+	}
+	if col.SQLType != "" {
+		d, ok := mysqlDeclaredColumnType(col.SQLType)
+		if !ok {
+			return 0, false
+		}
+		switch d.dataType {
+		case "tinyint", "smallint", "mediumint", "int", "bigint", "decimal", "float", "double",
+			"date", "datetime", "timestamp", "time", "year":
+			return 5, true
+		}
+		return 2, true
+	}
+	switch strings.ToUpper(col.Type) {
+	case "INTEGER", "INT", "REAL", "NUMERIC", "BOOLEAN", "FLOAT", "DOUBLE", "DECIMAL":
+		return 5, true
+	case "":
+		return 0, false
+	}
+	return 2, true
 }

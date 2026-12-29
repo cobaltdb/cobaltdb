@@ -141,28 +141,44 @@ func (s *Session) repeatableReadNow() bool {
 	return iso == "REPEATABLE-READ" || iso == "SERIALIZABLE"
 }
 
-// isolationNow is the isolation level the session chose for its next
-// transaction (SET TRANSACTION, else the session's transaction_isolation),
-// or "" when it chose none and the server's default applies.
+// isolationNow is the isolation level effective for the session's next
+// transaction (SET TRANSACTION, else the session's transaction_isolation,
+// defaulting to catalog.DefaultTransactionIsolation).
 func (s *Session) isolationNow() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	iso := s.nextTxnIsolation
-	if iso == "" && !s.isolationDefault {
-		if v, ok := s.systemVars["TRANSACTION_ISOLATION"]; ok {
-			iso = fmt.Sprint(v)
-		}
+	if s.nextTxnIsolation != "" {
+		return s.nextTxnIsolation
 	}
-	return iso
+	if v, ok := s.systemVars["TRANSACTION_ISOLATION"]; ok {
+		return fmt.Sprint(v)
+	}
+	return catalog.DefaultTransactionIsolation
 }
 
-// setSessionIsolation sets the session's transaction_isolation, a level
-// it chose.
+// setSessionIsolation sets the session's transaction_isolation.
 func (s *Session) setSessionIsolation(level string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.setSwitchLocked("TRANSACTION_ISOLATION", level)
-	s.isolationDefault = false
+}
+
+// requestRelease records COMMIT/ROLLBACK RELEASE: the server closes the
+// connection once the statement is answered.
+func (s *Session) requestRelease() {
+	s.mu.Lock()
+	s.release = true
+	s.mu.Unlock()
+}
+
+// TakeRelease reports (once) that the session's last statement was a
+// COMMIT or ROLLBACK RELEASE, after which MySQL ends the session.
+func (s *Session) TakeRelease() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.release
+	s.release = false
+	return r
 }
 
 // transactionEnded forgets SET TRANSACTION's one-shot access mode and
@@ -194,6 +210,17 @@ func (db *DB) writesTemporaryOnly(stmt query.Statement) bool {
 		return s.Temporary
 	}
 	return false
+}
+
+// temporaryDMLOnly is writesTemporaryOnly without CREATE/DROP TEMPORARY
+// TABLE: a read-only transaction or session changes temporary tables by
+// DML only, as MySQL's (1792 for their DDL).
+func (db *DB) temporaryDMLOnly(stmt query.Statement) bool {
+	switch stmt.(type) {
+	case *query.CreateTableStmt, *query.DropTableStmt:
+		return false
+	}
+	return db.writesTemporaryOnly(stmt)
 }
 
 // isolationLevels are transaction_isolation's values by their numbers.

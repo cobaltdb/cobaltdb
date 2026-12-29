@@ -572,16 +572,29 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 	if windowStreamOff.Load() || table == nil || stmt.Distinct || len(stmt.GroupBy) > 0 || stmt.Having != nil {
 		return nil
 	}
+	if _, ok := emptyWindowsSortFirst(stmt, selectCols); ok {
+		return nil // the rows meet the windows in ORDER BY order (emptyWindowsPreSort)
+	}
+	if !filesortTiesOff && updateSetSequential() && len(stmt.Joins) == 0 &&
+		c.estimatedTableRows(table)*int64(8+32*len(selectCols)) <= filesortSortBufferBytes {
+		// A table whose rows fit MySQL's sort buffer: evaluated in memory,
+		// where the windows' sorts leave ties as filesort does
+		// (windowFilesortOrder).
+		return nil
+	}
 	var stages []*windowStream
 	var ws *windowStream
 	windowNames := map[string]bool{}
-	for i, ci := range selectCols {
+	for _, ci := range selectCols {
 		if len(ci.embeddedWindows) > 0 || ci.isAggregate || ci.hasEmbeddedAgg {
 			return nil
 		}
-		if !ci.isWindow {
-			continue
-		}
+	}
+	// The stages run in MySQL's window order (windowEvalOrder): the rows
+	// come out in the last stage's order.
+	evalOrder, _ := windowEvalOrder(selectCols)
+	for _, i := range evalOrder {
+		ci := selectCols[i]
 		we := ci.windowExpr
 		if we == nil || we.Filter != nil {
 			return nil

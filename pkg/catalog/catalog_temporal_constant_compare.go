@@ -212,10 +212,14 @@ func (c *Catalog) temporalConstantCheck(refs []*query.TableRef, exprs []query.Ex
 			return walk(x.Expr)
 		case *query.UnaryExpr:
 			return walk(x.Expr)
+		case *query.IsNullExpr:
+			if mode == temporalCheckQuery {
+				return walk(x.Expr)
+			}
 		case *query.FunctionCall:
-			if mode == temporalCheckQuery && strings.EqualFold(x.Name, "NULLIF") && len(x.Args) == 2 {
+			if mode == temporalCheckQuery && (strings.EqualFold(x.Name, "NULLIF") || strings.EqualFold(x.Name, "STRCMP")) && len(x.Args) == 2 {
 				// NULLIF(a, b) compares a = b: NULLIF('abc', LAST_DAY(d))
-				// is 1525 too.
+				// is 1525 too, and so is STRCMP(CURDATE(), 'abc').
 				if stringConstantSyntax(x.Args[1]) {
 					if err := check(column(x.Args[0]), x.Args[1]); err != nil {
 						return err
@@ -285,9 +289,19 @@ func (c *Catalog) temporalConstantCheck(refs []*query.TableRef, exprs []query.Ex
 					}
 				}
 				if stringConstantSyntax(x.Left) {
-					return check(column(x.Right), x.Left)
+					if err := check(column(x.Right), x.Left); err != nil {
+						return err
+					}
 				}
-				return nil
+				if mode != temporalCheckQuery {
+					return nil
+				}
+				// An operand that is itself a comparison is resolved too:
+				// 1 < (DATE(x) > '12x') is 1525.
+				if err := walk(x.Left); err != nil {
+					return err
+				}
+				return walk(x.Right)
 			}
 			if err := walk(x.Left); err != nil {
 				return err
@@ -320,9 +334,8 @@ func (c *Catalog) checkTemporalConstant(col *ColumnDef, e query.Expression) erro
 			return nil
 		}
 	}
-	if lit.Hex {
-		return nil
-	}
+	// A hex literal is read as its bytes, as MySQL reads a binary
+	// string: d = 0x31 is 1525 ('1'), d = 0x323032342D30312D3031 a date.
 	l := declaredLimitsFor(col.SQLType)
 	var typ string
 	switch l.temporal {
@@ -377,7 +390,10 @@ var constantStringFunctions = map[string]bool{
 	"TRIM": true, "LTRIM": true, "RTRIM": true, "SUBSTRING": true, "SUBSTR": true, "LEFT": true,
 	"RIGHT": true, "REPLACE": true, "LPAD": true, "RPAD": true, "REPEAT": true, "REVERSE": true,
 	"QUOTE": true, "MID": true, "INSERT": true, "SUBSTRING_INDEX": true, "SPACE": true, "ELT": true,
-	"HEX": true,
+	"HEX": true, "OCT": true, "BIN": true, "CONV": true, "MD5": true, "SHA1": true, "SHA": true,
+	"SHA2": true, "FORMAT": true, "SOUNDEX": true, "TO_BASE64": true, "FROM_BASE64": true,
+	"EXPORT_SET": true, "MAKE_SET": true, "CHAR": true, "UNHEX": true, "INET_NTOA": true,
+	"INET6_NTOA": true, "DAYNAME": true, "MONTHNAME": true, "DATE_FORMAT": true, "TIME_FORMAT": true,
 }
 
 // constantStringCall is the value of e, a constantStringFunctions call
@@ -392,11 +408,8 @@ func (c *Catalog) constantStringCall(e query.Expression) *query.StringLiteral {
 		switch x := a.(type) {
 		case *query.NumberLiteral:
 		case *query.StringLiteral:
-			if x.Hex {
-				return nil
-			}
 		case *query.FunctionCall:
-			if c.constantStringCall(x) == nil {
+			if c.constantStringCall(x) == nil && !constantNumberCall(x, 0) {
 				return nil // RIGHT(RIGHT('10:30:00', 0), -1) folds too
 			}
 		default:
@@ -407,11 +420,13 @@ func (c *Catalog) constantStringCall(e query.Expression) *query.StringLiteral {
 	if err != nil {
 		return nil
 	}
-	text, ok := v.(string)
-	if !ok {
-		return nil
+	switch x := v.(type) {
+	case string:
+		return &query.StringLiteral{Value: x}
+	case []byte:
+		return &query.StringLiteral{Value: string(x)} // CONCAT(0x31)
 	}
-	return &query.StringLiteral{Value: text}
+	return nil
 }
 
 // stringConstantSyntax reports an operand checkTemporalConstant may find
@@ -536,4 +551,38 @@ func (ctx *EvalContext) subqueryTemporalType(q *query.SelectStmt) string {
 		return "DATETIME"
 	}
 	return ""
+}
+
+// constantNumberFunctions are deterministic number functions MySQL folds
+// over constants inside a constant string function
+// (QUOTE(DAYOFWEEK(...)) is 'NULL').
+var constantNumberFunctions = map[string]bool{
+	"DAYOFWEEK": true, "DAYOFMONTH": true, "DAY": true, "MONTH": true, "YEAR": true,
+	"WEEKDAY": true, "DAYOFYEAR": true, "QUARTER": true, "LENGTH": true, "CHAR_LENGTH": true,
+	"ABS": true, "ROUND": true, "FLOOR": true, "CEIL": true, "CEILING": true, "TRUNCATE": true,
+	"MOD": true, "ASCII": true, "ORD": true, "CRC32": true, "SIGN": true,
+}
+
+// constantNumberCall reports a constantNumberFunctions call of literals
+// (nested ones included).
+func constantNumberCall(fc *query.FunctionCall, depth int) bool {
+	if depth > 8 || !constantNumberFunctions[strings.ToUpper(fc.Name)] {
+		return false
+	}
+	for _, a := range fc.Args {
+		switch x := a.(type) {
+		case *query.NumberLiteral, *query.StringLiteral, *query.NullLiteral:
+		case *query.UnaryExpr:
+			if _, ok := x.Expr.(*query.NumberLiteral); !ok || x.Operator != query.TokenMinus {
+				return false
+			}
+		case *query.FunctionCall:
+			if !constantNumberCall(x, depth+1) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

@@ -60,7 +60,7 @@ func (c *Catalog) groupOrderByKey(columns []ColumnDef, args []interface{}, specs
 		ka, kb := keys[out[a]], keys[out[b]]
 		for i := 0; i < len(ka) && i < len(kb); i++ {
 			if cmp := compareValues(ka[i], kb[i]); cmp != 0 {
-				return cmp < 0
+				return (cmp < 0) != (i < len(specs) && specs[i].desc)
 			}
 		}
 		return false
@@ -157,11 +157,16 @@ func (c *Catalog) groupsReadBackward(table *TableDef, stmt *query.SelectStmt, sp
 
 // groupIndexRead returns the GROUP BY columns of stmt when MySQL groups
 // its rows by reading an index: they lead an index of the table and the
-// WHERE (if any) names that index's columns only; nil otherwise. For an
-// ORDER BY the index scan also saves (ordered), a WHERE on other columns
-// is filtered during the scan unless it names a column leading another
-// key, whose range MySQL reads instead.
+// WHERE (if any) names that index's columns only, or other columns, which
+// the scan filters, unless one leads another key, whose range MySQL reads
+// instead (EXPLAIN on 20,000 rows: index, Using where); nil otherwise.
+// ordered (an ORDER BY the index scan also saves) no longer changes it.
+//
+// JSON_ARRAYAGG and JSON_OBJECTAGG make MySQL sort the rows instead.
 func (c *Catalog) groupIndexRead(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec, ordered bool) []string {
+	if jsonAggregates(stmt) {
+		return nil
+	}
 	cols := make([]string, len(specs))
 	for i, spec := range specs {
 		switch {
@@ -178,6 +183,16 @@ func (c *Catalog) groupIndexRead(table *TableDef, stmt *query.SelectStmt, specs 
 			return nil
 		}
 	}
+	// WHERE qa.id >= 1 names the table's id: the checks below read bare
+	// names.
+	where := stmt.Where
+	if where != nil {
+		alias := ""
+		if stmt.From != nil {
+			alias = stmt.From.Alias
+		}
+		where = unqualifyIndexExpr(where, table.Name, []string{alias})
+	}
 	for _, idx := range c.indexes {
 		if !strings.EqualFold(idx.TableName, table.Name) || len(idx.Columns) < len(cols) {
 			continue
@@ -192,11 +207,11 @@ func (c *Catalog) groupIndexRead(table *TableDef, stmt *query.SelectStmt, specs 
 		if !leads {
 			continue
 		}
-		if stmt.Where == nil {
+		if where == nil {
 			return cols
 		}
 		inIndex := true
-		for _, name := range unqualifiedColumnNames(stmt.Where) {
+		for _, name := range unqualifiedColumnNames(where) {
 			found := false
 			for _, ic := range idx.Columns {
 				if strings.EqualFold(ic, name) {
@@ -209,7 +224,7 @@ func (c *Catalog) groupIndexRead(table *TableDef, stmt *query.SelectStmt, specs 
 				break
 			}
 		}
-		if inIndex || (ordered && !c.whereLeadsOtherKey(table, stmt.Where, idx.Name)) {
+		if inIndex || !c.whereLeadsOtherKey(table, where, idx.Name) {
 			return cols
 		}
 	}
@@ -261,6 +276,31 @@ func sortBasedAggregates(stmt *query.SelectStmt) bool {
 			if fc.Distinct {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// SortBasedAggregates reports whether MySQL groups stmt by sorting its rows
+// for an aggregate (sortBasedAggregates): its MIN/MAX of an ENUM or SET
+// column then lose the ENUM/SET flag (the engine's result types read it).
+func SortBasedAggregates(stmt *query.SelectStmt) bool {
+	return stmt != nil && len(stmt.GroupBy) > 0 && sortBasedAggregates(stmt)
+}
+
+// jsonAggregates reports a JSON_ARRAYAGG or JSON_OBJECTAGG among the
+// statement's select items and HAVING.
+func jsonAggregates(stmt *query.SelectStmt) bool {
+	var aggs []*query.FunctionCall
+	for _, col := range stmt.Columns {
+		collectAggregatesFromExpr(col, &aggs)
+	}
+	if stmt.Having != nil {
+		collectAggregatesFromExpr(stmt.Having, &aggs)
+	}
+	for _, fc := range aggs {
+		if n := strings.ToUpper(fc.Name); n == "JSON_ARRAYAGG" || n == "JSON_OBJECTAGG" {
+			return true
 		}
 	}
 	return false

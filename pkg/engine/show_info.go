@@ -146,7 +146,81 @@ func (db *DB) executeShowColumnsInfo(ctx context.Context, stmt *query.ShowColumn
 	if stmt.Full {
 		q.columns = append(q.columns, showColumn{"PRIVILEGES", "Privileges"}, showColumn{"COLUMN_COMMENT", "Comment"})
 	}
-	return db.runShowQuery(ctx, q, stmt.Like, stmt.Where, args)
+	rows, err := db.runShowQuery(ctx, q, stmt.Like, stmt.Where, args)
+	if err == nil {
+		overrideShowColumns(rows, showColumnOverrides["COLUMNS"])
+	}
+	if err == nil && stmt.Extended {
+		if table, terr := db.catalog.GetTable(name); terr == nil {
+			err = db.appendHiddenShowColumns(ctx, rows, table, stmt, args)
+		}
+	}
+	return rows, err
+}
+
+// appendHiddenShowColumns adds InnoDB's hidden columns to SHOW EXTENDED
+// COLUMNS: DB_ROW_ID for a table without a primary key, DB_TRX_ID and
+// DB_ROLL_PTR, filtered by the statement's LIKE or WHERE.
+func (db *DB) appendHiddenShowColumns(ctx context.Context, rows *Rows, table *catalog.TableDef, stmt *query.ShowColumnsStmt, args []interface{}) error {
+	hidden := []string{"DB_TRX_ID", "DB_ROLL_PTR"}
+	if len(table.PrimaryKey) == 0 {
+		hidden = append([]string{"DB_ROW_ID"}, hidden...)
+	}
+	privileges := "select,insert,update,references"
+	for i, c := range rows.columns {
+		if c == "Privileges" && len(rows.rows) > 0 {
+			if s, ok := rows.rows[0][i].(string); ok {
+				privileges = s
+			}
+		}
+	}
+	for _, name := range hidden {
+		row := make([]interface{}, len(rows.columns))
+		vals := make(map[string]interface{}, len(rows.columns))
+		for i, c := range rows.columns {
+			switch c {
+			case "Field":
+				row[i] = name
+			case "Type", "Key", "Extra", "Comment":
+				row[i] = ""
+			case "Null":
+				row[i] = "NO"
+			case "Privileges":
+				row[i] = privileges
+			}
+			vals[c] = row[i]
+		}
+		var cond query.Expression
+		switch {
+		case stmt.Like != nil:
+			cond = &query.LikeExpr{Expr: &query.StringLiteral{Value: name}, Pattern: stmt.Like}
+		case stmt.Where != nil:
+			cond = substituteParamsInExpr(stmt.Where, vals)
+		}
+		if cond != nil {
+			_, res, err := db.catalog.Select(&query.SelectStmt{Columns: []query.Expression{cond}}, args)
+			if err != nil {
+				return err
+			}
+			if len(res) != 1 || len(res[0]) != 1 || !showConditionHolds(res[0][0]) {
+				continue
+			}
+		}
+		rows.rows = append(rows.rows, row)
+	}
+	return nil
+}
+
+func showConditionHolds(v interface{}) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case int64:
+		return x != 0
+	case float64:
+		return x != 0
+	}
+	return false
 }
 
 func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt, args []interface{}) (*Rows, error) {
@@ -156,16 +230,26 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		return showDiagnostics(sessionFrom(ctx), stmt), nil
 	case "PROCESSLIST":
 		// Connections belong to the protocol servers; the engine lists none.
-		return &Rows{columns: []string{"Id", "User", "Host", "db", "Command", "Time", "State", "Info"}}, nil
+		return NewShowRows(ProcesslistColumns, nil, ProcesslistSpec(false)...), nil
 	case "VARIABLES":
 		table := "session_variables"
 		if stmt.Global {
 			table = "global_variables"
 		}
-		q = showQuery{table: table, likeCol: "VARIABLE_NAME", orderBy: "VARIABLE_NAME",
+		// MySQL lists variables in byte order of their names (innodb_flush_log_...
+		// before innodb_flushing_...), not under information_schema's
+		// case-insensitive collation.
+		q = showQuery{table: table, likeCol: "VARIABLE_NAME",
+			orderExprs: []query.Expression{&query.FunctionCall{Name: query.CollateFunction,
+				Args: []query.Expression{&query.Identifier{Name: "VARIABLE_NAME"}, &query.StringLiteral{Value: "utf8mb4_bin"}}}},
 			columns: []showColumn{{"VARIABLE_NAME", "Variable_name"}, {"VARIABLE_VALUE", "Value"}}}
 	case "STATUS":
-		q = showQuery{table: "session_status", likeCol: "VARIABLE_NAME", orderBy: "VARIABLE_NAME",
+		// In MySQL's order (statusRows), not sorted by name.
+		table := "session_status"
+		if stmt.Global {
+			table = "global_status"
+		}
+		q = showQuery{table: table, likeCol: "VARIABLE_NAME",
 			columns: []showColumn{{"VARIABLE_NAME", "Variable_name"}, {"VARIABLE_VALUE", "Value"}}}
 	case "TABLE STATUS":
 		q = showQuery{table: "tables", base: userTablesOnly, likeCol: "TABLE_NAME", orderBy: "TABLE_NAME",
@@ -238,6 +322,9 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		return &Rows{columns: []string{"File", "Position", "Binlog_Do_DB", "Binlog_Ignore_DB", "Executed_Gtid_Set"}}, nil
 	case "REPLICA STATUS", "SLAVE STATUS":
 		return &Rows{columns: []string{"Replica_IO_State", "Source_Host", "Source_User", "Source_Port"}}, nil
+	case "REPLICAS":
+		// The replicas registered with this server: none (MySQL's columns).
+		return &Rows{columns: []string{"Server_Id", "Host", "Port", "Source_Id", "Replica_UUID"}}, nil
 	case "BINARY LOGS":
 		return nil, ErrNoBinaryLogging
 	case "BINLOG EVENTS":
@@ -265,17 +352,21 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		for _, pl := range catalog.ServerPlugins {
 			rows = append(rows, []interface{}{pl.Name, "ACTIVE", pl.Type, nil, "GPL"})
 		}
-		return &Rows{columns: []string{"Name", "Status", "Type", "Library", "License"}, rows: rows}, nil
+		return withShowMetadata(&Rows{columns: []string{"Name", "Status", "Type", "Library", "License"}, rows: rows},
+			"VARCHAR(64)!", "VARCHAR(10)!", "VARCHAR(80)!", "VARCHAR(64)", "VARCHAR(80)"), nil
 	case "GRANTS":
 		// Without accounts (the embedded engine) every session may do
 		// everything; servers with authentication answer SHOW GRANTS
 		// themselves.
-		return &Rows{columns: []string{"Grants for root@%"},
-			rows: [][]interface{}{{"GRANT ALL PRIVILEGES ON *.* TO `root`@`%` WITH GRANT OPTION"}}}, nil
+		return withShowMetadata(&Rows{columns: []string{"Grants for root@%"},
+			rows: [][]interface{}{{"GRANT ALL PRIVILEGES ON *.* TO `root`@`%` WITH GRANT OPTION"}}}, "VARCHAR(1024)!"), nil
 	default:
 		return nil, fmt.Errorf("unsupported SHOW %s", stmt.Kind)
 	}
 	rows, err := db.runShowQuery(ctx, q, stmt.Like, stmt.Where, args)
+	if err == nil {
+		overrideShowColumns(rows, showColumnOverrides[stmt.Kind])
+	}
 	if err != nil || stmt.Kind != "VARIABLES" || stmt.Global {
 		return rows, err
 	}
@@ -294,27 +385,82 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 
 // ErrNoBinaryLogging answers SHOW BINARY LOGS (MySQL error 1381): the
 // engine keeps no binary log.
-var ErrNoBinaryLogging = errors.New("you are not using binary logging")
+var ErrNoBinaryLogging = errors.New("You are not using binary logging") //nolint:staticcheck // MySQL's message (1381)
 
-// mysqlPrivileges is SHOW PRIVILEGES: privilege, context, comment.
+// mysqlPrivileges is SHOW PRIVILEGES: privilege, context, comment, MySQL
+// 8.4's list in its order (static and dynamic privileges).
 var mysqlPrivileges = [][3]string{
 	{"Alter", "Tables", "To alter the table"},
 	{"Alter routine", "Functions,Procedures", "To alter or drop stored functions/procedures"},
 	{"Create", "Databases,Tables,Indexes", "To create new databases and tables"},
 	{"Create routine", "Databases", "To use CREATE FUNCTION/PROCEDURE"},
-	{"Create user", "Server Admin", "To create new users"},
+	{"Create role", "Server Admin", "To create new roles"},
+	{"Create temporary tables", "Databases", "To use CREATE TEMPORARY TABLE"},
 	{"Create view", "Tables", "To create new views"},
+	{"Create user", "Server Admin", "To create new users"},
 	{"Delete", "Tables", "To delete existing rows"},
 	{"Drop", "Databases,Tables", "To drop databases, tables, and views"},
+	{"Drop role", "Server Admin", "To drop roles"},
+	{"Event", "Server Admin", "To create, alter, drop and execute events"},
 	{"Execute", "Functions,Procedures", "To execute stored routines"},
+	{"File", "File access on server", "To read and write files on the server"},
 	{"Grant option", "Databases,Tables,Functions,Procedures", "To give to other users those privileges you possess"},
 	{"Index", "Tables", "To create or drop indexes"},
 	{"Insert", "Tables", "To insert data into tables"},
 	{"Lock tables", "Databases", "To use LOCK TABLES (together with SELECT privilege)"},
+	{"Process", "Server Admin", "To view the plain text of currently executing queries"},
+	{"Proxy", "Server Admin", "To make proxy user possible"},
 	{"References", "Databases,Tables", "To have references on tables"},
+	{"Reload", "Server Admin", "To reload or refresh tables, logs and privileges"},
+	{"Replication client", "Server Admin", "To ask where the slave or master servers are"},
+	{"Replication slave", "Server Admin", "To read binary log events from the master"},
 	{"Select", "Tables", "To retrieve rows from table"},
+	{"Show databases", "Server Admin", "To see all databases with SHOW DATABASES"},
 	{"Show view", "Tables", "To see views with SHOW CREATE VIEW"},
+	{"Shutdown", "Server Admin", "To shut down the server"},
+	{"Super", "Server Admin", "To use KILL thread, SET GLOBAL, CHANGE REPLICATION SOURCE, etc."},
 	{"Trigger", "Tables", "To use triggers"},
+	{"Create tablespace", "Server Admin", "To create/alter/drop tablespaces"},
 	{"Update", "Tables", "To update existing rows"},
 	{"Usage", "Server Admin", "No privileges - allow connect only"},
+	{"AUDIT_ABORT_EXEMPT", "Server Admin", ""},
+	{"FIREWALL_EXEMPT", "Server Admin", ""},
+	{"OPTIMIZE_LOCAL_TABLE", "Server Admin", ""},
+	{"ALLOW_NONEXISTENT_DEFINER", "Server Admin", ""},
+	{"SET_ANY_DEFINER", "Server Admin", ""},
+	{"SENSITIVE_VARIABLES_OBSERVER", "Server Admin", ""},
+	{"AUTHENTICATION_POLICY_ADMIN", "Server Admin", ""},
+	{"GROUP_REPLICATION_STREAM", "Server Admin", ""},
+	{"FLUSH_PRIVILEGES", "Server Admin", ""},
+	{"XA_RECOVER_ADMIN", "Server Admin", ""},
+	{"CONNECTION_ADMIN", "Server Admin", ""},
+	{"CLONE_ADMIN", "Server Admin", ""},
+	{"ENCRYPTION_KEY_ADMIN", "Server Admin", ""},
+	{"INNODB_REDO_LOG_ARCHIVE", "Server Admin", ""},
+	{"SESSION_VARIABLES_ADMIN", "Server Admin", ""},
+	{"APPLICATION_PASSWORD_ADMIN", "Server Admin", ""},
+	{"REPLICATION_SLAVE_ADMIN", "Server Admin", ""},
+	{"BACKUP_ADMIN", "Server Admin", ""},
+	{"GROUP_REPLICATION_ADMIN", "Server Admin", ""},
+	{"SYSTEM_VARIABLES_ADMIN", "Server Admin", ""},
+	{"BINLOG_ADMIN", "Server Admin", ""},
+	{"PERSIST_RO_VARIABLES_ADMIN", "Server Admin", ""},
+	{"TRANSACTION_GTID_TAG", "Server Admin", ""},
+	{"PASSWORDLESS_USER_ADMIN", "Server Admin", ""},
+	{"ROLE_ADMIN", "Server Admin", ""},
+	{"INNODB_REDO_LOG_ENABLE", "Server Admin", ""},
+	{"RESOURCE_GROUP_USER", "Server Admin", ""},
+	{"BINLOG_ENCRYPTION_ADMIN", "Server Admin", ""},
+	{"SERVICE_CONNECTION_ADMIN", "Server Admin", ""},
+	{"SHOW_ROUTINE", "Server Admin", ""},
+	{"RESOURCE_GROUP_ADMIN", "Server Admin", ""},
+	{"SYSTEM_USER", "Server Admin", ""},
+	{"TABLE_ENCRYPTION_ADMIN", "Server Admin", ""},
+	{"TELEMETRY_LOG_ADMIN", "Server Admin", ""},
+	{"FLUSH_STATUS", "Server Admin", ""},
+	{"REPLICATION_APPLIER", "Server Admin", ""},
+	{"FLUSH_OPTIMIZER_COSTS", "Server Admin", ""},
+	{"AUDIT_ADMIN", "Server Admin", ""},
+	{"FLUSH_USER_RESOURCES", "Server Admin", ""},
+	{"FLUSH_TABLES", "Server Admin", ""},
 }

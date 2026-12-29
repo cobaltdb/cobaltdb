@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -72,6 +73,7 @@ type ProductionConfig struct {
 	EnableLoadShedding   bool
 	LoadShedQueueDepth   int
 	AllowRemoteMetrics   bool
+	HealthTLSConfig      *tls.Config
 	AdminToken           string
 	Logger               *logger.Logger
 }
@@ -308,6 +310,10 @@ func (ps *ProductionServer) startHealthServer() error {
 	if err != nil {
 		return fmt.Errorf("failed to listen on %s: %w", ps.Config.HealthAddr, err)
 	}
+	if ps.Config.HealthTLSConfig != nil {
+		ps.healthServer.TLSConfig = ps.Config.HealthTLSConfig.Clone()
+		listener = tls.NewListener(listener, ps.healthServer.TLSConfig)
+	}
 
 	ps.wg.Add(1)
 	go func() {
@@ -370,13 +376,11 @@ func (ps *ProductionServer) rateLimitHandler(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clientID := r.Header.Get(ps.RateLimiter.config.ClientHeader)
-		if clientID == "" {
-			if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-				clientID = host
-			} else {
-				clientID = r.RemoteAddr
-			}
+		// Key per-client rate limiting strictly on the TCP peer address rather
+		// than trusting a client-spoofable request header (e.g. X-Client-ID).
+		clientID := r.RemoteAddr
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			clientID = host
 		}
 		if !ps.RateLimiter.Allow(clientID) {
 			w.Header().Set("Retry-After", "1")

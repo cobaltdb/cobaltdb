@@ -11,7 +11,7 @@ func TestLargeRealInRowWithEscapedString(t *testing.T) {
 	db, ctx := p2db(t)
 	defer func() { _ = db.Close() }()
 
-	mustExec(t, db, ctx, `CREATE TABLE t (id INT PRIMARY KEY, r REAL, i INT, s TEXT)`)
+	mustExec(t, db, ctx, `CREATE TABLE t (id INT PRIMARY KEY, r REAL, i BIGINT, s TEXT)`)
 	mustExec(t, db, ctx, `INSERT INTO t VALUES (1, 1e20, 9223372036854775807, 'q"uote'), (2, 1e19, -9223372036854775808, 'back\\slash'), (3, -1e20, 0, 'plain')`)
 
 	for _, tc := range []struct{ sql, want string }{

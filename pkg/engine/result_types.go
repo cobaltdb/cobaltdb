@@ -24,22 +24,34 @@ import (
 // ColumnTypeHints reports it for temporal and JSON columns whose values
 // all have that form.
 
-// declaredResultTypes returns the declared type of each result column of
-// stmt that names a table column ("" for others), or nil when the result
-// columns cannot be matched to the select list.
-func (db *DB) declaredResultTypes(stmt *query.SelectStmt, columns []string) []string {
-	return db.declaredResultTypesWith(stmt, columns, nil)
-}
-
 // resultSource is a table, derived table or CTE a SELECT reads, with the
 // declared types of its columns.
 type resultSource struct {
 	name, alias string
 	cols, types []string
 	invisible   []bool // INVISIBLE columns, left out of *
+	// lengths are a derived table's integer items' display lengths
+	// (COUNT(*) AS c is 21), which a column reference to them keeps.
+	lengths []int
+	// derived memoizes derivedResultSource per select node (only on the
+	// derivedMemoKey entry).
+	derived map[*query.SelectStmt]derivedMemo
 }
 
-// declaredResultTypesWith is declaredResultTypes where ctes holds the
+type derivedMemo struct {
+	src resultSource
+	ok  bool
+}
+
+// derivedMemoKey is a pseudo CTE entry holding derivedResultSource's memo:
+// a derived table is typed for its star (starOfOneTable) and again as a
+// source of the query reading it, so N nested derived tables were typed
+// 2^N times (a 20-deep SELECT * nest took seconds, 40 never finished).
+const derivedMemoKey = "\x00derived memo"
+
+// declaredResultTypesWith returns the declared type of each result column
+// of stmt that names a table column ("" for others), or nil when the
+// result columns cannot be matched to the select list; ctes holds the
 // columns of the statement's CTEs (by lower-case name). Derived tables and
 // CTEs whose body is a plain SELECT are typed by their own result columns,
 // so SUM(price) read through them keeps its DECIMAL scale.
@@ -61,6 +73,12 @@ type declaredResult struct {
 	// stars expanded as the types expand them (#93): resultColumnNames
 	// names the items after their text there.
 	slots []int
+	// lengths is the display length MySQL sends for an integer
+	// expression item at its result column (v + 1 of an INT is 12), or 0.
+	lengths []int
+	// holders are the types MySQL's prepare response gives a result
+	// column where they differ from the executed result's, or "".
+	holders []string
 }
 
 // outerResultScope holds one enclosing query's sources so correlated scalar
@@ -73,10 +91,41 @@ type outerResultScope struct {
 // declaredResultInfo is declaredResultTypesWith with the columns of bare
 // NULL items and each item's result column.
 func (db *DB) declaredResultInfo(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource) declaredResult {
-	return db.declaredResultInfoWithOuter(stmt, columns, ctes, nil)
+	decl := db.declaredResultInfoWithOuter(stmt, columns, ctes, nil)
+	if stmt != nil && stmt.Rollup {
+		rollupEnumTypes(stmt, decl.types)
+	}
+	return decl
+}
+
+// rollupEnumTypes types a WITH ROLLUP query's ENUM and SET columns as
+// MySQL 8.4 sends them: CHAR of the column's display length (no ENUM or
+// SET flag), VARCHAR when an ORDER BY sorts the rollup's rows.
+func rollupEnumTypes(stmt *query.SelectStmt, types []string) {
+	for i, typ := range types {
+		switch hintBase(strings.ToUpper(strings.TrimSpace(typ))) {
+		case "ENUM", "SET":
+			hint := declaredHint(typ)
+			if open := strings.IndexByte(hint, '('); open > 0 {
+				if len(stmt.OrderBy) > 0 {
+					types[i] = "VARCHAR" + hint[open:]
+				} else {
+					types[i] = "CHAR" + hint[open:]
+				}
+			}
+		}
+	}
 }
 
 func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource, outerScopes []outerResultScope) declaredResult {
+	// A derived table sharing a base table's alias is renamed as the
+	// catalog renames it before reading (catalog.ExpandSharedAliases).
+	if expanded, err := catalog.ExpandSharedAliases(stmt, func(ref *query.TableRef) ([]string, bool) {
+		names, _, _, ok := db.catalog.DeclaredColumnTypes(ref.Name)
+		return names, ok
+	}); err == nil {
+		stmt = expanded
+	}
 	type source = resultSource
 	var sources []source
 	// unknown is set when a source's columns are not known (a derived
@@ -140,6 +189,14 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 		if cte, ok := ctes[strings.ToLower(ref.Name)]; ok {
 			cte.alias = ref.Alias
 			sources = append(sources, cte)
+			return
+		}
+		if isCols, ok := informationSchemaColumnsOf(ref.Name); ok {
+			names, types := make([]string, len(isCols)), make([]string, len(isCols))
+			for i, c := range isCols {
+				names[i], types[i] = c.name, c.typ
+			}
+			sources = append(sources, source{name: ref.Name, alias: ref.Alias, cols: names, types: types})
 			return
 		}
 		names, types, invisible, ok := db.catalog.DeclaredColumnTypes(ref.Name)
@@ -238,8 +295,20 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 		if a, ok := expr.(*query.AliasExpr); ok {
 			expr = a.Expr
 		}
-		if _, isNull := expr.(*query.NullLiteral); isNull {
-			nullAt = append(nullAt, len(out))
+		// @x := e has e's type, as in MySQL.
+		for {
+			u, ok := expr.(*query.UserVarAssign)
+			if !ok {
+				break
+			}
+			expr = u.Value
+		}
+		if nullTyped(expr) {
+			nullAt = append(nullAt, len(out)) // NULL, IFNULL(NULL, NULL), MAX(NULL)
+		}
+		if typ, ok := nullOperandType(expr); ok {
+			out = append(out, typ) // NULL + 1 is DOUBLE
+			continue
 		}
 		if cast := query.JSONValueReturning(expr); cast != nil {
 			expr = cast // JSON_VALUE(... RETURNING t) has type t
@@ -251,6 +320,10 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 		}
 		if typ, _, ok := sessionFunctionType(expr); ok {
 			out = append(out, typ) // DATABASE() is VARCHAR(64)
+			continue
+		}
+		if typ, ok := systemVariableDecl(expr); ok {
+			out = append(out, typ) // @@autocommit is LONGLONG(1), nullable
 			continue
 		}
 		switch e := expr.(type) {
@@ -292,7 +365,7 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			out = append(out, typ)
 		case *query.JSONPathExpr:
 			if e.AsText {
-				out = append(out, "")
+				out = append(out, "LONGTEXT") // j->>'$.k' is a LONGTEXT, as in MySQL
 			} else {
 				out = append(out, jsonExtractDecl)
 			}
@@ -306,11 +379,38 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			} else if minMaxOfJSONExtraction(e) {
 				// MAX(j->'$.k') is JSON: its strings reach clients quoted.
 				out = append(out, jsonExtractDecl)
-			} else if typ, ok := minMaxColumnType(e, lookup); ok && (len(stmt.GroupBy) > 0 || hintBase(strings.ToUpper(typ)) != "YEAR") {
+			} else if typ, ok := minMaxColumnType(e, lookup); ok && len(stmt.GroupBy) == 0 && hintBase(strings.ToUpper(typ)) == "YEAR" && !strings.EqualFold(e.Name, "ANY_VALUE") {
+				// Of a YEAR column without GROUP BY MySQL sends a YEAR
+				// without ZEROFILL (0, not 0000); CTAS makes it a year.
+				out = append(out, yearColumnAggDecl)
+			} else if typ, ok := minMaxColumnType(e, lookup); ok && (len(stmt.GroupBy) > 0 || hintBase(strings.ToUpper(typ)) != "YEAR" || strings.EqualFold(e.Name, "ANY_VALUE")) {
 				// MIN/MAX of a column has the column's type (a DATETIME
 				// reached clients as a string). Of a YEAR column without
 				// GROUP BY MySQL sends a YEAR without ZEROFILL (0, not
-				// 0000): a plain number here.
+				// 0000): a plain number here. ANY_VALUE is no aggregate: a
+				// temporary table stores an integer one as a BIGINT.
+				if base := hintBase(strings.ToUpper(typ)); base == "ENUM" || base == "SET" {
+					// MySQL keeps the ENUM/SET flag only for a grouped
+					// MIN/MAX: without GROUP BY, or grouped by a sort for
+					// GROUP_CONCAT, JSON_ARRAYAGG or a DISTINCT aggregate,
+					// it is a CHAR(n), and ANY_VALUE a VARCHAR(n).
+					hint := declaredHint(typ)
+					if open := strings.IndexByte(hint, '('); open > 0 {
+						switch {
+						case strings.EqualFold(e.Name, "ANY_VALUE"):
+							typ = "VARCHAR" + hint[open:]
+						case len(stmt.GroupBy) == 0 || catalog.SortBasedAggregates(stmt):
+							typ = "CHAR" + hint[open:]
+						}
+					}
+				}
+				if _, integer := integerColumnRank[hintBase(strings.ToUpper(typ))]; integer && strings.EqualFold(e.Name, "ANY_VALUE") && db.catalog.GroupsThroughTemporaryTable(stmt) {
+					if strings.Contains(strings.ToUpper(typ), "UNSIGNED") {
+						typ = "BIGINT UNSIGNED"
+					} else {
+						typ = "BIGINT"
+					}
+				}
 				out = append(out, typ)
 			} else if typ, ok := fixedFloatAggregateType(e, lookup); ok {
 				out = append(out, typ)
@@ -335,8 +435,14 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				// NOW() is a DATETIME, CURDATE() a DATE, also with no rows
 				// to read the kind from (a COM_STMT_PREPARE probe).
 				out = append(out, typ)
+			} else if dateArithmeticString(expr, lookup) {
+				out = append(out, temporalStringDecl)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDeclFor(expr, lookup))
+			} else if mixedTimeExtreme(e, lookup) {
+				out = append(out, mixedTimeExtremeType(e, lookup))
+			} else if typ, ok := stringBranchType(e, lookup); ok {
+				out = append(out, typ) // IF(c, s, id): VARCHAR of the longest branch
 			} else if typ, ok := stringFunctionType(e, lookup); ok {
 				// CONCAT(v, c) is VARCHAR(13): CTAS columns and metadata.
 				out = append(out, typ)
@@ -346,6 +452,16 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				if typ == yearAggDecl && db.catalog.GroupsThroughTemporaryTable(stmt) {
 					// MySQL's temporary table makes MAX(YEAR(d)) a LONGLONG.
 					typ = "BIGINT UNSIGNED"
+				}
+				if typ == intUnsignedDecl && yearCall(e) {
+					typ = db.yearFunctionDecl(stmt)
+				}
+				if typ == intDecl && readsColumn(e) && db.storesInTemporaryTable(stmt) {
+					if p, ok := decimalPrecision(e, lookup, 0); ok && p < 9 {
+						// A temporary table stores MONTH(d) as an INT:
+						// SELECT DISTINCT MONTH(d) sends a LONG.
+						typ = "INT"
+					}
 				}
 				out = append(out, typ) // LENGTH(s), JSON_LENGTH(j), ...
 			} else if typ, ok := stringLiteralType(e); ok {
@@ -388,17 +504,17 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 			case "CHAR", "NCHAR", "VARCHAR":
 				// CAST(x AS CHAR[(n)]) is a VARCHAR of n characters, else of
 				// x's display length (CAST(int_col AS CHAR) is VARCHAR(11)).
-				n := e.Length
+				n, known := e.Length, e.Length > 0
 				if n <= 0 {
 					if l, ok := operandLength(e.Expr, lookup, 0); ok {
-						n = l
+						n, known = l, true // CONVERT(SPACE(NULL) USING utf8mb4) is VARCHAR(0)
 					}
 				}
 				switch {
-				case n > 0 && n <= maxVarcharChars:
+				case known && n <= maxVarcharChars:
 					out = append(out, fmt.Sprintf("VARCHAR(%d)", n))
 				case n > maxVarcharChars:
-					out = append(out, "LONGTEXT")
+					out = append(out, longTextDecl(n)) // sent with its length; CTAS: ctasCastTextType
 				default:
 					out = append(out, "")
 				}
@@ -409,6 +525,8 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				} else {
 					out = append(out, "BIGINT")
 				}
+			case "DOUBLE", "REAL":
+				out = append(out, "DOUBLE") // also over no rows (was VARCHAR)
 			case "FLOAT":
 				// Single precision, written with six digits (123457000).
 				if e.Length <= 24 {
@@ -447,10 +565,14 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 						continue
 					}
 				}
+				if typ, ok := windowValueColumnType(e, lookup); ok {
+					out = append(out, typ)
+					continue
+				}
 			}
 			switch strings.ToUpper(e.Function) {
-			case "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE":
-				// MySQL's ranking functions are BIGINT UNSIGNED.
+			case "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE", "BIT_AND", "BIT_OR", "BIT_XOR":
+				// MySQL's ranking functions and BIT_* are BIGINT UNSIGNED.
 				out = append(out, "BIGINT UNSIGNED")
 				continue
 			case "COUNT":
@@ -459,6 +581,11 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				// from: an empty result and every COM_STMT_PREPARE probe
 				// typed it VARCHAR (#70).
 				out = append(out, integerFunctionTypes["COUNT"])
+				continue
+			case "PERCENT_RANK", "CUME_DIST", "STD", "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "VARIANCE", "VAR_POP", "VAR_SAMP":
+				// DOUBLE in MySQL, also without rows (a COM_STMT_PREPARE
+				// probe typed them VARCHAR).
+				out = append(out, "DOUBLE")
 				continue
 			}
 			if scale, ok := decimalScale(expr, lookup); ok {
@@ -475,11 +602,20 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 				out = append(out, typ) // CASE of a DATE and a DATETIME
 			} else if d, ok := fixedFloatArithmeticDecimals(expr, lookup, 0); ok {
 				out = append(out, fmt.Sprintf("DOUBLE(53,%d)", d))
+			} else if dateArithmeticString(expr, lookup) {
+				out = append(out, temporalStringDecl)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDeclFor(expr, lookup))
+			} else if typ, ok := stringBranchType(expr, lookup); ok {
+				out = append(out, typ) // CASE ... THEN s ELSE id END
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
 			} else if typ, ok := integerResultType(expr, lookup); ok {
+				if typ == intDecl && readsColumn(expr) && db.storesInTemporaryTable(stmt) {
+					if p, ok := decimalPrecision(expr, lookup, 0); ok && p < 9 {
+						typ = "INT" // SELECT DISTINCT MONTH(d) + 1 sends a LONG
+					}
+				}
 				out = append(out, typ) // a = b, x IN (...), NOT x, ...
 			} else if typ, ok := stringLiteralType(expr); ok {
 				out = append(out, typ) // 'abc' is VARCHAR(3)
@@ -491,6 +627,12 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 	if len(out) != len(columns) {
 		return declaredResult{}
 	}
+	for i, typ := range out {
+		if typ == informationSchemaNullType {
+			out[i] = "" // SELECT SQL_PATH FROM information_schema.SCHEMATA
+			nullAt = append(nullAt, i)
+		}
+	}
 	var nulls []bool
 	for _, i := range nullAt {
 		if nulls == nil {
@@ -498,7 +640,89 @@ func (db *DB) declaredResultInfoWithOuter(stmt *query.SelectStmt, columns []stri
 		}
 		nulls[i] = true
 	}
-	return declaredResult{types: out, nulls: nulls, slots: slots}
+	var lengths []int
+	var holders []string
+	for j, expr := range stmt.Columns {
+		if a, ok := expr.(*query.AliasExpr); ok {
+			expr = a.Expr
+		}
+		if _, star := expr.(*query.StarExpr); star || j >= len(slots) || slots[j] >= len(out) {
+			continue
+		}
+		if w, ok := expr.(*query.WindowExpr); ok {
+			if h := windowValueHolderType(w, lookup); h != "" {
+				if holders == nil {
+					holders = make([]string, len(out))
+				}
+				holders[slots[j]] = h
+			}
+		}
+		n, ok := integerDisplayLength(expr, lookup)
+		if !ok {
+			n, ok = derivedColumnLength(expr, sources, matches)
+		}
+		if ok {
+			if lengths == nil {
+				lengths = make([]int, len(out))
+			}
+			lengths[slots[j]] = n
+		}
+	}
+	return declaredResult{types: out, nulls: nulls, slots: slots, lengths: lengths, holders: holders}
+}
+
+// windowValueHolderType is the type MySQL's prepare response gives a
+// window function returning a value of its integer or YEAR column
+// argument: the column's own type (FIRST_VALUE(tinyint_col) is a TINY,
+// LAG(int_col) a LONG), where the executed result reads the window's
+// temporary table field, an INT or BIGINT (windowValueColumnType); ""
+// for other items.
+func windowValueHolderType(e *query.WindowExpr, lookup func(qualifier, column string) string) string {
+	switch strings.ToUpper(e.Function) {
+	case "MIN", "MAX", "FIRST_VALUE", "LAST_VALUE":
+		if len(e.Args) != 1 {
+			return ""
+		}
+	case "NTH_VALUE", "LAG", "LEAD":
+		if len(e.Args) < 1 || len(e.Args) > 3 {
+			return ""
+		}
+		if len(e.Args) == 3 {
+			if _, null := e.Args[2].(*query.NullLiteral); !null {
+				return ""
+			}
+		}
+	default:
+		return ""
+	}
+	var typ string
+	switch a := e.Args[0].(type) {
+	case *query.Identifier:
+		typ = lookup("", a.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(a.Table, a.Column)
+	}
+	upper := strings.ToUpper(strings.TrimSpace(typ))
+	if upper == "" || strings.HasPrefix(upper, "\x00") || strings.Contains(upper, "ZEROFILL") {
+		return ""
+	}
+	unsigned := ""
+	if strings.Contains(upper, "UNSIGNED") {
+		unsigned = " UNSIGNED"
+	}
+	switch hintBase(upper) {
+	case "TINYINT", "BOOLEAN", "BOOL":
+		return "TINYINT" + unsigned
+	case "SMALLINT":
+		return "SMALLINT" + unsigned
+	case "MEDIUMINT":
+		return "MEDIUMINT" + unsigned
+	case "INT", "INTEGER":
+		return "INT" + unsigned
+	case "YEAR":
+		return "YEAR"
+	}
+	return ""
 }
 
 // branchColumnType is the type of IF/IFNULL/COALESCE/NULLIF/CASE whose
@@ -519,6 +743,9 @@ func branchColumnType(e query.Expression, lookup func(qualifier, column string) 
 		return "", false
 	}
 	typ := ""
+	spatial := true // IFNULL(point_col, geometry_col) is a GEOMETRY
+	integers := true
+	widest := ""
 	for _, b := range branches {
 		var t string
 		switch x := b.(type) {
@@ -529,22 +756,142 @@ func branchColumnType(e query.Expression, lookup func(qualifier, column string) 
 		default:
 			return "", false
 		}
-		if t == "" || (typ != "" && !strings.EqualFold(t, typ)) {
+		spatial = spatial && declaredHint(t) == "GEOMETRY"
+		if t == "" {
 			return "", false
 		}
-		typ = t
+		if w, ok := widerIntegerColumn(widest, t); ok && integers {
+			widest = w
+		} else {
+			integers = false
+		}
+		if typ != "" && !strings.EqualFold(t, typ) && !spatial {
+			typ = "\x00mixed"
+			continue
+		}
+		if typ == "" {
+			typ = t
+		}
+	}
+	if spatial {
+		return "GEOMETRY", true
+	}
+	if fc, ok := e.(*query.FunctionCall); ok && strings.EqualFold(fc.Name, "IFNULL") {
+		integers = false // IFNULL aggregates integer types itself (IFNULL(b, b) is a TINYINT)
+	}
+	if integers && widest != "" {
+		// IF(c, i, t) of an INT and a TINYINT is an INT, as MySQL
+		// aggregates them (it was BIGINT). Narrower ones are INT too:
+		// MySQL's metadata says TINY, but CREATE TABLE ... AS SELECT
+		// makes a function's integer column int.
+		switch hintBase(widest) {
+		case "TINYINT", "SMALLINT", "MEDIUMINT":
+			widest = strings.Replace(widest, hintBase(widest), "INT", 1)
+		}
+		return widest, true
+	}
+	if typ == "\x00mixed" {
+		return "", false
 	}
 	upper := strings.ToUpper(strings.TrimSpace(typ))
+	nullif, extreme := false, false
+	if fc, ok := e.(*query.FunctionCall); ok {
+		nullif = strings.EqualFold(fc.Name, "NULLIF")
+		extreme = strings.EqualFold(fc.Name, "GREATEST") || strings.EqualFold(fc.Name, "LEAST")
+	}
 	switch hintBase(upper) {
 	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+		if nullif {
+			// NULLIF of a temporal column is a string in MySQL, as long
+			// as the value's text.
+			kind, fsp := temporalKindFSP(upper)
+			n := map[string]int{"DATE": 10, "DATETIME": 19, "TIME": 10}[kind]
+			if fsp > 0 {
+				n += fsp + 1
+			}
+			return fmt.Sprintf("VARCHAR(%d)", n), true
+		}
 		return upper, true
 	case "ENUM", "SET":
 		hint := declaredHint(typ)
 		if open := strings.IndexByte(hint, '('); open > 0 {
+			// MySQL's metadata says CHAR, ENUM or SET, but CREATE TABLE
+			// ... AS SELECT makes the column a VARCHAR(n).
 			return "VARCHAR" + hint[open:], true
 		}
+	case "VARCHAR":
+		return upper, true // NULLIF(name, 'x') is the column's VARCHAR(n)
+	case "CHAR":
+		// IF(c, code, NULL) of a CHAR(5) is a VARCHAR(5) in CREATE TABLE
+		// ... AS SELECT (MySQL's metadata says CHAR).
+		return "VARCHAR" + strings.TrimPrefix(upper, "CHAR"), true
+	case "BINARY", "VARBINARY":
+		return "VARBINARY" + strings.TrimPrefix(strings.TrimPrefix(upper, "VAR"), "BINARY"), true
+	case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT":
+		// IF(c, body, NULL) is a LONGTEXT, sent with the TEXT type's
+		// length (a TEXT's 65,535 characters: 1,048,560 in utf8mb4
+		// results, as MySQL sends it).
+		if n, ok := declaredStringLength(upper); ok {
+			return longTextDecl(n), true
+		}
+		return "LONGTEXT", true
+	case "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB":
+		return "LONGBLOB", true
+	case "JSON":
+		if !extreme {
+			return upper, true // IF(c, j, NULL) is JSON; GREATEST(j, j) a string
+		}
+	case "FLOAT", "YEAR":
+		// IFNULL(f, f2) is a FLOAT printed with its six digits (it was a DOUBLE: 1.100000023841858), YEAR stays
+		// so. (BIT branches MySQL describes as BIT but sends as decimal
+		// text, which the BIT type's bytes would not be.)
+		return upper, true
 	}
 	return "", false
+}
+
+// widerIntegerColumn is the wider of the integer column types have and t
+// of one signedness (have "" for none), as MySQL aggregates IF/CASE/
+// COALESCE branches; ok is false when t is no integer type or the
+// signedness differs.
+func widerIntegerColumn(have, t string) (string, bool) {
+	rank := map[string]int{"TINYINT": 1, "SMALLINT": 2, "MEDIUMINT": 3, "INT": 4, "INTEGER": 4, "BIGINT": 5}
+	upper := strings.ToUpper(strings.TrimSpace(t))
+	r, ok := rank[hintBase(upper)]
+	if !ok || strings.Contains(upper, "ZEROFILL") || upper == "TINYINT(1)" {
+		return "", false
+	}
+	unsigned := strings.Contains(upper, "UNSIGNED")
+	norm := hintBase(upper)
+	if norm == "INTEGER" {
+		norm = "INT"
+	}
+	if unsigned {
+		norm += " UNSIGNED"
+	}
+	if have == "" {
+		return norm, true
+	}
+	if strings.Contains(have, "UNSIGNED") != unsigned {
+		// Signed next to unsigned merges by field type, signed, as MySQL
+		// does up to INT (IF(c, tinyint_col, int_unsigned_col) is int);
+		// BIGINT UNSIGNED next to a signed type is a DECIMAL.
+		hb := hintBase(have)
+		if hb == "INTEGER" {
+			hb = "INT"
+		}
+		if rank[hb] == 5 || r == 5 {
+			return "", false
+		}
+		if rank[hb] >= r {
+			return hb, true
+		}
+		return hintBase(norm), true
+	}
+	if rank[hintBase(have)] >= r {
+		return have, true
+	}
+	return norm, true
 }
 
 // declaredHint returns the type hint for a declared type that values are
@@ -567,6 +914,9 @@ func declaredHint(sqlType string) string {
 		}
 		return "BIGINT" // also when every value is NULL (it was VARCHAR)
 	case "TINYBLOB", "MEDIUMBLOB", "LONGBLOB":
+		if plainLongText(upper) != upper {
+			return upper // LONGBLOB(n) of a binary string function: sent with its length
+		}
 		return hintBase(upper) // sent with their byte limits, as MySQL does
 	case "BINARY", "VARBINARY":
 		// MySQL's (VAR)STRING type with the binary character set and n
@@ -578,13 +928,15 @@ func declaredHint(sqlType string) string {
 			return "BINARY(1)"
 		}
 		return "BLOB"
-	case "BLOB",
-		"GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
-		"MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
+	case "BLOB":
 		// Binary strings: the protocol sends them with the binary
 		// character set, so drivers return bytes instead of decoding
 		// them as UTF-8, and mysqldump --hex-blob writes them as 0x...
 		return "BLOB"
+	case "GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
+		"MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
+		// Spatial values: binary strings MySQL sends as its GEOMETRY type.
+		return "GEOMETRY"
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
 		// Sent as NEWDECIMAL with the column's scale ("2.50"), as MySQL
 		// does; clients and ORMs read DECIMAL as exact strings.
@@ -622,6 +974,9 @@ func declaredHint(sqlType string) string {
 		}
 		return fmt.Sprintf("CHAR(%d)", n)
 	case "TINYTEXT", "MEDIUMTEXT", "LONGTEXT":
+		if plainLongText(upper) != upper {
+			return upper // LONGTEXT(n), longTextDecl: sent with its length
+		}
 		return hintBase(upper)
 	case "TEXT":
 		return "DECLTEXT" // a declared TEXT column (protocol: BLOB type, text charset)
@@ -727,6 +1082,9 @@ func hintBase(hint string) string {
 
 // valueFitsHint reports whether a non-NULL value has the form of hint.
 func valueFitsHint(v interface{}, hint string) bool {
+	if strings.HasPrefix(hint, "BIGINT(") { // a system variable's BIGINT(n) [UNSIGNED]
+		hint = "BIGINT" + strings.TrimPrefix(hint[strings.IndexByte(hint, ')')+1:], "")
+	}
 	if hint == "BIGINT" {
 		switch v.(type) {
 		case int64, int, int32, bool:
@@ -783,7 +1141,7 @@ func valueFitsHint(v interface{}, hint string) bool {
 		}
 		return false
 	}
-	if hint == "BLOB" || hint == "TINYBLOB" || hint == "MEDIUMBLOB" || hint == "LONGBLOB" || hint == "BINARY" || hint == "VARBINARY" {
+	if hint == "BLOB" || hint == "TINYBLOB" || hint == "MEDIUMBLOB" || hint == "LONGBLOB" || hint == "BINARY" || hint == "VARBINARY" || hint == "GEOMETRY" {
 		switch v.(type) {
 		case string, []byte, interface{ String() string }:
 			return true
@@ -792,7 +1150,7 @@ func valueFitsHint(v interface{}, hint string) bool {
 	}
 	if hint == "DECIMAL" {
 		switch x := v.(type) {
-		case int64, float64, query.Decimal, uint64:
+		case int64, float64, query.Decimal, uint64, bool: // a predicate's 1/0: IFNULL(a > 0, 2.5)
 			return true
 		case string:
 			_, err := strconv.ParseFloat(x, 64)
@@ -920,6 +1278,13 @@ func (db *DB) PrepareColumns(ctx context.Context, sql string, numParams int) (ro
 		probe := *sel
 		probe.Limit = &query.NumberLiteral{Value: 0, Raw: "0"}
 		probe.Offset = nil
+		if probe.From == nil && len(probe.Joins) == 0 && probe.Where == nil && len(probe.GroupBy) == 0 && probe.Having == nil {
+			// A SELECT without FROM evaluates its items despite LIMIT 0;
+			// WHERE FALSE keeps a value that fails only when it runs
+			// (QUOTE(X'E282'), 3854) from failing the prepare, which
+			// MySQL's prepare does not evaluate.
+			probe.Where = &query.BooleanLiteral{Value: false}
+		}
 		stmt = &probe
 	}
 	rows, err = db.query(runCtx, sql, stmt, args)
@@ -933,8 +1298,12 @@ func (db *DB) PrepareColumns(ctx context.Context, sql string, numParams int) (ro
 			zeros[i] = int64(0)
 		}
 		if retry, retryErr := db.query(runCtx, sql, stmt, zeros); retryErr == nil {
+			retry.prepareProbe = true
 			return retry, nil
 		}
+	}
+	if rows != nil {
+		rows.prepareProbe = true
 	}
 	return rows, err
 }
@@ -976,6 +1345,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 	}
 	if s, ok := sameScaleBranches(expr, lookup, depth); ok {
 		return s, scaleDecimal
+	}
+	if fc, ok := expr.(*query.FunctionCall); ok && (mixedTemporalExtremeDecl(fc, lookup) || mixedTimeExtreme(fc, lookup)) {
+		return 0, scaleUnknown // a string, a DOUBLE in arithmetic
 	}
 	switch c := expr.(type) {
 	case *query.FunctionCall, *query.CaseExpr:
@@ -1029,6 +1401,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		return declaredScale(lookup(e.Table, e.Column))
 	case *query.UnaryExpr:
 		if e.Operator == query.TokenMinus || e.Operator == query.TokenPlus {
+			if query.UserDecimalOperand(e.Expr) {
+				return maxDecimalScale, scaleDecimal
+			}
 			return scaleOf(e.Expr, lookup, depth+1)
 		}
 		if e.Operator == query.TokenNot || e.Operator == query.TokenBitNot {
@@ -1056,6 +1431,14 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		// price's scale (21.00, 0.00), not each row's branch.
 		ls, lk := aggregateArgScale(e.Left, lookup, depth+1)
 		rs, rk := aggregateArgScale(e.Right, lookup, depth+1)
+		// A DECIMAL user variable has 30 decimals as an operand
+		// (query.UserDecimalOperand).
+		if query.UserDecimalOperand(e.Left) {
+			ls, lk = maxDecimalScale, scaleDecimal
+		}
+		if query.UserDecimalOperand(e.Right) {
+			rs, rk = maxDecimalScale, scaleDecimal
+		}
 		if lk == scaleUnknown || rk == scaleUnknown {
 			return 0, scaleUnknown
 		}
@@ -1075,7 +1458,7 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		case query.TokenSlash:
 			// Division is DECIMAL even of integers (7 / 2 = 3.5000):
 			// the dividend's scale plus div_precision_increment (4).
-			return min(ls+4, maxDecimalScale), scaleDecimal
+			return min(ls+catalog.DivPrecisionIncrement(), maxDecimalScale), scaleDecimal
 		}
 	case *query.SubqueryExpr:
 		// (SELECT SUM(v) FROM t) + 1 has the subquery column's scale.
@@ -1120,9 +1503,17 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 				}
 				break
 			}
+			if len(e.Args) == 1 && name == "ABS" && query.UserDecimalOperand(e.Args[0]) {
+				return maxDecimalScale, scaleDecimal
+			}
 			if len(e.Args) == 1 {
 				if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k == scaleDecimal {
 					return s, k
+				} else if k == scaleInteger {
+					// ABS(3) + d has d's scale (8.370000...), as an
+					// integer operand gives it, and MAX(n) / 2 is the
+					// DECIMAL 1.5000.
+					return 0, scaleInteger
 				}
 			}
 		case "NULLIF":
@@ -1135,7 +1526,7 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		case "AVG":
 			if len(e.Args) == 1 {
 				if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k != scaleUnknown {
-					return min(s+4, maxDecimalScale), scaleDecimal
+					return min(s+catalog.DivPrecisionIncrement(), maxDecimalScale), scaleDecimal
 				}
 			}
 		case "UNIX_TIMESTAMP":
@@ -1239,15 +1630,21 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 						return int(min(d, int64(xs), int64(maxDecimalScale))), k
 					}
 					return xs, k
+				} else if k == scaleInteger {
+					return 0, scaleInteger // ROUND(3) + d: an integer operand
 				}
 			}
 		case "COUNT":
 			return 0, scaleInteger
 		case "FLOOR", "CEIL", "CEILING":
 			// FLOOR/CEIL of an exact number is an integer (MySQL), so
-			// FLOOR(price * 100) / 100 is a DECIMAL of scale 4.
+			// FLOOR(price * 100) / 100 is a DECIMAL of scale 4; past 18
+			// digits a DECIMAL(n,0) (floorCeilDigits).
 			if len(e.Args) == 1 {
 				if _, k := scaleOf(e.Args[0], lookup, depth+1); k != scaleUnknown {
+					if n, ok := floorCeilDigits(e.Args[0], lookup, depth+1); ok && n > 18 {
+						return 0, scaleDecimal
+					}
 					return 0, scaleInteger
 				}
 			}
@@ -1261,7 +1658,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 					// strings: 1 / LEAST(0.3, 0x41) is a DOUBLE.
 					return 0, scaleUnknown
 				}
-				s, k := scaleOf(a, lookup, depth+1)
+				// An IF/CASE argument has its widest branch's scale:
+				// GREATEST(IF(c, 100, 1.0000), -1) is 100.0000.
+				s, k := aggregateArgScale(a, lookup, depth+1)
 				switch k {
 				case scaleDecimal:
 					anyDecimal = true
@@ -1276,17 +1675,28 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			if anyDecimal {
 				return best, scaleDecimal
 			}
+			if len(e.Args) > 0 {
+				// Integers: AVG(GREATEST(3, 0)) is the DECIMAL 3.0000.
+				return 0, scaleInteger
+			}
 		case "COALESCE", "IFNULL":
 			// (MySQL prints an integer branch of IF/CASE without the
 			// decimals, so those are left alone.)
 			best, kind := 0, scaleUnknown
-			allInteger := len(e.Args) > 0
+			allInteger, integers := len(e.Args) > 0, 0
 			for _, a := range e.Args {
 				s, k := scaleOf(a, lookup, depth+1)
-				if _, isNull := a.(*query.NullLiteral); k == scaleUnknown && !isNull {
+				_, isNull := a.(*query.NullLiteral)
+				if k == scaleUnknown && !isNull {
 					// A DOUBLE or string argument makes the result one:
 					// COALESCE(double_col, dec_col) is a DOUBLE (MySQL).
 					return 0, scaleUnknown
+				}
+				if isNull {
+					continue // COALESCE(NULL, 3) is an integer
+				}
+				if k == scaleInteger {
+					integers++
 				}
 				if k == scaleDecimal {
 					if s > best {
@@ -1298,7 +1708,7 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 					allInteger = false
 				}
 			}
-			if kind == scaleUnknown && allInteger {
+			if kind == scaleUnknown && allInteger && integers > 0 {
 				// IFNULL(int_col, 0) is an integer: SUM(IFNULL(x, 0)) / 1000
 				// is then DECIMAL with scale 4, as in MySQL (Matomo's
 				// sum_time_* metrics read 0 for 0.0000).
@@ -1316,8 +1726,13 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 // IF(pas.wholesale_price > 0, pas.wholesale_price, ps.wholesale_price) of
 // two DECIMAL(20,6) columns printed 5.49, not 5.490000). Branches of
 // different scales or types are left alone.
+// A set operation branch's item (SetOpItem) is a DECIMAL of its widest
+// branch, integer branches counting with scale 0 (IF(c, d, 0) is
+// DECIMAL(6,2) for a DECIMAL(6,2) d), as MySQL's temporary table column
+// holds it.
 func sameScaleBranches(expr query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
 	var branches []query.Expression
+	widest := false
 	switch e := expr.(type) {
 	case *query.CaseExpr:
 		for _, w := range e.Whens {
@@ -1326,9 +1741,11 @@ func sameScaleBranches(expr query.Expression, lookup func(qualifier, column stri
 		if e.Else != nil {
 			branches = append(branches, e.Else)
 		}
+		widest = e.SetOpItem
 	case *query.FunctionCall:
 		if strings.EqualFold(e.Name, "IF") && len(e.Args) == 3 {
 			branches = e.Args[1:]
+			widest = e.SetOpItem
 		}
 	}
 	scale, found := 0, false
@@ -1337,6 +1754,13 @@ func sameScaleBranches(expr query.Expression, lookup func(qualifier, column stri
 			continue
 		}
 		sc, k := scaleOf(b, lookup, depth+1)
+		if widest && (k == scaleDecimal || k == scaleInteger) {
+			if k == scaleDecimal {
+				found = true
+			}
+			scale = maxInt(scale, sc)
+			continue
+		}
 		if k != scaleDecimal || (found && sc != scale) {
 			return 0, false
 		}
@@ -1368,7 +1792,7 @@ func groupedAggregateWindowScale(e *query.WindowExpr, lookup func(qualifier, col
 		return 0, scaleUnknown, false
 	}
 	if fn == "AVG" {
-		return 4, scaleDecimal, true
+		return catalog.DivPrecisionIncrement(), scaleDecimal, true
 	}
 	return 0, scaleDecimal, true
 }
@@ -1379,6 +1803,9 @@ func groupedAggregateWindowScale(e *query.WindowExpr, lookup func(qualifier, col
 // (400.00; it printed 400). A row-level CASE/IF is left alone (MySQL
 // prints each row's branch as it is). NULL branches do not count.
 func aggregateArgScale(expr query.Expression, lookup func(qualifier, column string) string, depth int) (int, scaleKind) {
+	if _, lit := query.IsHexLiteral(expr); !lit && query.HexValued(expr) {
+		return 0, scaleUnknown // an IF/CASE of a binary string: AVG(IF(c, n, 0x41)) is a DOUBLE
+	}
 	var branches []query.Expression
 	switch e := expr.(type) {
 	case *query.CaseExpr:
@@ -1419,7 +1846,7 @@ func aggregateArgScale(expr query.Expression, lookup func(qualifier, column stri
 
 // declaredScale is the scale kind of a column's declared type.
 func declaredScale(sqlType string) (int, scaleKind) {
-	if sqlType == intDecl || sqlType == intUnsignedDecl || sqlType == yearAggDecl {
+	if sqlType == intDecl || sqlType == intUnsignedDecl || sqlType == yearAggDecl || sqlType == yearColumnAggDecl {
 		// An integer literal or function: AVG over a derived column of
 		// them is a DECIMAL with scale 4 (1.6667), as in MySQL.
 		return 0, scaleInteger
@@ -1537,6 +1964,11 @@ func (db *DB) setOpResultSource(u *query.UnionStmt, ctes map[string]resultSource
 func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSource) (resultSource, []bool, bool) {
 	switch s := stmt.(type) {
 	case *query.SelectStmt:
+		if inner := parenthesizedBranch(s); inner != nil {
+			// A parenthesized branch, (SELECT -5 ... LIMIT 2), is typed
+			// by its query, literals included.
+			return db.setOpBranchTypes(inner, ctes)
+		}
 		src, ok := db.derivedResultSource(s, ctes)
 		if !ok {
 			return resultSource{}, nil, false
@@ -1557,6 +1989,13 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 				// makes the column DECIMAL (commonSetOpType).
 				types[i] = "BIGINT"
 			}
+			if types[i] == "" {
+				// A string literal is VARCHAR of its length, as the
+				// top-level branches type it.
+				if t, ok := stringLiteralType(expr); ok {
+					types[i] = t
+				}
+			}
 		}
 		src.types = types
 		return src, nulls, true
@@ -1571,18 +2010,30 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 		}
 		types := make([]string, len(left.types))
 		nulls := make([]bool, len(left.types))
+		var rightLeaves [][]string
+		if isSetOpOperand(s.Right) {
+			rightLeaves = db.staticSetOpLeaves(s.Right)
+		}
 		for i := range types {
+			lt, rt := mergedSetOpSide(left.types[i], s.Left), mergedSetOpSide(right.types[i], s.Right)
+			if !leftNulls[i] && !rightNulls[i] {
+				if f, ok := foldedRightSetOpType(left.types[i], rightLeaves, i); ok {
+					types[i] = f // branches joined left to right, as MySQL does
+					continue
+				}
+			}
 			switch {
 			case leftNulls[i] && rightNulls[i]:
 				nulls[i] = true
 			case leftNulls[i]:
-				types[i] = right.types[i]
+				types[i] = setOpBesideNull(rt)
 			case rightNulls[i]:
-				types[i] = left.types[i]
-			case left.types[i] == right.types[i]:
-				types[i] = left.types[i]
+				types[i] = setOpBesideNull(lt)
+			case lt == rt:
+				types[i] = setOpSameType(lt)
 			default:
-				types[i] = commonSetOpType(left.types[i], right.types[i])
+				l, r := literalDigitsBesideDecimal(s.Left, i, lt, rt), literalDigitsBesideDecimal(s.Right, i, rt, lt)
+				types[i] = commonSetOpType(l, r)
 			}
 		}
 		return resultSource{cols: left.cols, types: types}, nulls, true
@@ -1590,7 +2041,123 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 	return resultSource{}, nil, false
 }
 
+// setOpBesideNull is the type of a set operation column whose other
+// branches are NULL: t, but a TEXT type is widened as beside itself (a
+// NULL counts as a character type there: TEXT UNION NULL is MEDIUMTEXT),
+// while an ENUM or SET stays one.
+func setOpBesideNull(t string) string {
+	if k, _, _ := setOpTypeParts(t); k == "TEXT" {
+		return commonSetOpType(t, t)
+	}
+	return t
+}
+
+// setOpSameType is the type of a set operation column whose branches
+// share type t: t, but an ENUM or SET is a VARCHAR of its display length,
+// as MySQL describes and stores it (beside a NULL branch it stays one,
+// sorted by position).
+func setOpSameType(t string) string {
+	if k, _, _ := setOpTypeParts(t); k == "ENUM" || k == "TEXT" {
+		return commonSetOpType(t, t)
+	}
+	return t
+}
+
+// literalDigitsBesideDecimal is typ, the type of column i of a set
+// operation operand, or DECIMAL(n,0) when the column is an integer
+// literal in every branch of the operand and other is a DECIMAL: MySQL
+// counts such a literal by its n digits (DECIMAL(5,2) UNION 123456 is
+// DECIMAL(8,2), not the twelve digits of an INT beside it).
+// Beside a CHAR/VARCHAR such a column is VARCHAR of the literal's text
+// length (VARCHAR(9) UNION 5 is varchar(9), not TEXT).
+func literalDigitsBesideDecimal(operand query.Statement, i int, typ, other string) string {
+	switch k, _, _ := setOpTypeParts(other); k {
+	case "DECIMAL":
+		if n, _, ok := setOpIntegerLiteralDigits(operand, i); ok {
+			return fmt.Sprintf("DECIMAL(%d,0)", n)
+		}
+	case "CHAR", "VARCHAR", "TEXT", "DATE", "DATETIME", "TIME":
+		if _, n, ok := setOpIntegerLiteralDigits(operand, i); ok {
+			if k == "CHAR" {
+				return fmt.Sprintf("CHAR(%d)", n) // 1 UNION CHAR(3) is char(3)
+			}
+			return fmt.Sprintf("VARCHAR(%d)", n)
+		}
+	}
+	return typ
+}
+
+// setOpIntegerLiteralDigits is the most digits of column i's integer
+// literals, and the longest text with a sign, when the column is one in
+// every branch of operand.
+func setOpIntegerLiteralDigits(operand query.Statement, i int) (digits, text int, ok bool) {
+	switch s := operand.(type) {
+	case *query.SelectStmt:
+		if inner := parenthesizedBranch(s); inner != nil {
+			return setOpIntegerLiteralDigits(inner, i)
+		}
+		if i >= len(s.Columns) {
+			return 0, 0, false
+		}
+		for _, item := range s.Columns[:i+1] {
+			if _, star := item.(*query.StarExpr); star {
+				return 0, 0, false // its items are not its columns
+			}
+		}
+		expr := s.Columns[i]
+		if a, isAlias := expr.(*query.AliasExpr); isAlias {
+			expr = a.Expr
+		}
+		signs := 0
+		for {
+			u, isUnary := expr.(*query.UnaryExpr)
+			if !isUnary || u.Operator != query.TokenMinus {
+				break
+			}
+			expr = u.Expr
+			signs ^= 1
+		}
+		n, isNumber := expr.(*query.NumberLiteral)
+		if !isNumber || !integerLiteral(n) {
+			return 0, 0, false
+		}
+		d := strings.TrimLeft(n.Raw, "0")
+		if d == "" {
+			d = "0"
+		}
+		return len(d), len(d) + signs, true
+	case *query.UnionStmt:
+		ld, lt, ok := setOpIntegerLiteralDigits(s.Left, i)
+		if !ok {
+			return 0, 0, false
+		}
+		rd, rt, ok := setOpIntegerLiteralDigits(s.Right, i)
+		return maxInt(ld, rd), maxInt(lt, rt), ok
+	}
+	return 0, 0, false
+}
+
 // integerLiteral reports an integer number literal, possibly negated.
+// parenthesizedBranch is the query of a parenthesized query block, which
+// the parser wraps as SELECT * FROM (query) AS __derived_n, or nil.
+func parenthesizedBranch(s *query.SelectStmt) query.Statement {
+	if s == nil || len(s.Columns) != 1 || s.From == nil || len(s.Joins) > 0 || s.Where != nil ||
+		s.GroupBy != nil || s.Having != nil || len(s.OrderBy) > 0 || s.Limit != nil || s.Offset != nil ||
+		!strings.HasPrefix(s.From.Alias, "__derived_") {
+		return nil
+	}
+	if star, ok := s.Columns[0].(*query.StarExpr); !ok || star.Table != "" {
+		return nil
+	}
+	if s.From.Subquery != nil {
+		return s.From.Subquery
+	}
+	if s.From.SubqueryStmt != nil {
+		return s.From.SubqueryStmt
+	}
+	return nil
+}
+
 func integerLiteral(e query.Expression) bool {
 	switch x := e.(type) {
 	case *query.NumberLiteral:
@@ -1602,6 +2169,23 @@ func integerLiteral(e query.Expression) bool {
 }
 
 func (db *DB) derivedResultSource(sel *query.SelectStmt, ctes map[string]resultSource) (resultSource, bool) {
+	if ctes == nil {
+		ctes = map[string]resultSource{}
+	}
+	memo := ctes[derivedMemoKey].derived
+	if memo == nil {
+		memo = map[*query.SelectStmt]derivedMemo{}
+		ctes[derivedMemoKey] = resultSource{derived: memo}
+	}
+	if m, ok := memo[sel]; ok {
+		return m.src, m.ok
+	}
+	src, ok := db.derivedResultSourceOnce(sel, ctes)
+	memo[sel] = derivedMemo{src: src, ok: ok}
+	return src, ok
+}
+
+func (db *DB) derivedResultSourceOnce(sel *query.SelectStmt, ctes map[string]resultSource) (resultSource, bool) {
 	names := make([]string, len(sel.Columns))
 	for i, expr := range sel.Columns {
 		switch e := expr.(type) {
@@ -1645,7 +2229,25 @@ func (db *DB) derivedResultSource(sel *query.SelectStmt, ctes map[string]resultS
 			types[i] = "BIGINT"
 		}
 	}
-	return resultSource{cols: names, types: types}, true
+	var lengths []int
+	if len(sel.Columns) == len(names) {
+		noColumns := func(string, string) string { return "" }
+		for i, expr := range sel.Columns {
+			if a, ok := expr.(*query.AliasExpr); ok {
+				expr = a.Expr
+			}
+			if fc, ok := expr.(*query.FunctionCall); !ok || functionDisplayLengths[strings.ToUpper(fc.Name)] == 0 {
+				continue // only functions whose length needs no column types
+			}
+			if n, ok := integerDisplayLength(expr, noColumns); ok {
+				if lengths == nil {
+					lengths = make([]int, len(names))
+				}
+				lengths[i] = n
+			}
+		}
+	}
+	return resultSource{cols: names, types: types, lengths: lengths}, true
 }
 
 // cteResultSources types the CTEs of stmt whose bodies are plain SELECTs,
@@ -1653,11 +2255,17 @@ func (db *DB) derivedResultSource(sel *query.SelectStmt, ctes map[string]resultS
 func (db *DB) cteResultSources(stmt *query.SelectStmtWithCTE) map[string]resultSource {
 	ctes := map[string]resultSource{}
 	for _, cte := range stmt.CTEs {
-		sel, ok := cte.Query.(*query.SelectStmt)
-		if !ok || cte.IsRecursive {
+		if cte.IsRecursive {
 			continue
 		}
-		src, ok := db.derivedResultSource(sel, ctes)
+		var src resultSource
+		var ok bool
+		switch q := cte.Query.(type) {
+		case *query.SelectStmt:
+			src, ok = db.derivedResultSource(q, ctes)
+		case *query.UnionStmt:
+			src, ok = db.setOpResultSource(q, ctes) // typed like a derived set operation
+		}
 		if !ok {
 			continue
 		}
@@ -1679,7 +2287,7 @@ func minMaxColumnType(fc *query.FunctionCall, lookup func(qualifier, column stri
 		return "", false // MIN(DISTINCT c) is MIN(c)
 	}
 	switch strings.ToUpper(fc.Name) {
-	case "MIN", "MAX":
+	case "MIN", "MAX", "ANY_VALUE":
 	default:
 		return "", false
 	}
@@ -1756,7 +2364,7 @@ func fixedFloatArithmeticDecimals(expr query.Expression, lookup func(qualifier, 
 		return 0, false
 	}
 	if be.Operator == query.TokenSlash {
-		return min(maxInt(ld, rd)+4, 30), true // div_precision_increment
+		return min(maxInt(ld, rd)+catalog.DivPrecisionIncrement(), 30), true
 	}
 	return maxInt(ld, rd), true
 }
@@ -1789,7 +2397,7 @@ func fixedFloatAggregateType(fc *query.FunctionCall, lookup func(qualifier, colu
 		return "", false
 	}
 	if name == "AVG" {
-		d = min(d+4, 30)
+		d = min(d+catalog.DivPrecisionIncrement(), 30)
 	}
 	return fmt.Sprintf("DOUBLE(53,%d)", d), true
 }
@@ -1834,6 +2442,9 @@ var temporalResultFunctions = map[string]bool{
 func temporalExpr(e query.Expression, lookup func(qualifier, column string) string) bool {
 	if a, ok := e.(*query.AliasExpr); ok {
 		e = a.Expr
+	}
+	if dateArithmeticString(e, lookup) {
+		return false // DATE_ADD('2024-01-01', ...) is a string
 	}
 	switch x := e.(type) {
 	case *query.FunctionCall:
@@ -1984,10 +2595,15 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		}
 		digits := strings.TrimLeft(strings.ReplaceAll(raw, ".", ""), "0")
 		if strings.Contains(raw, ".") {
-			// 0.5 is DECIMAL(1,1): integer part digits plus the fraction's.
+			// 0.5 is DECIMAL(2,1), .5 DECIMAL(1,1): the integer part's
+			// digits (a written zero counts once) plus the fraction's.
 			frac := len(raw) - strings.IndexByte(raw, '.') - 1
-			intPart := strings.TrimLeft(raw[:strings.IndexByte(raw, '.')], "0")
-			return capP(len(intPart) + frac), true
+			written := raw[:strings.IndexByte(raw, '.')]
+			intDigits := len(strings.TrimLeft(written, "0"))
+			if written != "" && intDigits == 0 {
+				intDigits = 1
+			}
+			return capP(intDigits + frac), true
 		}
 		if digits == "" {
 			return 1, true
@@ -2035,6 +2651,11 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		if e.Operator == query.TokenMinus || e.Operator == query.TokenPlus {
 			return decimalPrecision(e.Expr, lookup, depth+1)
 		}
+		if e.Operator == query.TokenNot {
+			return 1, true
+		}
+	case *query.LikeExpr, *query.InExpr, *query.BetweenExpr, *query.IsNullExpr:
+		return 1, true // truth values: AVG(s LIKE 'a') is DECIMAL(5,4)
 	case *query.BinaryExpr:
 		switch e.Operator {
 		case query.TokenEq, query.TokenNeq, query.TokenLt, query.TokenLte, query.TokenGt,
@@ -2058,7 +2679,7 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		case query.TokenSlash:
 			// MySQL: the dividend's precision plus the divisor's scale plus
 			// div_precision_increment (4): DECIMAL(5,2) / 3 is (9,6).
-			return capP(lp + rs + 4), true
+			return capP(lp + rs + catalog.DivPrecisionIncrement()), true
 		case query.TokenPercent:
 			// MySQL's Item_func_mod: the larger precision (a remainder is
 			// below the divisor): DECIMAL(5,2) % INT is DECIMAL(10,2).
@@ -2081,6 +2702,34 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		if strings.EqualFold(e.Name, "MOD") && len(e.Args) == 2 {
 			return decimalPrecision(&query.BinaryExpr{Left: e.Args[0], Operator: query.TokenPercent, Right: e.Args[1]}, lookup, depth+1)
 		}
+		switch strings.ToUpper(e.Name) {
+		case "ROUND", "TRUNCATE":
+			if len(e.Args) >= 1 {
+				if _, k := scaleOf(e.Args[0], lookup, depth+1); k == scaleInteger {
+					// A BIGINT result counts BIGINT's digits: a -
+					// ROUND(3, 3) is DECIMAL(33,12) for a DECIMAL(32,12) a.
+					return 20, true
+				}
+			}
+		case "FLOOR", "CEIL", "CEILING":
+			if len(e.Args) == 1 {
+				n, ok := floorCeilDigits(e.Args[0], lookup, depth+1)
+				if ok && n <= 18 {
+					// A BIGINT result counts BIGINT's digits: c -
+					// CEIL(0.5) is DECIMAL(23,2) for a DECIMAL(10,2) c.
+					return 20, true
+				}
+				if !ok {
+					if _, k := scaleOf(e.Args[0], lookup, depth+1); k == scaleInteger {
+						return 20, true // CEIL(int_col) is a BIGINT
+					}
+				}
+				return n, ok
+			}
+		}
+		if p, ok := integerFunctionPrecision(e); ok {
+			return p, true
+		}
 		if len(e.Args) != 1 || (e.Distinct && !distinctKeepsType(e.Name)) {
 			return 0, false
 		}
@@ -2092,7 +2741,7 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		case "SUM":
 			return capP(p + 22), true
 		case "AVG":
-			return capP(p + 4), true
+			return capP(p + catalog.DivPrecisionIncrement()), true
 		case "MIN", "MAX", "ABS":
 			return p, true
 		}
@@ -2230,8 +2879,52 @@ func commonSetOpType(a, b string) string {
 	if st := temporalDeclStatic(b); st != "" {
 		b = st
 	}
+	if t, ok := binarySetOpType(a, b); ok {
+		return t
+	}
 	ka, pa, sa := setOpTypeParts(a)
 	kb, pb, sb := setOpTypeParts(b)
+	// A temporal type beside a character type is a string of its display
+	// length (DATE 10, DATETIME(2) 22), CHAR beside a CHAR, as MySQL
+	// makes it: DATE UNION VARCHAR(3) is varchar(10).
+	// A YEAR beside a DATE, DATETIME or TIME makes both strings too
+	// (varchar(10)), and beside a number it merges as an integer of four
+	// digits taking the other integer's type (YEAR UNION TINYINT is
+	// tinyint).
+	if ka == "YEAR" && (kb == "DATE" || kb == "DATETIME" || kb == "TIME") || kb == "YEAR" && (ka == "DATE" || ka == "DATETIME" || ka == "TIME") {
+		ka, pa, sa = temporalAsCharacter(ka, pa, sa)
+		kb, pb, sb = temporalAsCharacter(kb, pb, sb)
+	}
+	// A number beside a character or temporal type is a string of its
+	// display length (INT 11, DECIMAL(6,2) 8, DOUBLE 22), CHAR beside a
+	// CHAR, the temporal side a string too: INT UNION VARCHAR(3) is
+	// varchar(11), FLOAT UNION DATE varchar(12).
+	if isNumberSetOpKind(ka) && (isCharacterSetOpKind(kb) || isTemporalSetOpKind(kb)) {
+		ka, pa, sa = numberAsCharacter(a, ka, pa, sa)
+		kb, pb, sb = temporalAsCharacter(kb, pb, sb)
+	}
+	if isNumberSetOpKind(kb) && (isCharacterSetOpKind(ka) || isTemporalSetOpKind(ka)) {
+		kb, pb, sb = numberAsCharacter(b, kb, pb, sb)
+		ka, pa, sa = temporalAsCharacter(ka, pa, sa)
+	}
+	if isCharacterSetOpKind(kb) {
+		ka, pa, sa = temporalAsCharacter(ka, pa, sa)
+	}
+	if isCharacterSetOpKind(ka) {
+		kb, pb, sb = temporalAsCharacter(kb, pb, sb)
+	}
+	switch {
+	case ka == "YEAR" && kb == "INT" && b != intDecl && b != intUnsignedDecl:
+		return yearBesideInteger(b)
+	case kb == "YEAR" && ka == "INT" && a != intDecl && a != intUnsignedDecl:
+		return yearBesideInteger(a)
+	}
+	if ka == "YEAR" {
+		ka, pa = "INT", 4
+	}
+	if kb == "YEAR" {
+		kb, pb = "INT", 4
+	}
 	switch {
 	case ka == "" || kb == "":
 		return ""
@@ -2247,17 +2940,102 @@ func commonSetOpType(a, b string) string {
 			return fmt.Sprintf("TIME(%d)", fsp)
 		}
 		return "TIME"
+	case (ka == "TIME" || ka == "DATE" || ka == "DATETIME") && (kb == "TIME" || kb == "DATE" || kb == "DATETIME"):
+		// A TIME beside a date: a DATETIME whose TIME values read on the
+		// statement's day (widenSetOpDates), as MySQL types it.
+		if fsp := maxInt(sa, sb); fsp > 0 {
+			return fmt.Sprintf("DATETIME(%d)", fsp)
+		}
+		return "DATETIME"
+	case ka == "DOUBLE" || kb == "DOUBLE":
+		if (ka == "DOUBLE" || ka == "FLOAT" || ka == "INT" || ka == "DECIMAL") && (kb == "DOUBLE" || kb == "FLOAT" || kb == "INT" || kb == "DECIMAL") {
+			return "DOUBLE"
+		}
+		return ""
+	case ka == "FLOAT" || kb == "FLOAT":
+		// MySQL's type merge, which depends on the order: FLOAT stays
+		// FLOAT beside TINYINT, SMALLINT and MEDIUMINT, and after it
+		// beside BIGINT and integer literals too; it is DOUBLE beside an
+		// INT (signed or not) or a DECIMAL, and after a BIGINT or an
+		// integer literal.
+		other, op, otherDecl, otherFirst := kb, pb, b, false
+		if kb == "FLOAT" {
+			other, op, otherDecl, otherFirst = ka, pa, a, true
+		}
+		switch other {
+		case "FLOAT":
+			return "FLOAT"
+		case "DECIMAL":
+			return "DOUBLE"
+		case "INT":
+			literal := otherDecl == intDecl || otherDecl == intUnsignedDecl
+			switch {
+			case op == 10 && !literal:
+				return "DOUBLE"
+			case otherFirst && (literal || op >= 19):
+				return "DOUBLE"
+			}
+			return "FLOAT"
+		}
+		return ""
 	case ka == "INT" && kb == "INT":
 		// Two integer types make the larger one, an integer literal
 		// counting as BIGINT (MySQL: SMALLINT with INT is int, INT with
 		// 2 bigint); the column was untyped, so AVG over it was a double.
 		if a == intDecl || a == intUnsignedDecl || b == intDecl || b == intUnsignedDecl {
+			// A BIGINT UNSIGNED beside a signed integer literal is
+			// DECIMAL(20,0): no BIGINT holds both.
+			for _, pair := range [2][2]string{{a, b}, {b, a}} {
+				if l, u := integerTypeLevel(pair[0]); l == len(integerLevelNames) && u && pair[1] == intDecl {
+					return "DECIMAL(20,0)"
+				}
+			}
 			return "BIGINT"
+		}
+		la, ua := integerTypeLevel(a)
+		lb, ub := integerTypeLevel(b)
+		if la > 0 && lb > 0 && ua != ub {
+			// Signed beside unsigned: the smallest signed type holding
+			// both (TINYINT UNSIGNED with TINYINT is SMALLINT, BIGINT
+			// UNSIGNED with BIGINT DECIMAL(20,0)), as MySQL merges them.
+			level := la
+			if ua {
+				level = la + 1
+			}
+			if other := lb + boolInt(ub); other > level {
+				level = other
+			}
+			if level > len(integerLevelNames) {
+				return "DECIMAL(20,0)"
+			}
+			return integerLevelNames[level-1]
 		}
 		if pb > pa {
 			return b
 		}
 		return a
+	case (ka == "TEXT" || kb == "TEXT") && (ka == "CHAR" || ka == "VARCHAR" || ka == "ENUM" || ka == "TEXT") && (kb == "CHAR" || kb == "VARCHAR" || kb == "ENUM" || kb == "TEXT"):
+		// A TEXT type beside character types: the text type holding the
+		// longest length in utf8mb4's four bytes a character (TEXT UNION
+		// TEXT is MEDIUMTEXT, TINYTEXT UNION VARCHAR(5) TEXT), as MySQL
+		// makes it.
+		switch bytes := int64(maxInt(pa, pb)) * 4; {
+		case bytes <= 65535:
+			return "TEXT"
+		case bytes <= 16777215:
+			return "MEDIUMTEXT"
+		}
+		return "LONGTEXT"
+	case (ka == "CHAR" || ka == "VARCHAR" || ka == "ENUM") && (kb == "CHAR" || kb == "VARCHAR" || kb == "ENUM"):
+		// Character types make the longer length, CHAR only when both
+		// are, an ENUM or SET (kind ENUM, its display length) counting as
+		// CHAR beside a CHAR and as VARCHAR otherwise (MySQL: VARCHAR(4)
+		// UNION 'z' is varchar(4), it was TEXT; SET UNION CHAR(2) is
+		// char(4), ENUM UNION the same ENUM varchar(n)).
+		if (ka == "CHAR" || kb == "CHAR") && ka != "VARCHAR" && kb != "VARCHAR" && (ka != "ENUM" || kb != "ENUM") {
+			return fmt.Sprintf("CHAR(%d)", maxInt(pa, pb))
+		}
+		return fmt.Sprintf("VARCHAR(%d)", maxInt(pa, pb))
 	case (ka == "INT" || ka == "DECIMAL") && (kb == "INT" || kb == "DECIMAL") && (ka == "DECIMAL" || kb == "DECIMAL"):
 		scale := maxInt(sa, sb)
 		digits := maxInt(pa-sa, pb-sb)
@@ -2270,13 +3048,134 @@ func commonSetOpType(a, b string) string {
 	return ""
 }
 
+// yearBesideInteger is the type of a set operation column with a YEAR
+// beside integer type t: t, as MySQL makes it, but none for a TINYINT
+// (MySQL clips the years to 127 then; the column is typed by its values).
+func yearBesideInteger(t string) string {
+	if level, _ := integerTypeLevel(t); level == 1 {
+		return ""
+	}
+	return t
+}
+
+// isNumberSetOpKind reports a number kind of setOpTypeParts.
+func isNumberSetOpKind(k string) bool {
+	return k == "INT" || k == "DECIMAL" || k == "FLOAT" || k == "DOUBLE"
+}
+
+// isTemporalSetOpKind reports a date or time kind of setOpTypeParts.
+func isTemporalSetOpKind(k string) bool {
+	return k == "DATE" || k == "DATETIME" || k == "TIME"
+}
+
+// numberAsCharacter is a number of declared type t (kind k, precision p,
+// scale s from setOpTypeParts) as the character kind ENUM (CHAR beside
+// CHAR, VARCHAR otherwise) of its display length, as MySQL counts it
+// beside a string: integers by their digits and sign (TINYINT 4, INT
+// UNSIGNED 10), DECIMAL(p,s) p plus a point and a sign, FLOAT 12,
+// DOUBLE 22.
+func numberAsCharacter(t, k string, p, s int) (string, int, int) {
+	unsigned := strings.Contains(strings.ToUpper(t), "UNSIGNED")
+	switch {
+	case t == intDecl:
+		return "ENUM", 11, 0 // an INT function: IFNULL(id, 0)
+	case t == intUnsignedDecl:
+		return "ENUM", 10, 0
+	}
+	switch k {
+	case "INT":
+		if level, uns := integerTypeLevel(t); level > 0 {
+			signed := []int{4, 6, 9, 11, 20}
+			if uns {
+				return "ENUM", []int{3, 5, 8, 10, 20}[level-1], 0
+			}
+			return "ENUM", signed[level-1], 0
+		}
+		return "ENUM", 20, 0
+	case "DECIMAL":
+		n := p
+		if s > 0 {
+			n++
+		}
+		if !unsigned {
+			n++
+		}
+		return "ENUM", n, 0
+	case "FLOAT":
+		return "ENUM", 12, 0
+	case "DOUBLE":
+		return "ENUM", 22, 0
+	}
+	return k, p, s
+}
+
+// isCharacterSetOpKind reports a character kind of setOpTypeParts.
+func isCharacterSetOpKind(k string) bool {
+	return k == "CHAR" || k == "VARCHAR" || k == "ENUM" || k == "TEXT"
+}
+
+// temporalAsCharacter is a temporal kind of setOpTypeParts as the
+// character kind ENUM (CHAR beside CHAR, VARCHAR otherwise) of its
+// display length; other kinds are returned unchanged.
+func temporalAsCharacter(k string, p, s int) (string, int, int) {
+	switch k {
+	case "YEAR":
+		return "ENUM", 4, 0
+	case "DATE":
+		return "ENUM", 10, 0
+	case "DATETIME", "TIME":
+		n := 19
+		if k == "TIME" {
+			n = 10
+		}
+		if s > 0 {
+			n += s + 1
+		}
+		return "ENUM", n, 0
+	}
+	return k, p, s
+}
+
+// integerLevelNames are the integer types by size.
+var integerLevelNames = []string{"TINYINT", "SMALLINT", "MEDIUMINT", "INT", "BIGINT"}
+
+// integerTypeLevel is a declared integer type's size (1 TINYINT ... 5
+// BIGINT, 0 for another type) and whether it is UNSIGNED.
+func integerTypeLevel(t string) (int, bool) {
+	u := strings.ToUpper(strings.TrimSpace(t))
+	base := u
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	if base == "INTEGER" {
+		base = "INT"
+	}
+	for i, n := range integerLevelNames {
+		if base == n {
+			return i + 1, strings.Contains(u, "UNSIGNED") || strings.Contains(u, "ZEROFILL")
+		}
+	}
+	return 0, false
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 // setOpTypeParts classifies a declared type for commonSetOpType: kind
 // DATE (DATE), DATETIME (DATETIME/TIMESTAMP, scale = fsp), TIME (scale =
 // fsp), INT (integer
 // types, precision = their digits) or DECIMAL (precision, scale); "" for
 // any other type.
 func setOpTypeParts(t string) (kind string, precision, scale int) {
-	if t == intDecl || t == intUnsignedDecl || t == yearAggDecl {
+	if strings.HasPrefix(t, setOpTextMarker) {
+		n, _ := strconv.Atoi(t[len(setOpTextMarker):])
+		return "TEXT", n, 0
+	}
+	if t == intDecl || t == intUnsignedDecl || t == yearAggDecl || t == yearColumnAggDecl {
 		// An integer literal or function (SELECT 1 UNION SELECT 2.5 is
 		// DECIMAL: 1.0 and 2.5).
 		return "INT", 10, 0
@@ -2289,6 +3188,9 @@ func setOpTypeParts(t string) (kind string, precision, scale int) {
 			args = args[:j]
 		}
 	}
+	if sp := strings.IndexByte(base, ' '); sp > 0 {
+		base = base[:sp] // TINYINT UNSIGNED, DOUBLE PRECISION
+	}
 	nums := func() []int {
 		var out []int
 		for _, p := range strings.Split(args, ",") {
@@ -2299,8 +3201,66 @@ func setOpTypeParts(t string) (kind string, precision, scale int) {
 		return out
 	}
 	switch base {
+	case "CHAR", "VARCHAR":
+		// Only a plain CHAR(n)/VARCHAR(n): a character set or collation
+		// of its own leaves the column to its values.
+		if n := nums(); len(n) == 1 && strings.HasSuffix(u, ")") {
+			return base, n[0], 0
+		}
+		return "", 0, 0
+	case "FLOAT", "DOUBLE", "REAL":
+		// Only the plain types (FLOAT(M,D) and DOUBLE(M,D) keep their
+		// digits, which these rules do not follow).
+		switch {
+		case u == "FLOAT" || u == "FLOAT UNSIGNED":
+			return "FLOAT", 0, 0
+		case u == "DOUBLE" || u == "REAL" || u == "DOUBLE PRECISION" || u == "DOUBLE UNSIGNED":
+			return "DOUBLE", 0, 0
+		}
+		switch n := nums(); {
+		case len(n) == 1 && base == "FLOAT":
+			if n[0] <= 24 {
+				return "FLOAT", 0, 0
+			}
+			return "DOUBLE", 0, 0
+		case len(n) == 2 && strings.HasSuffix(u, ")"):
+			// FLOAT(M,D) beside another type merges as a FLOAT
+			// (FLOAT UNION FLOAT(5,2) is float).
+			if base == "FLOAT" {
+				return "FLOAT", 0, 0
+			}
+			return "DOUBLE", 0, 0
+		}
+		return "", 0, 0
+	case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT":
+		// Only the plain types, by their length in characters (a
+		// character set or collation of its own leaves the column to its
+		// values). LONGTEXT's length passes an int on 32 bits: capped.
+		if base == "LONGTEXT" && plainLongText(u) != u {
+			if n, ok := typeLength(u); ok {
+				return "TEXT", n, 0 // a string function's longTextDecl
+			}
+		}
+		if u != base {
+			return "", 0, 0
+		}
+		return "TEXT", map[string]int{"TINYTEXT": 255, "TEXT": 65535, "MEDIUMTEXT": 16777215, "LONGTEXT": 1 << 30}[base], 0
+	case "ENUM", "SET":
+		// A VARCHAR of its display length (ENUM('a','bb') UNION v2 is
+		// varchar(2)), unless it names a collation of its own.
+		if strings.HasSuffix(u, ")") {
+			hint := declaredHint(t)
+			if open := strings.IndexByte(hint, '('); open > 0 {
+				if n, err := strconv.Atoi(strings.TrimSuffix(hint[open+1:], ")")); err == nil {
+					return "ENUM", n, 0
+				}
+			}
+		}
+		return "", 0, 0
 	case "DATE":
 		return "DATE", 0, 0
+	case "YEAR":
+		return "YEAR", 4, 0
 	case "DATETIME", "TIMESTAMP":
 		if n := nums(); len(n) == 1 {
 			return "DATETIME", 0, n[0]
@@ -2328,6 +3288,24 @@ func setOpTypeParts(t string) (kind string, precision, scale int) {
 		return "DECIMAL", 10, 0
 	}
 	return "", 0, 0
+}
+
+// withoutTextColumns is types with the columns text marks left out
+// (types itself when text marks none of them), for widenSetOpDates.
+func withoutTextColumns(types []string, text []bool) []string {
+	var out []string
+	for i := range types {
+		if i < len(text) && text[i] && types[i] != "" {
+			if out == nil {
+				out = append([]string(nil), types...)
+			}
+			out[i] = ""
+		}
+	}
+	if out == nil {
+		return types
+	}
+	return out
 }
 
 // widenSetOpDates rewrites DATE values of a set operation column typed
@@ -2496,7 +3474,7 @@ const (
 	paramTypesKey  = "\x00params"
 )
 
-// declaredResultTypesForArgs is declaredResultTypes with the statement's
+// declaredResultTypesForArgs is declaredResultTypesWith with the statement's
 // bound arguments: integer arguments type their placeholders.
 func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []string, args []interface{}) declaredResult {
 	var ctes map[string]resultSource
@@ -2519,7 +3497,35 @@ func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []strin
 			ctes[paramTypesKey].types[i] = "DECIMAL(65,30)" // a decimal string in arithmetic
 		}
 	}
-	return db.declaredResultInfo(stmt, columns, ctes)
+	res := db.declaredResultInfo(stmt, columns, ctes)
+	// A bare placeholder bound to a DECIMAL is the value with its own
+	// digits (SELECT ? of a DECIMAL user variable 1.50 is 1.50), the
+	// DECIMAL(65,30) type being an operand's.
+	for j, item := range stmt.Columns {
+		if a, ok := item.(*query.AliasExpr); ok {
+			item = a.Expr
+		}
+		ph, ok := item.(*query.PlaceholderExpr)
+		if !ok || ph.Index < 0 || ph.Index >= len(args) {
+			continue
+		}
+		d, ok := args[ph.Index].(query.Decimal)
+		if !ok {
+			continue
+		}
+		slot := j
+		if j < len(res.slots) {
+			slot = res.slots[j]
+		}
+		if slot < len(res.types) && res.types[slot] == "DECIMAL(65,30)" {
+			frac := 0
+			if dot := strings.IndexByte(string(d), '.'); dot >= 0 {
+				frac = len(d) - dot - 1
+			}
+			res.types[slot] = fmt.Sprintf("DECIMAL(65,%d)", frac)
+		}
+	}
+	return res
 }
 
 // temporalFSP is the fractional-second precision of a DATETIME(n),
@@ -2821,4 +3827,502 @@ func unixTimestampSixDecimals(typ string) bool {
 		}
 	}
 	return false
+}
+
+// floorCeilDigits is the digits of FLOOR/CEIL of a DECIMAL arg, as MySQL
+// counts them: its integer digits, one more when it has a fraction (the
+// carry). Past 18 the result is a DECIMAL(n,0), else a BIGINT.
+func floorCeilDigits(arg query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	s, k := scaleOf(arg, lookup, depth)
+	if k != scaleDecimal {
+		return 0, false
+	}
+	p, ok := decimalPrecision(arg, lookup, depth)
+	if !ok {
+		return 0, false
+	}
+	n := p - s
+	if s > 0 {
+		n++
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n, true
+}
+
+// yearFunctionDecl is the declared type of a YEAR(x) select item: MySQL
+// 8.4 sends a YEAR without ZEROFILL (Connector/J reads it as a date),
+// an INT UNSIGNED when a temporary table holds the rows (DISTINCT, a
+// grouping through one, a window); next to aggregates without GROUP BY
+// it stays a YEAR.
+func (db *DB) yearFunctionDecl(stmt *query.SelectStmt) string {
+	if stmt == nil {
+		return intUnsignedDecl
+	}
+	if db.storesInTemporaryTable(stmt) {
+		return "INT UNSIGNED"
+	}
+	return yearAggDecl
+}
+
+// integerFunctionDigits are the decimal digits MySQL 8.4 gives an
+// integer function's result (its display length less a signed one's
+// sign), which DECIMAL results of it build on: AVG(MONTH(d)) is
+// DECIMAL(6,4), SUM(LENGTH(s)) DECIMAL(31,0).
+var integerFunctionDigits = map[string]int{
+	"LENGTH": 9, "CHAR_LENGTH": 9, "CHARACTER_LENGTH": 9, "OCTET_LENGTH": 9, "BIT_LENGTH": 9,
+	"LOCATE": 10, "INSTR": 10, "POSITION": 10, "FIELD": 2, "FIND_IN_SET": 2, "ASCII": 2,
+	"DATEDIFF": 8, "TO_DAYS": 7, "YEAR": 4, "MONTH": 2, "DAY": 2, "DAYOFMONTH": 2,
+	"DAYOFWEEK": 1, "DAYOFYEAR": 3, "WEEKDAY": 1, "WEEK": 2, "WEEKOFYEAR": 2, "YEARWEEK": 6,
+	"QUARTER": 1, "HOUR": 3, "MINUTE": 2, "SECOND": 2, "STRCMP": 1, "ISNULL": 1,
+	"REGEXP_LIKE": 1, "INTERVAL": 2, "XOR": 1, "MEMBER_OF": 1, "CRC32": 10,
+	"JSON_SCHEMA_VALID": 1, "IS_IPV4": 1, "IS_IPV6": 1, "IS_IPV4_COMPAT": 1,
+	"IS_IPV4_MAPPED": 1, "IS_UUID": 1, "INET_ATON": 21, "TIME_TO_SEC": 9,
+}
+
+// integerFunctionPrecision is the decimal precision of an integer
+// function's result: its digits, or 20 for MySQL's BIGINT functions
+// (JSON_LENGTH, TO_SECONDS, TIMESTAMPDIFF, ...).
+func integerFunctionPrecision(fc *query.FunctionCall) (int, bool) {
+	name := strings.ToUpper(fc.Name)
+	if name == "COUNT" || strings.HasPrefix(name, "BIT_") && name != "BIT_COUNT" && name != "BIT_LENGTH" {
+		return 0, false
+	}
+	if p, ok := integerFunctionDigits[name]; ok {
+		return p, true
+	}
+	if integerFunctionTypes[name] == "BIGINT" {
+		return 20, true
+	}
+	return 0, false
+}
+
+// readsColumn reports an expression reading a column: a constant one
+// (1 + 1, MONTH(NOW())) is no field of MySQL's temporary table and keeps
+// its BIGINT.
+func readsColumn(e query.Expression) bool {
+	found := false
+	visitUpsertColumns(e, func(string, string) { found = true })
+	return found
+}
+
+// storesInTemporaryTable reports a SELECT whose rows MySQL 8.4 keeps in
+// a temporary table before sending them (DISTINCT, a GROUP BY grouping
+// through one, window functions), which stores small integer results as
+// INT columns.
+func (db *DB) storesInTemporaryTable(stmt *query.SelectStmt) bool {
+	if stmt == nil {
+		return false
+	}
+	if stmt.Distinct || (len(stmt.GroupBy) > 0 && db.catalog.GroupsThroughTemporaryTable(stmt)) {
+		return true
+	}
+	for _, col := range stmt.Columns {
+		if query.ExprContainsWindow(col) {
+			return true
+		}
+	}
+	return false
+}
+
+// windowValueColumnType is the type MySQL 8.4 gives a window function
+// returning one of its argument's values (MIN, MAX, FIRST_VALUE,
+// LAST_VALUE, NTH_VALUE, LAG and LEAD without a default) of a plain
+// column, which its window buffer stores: integers narrower than INT as
+// INT and the others as BIGINT, YEAR as INT UNSIGNED, CHAR, ENUM and SET
+// as VARCHAR of their display length, temporal, text, binary, JSON and
+// floating-point columns as declared. Over no rows (an empty result, a
+// COM_STMT_PREPARE probe) these were VARCHAR(16383), and MAX of a
+// TIMESTAMP(3) or TIME(2) a DECIMAL.
+func windowValueColumnType(e *query.WindowExpr, lookup func(qualifier, column string) string) (string, bool) {
+	if fn := strings.ToUpper(e.Function); (fn == "LAG" || fn == "LEAD") && len(e.Args) == 3 {
+		bare := *e
+		bare.Args = e.Args[:2]
+		base, ok := windowValueColumnType(&bare, lookup)
+		if !ok {
+			return "", false
+		}
+		if s, isStr := e.Args[2].(*query.StringLiteral); isStr && !s.Hex && s.Introducer == "" {
+			// An integer column beside a string default is a VARCHAR of
+			// the column's display length (LAG(int_col, 1, 'x') is
+			// VARCHAR(11)).
+			var colType string
+			switch a := e.Args[0].(type) {
+			case *query.Identifier:
+				colType = lookup("", a.Name)
+			case *query.QualifiedIdentifier:
+				colType = lookup(a.Table, a.Column)
+			}
+			if !strings.Contains(strings.ToUpper(colType), "UNSIGNED") {
+				if n, isInt := signedIntegerLength(colType); isInt {
+					return "VARCHAR(" + strconv.Itoa(maxInt(n, utf8.RuneCountInString(s.Value))) + ")", true
+				}
+			}
+		}
+		return lagDefaultType(base, e.Args[2])
+	}
+	switch strings.ToUpper(e.Function) {
+	case "MIN", "MAX", "FIRST_VALUE", "LAST_VALUE":
+		if len(e.Args) != 1 {
+			return "", false
+		}
+	case "NTH_VALUE", "LAG", "LEAD":
+		if len(e.Args) < 1 || len(e.Args) > 2 {
+			return "", false
+		}
+	default:
+		return "", false
+	}
+	var typ string
+	switch a := e.Args[0].(type) {
+	case *query.Identifier:
+		typ = lookup("", a.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(a.Table, a.Column)
+	}
+	if typ == "" || strings.HasPrefix(typ, "\x00") {
+		return "", false
+	}
+	upper := strings.ToUpper(strings.TrimSpace(typ))
+	unsigned := ""
+	if strings.Contains(upper, "UNSIGNED") || strings.Contains(upper, "ZEROFILL") {
+		unsigned = " UNSIGNED"
+	}
+	switch hintBase(upper) {
+	case "TINYINT", "SMALLINT", "MEDIUMINT", "BOOLEAN", "BOOL":
+		return "INT" + unsigned, true
+	case "INT", "INTEGER", "BIGINT":
+		return "BIGINT" + unsigned, true
+	case "YEAR":
+		return "INT UNSIGNED", true
+	case "ENUM", "SET", "CHAR":
+		hint := declaredHint(typ)
+		if open := strings.IndexByte(hint, '('); open > 0 {
+			return "VARCHAR" + hint[open:], true
+		}
+	case "DATE", "DATETIME", "TIMESTAMP", "TIME", "VARCHAR", "VARBINARY",
+		"TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT", "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB",
+		"JSON", "DOUBLE", "REAL", "FLOAT":
+		return typ, true
+	}
+	return "", false
+}
+
+// lagDefaultType is the type of LAG/LEAD of a column of type base with
+// the default d, as MySQL aggregates the two: NULL keeps it, a string
+// default makes a character or date column a VARCHAR of the longer
+// length (LAG(s, 1, 'zz') of a VARCHAR(10) is VARCHAR(10), of a DATE
+// VARCHAR(10)), a number keeps a DOUBLE or integer column's type
+// (LAG(f, 1, 0) is a DOUBLE; it was BIGINT). Other pairs are false.
+func lagDefaultType(base string, d query.Expression) (string, bool) {
+	upper := strings.ToUpper(base)
+	switch x := d.(type) {
+	case *query.NullLiteral:
+		return base, true
+	case *query.StringLiteral:
+		if x.Hex || x.Introducer != "" {
+			return "", false
+		}
+		n := utf8.RuneCountInString(x.Value)
+		length := 0
+		switch hintBase(upper) {
+		case "VARCHAR":
+			length, _ = typeLength(upper)
+		case "DATE":
+			length = 10
+		case "DATETIME", "TIMESTAMP":
+			length = 19
+			if p, ok := typeLength(upper); ok && p > 0 {
+				length += p + 1
+			}
+		default:
+			return "", false
+		}
+		return "VARCHAR(" + strconv.Itoa(maxInt(length, n)) + ")", true
+	case *query.NumberLiteral:
+		switch hintBase(upper) {
+		case "DOUBLE", "REAL":
+			return base, true
+		case "INT", "BIGINT":
+			if !strings.ContainsAny(x.Raw, ".eE") {
+				return base, true
+			}
+		}
+	}
+	return "", false
+}
+
+// mixedTemporalExtremeDecl reports GREATEST/LEAST of a DATE/DATETIME/
+// TIMESTAMP column and a non-temporal argument: MySQL's result is a
+// string of the chosen argument, a DOUBLE in arithmetic
+// (GREATEST(2.5, d) + 0 is 20240131000000, without the 2.5's digit).
+func mixedTemporalExtremeDecl(fc *query.FunctionCall, lookup func(qualifier, column string) string) bool {
+	if n := strings.ToUpper(fc.Name); n != "GREATEST" && n != "LEAST" {
+		return false
+	}
+	date, other := false, false
+	for _, a := range fc.Args {
+		var typ string
+		switch c := a.(type) {
+		case *query.NullLiteral:
+			continue
+		case *query.Identifier:
+			typ = lookup("", c.Name)
+		case *query.QualifiedIdentifier:
+			typ = lookup(c.Table, c.Column)
+		default:
+			if temporalExpr(a, lookup) {
+				return false
+			}
+			other = true
+			continue
+		}
+		switch hintBase(strings.ToUpper(typ)) {
+		case "DATE", "DATETIME", "TIMESTAMP":
+			date = true
+		case "TIME":
+			return false
+		default:
+			other = true
+		}
+	}
+	return date && other
+}
+
+// mixedTimeExtreme reports GREATEST/LEAST of a TIME argument (a TIME
+// column or expression) and other values, no DATE/DATETIME/TIMESTAMP
+// among them: MySQL compares them as strings and returns the chosen argument's
+// text, a VARCHAR (LEAST(TIME'00:00:00.0000', 0) is '0', not 0.0000).
+func mixedTimeExtreme(fc *query.FunctionCall, lookup func(qualifier, column string) string) bool {
+	if n := strings.ToUpper(fc.Name); n != "GREATEST" && n != "LEAST" {
+		return false
+	}
+	timeArg, number := false, false
+	for _, a := range fc.Args {
+		if _, ok := a.(*query.NullLiteral); ok {
+			continue
+		}
+		var typ string
+		switch c := a.(type) {
+		case *query.Identifier:
+			typ = lookup("", c.Name)
+		case *query.QualifiedIdentifier:
+			typ = lookup(c.Table, c.Column)
+		default:
+			typ = staticTemporalType(a, lookup, 0)
+		}
+		switch hintBase(strings.ToUpper(typ)) {
+		case "TIME":
+			timeArg = true
+			continue
+		case "DATE", "DATETIME", "TIMESTAMP", "YEAR":
+			return false
+		}
+		number = true // a number or string: compared as text
+	}
+	return timeArg && number
+}
+
+// mixedTimeExtremeType is mixedTimeExtreme's VARCHAR, as long as its
+// longest argument's text (a TIME(fsp) is 10 characters, plus fsp + 1).
+func mixedTimeExtremeType(fc *query.FunctionCall, lookup func(qualifier, column string) string) string {
+	n := 1
+	for _, a := range fc.Args {
+		l := 0
+		var typ string
+		switch c := a.(type) {
+		case *query.NullLiteral:
+			continue
+		case *query.Identifier:
+			typ = lookup("", c.Name)
+		case *query.QualifiedIdentifier:
+			typ = lookup(c.Table, c.Column)
+		default:
+			typ = staticTemporalType(a, lookup, 0)
+		}
+		if hintBase(strings.ToUpper(typ)) == "TIME" {
+			l = 10
+			if fsp, kind := declaredScale(typ); kind == scaleDecimal && fsp > 0 {
+				l += fsp + 1
+			}
+		} else if m, ok := operandLength(a, lookup, 0); ok {
+			l = m
+		}
+		if l > n {
+			n = l
+		}
+	}
+	return "VARCHAR(" + strconv.Itoa(n) + ")"
+}
+
+// setOpTextMarker starts the type commonSetOpType is given for a side
+// that is itself a set operation whose column is a TEXT type: the text
+// type of that length in characters (setOpTypeParts). MySQL types a set
+// operation's column once over all its branches, from their longest
+// length in characters, so (TEXT UNION VARCHAR) UNION CHAR is MEDIUMTEXT
+// (65,535 characters) where MEDIUMTEXT UNION CHAR is LONGTEXT.
+const setOpTextMarker = "\x00set-op-text:"
+
+// mergedSetOpSide is t, the type of a column of set operation operand
+// side, or for a side that is a set operation of a TEXT-type column the
+// marker of its length in characters: up to 16,383 for TEXT (its
+// branches' longest character type), 65,535 for MEDIUMTEXT (a TEXT
+// branch's) and 16,777,215 for LONGTEXT.
+func mergedSetOpSide(t string, side query.Statement) string {
+	if !isSetOpOperand(side) {
+		return t
+	}
+	chars := map[string]int{"TEXT": 16383, "MEDIUMTEXT": 65535, "LONGTEXT": 16777215}[strings.ToUpper(strings.TrimSpace(t))]
+	if chars == 0 {
+		return t
+	}
+	return setOpTextMarker + strconv.Itoa(chars)
+}
+
+// isSetOpOperand reports a set operation, parenthesized or not.
+func isSetOpOperand(s query.Statement) bool {
+	switch x := s.(type) {
+	case *query.UnionStmt:
+		return true
+	case *query.SelectStmt:
+		if inner := parenthesizedBranch(x); inner != nil {
+			return isSetOpOperand(inner)
+		}
+	}
+	return false
+}
+
+// binarySetOpParts reads a binary string type: BINARY or VARBINARY of
+// its length, or BLOB of its type's length, in bytes.
+func binarySetOpParts(t string) (string, int) {
+	u := strings.ToUpper(strings.TrimSpace(t))
+	switch u {
+	case "TINYBLOB":
+		return "BLOB", 255
+	case "BLOB":
+		return "BLOB", 65535
+	case "MEDIUMBLOB":
+		return "BLOB", 16777215
+	case "LONGBLOB":
+		return "BLOB", 1<<31 - 1
+	}
+	for _, k := range []string{"VARBINARY", "BINARY"} {
+		if strings.HasPrefix(u, k+"(") && strings.HasSuffix(u, ")") {
+			if n, err := strconv.Atoi(u[len(k)+1 : len(u)-1]); err == nil {
+				return k, n
+			}
+		}
+	}
+	return "", 0
+}
+
+// binarySetOpType is the type of a set operation column with a binary
+// string type on side a or b (ok false without one), as MySQL makes it:
+// binary, as long in bytes as the longest side, a character or TEXT
+// side counting four bytes a character and a number or temporal side its
+// display length; a BLOB of that length beside a BLOB or TEXT type,
+// BINARY when both are fixed (BINARY, CHAR), else VARBINARY (VARBINARY(10)
+// UNION VARCHAR(9) is varbinary(36), TINYBLOB UNION TINYTEXT blob).
+func binarySetOpType(a, b string) (string, bool) {
+	ka, la := binarySetOpParts(a)
+	kb, lb := binarySetOpParts(b)
+	if ka == "" && kb == "" {
+		return "", false
+	}
+	side := func(t, k string, l int) (string, int, bool) {
+		if k != "" {
+			return k, l, true
+		}
+		kind, p, s := setOpTypeParts(t)
+		switch {
+		case kind == "CHAR" || kind == "VARCHAR" || kind == "ENUM" || kind == "TEXT":
+			return kind, p * 4, true
+		case kind == "YEAR":
+			return "VARCHAR", 4, true
+		case isNumberSetOpKind(kind):
+			_, n, _ := numberAsCharacter(t, kind, p, s)
+			return "VARCHAR", n, true
+		case isTemporalSetOpKind(kind):
+			_, n, _ := temporalAsCharacter(kind, p, s)
+			return "VARCHAR", n, true
+		}
+		return "", 0, false
+	}
+	ka, la, okA := side(a, ka, la)
+	kb, lb, okB := side(b, kb, lb)
+	if !okA || !okB {
+		return "", true
+	}
+	n := maxInt(la, lb)
+	blob := func(k string) bool { return k == "BLOB" || k == "TEXT" }
+	fixed := func(k string) bool { return k == "BINARY" || k == "CHAR" }
+	switch {
+	case blob(ka) || blob(kb):
+		switch {
+		case n <= 255:
+			return "TINYBLOB", true
+		case n <= 65535:
+			return "BLOB", true
+		case n <= 16777215:
+			return "MEDIUMBLOB", true
+		}
+		return "LONGBLOB", true
+	case fixed(ka) && fixed(kb):
+		return fmt.Sprintf("BINARY(%d)", n), true
+	}
+	return fmt.Sprintf("VARBINARY(%d)", n), true
+}
+
+// derivedColumnLength is the display length a column reference keeps from
+// the derived table it reads (t.c of (SELECT COUNT(*) AS c ...) t is 21),
+// or false.
+func derivedColumnLength(e query.Expression, sources []resultSource, matches func(resultSource, string) bool) (int, bool) {
+	var qualifier, column string
+	switch x := e.(type) {
+	case *query.Identifier:
+		column = x.Name
+	case *query.QualifiedIdentifier:
+		qualifier, column = x.Table, x.Column
+	default:
+		return 0, false
+	}
+	found, n := 0, 0
+	for _, s := range sources {
+		if !matches(s, qualifier) {
+			continue
+		}
+		for i, c := range s.cols {
+			if strings.EqualFold(c, column) {
+				found++
+				if i < len(s.lengths) {
+					n = s.lengths[i]
+				}
+			}
+		}
+	}
+	return n, found == 1 && n > 0
+}
+
+// zeroHybridTimes gives the TIME values of a branch's hybrid items in a
+// column typed DATETIME the zero date-time, as MySQL stores them
+// (catalog.HybridTimeAsDatetime); base is the rows of the combination
+// before the branch's.
+func zeroHybridTimes(rows [][]interface{}, hybrid []bool, declTypes, columns []string, base int) {
+	for i, h := range hybrid {
+		if !h || i >= len(declTypes) || i >= len(columns) {
+			continue
+		}
+		kind, _, fsp := setOpTypeParts(declTypes[i])
+		if kind != "DATETIME" {
+			continue
+		}
+		for r, row := range rows {
+			if i < len(row) {
+				if out, ok := catalog.HybridTimeAsDatetime(row[i], columns[i], base+r+1, fsp); ok {
+					row[i] = out
+				}
+			}
+		}
+	}
 }

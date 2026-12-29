@@ -162,9 +162,24 @@ func (c *Catalog) registerInformationSchemaTables(stmt *query.SelectStmt) (func(
 	return cleanup, nil
 }
 
+// SessionStatusReader is implemented by a bound user variable store (the
+// engine's session) that counts some status variables itself
+// (SESSION_STATUS: Questions, the Com_* counters).
+type SessionStatusReader interface {
+	SessionStatus(name string) (int64, bool)
+}
+
+func sessionStatusValue(session SessionStatusReader, table, name string) (int64, bool) {
+	if session == nil || table != "session_status" {
+		return 0, false
+	}
+	return session.SessionStatus(name)
+}
+
 // SetStatusProvider sets the source of information_schema.GLOBAL_STATUS
+// and SESSION_STATUS (fn(true) for GLOBAL_STATUS)
 // and SESSION_STATUS (SHOW STATUS): name/value pairs, sorted by name.
-func (c *Catalog) SetStatusProvider(fn func() [][2]string) {
+func (c *Catalog) SetStatusProvider(fn func(global bool) [][2]string) {
 	c.statusProvider.Store(fn)
 }
 
@@ -183,13 +198,16 @@ var ServerPlugins = []ServerPlugin{
 }
 
 // informationSchemaTableNames lists the information_schema tables served.
+// The status, variable and thread tables are performance_schema's in MySQL
+// 8.4 (served under information_schema for it), so TABLES does not list
+// them here.
 var informationSchemaTableNames = []string{
 	"character_sets", "check_constraints", "collation_character_set_applicability", "collations",
-	"column_statistics", "columns", "engines", "events", "files", "global_status", "global_variables",
-	"innodb_trx", "key_column_usage", "keywords",
+	"column_statistics", "columns", "engines", "events", "files",
+	"innodb_indexes", "innodb_tables", "innodb_trx", "key_column_usage", "keywords",
 	"parameters", "partitions", "plugins", "processlist", "referential_constraints", "routines",
-	"schemata", "session_status", "session_variables", "st_geometry_columns", "statistics",
-	"table_constraints", "tables", "threads", "triggers", "view_table_usage", "views",
+	"schemata", "st_geometry_columns", "st_units_of_measure", "statistics",
+	"table_constraints", "tables", "triggers", "view_table_usage", "views",
 	"user_privileges", "schema_privileges", "table_privileges", "column_privileges",
 }
 
@@ -222,12 +240,12 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 	add := func(row ...interface{}) { rs.rows = append(rs.rows, row) }
 	switch table {
 	case "schemata":
-		rs.columns = []string{"CATALOG_NAME", "SCHEMA_NAME", "DEFAULT_CHARACTER_SET_NAME", "DEFAULT_COLLATION_NAME", "SQL_PATH"}
+		rs.columns = []string{"CATALOG_NAME", "SCHEMA_NAME", "DEFAULT_CHARACTER_SET_NAME", "DEFAULT_COLLATION_NAME", "SQL_PATH", "DEFAULT_ENCRYPTION"}
 		for _, name := range c.databaseNamesLocked(schema) {
 			if name == "information_schema" {
-				add(informationSchemaCatalog, name, "utf8mb3", "utf8mb3_general_ci", nil)
+				add(informationSchemaCatalog, name, "utf8mb3", "utf8mb3_general_ci", nil, "NO")
 			} else {
-				add(informationSchemaCatalog, name, collationCharset(c.DatabaseCollation()), c.DatabaseCollation(), nil)
+				add(informationSchemaCatalog, name, collationCharset(c.DatabaseCollation()), c.DatabaseCollation(), nil, "NO")
 			}
 		}
 	case "tables":
@@ -267,7 +285,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			add(informationSchemaCatalog, schema, name, "VIEW", nil, nil, nil, nil, nil, nil, nil, nil, nil,
 				nil, nil, nil, nil, nil, nil, nil, "VIEW")
 		}
-		for _, name := range informationSchemaTableNames {
+		for _, name := range append(append([]string(nil), informationSchemaTableNames...), informationSchemaMoreTables...) {
 			add(informationSchemaCatalog, "information_schema", strings.ToUpper(name), "SYSTEM VIEW", nil, int64(10),
 				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "utf8mb3_general_ci", nil, "", "")
 		}
@@ -320,7 +338,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					}
 					add(informationSchemaCatalog, schema, name, colName, int64(i+1), def, ci.nullable, ci.dataType,
 						ci.charLen, octetLengthForCharset(ci.dataType, ci.charLen, ci.charset), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
-						"", "", "select", o.col.Comment, "", nil)
+						"", "", "select,insert,update,references", o.col.Comment, "", nil)
 					continue
 				}
 				if typed {
@@ -331,13 +349,13 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					if ci, def, ok := viewExprColumn(viewDef, item, colName, bound.Types[i], i < len(bound.NotNull) && bound.NotNull[i]); ok {
 						add(informationSchemaCatalog, schema, name, colName, int64(i+1), def, ci.nullable, ci.dataType,
 							ci.charLen, octetLengthForCharset(ci.dataType, ci.charLen, ci.charset), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
-							"", "", "select", "", "", nil)
+							"", "", "select,insert,update,references", "", "", nil)
 						continue
 					}
 				}
 				add(informationSchemaCatalog, schema, name, colName, int64(i+1), nil, "YES", "text",
 					int64(65535), int64(65535), nil, nil, nil, "utf8mb4", DefaultCollation, "text",
-					"", "", "select", "", "", nil)
+					"", "", "select,insert,update,references", "", "", nil)
 			}
 		}
 	case "statistics":
@@ -473,12 +491,13 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "VIEW_DEFINITION", "CHECK_OPTION",
 			"IS_UPDATABLE", "DEFINER", "SECURITY_TYPE", "CHARACTER_SET_CLIENT", "COLLATION_CONNECTION"}
 		for _, name := range c.sortedViewNames() {
+			client, connection := c.creationCharsetLocked("view:" + name)
 			updatable := "NO"
 			if c.viewUpdatableLocked(name, 0) {
 				updatable = "YES"
 			}
 			add(informationSchemaCatalog, schema, name, c.viewDefinitionLocked(name, schema), viewCheckOptionKind(c.viewSQL[name]), updatable,
-				"root@localhost", viewSecurity(c.viewSQL[name]), "utf8mb4", c.DatabaseCollation())
+				"root@localhost", viewSecurity(c.viewSQL[name]), client, connection)
 		}
 	case "view_table_usage":
 		// The tables and views each view's query names (subqueries too;
@@ -554,35 +573,58 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 	case "collations":
 		rs.columns = []string{"COLLATION_NAME", "CHARACTER_SET_NAME", "ID", "IS_DEFAULT", "IS_COMPILED", "SORTLEN", "PAD_ATTRIBUTE"}
 		utf8mb4Default := c.utf8mb4DefaultCollation()
-		for _, name := range c.reportedCollations() {
+		for _, coll := range c.reportedCollations() {
 			isDefault := ""
-			if name == utf8mb4Default {
+			if coll.isDefault && coll.charset != "utf8mb4" || coll.name == utf8mb4Default {
 				isDefault = "Yes"
 			}
-			pad := "NO PAD"
-			if !strings.Contains(name, "_0900_") {
-				pad = "PAD SPACE"
+			pad := "PAD SPACE"
+			if coll.noPad {
+				pad = "NO PAD"
 			}
-			add(name, collationCharset(name), mysqlCollationIDs[name], isDefault, "Yes", int64(1), pad)
+			var id interface{}
+			if coll.id > 0 {
+				id = coll.id
+			}
+			add(coll.name, coll.charset, id, isDefault, "Yes", coll.sortLen, pad)
 		}
 	case "collation_character_set_applicability":
 		rs.columns = []string{"COLLATION_NAME", "CHARACTER_SET_NAME"}
-		for _, name := range c.reportedCollations() {
-			add(name, collationCharset(name))
+		for _, coll := range c.reportedCollations() {
+			add(coll.name, coll.charset)
+		}
+	case "st_units_of_measure":
+		rs.columns = []string{"UNIT_NAME", "UNIT_TYPE", "CONVERSION_FACTOR", "DESCRIPTION"}
+		for _, u := range spatialUnits {
+			add(u.name, "LINEAR", u.factor, "")
 		}
 	case "keywords":
 		rs.columns = []string{"WORD", "RESERVED"}
-		for _, w := range query.Keywords() {
-			add(w, int64(1))
+		words, reserved := query.MySQLKeywords() // MySQL 8.4's list, not the lexer's
+		for i, w := range words {
+			r := int64(0)
+			if reserved[i] {
+				r = 1
+			}
+			add(w, r)
 		}
 	case "character_sets":
 		rs.columns = []string{"CHARACTER_SET_NAME", "DEFAULT_COLLATE_NAME", "DESCRIPTION", "MAXLEN"}
-		add("utf8mb3", "utf8mb3_general_ci", "UTF-8 Unicode", int64(3))
-		add("utf8mb4", c.utf8mb4DefaultCollation(), "UTF-8 Unicode", int64(4))
+		for _, cs := range mysqlCharacterSets {
+			def := cs.defaultCollation
+			if cs.name == "utf8mb4" {
+				def = c.utf8mb4DefaultCollation()
+			}
+			add(cs.name, def, cs.description, cs.maxLen)
+		}
 	case "session_status", "global_status":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
-		if fn, _ := c.statusProvider.Load().(func() [][2]string); fn != nil {
-			for _, kv := range fn() {
+		if fn, _ := c.statusProvider.Load().(func(bool) [][2]string); fn != nil {
+			session, _ := boundUserVariables().(SessionStatusReader)
+			for _, kv := range fn(table == "global_status") {
+				if v, ok := sessionStatusValue(session, table, kv[0]); ok {
+					kv[1] = strconv.FormatInt(v, 10) // the session's own count
+				}
 				add(kv[0], kv[1])
 			}
 		}
@@ -617,21 +659,26 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			}
 			deterministic, access := routineCharacteristics(r.sql)
 			comment, security := routineCommentSecurity(r.sql)
+			client, connection := c.creationCharsetLocked("proc:" + r.key)
 			add(r.name, informationSchemaCatalog, schema, r.name, r.kind, dataType, charLen, octetLen, precision, scale,
 				dtPrecision, charset, collation, dtd, "SQL", r.body, nil, "SQL", "SQL", deterministic, access, nil,
-				security, created, created, r.sqlMode, comment, "root@localhost", collationCharset(dbColl), dbColl, dbColl)
+				security, created, created, r.sqlMode, comment, "root@localhost", client, connection, dbColl)
 		}
 	case "triggers":
 		rs.columns = []string{"TRIGGER_CATALOG", "TRIGGER_SCHEMA", "TRIGGER_NAME", "EVENT_MANIPULATION",
 			"EVENT_OBJECT_CATALOG", "EVENT_OBJECT_SCHEMA", "EVENT_OBJECT_TABLE", "ACTION_ORDER", "ACTION_CONDITION",
-			"ACTION_STATEMENT", "ACTION_ORIENTATION", "ACTION_TIMING", "CREATED", "SQL_MODE", "DEFINER",
+			"ACTION_STATEMENT", "ACTION_ORIENTATION", "ACTION_TIMING", "ACTION_REFERENCE_OLD_TABLE",
+			"ACTION_REFERENCE_NEW_TABLE", "ACTION_REFERENCE_OLD_ROW", "ACTION_REFERENCE_NEW_ROW", "CREATED", "SQL_MODE", "DEFINER",
 			"CHARACTER_SET_CLIENT", "COLLATION_CONNECTION", "DATABASE_COLLATION"}
 		// ACTION_ORDER counts a table's triggers of one timing and event
-		// in creation order; CREATED has MySQL's two fractional digits.
+		// in firing order (triggerOrderKey); CREATED has MySQL's two fractional digits.
 		trs := c.triggerDefinitions()
 		sort.SliceStable(trs, func(i, j int) bool {
 			if trs[i].table != trs[j].table {
 				return trs[i].table < trs[j].table
+			}
+			if oi, oj := c.triggerOrderKey(trs[i].name), c.triggerOrderKey(trs[j].name); oi != oj {
+				return oi < oj
 			}
 			return trs[i].created < trs[j].created
 		})
@@ -639,14 +686,15 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		dbColl := c.DatabaseCollation()
 		for _, tr := range trs {
 			key := tr.table + "\x00" + tr.timing + "\x00" + tr.event
+			client, connection := c.creationCharsetLocked("trg:" + tr.name)
 			order[key]++
 			var created interface{} = catalogEpoch
 			if tr.created > 0 {
 				created = time.Unix(0, tr.created).UTC().Format("2006-01-02 15:04:05.00")
 			}
 			add(informationSchemaCatalog, schema, tr.name, tr.event, informationSchemaCatalog, schema, tr.table,
-				order[key], nil, tr.body, "ROW", tr.timing, created, tr.sqlMode, "root@localhost",
-				collationCharset(dbColl), dbColl, dbColl)
+				order[key], nil, tr.body, "ROW", tr.timing, nil, nil, "OLD", "NEW", created, tr.sqlMode, "root@localhost",
+				client, connection, dbColl)
 		}
 	case "innodb_tables":
 		// Live table metadata in MySQL 8.4 INNODB_TABLES layout.
@@ -663,7 +711,9 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				rowFmt = "Dynamic"
 			}
 			add(
-				int64(i+1), schema+"/"+t.Name, int64(33), int64(len(t.Columns)), int64(i+1),
+				// N_COLS counts InnoDB's three hidden columns (DB_ROW_ID,
+				// DB_TRX_ID, DB_ROLL_PTR), as MySQL reports it.
+				int64(i+1), schema+"/"+t.Name, int64(33), int64(len(t.Columns)+3), int64(i+1),
 				rowFmt, int64(0), "Single", int64(0), int64(0),
 			)
 		}
@@ -718,20 +768,39 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		// No InnoDB transaction list (monitoring tools and pt-kill read
 		// it; a missing table failed them with 1146): an empty set with
 		// InnoDB's columns.
-		rs.columns = []string{"TRX_ID", "TRX_STATE", "TRX_STARTED", "TRX_REQUESTED_LOCK_ID", "TRX_WAIT_STARTED",
-			"TRX_WEIGHT", "TRX_MYSQL_THREAD_ID", "TRX_QUERY", "TRX_OPERATION_STATE", "TRX_TABLES_IN_USE",
-			"TRX_TABLES_LOCKED", "TRX_LOCK_STRUCTS", "TRX_LOCK_MEMORY_BYTES", "TRX_ROWS_LOCKED", "TRX_ROWS_MODIFIED",
-			"TRX_CONCURRENCY_TICKETS", "TRX_ISOLATION_LEVEL", "TRX_UNIQUE_CHECKS", "TRX_FOREIGN_KEY_CHECKS",
-			"TRX_LAST_FOREIGN_KEY_ERROR", "TRX_ADAPTIVE_HASH_LATCHED", "TRX_ADAPTIVE_HASH_TIMEOUT", "TRX_IS_READ_ONLY",
-			"TRX_AUTOCOMMIT_NON_LOCKING", "TRX_SCHEDULE_WEIGHT"}
+		// InnoDB names its columns in lower case (trx_id).
+		rs.columns = []string{"trx_id", "trx_state", "trx_started", "trx_requested_lock_id", "trx_wait_started",
+			"trx_weight", "trx_mysql_thread_id", "trx_query", "trx_operation_state", "trx_tables_in_use",
+			"trx_tables_locked", "trx_lock_structs", "trx_lock_memory_bytes", "trx_rows_locked", "trx_rows_modified",
+			"trx_concurrency_tickets", "trx_isolation_level", "trx_unique_checks", "trx_foreign_key_checks",
+			"trx_last_foreign_key_error", "trx_adaptive_hash_latched", "trx_adaptive_hash_timeout", "trx_is_read_only",
+			"trx_autocommit_non_locking", "trx_schedule_weight"}
 	case "files":
 		// No tablespace files: mysqldump reads it (for NDB undo logs).
 		rs.columns = []string{"FILE_ID", "FILE_NAME", "FILE_TYPE", "TABLESPACE_NAME", "TABLE_CATALOG",
 			"TABLE_SCHEMA", "TABLE_NAME", "LOGFILE_GROUP_NAME", "LOGFILE_GROUP_NUMBER", "ENGINE",
-			"TOTAL_EXTENTS", "EXTENT_SIZE", "INITIAL_SIZE", "MAXIMUM_SIZE", "AUTOEXTEND_SIZE", "STATUS", "EXTRA"}
+			"FULLTEXT_KEYS", "DELETED_ROWS", "UPDATE_COUNT", "FREE_EXTENTS", "TOTAL_EXTENTS", "EXTENT_SIZE",
+			"INITIAL_SIZE", "MAXIMUM_SIZE", "AUTOEXTEND_SIZE", "CREATION_TIME", "LAST_UPDATE_TIME",
+			"LAST_ACCESS_TIME", "RECOVER_TIME", "TRANSACTION_COUNTER", "VERSION", "ROW_FORMAT", "TABLE_ROWS",
+			"AVG_ROW_LENGTH", "DATA_LENGTH", "MAX_DATA_LENGTH", "INDEX_LENGTH", "DATA_FREE", "CREATE_TIME",
+			"UPDATE_TIME", "CHECK_TIME", "CHECKSUM", "STATUS", "EXTRA"}
 	case "column_statistics":
-		// No histograms: mysqldump reads it unless --column-statistics=0.
+		// mysqldump reads it unless --column-statistics=0 and dumps each
+		// histogram as ANALYZE TABLE ... USING DATA.
 		rs.columns = []string{"SCHEMA_NAME", "TABLE_NAME", "COLUMN_NAME", "HISTOGRAM"}
+		for _, t := range c.sortedTables() {
+			if t.Temporary || len(t.Histograms) == 0 {
+				continue
+			}
+			names := make([]string, 0, len(t.Histograms))
+			for name := range t.Histograms {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				add(schema, t.Name, name, query.JSONText(t.Histograms[name]))
+			}
+		}
 	case "events":
 		rs.columns = []string{"EVENT_CATALOG", "EVENT_SCHEMA", "EVENT_NAME", "DEFINER", "TIME_ZONE", "EVENT_BODY",
 			"EVENT_DEFINITION", "EVENT_TYPE", "EXECUTE_AT", "INTERVAL_VALUE", "INTERVAL_FIELD", "SQL_MODE", "STARTS",
@@ -758,9 +827,10 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			if ev.LastExecuted != "" {
 				lastExecuted = ev.LastExecuted
 			}
+			client, connection := c.EventCharsets(ev)
 			add(informationSchemaCatalog, schema, ev.Name, "root@localhost", ev.TimeZone, "SQL", ev.Body, eventType,
-				executeAt, intervalValue, intervalField, DefaultSQLMode, starts, ends, status, completion, ev.Created,
-				ev.Altered, lastExecuted, ev.Comment, int64(1), "utf8mb4", c.DatabaseCollation(), c.DatabaseCollation())
+				executeAt, intervalValue, intervalField, EventSQLMode(ev), starts, ends, status, completion, ev.Created,
+				ev.Altered, lastExecuted, ev.Comment, int64(1), client, connection, c.DatabaseCollation())
 		}
 	case "parameters":
 		// Procedure and function parameters (a function's return value is
@@ -770,6 +840,17 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			"NUMERIC_PRECISION", "NUMERIC_SCALE", "DATETIME_PRECISION", "CHARACTER_SET_NAME", "COLLATION_NAME",
 			"DTD_IDENTIFIER", "ROUTINE_TYPE"}
 		addParam := func(routine, kind string, pos int64, mode, name interface{}, typeText string) {
+			// A CHARSET/COLLATE clause is not part of DTD_IDENTIFIER: it
+			// names CHARACTER_SET_NAME and COLLATION_NAME.
+			declCharset, declCollation := "", ""
+			for _, m := range routineTypeCharset.FindAllStringSubmatch(typeText, -1) {
+				if strings.EqualFold(m[1], "COLLATE") {
+					declCollation = strings.ToLower(m[2])
+				} else {
+					declCharset = strings.ToLower(m[2])
+				}
+			}
+			typeText = strings.TrimSpace(routineTypeCharset.ReplaceAllString(typeText, ""))
 			d, ok := mysqlDeclaredColumnType(typeText)
 			if !ok {
 				d = declaredColumnType{dataType: strings.ToLower(typeText), columnType: strings.ToLower(typeText)}
@@ -777,6 +858,12 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			var charset, collation interface{}
 			if d.charLen != nil {
 				charset, collation = "utf8mb4", DefaultCollation
+				if declCharset != "" {
+					charset, collation = declCharset, query.CharsetDefaultCollation(declCharset)
+				}
+				if declCollation != "" {
+					collation = declCollation
+				}
 			}
 			add(informationSchemaCatalog, schema, routine, pos, mode, name, d.dataType, d.charLen, octetLengthFor(d.dataType, d.charLen),
 				d.precision, d.scale, d.datetimePrecision, charset, collation, d.columnType, kind)
@@ -868,9 +955,9 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			"SUM_NO_INDEX_USED", "SUM_NO_GOOD_INDEX_USED", "SUM_CPU_TIME",
 			"MAX_CONTROLLED_MEMORY", "MAX_TOTAL_MEMORY", "COUNT_SECONDARY",
 		}
-		if fn, _ := c.statusProvider.Load().(func() [][2]string); fn != nil {
+		if fn, _ := c.statusProvider.Load().(func(bool) [][2]string); fn != nil {
 			stats := make(map[string]int64)
-			for _, kv := range fn() {
+			for _, kv := range fn(true) {
 				var v int64
 				if _, err := fmt.Sscanf(kv[1], "%d", &v); err == nil {
 					stats[kv[0]] = v
@@ -934,13 +1021,33 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			}
 			method := map[query.PartitionType]string{query.PartitionTypeRange: "RANGE", query.PartitionTypeList: "LIST",
 				query.PartitionTypeHash: "HASH", query.PartitionTypeKey: "KEY"}[t.Partition.Type]
-			expr := mysqlQuote(t.Partition.Column)
+			switch {
+			case t.Partition.Linear:
+				method = "LINEAR " + method
+			case t.Partition.ColumnsForm:
+				method += " COLUMNS"
+			}
+			cols := t.Partition.Columns
+			if len(cols) == 0 && t.Partition.Column != "" {
+				cols = []string{t.Partition.Column}
+			}
+			var expr interface{}
+			if len(cols) > 0 {
+				quoted := make([]string, len(cols))
+				for i, col := range cols {
+					quoted[i] = mysqlQuote(col)
+				}
+				expr = strings.Join(quoted, ",")
+			}
 			if t.Partition.Expr != "" {
 				expr = mysqlGeneratedText(t.Partition.Expr) // year(`created`), as MySQL writes it
 			}
 			for i, p := range t.Partition.Partitions {
 				var desc interface{}
-				if t.Partition.Type == query.PartitionTypeRange {
+				switch {
+				case t.Partition.Type == query.PartitionTypeRange && len(p.Bounds) > 0:
+					desc = partitionBoundsText(p.Bounds)
+				case t.Partition.Type == query.PartitionTypeRange:
 					desc = strconv.FormatInt(p.MaxValue, 10)
 					switch {
 					case p.MaxValue == 1<<63-1 || p.IsMax:
@@ -948,6 +1055,8 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					case p.Bound != "":
 						desc = "'" + p.Bound + "'"
 					}
+				case t.Partition.Type == query.PartitionTypeList && len(p.ListKeys) > 0:
+					desc = partitionListText(p.ListKeys, len(t.Partition.Columns) > 1)
 				}
 				// TABLE_ROWS: the partition tree's live rows (it read 0, then
 				// counted deleted rows' tombstones).
@@ -961,10 +1070,13 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				}
 				rs.rows = append(rs.rows, []interface{}{informationSchemaCatalog, schema, t.Name, p.Name, nil, int64(i + 1), nil,
 					method, nil, expr, nil, desc, partRows, int64(0), int64(16384), int64(0), int64(0),
-					int64(0), created, nil, nil, nil, "", "default", nil})
+					int64(0), created, nil, nil, nil, p.Comment, "default", nil})
 			}
 		}
 	default:
+		if more, ok, err := c.informationSchemaMoreResult(table, schema, only); ok {
+			return more, err
+		}
 		return nil, fmt.Errorf("table 'information_schema.%s' not found", table)
 	}
 	switch table {
@@ -1409,7 +1521,7 @@ func tableChecks(t *TableDef) []checkConstraint {
 		for {
 			n++
 			// A frozen or user-given name takes its number (freezeCheckNames).
-			if generated := fmt.Sprintf("%s_chk_%d", t.Name, n); !taken[strings.ToLower(generated)] {
+			if generated := fmt.Sprintf("%s_chk_%d", checkTableName(t), n); !taken[strings.ToLower(generated)] {
 				return generated
 			}
 		}
@@ -2004,7 +2116,7 @@ var knownSystemVariables = []string{
 	"tx_isolation", "tx_read_only", "unique_checks", "version", "version_comment",
 	"wait_timeout",
 	// serverInfoVariable
-	"basedir", "binlog_format", "datadir", "default_authentication_plugin",
+	"authentication_policy", "basedir", "binlog_format", "datadir", "default_authentication_plugin",
 	"default_storage_engine", "default_tmp_storage_engine", "default_week_format",
 	"div_precision_increment", "enforce_gtid_consistency", "event_scheduler",
 	"explicit_defaults_for_timestamp", "general_log", "group_concat_max_len", "gtid_mode",
@@ -2020,7 +2132,7 @@ var knownSystemVariables = []string{
 	"read_buffer_size", "thread_cache_size", "open_files_limit", "max_prepared_stmt_count",
 	"max_sp_recursion_depth", "innodb_file_per_table", "innodb_strict_mode", "local_infile",
 	"innodb_flush_log_at_trx_commit", "sync_binlog", "innodb_default_row_format",
-	"innodb_page_size", "sql_require_primary_key", "require_secure_transport", "secure_file_priv",
+	"innodb_page_size", "restrict_fk_on_non_standard_key", "sql_require_primary_key", "require_secure_transport", "secure_file_priv",
 }
 
 // ShowVariableValue is a variable's value as SHOW VARIABLES writes it:
@@ -2039,47 +2151,196 @@ func ShowVariableValue(name, value string) string {
 }
 
 // mysqlBooleanVariables are the switches SHOW VARIABLES and
-// information_schema.*_VARIABLES list as ON/OFF.
+// information_schema.*_VARIABLES list as ON/OFF (every variable MySQL
+// 8.4's SHOW VARIABLES writes so).
 var mysqlBooleanVariables = map[string]bool{
-	"autocommit": true, "foreign_key_checks": true, "unique_checks": true, "innodb_file_per_table": true,
-	"innodb_strict_mode": true, "local_infile": true, "sql_auto_is_null": true, "sql_quote_show_create": true,
-	"sql_safe_updates": true, "super_read_only": true, "read_only": true, "log_bin": true, "general_log": true,
-	"slow_query_log": true, "explicit_defaults_for_timestamp": true, "require_secure_transport": true,
-	"sql_require_primary_key": true, "session_track_schema": true, "session_track_state_change": true,
-	"big_tables": true, "sql_log_bin": true, "sql_warnings": true, "sql_notes": true,
-	"transaction_read_only": true,
+	"activate_all_roles_on_login":                      true,
+	"auto_generate_certs":                              true,
+	"autocommit":                                       true,
+	"automatic_sp_privileges":                          true,
+	"big_tables":                                       true,
+	"binlog_direct_non_transactional_updates":          true,
+	"binlog_encryption":                                true,
+	"binlog_expire_logs_auto_purge":                    true,
+	"binlog_gtid_simple_recovery":                      true,
+	"binlog_order_commits":                             true,
+	"binlog_rotate_encryption_master_key_at_startup":   true,
+	"binlog_rows_query_log_events":                     true,
+	"binlog_transaction_compression":                   true,
+	"caching_sha2_password_auto_generate_rsa_keys":     true,
+	"check_proxy_users":                                true,
+	"core_file":                                        true,
+	"create_admin_listener_thread":                     true,
+	"default_table_encryption":                         true,
+	"disconnect_on_expired_password":                   true,
+	"end_markers_in_json":                              true,
+	"explicit_defaults_for_timestamp":                  true,
+	"flush":                                            true,
+	"foreign_key_checks":                               true,
+	"general_log":                                      true,
+	"global_connection_memory_tracking":                true,
+	"innodb_adaptive_flushing":                         true,
+	"innodb_adaptive_hash_index":                       true,
+	"innodb_api_disable_rowlock":                       true,
+	"innodb_api_enable_binlog":                         true,
+	"innodb_api_enable_mdl":                            true,
+	"innodb_buffer_pool_dump_at_shutdown":              true,
+	"innodb_buffer_pool_dump_now":                      true,
+	"innodb_buffer_pool_in_core_file":                  true,
+	"innodb_buffer_pool_load_abort":                    true,
+	"innodb_buffer_pool_load_at_startup":               true,
+	"innodb_buffer_pool_load_now":                      true,
+	"innodb_cmp_per_index_enabled":                     true,
+	"innodb_deadlock_detect":                           true,
+	"innodb_dedicated_server":                          true,
+	"innodb_disable_sort_file_cache":                   true,
+	"innodb_extend_and_initialize":                     true,
+	"innodb_file_per_table":                            true,
+	"innodb_flush_sync":                                true,
+	"innodb_force_load_corrupted":                      true,
+	"innodb_ft_enable_diag_print":                      true,
+	"innodb_ft_enable_stopword":                        true,
+	"innodb_log_checksums":                             true,
+	"innodb_log_compressed_pages":                      true,
+	"innodb_log_writer_threads":                        true,
+	"innodb_optimize_fulltext_only":                    true,
+	"innodb_print_all_deadlocks":                       true,
+	"innodb_print_ddl_logs":                            true,
+	"innodb_random_read_ahead":                         true,
+	"innodb_read_only":                                 true,
+	"innodb_redo_log_encrypt":                          true,
+	"innodb_rollback_on_timeout":                       true,
+	"innodb_stats_auto_recalc":                         true,
+	"innodb_stats_include_delete_marked":               true,
+	"innodb_stats_on_metadata":                         true,
+	"innodb_stats_persistent":                          true,
+	"innodb_status_output":                             true,
+	"innodb_status_output_locks":                       true,
+	"innodb_strict_mode":                               true,
+	"innodb_table_locks":                               true,
+	"innodb_undo_log_encrypt":                          true,
+	"innodb_undo_log_truncate":                         true,
+	"innodb_use_fdatasync":                             true,
+	"innodb_use_native_aio":                            true,
+	"innodb_validate_tablespace_paths":                 true,
+	"keep_files_on_create":                             true,
+	"keyring_operations":                               true,
+	"large_files_support":                              true,
+	"large_pages":                                      true,
+	"local_infile":                                     true,
+	"locked_in_memory":                                 true,
+	"log_bin":                                          true,
+	"log_bin_trust_function_creators":                  true,
+	"log_queries_not_using_indexes":                    true,
+	"log_raw":                                          true,
+	"log_replica_updates":                              true,
+	"log_slave_updates":                                true,
+	"log_slow_admin_statements":                        true,
+	"log_slow_extra":                                   true,
+	"log_slow_replica_statements":                      true,
+	"log_slow_slave_statements":                        true,
+	"log_statements_unsafe_for_binlog":                 true,
+	"low_priority_updates":                             true,
+	"lower_case_file_system":                           true,
+	"master_verify_checksum":                           true,
+	"myisam_use_mmap":                                  true,
+	"mysql_native_password_proxy_users":                true,
+	"mysqlx_enable_hello_notice":                       true,
+	"offline_mode":                                     true,
+	"old_alter_table":                                  true,
+	"partial_revokes":                                  true,
+	"password_require_current":                         true,
+	"performance_schema":                               true,
+	"performance_schema_show_processlist":              true,
+	"persist_sensitive_variables_in_plaintext":         true,
+	"persisted_globals_load":                           true,
+	"print_identified_with_as_hex":                     true,
+	"profiling":                                        true,
+	"pseudo_replica_mode":                              true,
+	"pseudo_slave_mode":                                true,
+	"read_only":                                        true,
+	"relay_log_purge":                                  true,
+	"relay_log_recovery":                               true,
+	"replica_allow_batching":                           true,
+	"replica_compressed_protocol":                      true,
+	"replica_preserve_commit_order":                    true,
+	"replica_sql_verify_checksum":                      true,
+	"replication_optimize_for_static_plugin_config":    true,
+	"replication_sender_observe_commit_only":           true,
+	"require_row_format":                               true,
+	"require_secure_transport":                         true,
+	"restrict_fk_on_non_standard_key":                  true,
+	"select_into_disk_sync":                            true,
+	"session_track_schema":                             true,
+	"session_track_state_change":                       true,
+	"sha256_password_auto_generate_rsa_keys":           true,
+	"sha256_password_proxy_users":                      true,
+	"show_create_table_skip_secondary_engine":          true,
+	"show_create_table_verbosity":                      true,
+	"show_gipk_in_create_table_and_information_schema": true,
+	"skip_external_locking":                            true,
+	"skip_name_resolve":                                true,
+	"skip_networking":                                  true,
+	"skip_replica_start":                               true,
+	"skip_show_database":                               true,
+	"skip_slave_start":                                 true,
+	"slave_allow_batching":                             true,
+	"slave_compressed_protocol":                        true,
+	"slave_preserve_commit_order":                      true,
+	"slave_sql_verify_checksum":                        true,
+	"slow_query_log":                                   true,
+	"source_verify_checksum":                           true,
+	"sql_auto_is_null":                                 true,
+	"sql_big_selects":                                  true,
+	"sql_buffer_result":                                true,
+	"sql_generate_invisible_primary_key":               true,
+	"sql_log_bin":                                      true,
+	"sql_log_off":                                      true,
+	"sql_notes":                                        true,
+	"sql_quote_show_create":                            true,
+	"sql_require_primary_key":                          true,
+	"sql_safe_updates":                                 true,
+	"sql_warnings":                                     true,
+	"ssl_session_cache_mode":                           true,
+	"super_read_only":                                  true,
+	"table_encryption_privilege_check":                 true,
+	"temptable_use_mmap":                               true,
+	"tls_certificates_enforced_validation":             true,
+	"transaction_allow_batching":                       true,
+	"transaction_read_only":                            true,
+	"unique_checks":                                    true,
+	"windowing_use_high_precision":                     true,
+	"xa_detach_on_prepare":                             true,
 }
 
-// mysqlCollationIDs are MySQL's ids of the collations commonly declared.
-var mysqlCollationIDs = map[string]interface{}{
-	"utf8mb4_general_ci": int64(45), "utf8mb4_bin": int64(46), "utf8mb4_unicode_ci": int64(224),
-	"utf8mb4_unicode_520_ci": int64(246), "utf8mb4_0900_ai_ci": int64(255), "utf8mb4_0900_as_ci": int64(305),
-	"utf8mb4_0900_as_cs": int64(278), "utf8mb4_0900_bin": int64(309),
-	"utf8mb4_turkish_ci": int64(233), "utf8mb4_tr_0900_ai_ci": int64(265),
-	"utf8mb3_general_ci": int64(33), "utf8mb3_bin": int64(83), "utf8mb3_unicode_ci": int64(192),
-}
-
-// reportedCollations lists the collations information_schema reports: the
-// common utf8mb4 ones and every collation a table or column declares, so
-// a join of TABLES or COLUMNS with COLLATIONS keeps every row.
-func (c *Catalog) reportedCollations() []string {
-	seen := make(map[string]bool)
-	for name := range mysqlCollationIDs {
-		seen[name] = true
+// reportedCollations lists the collations information_schema reports:
+// MySQL 8.4's, in its order, and after them any other collation a table
+// or column declares, so a join of TABLES or COLUMNS with COLLATIONS
+// keeps every row.
+func (c *Catalog) reportedCollations() []mysqlCollation {
+	out := append([]mysqlCollation(nil), mysqlCollations...)
+	known := make(map[string]bool, len(out))
+	for _, coll := range out {
+		known[coll.name] = true
 	}
-	for _, t := range c.sortedTables() {
-		seen[tableCollation(t)] = true
-		for _, col := range t.Columns {
-			if col.Collation != "" {
-				seen[col.Collation] = true
-			}
+	var extra []string
+	note := func(name string) {
+		if name != "" && !known[name] {
+			known[name] = true
+			extra = append(extra, name)
 		}
 	}
-	out := make([]string, 0, len(seen))
-	for name := range seen {
-		out = append(out, name)
+	for _, t := range c.sortedTables() {
+		note(tableCollation(t))
+		for _, col := range t.Columns {
+			note(col.Collation)
+		}
 	}
-	sort.Strings(out)
+	sort.Strings(extra)
+	for _, name := range extra {
+		out = append(out, mysqlCollation{name: name, charset: collationCharset(name), sortLen: collationSortlen(name),
+			noPad: strings.Contains(name, "_0900_")})
+	}
 	return out
 }
 
@@ -2099,6 +2360,9 @@ func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 		// backslashes doubled and quotes backslash-escaped (MySQL's own
 		// quirk): _utf8mb4\'x\'.
 		return MySQLEscapedExpression(mysqlGeneratedText(col.Default)), true
+	}
+	if _, value, ok := literalDefaultTexts(col); ok {
+		return value, false // INT DEFAULT 0x41 is 65, BINARY(4) DEFAULT 1.5 0x312E35
 	}
 	if text, ok := temporalDefaultText(col); ok {
 		return strings.ReplaceAll(text, "''", "'"), false // 2024-01-02 for DATE '2024-1-2'
@@ -2266,6 +2530,7 @@ func (c *Catalog) estimatedTableRows(t *TableDef) int64 {
 var informationSchemaFilterable = map[string]bool{
 	"tables": true, "columns": true, "statistics": true, "table_constraints": true,
 	"key_column_usage": true, "referential_constraints": true,
+	"tables_extensions": true, "columns_extensions": true, "table_constraints_extensions": true,
 }
 
 // informationSchemaTableFilter returns the table names (lower-cased) a
@@ -2380,6 +2645,19 @@ func (c *Catalog) informationSchemaNamedSchema(stmt *query.SelectStmt) string {
 		}
 	}
 	return ""
+}
+
+// collationSortlen is MySQL's SORTLEN of a collation (the bytes of sort
+// key a character takes, by strnxfrm_multiply): 0 for the UCA 9.0.0
+// collations, 8 for the older UCA ones, 1 for the rest.
+func collationSortlen(name string) int64 {
+	switch {
+	case strings.Contains(name, "_0900_") && !strings.HasSuffix(name, "_bin"):
+		return 0
+	case strings.Contains(name, "_unicode_"), strings.HasSuffix(name, "_turkish_ci"):
+		return 8
+	}
+	return 1
 }
 
 // routineHeader is a CREATE FUNCTION/PROCEDURE statement before its body.
@@ -2528,3 +2806,17 @@ func sessionValue(session SessionVariableReader, name string) (interface{}, bool
 	v, ok := session.SessionSystemVariable(name)
 	return v, ok && v != nil
 }
+
+// ForeignKeyNames are the names of t's foreign keys as SHOW CREATE TABLE
+// gives them (t_ibfk_N for unnamed ones).
+func ForeignKeyNames(t *TableDef) []string {
+	names := make([]string, len(t.ForeignKeys))
+	for i, fk := range t.ForeignKeys {
+		names[i] = foreignKeyName(t, fk, i)
+	}
+	return names
+}
+
+// routineTypeCharset matches the CHARSET, CHARACTER SET and COLLATE
+// clauses of a routine parameter's or RETURNS type.
+var routineTypeCharset = regexp.MustCompile(`(?i)\s+(CHARSET|CHARACTER\s+SET|COLLATE)\s+'?([A-Za-z0-9_]+)'?`)

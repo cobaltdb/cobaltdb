@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -93,9 +92,15 @@ func TestMySQLToolStatements(t *testing.T) {
 		}
 	}
 
-	// AND CHAIN starts a new transaction in MySQL; it is refused rather than
-	// silently ignored.
-	if _, err := db.ExecContext(ctx, "COMMIT AND CHAIN"); err == nil || !strings.Contains(err.Error(), "not supported") {
-		t.Errorf("COMMIT AND CHAIN: %v, want not supported", err)
+	// AND CHAIN starts a new transaction, as in MySQL; AND CHAIN RELEASE
+	// is a syntax error.
+	if _, err := db.ExecContext(ctx, "COMMIT AND CHAIN"); err != nil {
+		t.Errorf("COMMIT AND CHAIN: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Errorf("ROLLBACK: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "COMMIT AND CHAIN RELEASE"); err == nil {
+		t.Error("COMMIT AND CHAIN RELEASE was accepted")
 	}
 }

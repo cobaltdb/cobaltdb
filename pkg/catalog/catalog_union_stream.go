@@ -83,16 +83,18 @@ type unionMerge struct {
 	hold         *unionHold
 	pending      [][]interface{}
 	started      bool
-	convertLeft  []int // columns whose left values become text
-	convertRight []int // columns whose right values become text
-	scale        map[int]int
-	widen        []int // DATE columns read as DATETIME (setOpDateWidening)
+	convertLeft  []setOpTextConv // columns whose left values become text
+	convertRight []setOpTextConv // columns whose right values become text
+	widen        []int           // DATE columns read as DATETIME (setOpDateWidening)
+	hybridLeft   []bool          // HybridSetOpItems of each side
+	hybridRight  []bool
+	rowsMet      int // rows converted, numbering hybrid TIME warnings
 	put          func(row []interface{}) error
 	putRight     func(row []interface{}) error // set: right rows go here, left rows wait for eachLeft
 }
 
 func newUnionMerge(c *Catalog, stmt *query.UnionStmt, n int, hold *unionHold, put func([]interface{}) error) *unionMerge {
-	m := &unionMerge{c: c, stmt: stmt, n: n, leftKind: make([]int, n), rightKind: make([]int, n), hold: hold, scale: map[int]int{}, put: put, widen: c.setOpDateWidening(stmt)}
+	m := &unionMerge{c: c, stmt: stmt, n: n, leftKind: make([]int, n), rightKind: make([]int, n), hold: hold, put: put, widen: c.setOpDateWidening(stmt), hybridLeft: HybridSetOpItems(stmt.Left), hybridRight: HybridSetOpItems(stmt.Right)}
 	for i := range m.leftKind {
 		m.leftKind[i] = -1
 	}
@@ -111,9 +113,18 @@ func (m *unionMerge) left(row []interface{}) error {
 
 // endLeft follows the last left row.
 func (m *unionMerge) endLeft() {
+	var static []bool
 	for i := range m.leftKind {
 		if m.leftKind[i] < 0 {
 			m.leftKind[i] = setOpSideOther
+			// A left side without values whose column is a string by
+			// its definition still makes the right side's numbers text.
+			if static == nil {
+				static = m.c.setOpStringColumns(m.stmt, m.n)
+			}
+			if static[i] {
+				m.leftKind[i] = setOpSideText
+			}
 		}
 		m.rightKind[i] = -1
 		if m.leftKind[i] == setOpSideText || m.leftKind[i] == setOpSideNumber {
@@ -158,27 +169,42 @@ func (m *unionMerge) finish() error {
 
 func (m *unionMerge) start() error {
 	m.started = true
+	var static []bool
+	treeStr := m.c.setOpTextOf(m.stmt).str
 	for i := 0; i < m.n; i++ {
 		lk, rk := m.leftKind[i], m.rightKind[i]
-		if !(lk == setOpSideText && rk == setOpSideNumber) && !(lk == setOpSideNumber && rk == setOpSideText) {
+		if i < len(treeStr) && treeStr[i] && (lk == setOpSideNumber || rk == setOpSideNumber) {
+			// A string column of the whole tree: every number side
+			// becomes text with its own digits (setOpTreeColumns).
+			if lk == setOpSideNumber {
+				m.convertLeft = append(m.convertLeft, m.c.setOpTextConvFor(m.stmt.Left, i))
+			}
+			if rk == setOpSideNumber {
+				m.convertRight = append(m.convertRight, m.c.setOpTextConvFor(m.stmt.Right, i))
+			}
 			continue
 		}
-		side := m.stmt.Left
-		if rk == setOpSideNumber {
-			side = m.stmt.Right
+		if !(lk == setOpSideText && rk == setOpSideNumber) && !(lk == setOpSideNumber && rk == setOpSideText) {
+			if lk != setOpSideNumber && rk != setOpSideNumber {
+				continue
+			}
+			// No text value met the numbers, but a branch makes the
+			// column a string (textSetOpSides).
+			if static == nil {
+				static = m.c.setOpStringColumns(m.stmt, m.n)
+			}
+			if !static[i] || (lk == setOpSideNumber && rk == setOpSideNumber) {
+				continue
+			}
 		}
-		scale := literalDecimalScale(side, i)
-		if colls := m.c.resultCollations(side); i < len(colls) && len(colls[i]) > len(decimalMarker) && colls[i][:len(decimalMarker)] == decimalMarker {
-			_, s := decimalPrecisionScaleOf(colls[i][len(decimalMarker):])
-			scale = s
-		}
-		m.scale[i] = scale
 		if rk == setOpSideNumber {
-			m.convertRight = append(m.convertRight, i)
+			m.convertRight = append(m.convertRight, m.c.setOpTextConvFor(m.stmt.Right, i))
 		} else {
-			m.convertLeft = append(m.convertLeft, i)
+			m.convertLeft = append(m.convertLeft, m.c.setOpTextConvFor(m.stmt.Left, i))
 		}
 	}
+	m.convertLeft = appendUnscaled(m.convertLeft, m.stmt.Left, m.n)
+	m.convertRight = appendUnscaled(m.convertRight, m.stmt.Right, m.n)
 	if m.putRight == nil {
 		if err := m.eachLeft(m.put); err != nil {
 			return err
@@ -194,6 +220,7 @@ func (m *unionMerge) start() error {
 }
 
 func (m *unionMerge) enter(row []interface{}) error {
+	row = m.zeroHybrid(row, m.hybridRight)
 	if m.putRight != nil {
 		return m.putRight(m.convert(row, m.convertRight))
 	}
@@ -203,26 +230,55 @@ func (m *unionMerge) enter(row []interface{}) error {
 // eachLeft passes the held left rows, converted, to fn and drops them.
 func (m *unionMerge) eachLeft(fn func([]interface{}) error) error {
 	err := m.hold.each(func(row []interface{}) error {
-		return fn(m.convert(row, m.convertLeft))
+		return fn(m.convert(m.zeroHybrid(row, m.hybridLeft), m.convertLeft))
 	})
 	m.hold.close()
 	return err
 }
 
+// zeroHybrid numbers row and gives the TIME values of its side's hybrid
+// items in DATETIME columns the zero date-time (zeroHybridDates).
+func (m *unionMerge) zeroHybrid(row []interface{}, hybrid []bool) []interface{} {
+	m.rowsMet++
+	if hybrid == nil || m.widen == nil {
+		return row
+	}
+	return zeroHybridDates(row, m.widen, hybrid, m.stmt, m.rowsMet)
+}
+
 // convert returns row with the values of cols as text and its DATE
 // values widened (a copy when one changes).
-func (m *unionMerge) convert(row []interface{}, cols []int) []interface{} {
+func (m *unionMerge) convert(row []interface{}, cols []setOpTextConv) []interface{} {
 	row = widenDates(row, m.widen)
 	if len(cols) == 0 {
 		return row
 	}
 	row = append([]interface{}(nil), row...)
-	for _, i := range cols {
-		if i < len(row) && row[i] != nil {
-			row[i] = setOpNumberToText(row[i], m.scale[i])
+	for _, cv := range cols {
+		if cv.col < len(row) && row[cv.col] != nil {
+			if cv.unscale {
+				row[cv.col] = UnscaledBranchValue(row[cv.col])
+			} else {
+				row[cv.col] = storedNumberText(row[cv.col], cv.scale, cv.stored)
+			}
 		}
 	}
 	return row
+}
+
+// appendUnscaled adds to convs the SetOpScaledItem columns of side
+// among its n that no conversion makes text, as numbers again.
+func appendUnscaled(convs []setOpTextConv, side query.Statement, n int) []setOpTextConv {
+	texted := map[int]bool{}
+	for _, cv := range convs {
+		texted[cv.col] = true
+	}
+	for i := 0; i < n; i++ {
+		if !texted[i] && SetOpScaledItem(side, i) {
+			convs = append(convs, setOpTextConv{col: i, unscale: true})
+		}
+	}
+	return convs
 }
 
 // rightSide passes stmt's right side to take a row at a time (a single
@@ -259,7 +315,7 @@ func (c *Catalog) rightSide(stmt *query.UnionStmt, n int, args []interface{}, ta
 		return nil
 	}
 	unbind := BindRowSink(right, sink)
-	rightCols, rightRows, err := c.selectLocked(right, args)
+	rightCols, rightRows, err := c.selectBlock(right, args)
 	unbind()
 	if err != nil {
 		return nil, err

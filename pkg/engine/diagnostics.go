@@ -2,7 +2,9 @@ package engine
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -32,7 +34,23 @@ func withParseWarnings(sql string, stmt query.Statement, collect func() ([]catal
 	if strings.Contains(strings.ToUpper(sql), "VALUES") {
 		values = valuesFunctionCalls(stmt)
 	}
-	if n == 0 && values == 0 {
+	var delayed error
+	if ins, ok := stmt.(*query.InsertStmt); ok && ins.Delayed != "" {
+		delayed = fmt.Errorf("%s DELAYED is no longer supported. The statement was converted to %s.", ins.Delayed, ins.Delayed) //nolint:staticcheck // MySQL's message (3005)
+	}
+	noCache := query.NoCacheModifiers(sql)
+	var declaresTypes bool
+	switch stmt.(type) {
+	case *query.CreateTableStmt, *query.AlterTableStmt, *query.CreateProcedureStmt:
+		declaresTypes = true
+	}
+	deprecated := query.DeprecationWarnings(sql, declaresTypes)
+	hashNotes := 0
+	switch stmt.(type) {
+	case *query.CreateTableStmt, *query.AlterTableStmt, *query.CreateIndexStmt:
+		hashNotes = query.HashIndexNotes(sql) // KEY k (a) USING HASH: note 3502
+	}
+	if n == 0 && values == 0 && delayed == nil && noCache == 0 && len(deprecated) == 0 && hashNotes == 0 {
 		return collect
 	}
 	valuesErr := query.ValuesFunctionNoReplacement
@@ -41,14 +59,27 @@ func withParseWarnings(sql string, stmt query.Statement, collect func() ([]catal
 	}
 	return func() ([]catalog.Condition, int) {
 		conds, total := collect()
-		out := make([]catalog.Condition, 0, n+values+len(conds))
+		out := make([]catalog.Condition, 0, n+values+len(conds)+1)
+		if delayed != nil {
+			out = append(out, catalog.Condition{Level: "Warning", Err: delayed})
+			total++
+		}
 		for i := 0; i < n; i++ {
 			out = append(out, catalog.Condition{Level: "Warning", Err: query.VersionCommentNoSpace})
 		}
 		for i := 0; i < values; i++ {
 			out = append(out, catalog.Condition{Level: "Warning", Err: valuesErr})
 		}
-		return append(out, conds...), total + n + values
+		for i := 0; i < noCache; i++ {
+			out = append(out, catalog.Condition{Level: "Warning", Err: query.NoCacheDeprecated})
+		}
+		for _, w := range deprecated {
+			out = append(out, catalog.Condition{Level: "Warning", Err: w})
+		}
+		for i := 0; i < hashNotes; i++ {
+			out = append(out, catalog.Condition{Level: "Note", Err: query.HashIndexNote})
+		}
+		return append(out, conds...), total + n + values + noCache + len(deprecated) + hashNotes
 	}
 }
 
@@ -111,19 +142,113 @@ func SetConditionFormatter(f func(err error, database string) (int, string)) {
 	conditionFormatter.Store(&f)
 }
 
+// RecordConditions makes conds the session's conditions (a statement
+// the server answers itself, such as account management): none clears
+// the previous statement's.
+func (s *Session) RecordConditions(conds []Diagnostic) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.diag = append([]Diagnostic(nil), conds...)
+	s.diagCount = len(conds)
+	s.diagRead = false
+	s.setDiagnosticVarsLocked(len(conds), 0)
+}
+
 // RecordError makes err the session's only condition (a statement that
 // failed), as MySQL's diagnostics area holds it.
 func (s *Session) RecordError(code int, msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.diag = []Diagnostic{{Level: "Error", Code: code, Message: msg}}
-	s.diagCount = 1
-	s.setDiagnosticVarsLocked(1, 1)
+	s.diag = append(s.failedDiag, Diagnostic{Level: "Error", Code: code, Message: msg})
+	s.diagCount = s.failedCount + 1
+	s.failedDiag, s.failedCount = nil, 0
+	s.diagRead = false
+	s.setDiagnosticVarsLocked(s.diagCount, 1)
+	s.recordFailedLocked()
+}
+
+// recordFailureConditions keeps the conditions a statement raised before
+// it failed for RecordError, which puts its error after them, as MySQL's
+// diagnostics area holds a failed statement's warnings.
+func (s *Session) recordFailureConditions(conds []catalog.Condition, total int) {
+	conds, total = s.limitConditions(conds, total)
+	diag := s.formatConditions(conds)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failedDiag, s.failedCount = diag, total
+}
+
+// rowCount is what ROW_COUNT() reports: the last statement's count (it
+// read a user variable named ROW_COUNT, so GET DIAGNOSTICS ... ROW_COUNT
+// was always 0).
+func (s *Session) rowCount() interface{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.systemVars["ROW_COUNT"]; ok && v != nil {
+		return v
+	}
+	return int64(0)
+}
+
+// recordFailedLocked records a statement that failed: ROW_COUNT() is -1
+// after it, as in MySQL. s.mu must be held.
+func (s *Session) recordFailedLocked() {
+	if s.systemVars == nil {
+		s.systemVars = make(map[string]interface{})
+	}
+	s.systemVars["ROW_COUNT"] = int64(-1)
 }
 
 // recordConditions replaces the session's conditions with a successful
 // statement's (none clears them).
 func (s *Session) recordConditions(conds []catalog.Condition, total int) {
+	conds, total = s.limitConditions(conds, total)
+	diag := s.formatConditions(conds)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failedDiag, s.failedCount = nil, 0
+	s.diagRead = false
+	if total == 0 && len(s.diag) == 0 && s.diagCount == 0 {
+		return
+	}
+	s.diag = diag
+	s.diagCount = total
+	s.setDiagnosticVarsLocked(total, 0)
+}
+
+// limitConditions applies the session's sql_notes and max_error_count to
+// a statement's conditions, as MySQL's diagnostics area does: with
+// sql_notes off notes are neither kept nor counted, and only the first
+// max_error_count conditions are kept while warning_count counts them all.
+func (s *Session) limitConditions(conds []catalog.Condition, total int) ([]catalog.Condition, int) {
+	s.mu.Lock()
+	notes, hasNotes := s.systemVars["SQL_NOTES"]
+	limit, hasLimit := s.systemVars["MAX_ERROR_COUNT"]
+	s.mu.Unlock()
+	if hasNotes && fmt.Sprint(notes) == "0" {
+		kept := conds[:0:0]
+		for _, c := range conds {
+			if strings.EqualFold(c.Level, "Note") {
+				total--
+				continue
+			}
+			kept = append(kept, c)
+		}
+		conds = kept
+	}
+	if hasLimit {
+		if n, err := strconv.Atoi(fmt.Sprint(limit)); err == nil && n >= 0 && n < len(conds) {
+			conds = conds[:n]
+		}
+	}
+	if total < len(conds) {
+		total = len(conds)
+	}
+	return conds, total
+}
+
+// formatConditions words conds as the session's diagnostics.
+func (s *Session) formatConditions(conds []catalog.Condition) []Diagnostic {
 	var diag []Diagnostic
 	if len(conds) > 0 {
 		db := s.Database()
@@ -134,8 +259,11 @@ func (s *Session) recordConditions(conds []catalog.Condition, total int) {
 			if _, state := routineErrorCode(c.Err); state != "" {
 				d.State = state
 			}
+			var coded *CodedError
 			if format != nil {
 				d.Code, d.Message = (*format)(c.Err, db)
+			} else if errors.As(c.Err, &coded) {
+				d.Code, d.Message = int(coded.Code), coded.Msg
 			} else if dup := (*catalog.DuplicateKeyError)(nil); errors.As(c.Err, &dup) {
 				// Without the protocol's formatter (an embedded program
 				// not linking pkg/protocol) a duplicate key skipped by
@@ -145,14 +273,7 @@ func (s *Session) recordConditions(conds []catalog.Condition, total int) {
 			diag[i] = d
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if total == 0 && len(s.diag) == 0 && s.diagCount == 0 {
-		return
-	}
-	s.diag = diag
-	s.diagCount = total
-	s.setDiagnosticVarsLocked(total, 0)
+	return diag
 }
 
 func (s *Session) setDiagnosticVarsLocked(warnings, errors int) {
@@ -165,10 +286,25 @@ func (s *Session) setDiagnosticVarsLocked(warnings, errors int) {
 
 // WarningCount is the number of conditions of the last statement
 // (MySQL's warning_count, errors included).
+//
+// A statement reading the conditions (SHOW WARNINGS, SHOW COUNT(*)
+// ERRORS, ...) leaves them in place but raised none itself: its OK and
+// EOF packets count 0, as MySQL's do.
 func (s *Session) WarningCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.diagRead {
+		return 0
+	}
 	return s.diagCount
+}
+
+// noteDiagnosticsRead marks the last statement as one that read the
+// conditions (readsDiagnostics).
+func (s *Session) noteDiagnosticsRead() {
+	s.mu.Lock()
+	s.diagRead = true
+	s.mu.Unlock()
 }
 
 // Diagnostics returns the last statement's conditions.

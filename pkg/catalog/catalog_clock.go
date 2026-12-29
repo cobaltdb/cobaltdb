@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // Statement clock and session time zone. NOW(), CURRENT_TIMESTAMP,
@@ -79,6 +81,24 @@ func clockLocation() *time.Location {
 	return time.UTC
 }
 
+var systemTimeZone atomic.Pointer[time.Location]
+
+// SetSystemTimeZone sets the zone time_zone SYSTEM stands for where no
+// session zone applies, CONVERT_TZ(..., 'SYSTEM', ...): the engine's
+// Options.DefaultTimeZone, set when a database opens. It was the host's
+// local zone, not the system_time_zone the server reports.
+func SetSystemTimeZone(loc *time.Location) {
+	systemTimeZone.Store(loc)
+}
+
+// systemLocation is the zone of time_zone SYSTEM (UTC unless set).
+func systemLocation() *time.Location {
+	if loc := systemTimeZone.Load(); loc != nil {
+		return loc
+	}
+	return time.UTC
+}
+
 // zeroDateMode is the zero-date part of the statement's sql_mode, which
 // STR_TO_DATE reads: NO_ZERO_DATE refuses a date with any zero part,
 // NO_ZERO_IN_DATE one with a zero month or day (0000-00-00 aside).
@@ -134,6 +154,7 @@ func lendClock() func() func() {
 	strict, hasStrict := strictDivisions.Load(goroutineID())
 	zeroDates, hasZeroDates := zeroDateModes.Load(goroutineID())
 	weekFormat, hasWeekFormat := defaultWeekFormats.Load(goroutineID())
+	locale, hasLocale := lcTimeNames.Load(goroutineID())
 	modeFlags, hasModeFlags := sqlModeFlagSet.Load(goroutineID())
 	warnings := lendWarnings()
 	return func() func() {
@@ -142,6 +163,11 @@ func lendClock() func() func() {
 		if hasZeroDates {
 			if _, has := zeroDateModes.LoadOrStore(gid, zeroDates); !has {
 				release = append(release, func() { zeroDateModes.Delete(gid) })
+			}
+		}
+		if hasLocale {
+			if _, has := lcTimeNames.LoadOrStore(gid, locale); !has {
+				release = append(release, func() { lcTimeNames.Delete(gid) })
 			}
 		}
 		if hasWeekFormat {
@@ -214,6 +240,9 @@ func BindStrictDivision(strict bool) func() {
 // divisionByZero is the result of a division by zero: NULL, or MySQL's
 // 1365 where the statement is strict.
 func divisionByZero() (interface{}, error) {
+	if boundSQLModeFlags().NoDivisionByZeroCheck {
+		return nil, nil
+	}
 	if v, ok := strictDivisions.Load(goroutineID()); ok && !v.(*strictStatement).strict {
 		noteWarning(errDivisionByZero)
 		return nil, nil
@@ -354,9 +383,42 @@ type SQLModeFlags struct {
 	// CHAR) of bytes that are no UTF-8 is the text before them, not NULL
 	// (StrictCharsetCast).
 	NotStrict bool
+	// NoDivisionByZeroCheck: the session's sql_mode has no
+	// ERROR_FOR_DIVISION_BY_ZERO, so a division by zero is NULL with no
+	// warning or error, in data changes too.
+	NoDivisionByZeroCheck bool
+	// DivPrecisionIncrement is the session's @@div_precision_increment
+	// plus one (0: unset, MySQL's default 4): the digits a division and
+	// AVG add to their scale (DivPrecisionIncrement()).
+	DivPrecisionIncrement int
+	// AllowInvalidDates: a DATE or DATETIME column takes any day 1-31 of
+	// any month ('2024-02-31'), as MySQL's ALLOW_INVALID_DATES does.
+	AllowInvalidDates bool
+	// HighNotPrecedence and RealAsFloat are sql_mode's
+	// HIGH_NOT_PRECEDENCE and REAL_AS_FLOAT, read by the parser
+	// (query.ParseOptions).
+	HighNotPrecedence bool
+	RealAsFloat       bool
+	// AutoIncrementIncrement and AutoIncrementOffset are the session's
+	// auto_increment_increment and auto_increment_offset (0: 1), the
+	// series generated AUTO_INCREMENT values take (autoIncrementStep).
+	AutoIncrementIncrement int64
+	AutoIncrementOffset    int64
 }
 
 var sqlModeFlagSet sync.Map // goroutine id -> SQLModeFlags
+
+// DivPrecisionIncrement is the bound statement's div_precision_increment
+// (MySQL's default 4 unbound): a division's scale is the dividend's plus
+// it, AVG's the argument's plus it, and do_div_mod computes with it.
+func DivPrecisionIncrement() int {
+	if f := boundSQLModeFlags(); f.DivPrecisionIncrement > 0 {
+		return f.DivPrecisionIncrement - 1
+	}
+	return 4
+}
+
+func init() { query.SetDivPrecisionIncrementSource(DivPrecisionIncrement) }
 
 // BindSQLModeFlags binds the session's sql_mode switches on the calling
 // goroutine; the returned function restores the outer binding.

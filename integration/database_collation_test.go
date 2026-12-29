@@ -22,7 +22,7 @@ func TestDatabaseDefaultCollationIsReported(t *testing.T) {
 		want      string
 	}{
 		{"utf8mb4_0900_ai_ci", "utf8mb4_0900_ai_ci"},
-		{"", "utf8mb4_bin"},
+		{"", "utf8mb4_0900_ai_ci"},
 	} {
 		opts := engine.DefaultOptions()
 		opts.InMemory = true
@@ -124,9 +124,9 @@ func TestAlterDatabaseSetsTableDefault(t *testing.T) {
 		}
 	}
 	tables := "SELECT GROUP_CONCAT(TABLE_NAME, '=', TABLE_COLLATION ORDER BY TABLE_NAME) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()"
-	check(db, tables, "a=utf8mb4_bin,b=utf8mb3_unicode_ci")
+	check(db, tables, "a=utf8mb4_0900_ai_ci,b=utf8mb3_unicode_ci")
 	check(db, "SELECT COUNT(*) FROM b WHERE s = 'a'", "1")
-	check(db, "SELECT @@collation_database, @@character_set_database, @@collation_server", "utf8mb3_unicode_ciutf8mb3utf8mb4_bin")
+	check(db, "SELECT @@collation_database, @@character_set_database, @@collation_server", "utf8mb3_unicode_ciutf8mb3utf8mb4_0900_ai_ci")
 	check(db, "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = DATABASE()", "utf8mb3utf8mb3_unicode_ci")
 	check(db, "SHOW CREATE DATABASE cobaltdb", "cobaltdbCREATE DATABASE `cobaltdb` /*!40100 DEFAULT CHARACTER SET utf8mb3 COLLATE utf8mb3_unicode_ci */ /*!80016 DEFAULT ENCRYPTION='N' */")
 	mustExec(t, db, ctx, "ALTER DATABASE cobaltdb DEFAULT CHARSET = utf8mb4")
@@ -140,7 +140,7 @@ func TestAlterDatabaseSetsTableDefault(t *testing.T) {
 	}
 	defer db.Close()
 	mustExec(t, db, ctx, "CREATE TABLE d (s VARCHAR(5))")
-	check(db, tables, "a=utf8mb4_bin,b=utf8mb3_unicode_ci,c=utf8mb4_0900_ai_ci,d=utf8mb4_0900_ai_ci")
+	check(db, tables, "a=utf8mb4_0900_ai_ci,b=utf8mb3_unicode_ci,c=utf8mb4_0900_ai_ci,d=utf8mb4_0900_ai_ci")
 	check(db, "SELECT @@collation_database", "utf8mb4_0900_ai_ci")
 
 	// CREATE DATABASE of a new name: an empty database takes its options,

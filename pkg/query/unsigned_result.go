@@ -71,8 +71,9 @@ func unsignedTyped(ev Evaluator, e Expression, depth int) bool {
 			return unsignedTyped(ev, x.Args[0], depth+1) // MIN/MAX/ANY_VALUE keep their argument's type
 		}
 		if strings.EqualFold(x.Name, "YEAR") {
-			// YEAR(d) is a YEAR, unsigned in MySQL: YEAR(d) - 2025 is 1690.
-			return len(x.Args) == 1
+			// YEAR(d) is a YEAR, unsigned in MySQL: YEAR(d) - 2025 is 1690;
+			// EXTRACT(YEAR FROM d) - 3000 is -976.
+			return len(x.Args) == 1 && !x.Extract
 		}
 		return unsignedFunctions[strings.ToUpper(x.Name)]
 	}

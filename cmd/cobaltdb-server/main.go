@@ -60,6 +60,22 @@ func resolveBinlogDir(flagVal, envVal string) string {
 	return strings.TrimSpace(envVal)
 }
 
+func resolveServerID(flagVal uint, envVal string) uint32 {
+	const maxServerID = uint(0xFFFFFFFF)
+	if flagVal > 1 && flagVal <= maxServerID {
+		return uint32(flagVal) // #nosec G115 -- range checked above.
+	}
+	if s := strings.TrimSpace(envVal); s != "" {
+		if parsed, err := strconv.ParseUint(s, 10, 32); err == nil && parsed >= 1 {
+			return uint32(parsed)
+		}
+	}
+	if flagVal >= 1 && flagVal <= maxServerID {
+		return uint32(flagVal) // #nosec G115 -- range checked above.
+	}
+	return 1
+}
+
 func main() {
 	// Install the environment-selected logger before parsing optional config so
 	// even early startup and configuration failures follow the requested format.
@@ -79,7 +95,7 @@ func main() {
 		mysqlMaxPacket    = flag.Int("mysql-max-allowed-packet", 64<<20, "largest statement a MySQL client may send, in bytes (MySQL's max_allowed_packet; 1 KiB to 1 GiB)")
 		multiDatabase     = flag.Bool("multi-database", false, "keep each MySQL database (CREATE DATABASE, USE) as its own engine database under <data>/databases/<name>; without it every database name refers to the one database. Names the default database already knows stay with it")
 		mysqlAutoTLS      = flag.Bool("mysql-auto-tls", true, "without -tls, offer optional TLS on the MySQL protocol with a self-signed certificate kept in the data directory (MySQL's auto_generate_certs; clients that require TLS, such as MariaDB 11.4+ tools, need it)")
-		mysqlAuthPlugin   = flag.String("mysql-auth-plugin", "mysql_native_password", "authentication plugin the MySQL handshake announces: mysql_native_password or caching_sha2_password (clients may answer with either)")
+		mysqlAuthPlugin   = flag.String("mysql-auth-plugin", "caching_sha2_password", "authentication plugin the MySQL handshake announces: caching_sha2_password or mysql_native_password (clients may answer with either)")
 		inMemory          = flag.Bool("memory", false, "use in-memory storage")
 		cacheSize         = flag.Int("cache", 32768, "buffer pool size in 4 KiB pages (32768 = 128 MiB)")
 		maxConnections    = flag.Int("max-connections", 0, "maximum concurrent connections (0 = default)")
@@ -114,13 +130,14 @@ func main() {
 		fdwAllowedDirs       stringListFlag
 	)
 	checkpointInterval := flag.Duration("checkpoint-interval", 5*time.Minute, "time between checkpoints, which write committed changes to the data file and shorten the WAL (a checkpoint also runs whenever the WAL passes 256 MiB)")
+	serverID := flag.Uint("server-id", 1, "MySQL replication server ID (>= 1; overridden by COBALTDB_SERVER_ID when unset)")
 	pprofAddr := flag.String("pprof-addr", "", "loopback address serving Go runtime profiles at /debug/pprof/ (default: off)")
 	memoryReturn := flag.Bool("memory-return", true, "return the memory a large statement left in the heap to the operating system once the server is idle (checked every 10 s)")
 	memoryLimit := flag.String("memory-limit", "", "soft limit of the server's memory, e.g. 2G or 512M: the garbage collector runs more often as memory use nears it, trading CPU for memory; 0 for none (default: 90% of the cgroup's memory limit when it has one, else the GOMEMLIMIT environment variable or none)")
 	defaultTimeZone := flag.String("default-time-zone", "", "zone of a session's time_zone SYSTEM, read by NOW() and CURRENT_TIMESTAMP: UTC (default), an offset such as +03:00, or a zone name such as Europe/Istanbul")
-	defaultCollation := flag.String("default-collation", "", "collation of tables created without COLLATE/CHARSET, e.g. utf8mb4_0900_ai_ci for MySQL's case-insensitive comparisons (default: utf8mb4_bin, byte-wise)")
+	defaultCollation := flag.String("default-collation", "", "collation of tables created without COLLATE/CHARSET (default: utf8mb4_0900_ai_ci, MySQL 8.4 case-insensitive; use utf8mb4_bin for legacy byte-wise comparisons)")
 	sqlMode := flag.String("sql-mode", "", "the server's sql_mode (@@GLOBAL.sql_mode), which MySQL sessions start with (default: MySQL 8.4's, ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION; e.g. STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION keeps zero dates)")
-	transactionIsolation := flag.String("transaction-isolation", "", "the server's transaction isolation level (@@GLOBAL.transaction_isolation), which MySQL sessions start with: READ-COMMITTED (default), REPEATABLE-READ (MySQL's default: one read view per transaction), SERIALIZABLE or READ-UNCOMMITTED")
+	transactionIsolation := flag.String("transaction-isolation", "", "the server's transaction isolation level (@@GLOBAL.transaction_isolation), which MySQL sessions start with: REPEATABLE-READ (default, MySQL 8.4: one read view per transaction), READ-COMMITTED, SERIALIZABLE or READ-UNCOMMITTED")
 	flag.Var(&fdwAllowedDirs, "fdw-allowed-dir", "directory the csv foreign data wrapper may read from (repeatable; default: csv FDW disabled)")
 	replFlags := registerReplicationFlags()
 	flag.Parse()
@@ -417,18 +434,24 @@ func main() {
 		// -max-connections applied only to the wire protocol before.
 		mysqlSrv.SetMaxConnections(*maxConnections)
 		if dir := resolveBinlogDir(*binlogDir, os.Getenv("COBALTDB_BINLOG_DIR")); dir != "" {
+			sid := resolveServerID(*serverID, os.Getenv("COBALTDB_SERVER_ID"))
 			bw, err := binlog.OpenWriter(binlog.Config{
 				Dir:           dir,
-				ServerID:      1,
+				ServerID:      sid,
 				ServerUUID:    db.ServerUUID(),
 				ServerVersion: catalog.MySQLServerVersion,
 			})
 			if err != nil {
-				log.Fatalf("Invalid -binlog-dir %q: %v", dir, err)
+				log.Fatalf("Invalid -binlog-dir %q: %v", dir, err) // #nosec G706 -- operator-supplied flag, quoted
 			}
 			defer func() { _ = bw.Close() }()
 			mysqlSrv.SetBinlogDir(dir)
 			mysqlSrv.SetBinlogWriter(bw)
+		}
+		if !*inMemory {
+			if err := mysqlSrv.SetReplicaStatePath(filepath.Join(*dataDir, "replica.json")); err != nil {
+				log.Fatalf("Failed to load replica state: %v", err)
+			}
 		}
 		if err := mysqlSrv.SetAuthPlugin(*mysqlAuthPlugin); err != nil {
 			log.Fatalf("Invalid -mysql-auth-plugin: %v", err)
@@ -478,9 +501,15 @@ func main() {
 	}
 
 	if *pprofAddr != "" {
-		if err := startPprofServer(*pprofAddr); err != nil {
+		pprofSrv, err := startManagedPprofServer(*pprofAddr)
+		if err != nil {
 			log.Fatalf("Failed to start pprof server: %v", err)
 		}
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = pprofSrv.Shutdown(ctx)
+		}()
 	}
 
 	// Start production server
@@ -489,10 +518,12 @@ func main() {
 	}
 
 	// Print startup information
-	if tlsConfig != nil && tlsConfig.Enabled {
-		log.Printf("Wire protocol listening on: %s (TLS enabled)", *address)
-	} else {
-		log.Printf("Wire protocol listening on: %s", *address)
+	if *address != "" {
+		if tlsConfig != nil && tlsConfig.Enabled {
+			log.Printf("Wire protocol listening on: %s (TLS enabled)", *address)
+		} else {
+			log.Printf("Wire protocol listening on: %s", *address)
+		}
 	}
 	if *enableMySQL {
 		log.Printf("MySQL protocol listening on: %s", *mysqlAddr)
@@ -1015,8 +1046,9 @@ type MySQLServerComponent struct {
 	// insist on TLS (MariaDB 11.4+ tools) could not connect. The
 	// certificate is kept in autoTLSDir (a temporary directory for an
 	// in-memory server).
-	autoTLS    bool
-	autoTLSDir string
+	autoTLS        bool
+	autoTLSDir     string
+	autoTLSTempDir string
 }
 
 // autoTLSConfig creates or reuses the self-signed certificate of autoTLS.
@@ -1027,6 +1059,7 @@ func (m *MySQLServerComponent) autoTLSConfig() (*tls.Config, error) {
 		if err != nil {
 			return nil, err
 		}
+		m.autoTLSTempDir = tmp
 		dir = tmp
 	}
 	return server.LoadTLSConfig(&server.TLSConfig{
@@ -1071,6 +1104,10 @@ func (m *MySQLServerComponent) Stop(ctx context.Context) error {
 		// The separate databases close after their connections.
 		err = errors.Join(err, m.databases.Close())
 	}
+	if m.autoTLSTempDir != "" {
+		_ = os.RemoveAll(m.autoTLSTempDir)
+		m.autoTLSTempDir = ""
+	}
 	return err
 }
 
@@ -1081,6 +1118,12 @@ func (m *MySQLServerComponent) Drain(ctx context.Context) error {
 }
 
 func (m *MySQLServerComponent) Health() server.HealthStatus {
+	if m.server == nil || m.server.Addr() == nil {
+		return server.HealthStatus{
+			Healthy: false,
+			Message: "MySQL protocol server not listening",
+		}
+	}
 	return server.HealthStatus{
 		Healthy: true,
 		Message: "MySQL protocol server running",

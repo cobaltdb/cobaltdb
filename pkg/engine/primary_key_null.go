@@ -36,6 +36,10 @@ func (db *DB) alterTableNullKeyError(actions []*query.AlterTableStmt) error {
 			dropsPK = true
 		case "ADD_PRIMARY_KEY":
 			keep = append(keep, a.ConstraintColumns...)
+		case "ADD":
+			if a.Column.PrimaryKey {
+				keep = append(keep, a.Column.Name)
+			}
 		}
 	}
 	var table []string
@@ -59,6 +63,12 @@ func (db *DB) alterTableNullKeyError(actions []*query.AlterTableStmt) error {
 		old := a.Column.Name
 		if a.Action == "CHANGE" && a.OldName != "" {
 			old = a.OldName
+		}
+		if a.Action != "ADD" && containsFold(table, old) {
+			// MODIFY c0 TEXT NULL of a key column: the key's 1170 first.
+			if err := db.catalog.PrimaryKeyTypeError(a.Table, old, a.Column.SQLType); err != nil {
+				return err
+			}
 		}
 		if a.Column.PrimaryKey || containsFold(keep, a.Column.Name) || (a.Action != "ADD" && containsFold(table, old)) {
 			return errNullPrimaryKeyPart

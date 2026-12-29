@@ -226,10 +226,15 @@ func (t *pagedTree) writeOverflow(data []byte) (uint32, error) {
 // readOverflow reads n bytes from the chain starting at first.
 func (t *pagedTree) readOverflow(first uint32, n int) ([]byte, error) {
 	out := make([]byte, 0, n)
+	seen := make(map[uint32]struct{})
 	for id := first; len(out) < n; {
 		if id == 0 {
 			return nil, fmt.Errorf("%w: overflow chain ends early", errCorruptNode)
 		}
+		if _, dup := seen[id]; dup {
+			return nil, fmt.Errorf("%w: overflow chain cycle at page %d", errCorruptNode, id)
+		}
+		seen[id] = struct{}{}
 		pg, err := t.pool.GetPage(id)
 		if err != nil {
 			return nil, err
@@ -240,7 +245,7 @@ func (t *pagedTree) readOverflow(first uint32, n int) ([]byte, error) {
 			return nil, fmt.Errorf("%w: page %d is not an overflow page", errCorruptNode, id)
 		}
 		l := int(binary.LittleEndian.Uint32(d[pnBody:]))
-		if l > ovfCapacity {
+		if l == 0 || l > ovfCapacity {
 			t.pool.Unpin(pg)
 			return nil, fmt.Errorf("%w: overflow page %d length %d", errCorruptNode, id, l)
 		}
@@ -256,7 +261,12 @@ func (t *pagedTree) readOverflow(first uint32, n int) ([]byte, error) {
 
 // freeOverflow frees the chain starting at first.
 func (t *pagedTree) freeOverflow(first uint32) error {
+	seen := make(map[uint32]struct{})
 	for id := first; id != 0; {
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("%w: overflow chain cycle at page %d", errCorruptNode, id)
+		}
+		seen[id] = struct{}{}
 		pg, err := t.pool.GetPage(id)
 		if err != nil {
 			return err
@@ -1277,7 +1287,12 @@ func (t *pagedTree) pageIDs() ([]uint32, error) {
 		}
 		t.pool.Unpin(pg)
 		for _, first := range chains {
+			seenOvf := make(map[uint32]struct{})
 			for id := first; id != 0; {
+				if _, dup := seenOvf[id]; dup {
+					return fmt.Errorf("%w: overflow chain cycle at page %d", errCorruptNode, id)
+				}
+				seenOvf[id] = struct{}{}
 				ids = append(ids, id)
 				p, err := t.pool.GetPage(id)
 				if err != nil {

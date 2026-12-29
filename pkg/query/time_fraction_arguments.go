@@ -1,6 +1,7 @@
 package query
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -15,7 +16,7 @@ import (
 // timeFractionPositions lists each function's arguments read as seconds
 // with a fraction.
 var timeFractionPositions = map[string][]int{
-	"TIME": {0}, "TIMEDIFF": {0, 1}, "MAKETIME": {2},
+	"TIME": {0}, "TIMEDIFF": {0, 1}, "MAKETIME": {2}, "TIMESTAMP": {1},
 }
 
 // timeFractionArguments passes fn's DOUBLE and DECIMAL arguments on as
@@ -27,9 +28,30 @@ func timeFractionArguments(fn string, exprs []Expression, args []interface{}, ev
 	}
 	for _, i := range positions {
 		if i < len(args) {
+			f, isFloat := args[i].(float64)
 			timeFractionArgument(exprs, args, i, ev)
+			if d, isDec := args[i].(Decimal); isDec && isFloat && strings.EqualFold(fn, "MAKETIME") {
+				args[i] = makeTimeSecondCarry(f, d, ApproximateExpr(exprs[i], ev))
+			}
 		}
 	}
+}
+
+// makeTimeSecondCarry keeps MAKETIME's seconds f whole when rounding them
+// to d's digits carried into the next second: MySQL checks the whole
+// seconds first (59 passes) and rounds the fraction to microseconds
+// afterwards, so MAKETIME(0, 0, 59.9999999) is 00:01:00.000000 where
+// 60.000000 would be NULL. A DOUBLE is written with nine digits, as
+// MySQL's warning shows it.
+func makeTimeSecondCarry(f float64, d Decimal, approx bool) interface{} {
+	whole, _, _ := strings.Cut(string(d), ".")
+	if n, err := strconv.ParseFloat(whole, 64); err != nil || n == math.Trunc(f) {
+		return d
+	}
+	if approx {
+		return Decimal(strconv.FormatFloat(f, 'f', 9, 64))
+	}
+	return Decimal(strconv.FormatFloat(f, 'f', -1, 64))
 }
 
 // timeFractionArgument is timeFractionArguments for argument i.
@@ -48,6 +70,13 @@ func timeFractionArgument(exprs []Expression, args []interface{}, i int, ev Eval
 			if x {
 				f = 1
 			}
+		case uint64, Decimal:
+			// Past BIGINT: written exactly at the scale
+			// (SEC_TO_TIME(IF(c, 0.1, 18446744073709551615)) is 838:59:59.0).
+			if !approx {
+				args[i] = decimalAtScale(x, min(scale, 6))
+			}
+			return
 		default:
 			return
 		}
@@ -62,6 +91,12 @@ func timeFractionArgument(exprs []Expression, args []interface{}, i int, ev Eval
 		if n, isInt := args[i].(int64); isInt && ApproximateExpr(exprs[i], ev) {
 			// A whole DOUBLE: TIMEDIFF(-10, CEIL('')) is -00:00:10.000000.
 			args[i] = Decimal(strconv.FormatFloat(float64(n), 'f', 6, 64))
+		} else if isInt {
+			if s, ok := decimalScaleOf(exprs[i], ev); ok && s > 0 {
+				// A whole DECIMAL column value: SEC_TO_TIME(d) of 1.00 is
+				// 00:00:01.00.
+				args[i] = Decimal(FloatAtScale(float64(n), min(s, 6)))
+			}
 		}
 		return
 	}
@@ -195,4 +230,26 @@ func preciseTimeResult(ev Evaluator, e *FunctionCall, precise []interface{}, sho
 		return full[:dot+1+digits]
 	}
 	return full
+}
+
+// decimalAtScale is v (a uint64 or Decimal) as a Decimal with scale
+// fractional digits, padded with zeros (a longer fraction is kept).
+func decimalAtScale(v interface{}, scale int) Decimal {
+	var text string
+	switch x := v.(type) {
+	case uint64:
+		text = strconv.FormatUint(x, 10)
+	case Decimal:
+		text = string(x)
+	default:
+		return Decimal("")
+	}
+	if scale <= 0 {
+		return Decimal(text)
+	}
+	whole, frac, _ := strings.Cut(text, ".")
+	if len(frac) < scale {
+		frac += strings.Repeat("0", scale-len(frac))
+	}
+	return Decimal(whole + "." + frac)
 }

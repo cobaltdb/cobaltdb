@@ -216,11 +216,125 @@ func groupNestedBlocks(stmt *query.SelectStmt) []*query.SelectStmt {
 		}
 	}
 	for _, r := range refs {
-		if r != nil && r.Subquery != nil && !r.Lateral {
+		switch {
+		case r == nil || r.Lateral:
+		case r.Subquery != nil:
 			out = append(out, r.Subquery)
+		case r.SubqueryStmt != nil:
+			// A derived set operation (INSERT ... SELECT and CREATE TABLE
+			// ... SELECT of one read it so): each branch is a block.
+			out = append(out, setOpBlocks(r.SubqueryStmt)...)
 		}
 	}
 	return out
+}
+
+// setOpBlocks is statementBlocks(s) when its set operations' branches
+// have one number of columns (none with a star), else nil: MySQL reports
+// 1222 for a mismatch first, which running the statement gives.
+func setOpBlocks(s query.Statement) []*query.SelectStmt {
+	if !setOpWidthsAgree(s, -1, 0) {
+		return nil
+	}
+	return statementBlocks(s, 0)
+}
+
+// setOpWidthsAgree reports that every branch of s's set operations has
+// width columns (any one width when width < 0) and no star.
+func setOpWidthsAgree(s query.Statement, width, depth int) bool {
+	if depth > 32 {
+		return false
+	}
+	switch x := s.(type) {
+	case *query.SelectStmt:
+		if inner := parenthesizedQueryOf(x); inner != nil {
+			return setOpWidthsAgree(inner, width, depth+1)
+		}
+		for _, col := range x.Columns {
+			if _, star := col.(*query.StarExpr); star {
+				return false
+			}
+		}
+		return width < 0 || len(x.Columns) == width
+	case *query.UnionStmt:
+		if width < 0 {
+			first := firstSetOpBranch(x)
+			for i := 0; first != nil && i < 32; i++ {
+				inner, ok := parenthesizedQueryOf(first).(*query.SelectStmt)
+				if !ok {
+					break
+				}
+				first = inner
+			}
+			if first != nil {
+				width = len(first.Columns)
+			}
+		}
+		return width >= 0 && setOpWidthsAgree(x.Left, width, depth+1) && setOpWidthsAgree(x.Right, width, depth+1)
+	case *query.SelectStmtWithCTE:
+		return setOpWidthsAgree(x.Select, width, depth+1)
+	}
+	return false
+}
+
+// parenthesizedQueryOf is the query of a parenthesized query block, which
+// the parser wraps as SELECT * FROM (query) AS __derived_n, or nil.
+func parenthesizedQueryOf(s *query.SelectStmt) query.Statement {
+	if s == nil || len(s.Columns) != 1 || s.From == nil || len(s.Joins) > 0 || s.Where != nil ||
+		!strings.HasPrefix(s.From.Alias, "__derived_") {
+		return nil
+	}
+	if star, ok := s.Columns[0].(*query.StarExpr); !ok || star.Table != "" {
+		return nil
+	}
+	if s.From.Subquery != nil {
+		return s.From.Subquery
+	}
+	return s.From.SubqueryStmt
+}
+
+// statementBlocks lists the query blocks of a set operation or WITH
+// query: its branches, and the bodies of its common table expressions.
+func statementBlocks(s query.Statement, depth int) []*query.SelectStmt {
+	if depth > 32 {
+		return nil
+	}
+	switch x := s.(type) {
+	case *query.SelectStmt:
+		return []*query.SelectStmt{x}
+	case *query.UnionStmt:
+		return append(statementBlocks(x.Left, depth+1), statementBlocks(x.Right, depth+1)...)
+	case *query.SelectStmtWithCTE:
+		var out []*query.SelectStmt
+		for _, cte := range x.CTEs {
+			if cte != nil {
+				out = append(out, statementBlocks(cte.Query, depth+1)...)
+			}
+		}
+		return append(out, statementBlocks(x.Select, depth+1)...)
+	}
+	return nil
+}
+
+// checkCTEGroupBlocks checks the bodies of stmt's common table
+// expressions under ONLY_FULL_GROUP_BY before any runs, as MySQL does
+// when it resolves the statement (a set operation body's branches ran
+// with the check reported under the CTE's name).
+func (c *Catalog) checkCTEGroupBlocks(stmt *query.SelectStmtWithCTE) error {
+	if !boundSQLModeFlags().OnlyFullGroupBy || stmt == nil {
+		return nil
+	}
+	for _, cte := range stmt.CTEs {
+		if cte == nil {
+			continue
+		}
+		for _, b := range setOpBlocks(cte.Query) {
+			if err := c.checkGroupBlock(b, 1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // blockAggregates reports a block with HAVING or an aggregate in its SELECT
@@ -354,6 +468,13 @@ func (c *Catalog) newGroupBlock(stmt *query.SelectStmt) (*gcBlock, error) {
 	if stmt.From == nil {
 		return nil, nil
 	}
+	return c.newSourceBlock(stmt, implicit)
+}
+
+// newSourceBlock is a gcBlock over stmt's FROM and JOIN sources (base
+// tables only: errGroupByCheckSkip otherwise), for the checks that
+// resolve its column references.
+func (c *Catalog) newSourceBlock(stmt *query.SelectStmt, implicit bool) (*gcBlock, error) {
 	b := &gcBlock{c: c, stmt: stmt, implicit: implicit, using: map[string]bool{},
 		det: map[gcCol]bool{}, group: map[string]bool{}, aliases: map[string]bool{}}
 	refs := []*query.TableRef{stmt.From}
@@ -603,6 +724,42 @@ func (b *gcBlock) nullRejected(e query.Expression) map[int]bool {
 	return out
 }
 
+// nullRejectedColumns lists the columns a condition is never true for
+// when they are NULL (nullRejected's cases, and NOT (c IS NULL)).
+func (b *gcBlock) nullRejectedColumns(e query.Expression) []gcCol {
+	var out []gcCol
+	note := func(x query.Expression) {
+		if col, ok := b.resolve(x); ok {
+			out = append(out, col)
+		}
+	}
+	switch x := e.(type) {
+	case *query.BinaryExpr:
+		switch x.Operator {
+		case query.TokenEq, query.TokenNeq, query.TokenLt, query.TokenLte, query.TokenGt, query.TokenGte:
+			note(x.Left)
+			note(x.Right)
+		}
+	case *query.InExpr:
+		if !x.Not || (x.Subquery == nil && x.Compare == 0) {
+			note(x.Expr)
+		}
+	case *query.BetweenExpr:
+		note(x.Expr)
+	case *query.LikeExpr:
+		note(x.Expr)
+	case *query.IsNullExpr:
+		if x.Not {
+			note(x.Expr)
+		}
+	case *query.UnaryExpr:
+		if n, ok := x.Expr.(*query.IsNullExpr); ok && x.Operator == query.TokenNot && !n.Not {
+			note(n.Expr)
+		}
+	}
+	return out
+}
+
 // dependencies works out the determined columns: grouped columns, then
 // (without ROLLUP) constants, equalities and keys to a fixpoint.
 func (b *gcBlock) dependencies() error {
@@ -651,6 +808,7 @@ func (b *gcBlock) dependencies() error {
 	}
 	var edges []gcEdge
 	var inner []query.Expression
+	rejected := map[gcCol]bool{}
 	inner = conjuncts(stmt.Where, inner)
 	for i, j := range stmt.Joins {
 		src := i + 1
@@ -674,6 +832,13 @@ func (b *gcBlock) dependencies() error {
 			lu := toLowerFast(u)
 			if l, r, ok := b.usingPair(lu, src); ok {
 				edges = append(edges, gcEdge{[]gcCol{l}, r})
+			}
+		}
+		for _, cond := range conjuncts(j.Condition, nil) {
+			for _, col := range b.nullRejectedColumns(cond) {
+				if col.src == nullSrc {
+					rejected[col] = true
+				}
 			}
 		}
 		// Equalities give the null-supplying table's column from a
@@ -720,7 +885,16 @@ func (b *gcBlock) dependencies() error {
 			}
 		}
 	}
-	keys := b.keys()
+	// A column an inner condition rejects NULL for is NOT NULL in the
+	// result, so a UNIQUE key over it determines its row (MySQL: WHERE
+	// c IS NOT NULL, c <> 'x', c = c, c LIKE 'p%'); an outer join's ON
+	// does so for its null-supplying table, whose other NULLs are padding.
+	for _, cond := range inner {
+		for _, col := range b.nullRejectedColumns(cond) {
+			rejected[col] = true
+		}
+	}
+	keys := b.keys(rejected)
 	for changed := true; changed; {
 		changed = false
 		for _, e := range edges {
@@ -785,13 +959,13 @@ func (b *gcBlock) usingPair(name string, src int) (gcCol, gcCol, bool) {
 // keys lists each source's keys that determine its rows: the primary key,
 // and UNIQUE keys whose columns are all NOT NULL and indexed whole (no
 // prefix, no functional part).
-func (b *gcBlock) keys() map[int][][]string {
+func (b *gcBlock) keys(rejected map[gcCol]bool) map[int][][]string {
 	out := map[int][][]string{}
 	for i, s := range b.srcs {
 		def := s.def
 		notNull := map[string]bool{}
 		for _, col := range def.Columns {
-			if col.NotNull || col.PrimaryKey {
+			if col.NotNull || col.PrimaryKey || rejected[gcCol{i, toLowerFast(col.Name)}] {
 				notNull[toLowerFast(col.Name)] = true
 			}
 		}
@@ -938,33 +1112,17 @@ func (b *gcBlock) check() error {
 	if err != nil {
 		return err
 	}
-	// Window specifications first, as MySQL reports them.
-	for _, it := range items {
-		for _, w := range windowsOf(it.expr) {
-			var spec []query.Expression
-			spec = append(spec, w.PartitionBy...)
-			for _, ob := range w.OrderBy {
-				if ob != nil {
-					spec = append(spec, ob.Expr)
-				}
-			}
-			for k, e := range spec {
-				if col, bad := b.violation(e, b.implicit); bad {
-					if b.implicit {
-						return groupByImplicitError(k+1, "PARTITION BY or ORDER BY clause of window '<unnamed window>'", b.columnText(col))
-					}
-					return groupByNotDependentError(k+1, "PARTITION BY or ORDER BY clause of window '<unnamed window>'", b.columnText(col))
-				}
-			}
-		}
-	}
+	// MySQL reports the SELECT list (window arguments included), then
+	// ORDER BY, then the window specifications: SELECT c,
+	// ROW_NUMBER() OVER (ORDER BY id) FROM t GROUP BY c ORDER BY id names
+	// the ORDER BY.
 	if b.implicit {
 		for i, it := range items {
 			if col, bad := b.violation(it.expr, true); bad {
 				return groupByImplicitError(i+1, "SELECT list", b.columnText(col))
 			}
 		}
-		return nil
+		return b.checkWindowSpecs(items)
 	}
 	for i, it := range items {
 		if col, bad := b.violation(it.expr, false); bad {
@@ -991,6 +1149,31 @@ func (b *gcBlock) check() error {
 		}
 		if col, bad := b.violationAliased(e); bad {
 			return groupByNotDependentError(k+1, "ORDER BY clause", b.columnText(col))
+		}
+	}
+	return b.checkWindowSpecs(items)
+}
+
+// checkWindowSpecs reports the first window PARTITION BY or ORDER BY
+// expression naming a column the grouping does not determine.
+func (b *gcBlock) checkWindowSpecs(items []groupItem) error {
+	for _, it := range items {
+		for _, w := range windowsOf(it.expr) {
+			var spec []query.Expression
+			spec = append(spec, w.PartitionBy...)
+			for _, ob := range w.OrderBy {
+				if ob != nil {
+					spec = append(spec, ob.Expr)
+				}
+			}
+			for k, e := range spec {
+				if col, bad := b.violation(e, b.implicit); bad {
+					if b.implicit {
+						return groupByImplicitError(k+1, "PARTITION BY or ORDER BY clause of window '<unnamed window>'", b.columnText(col))
+					}
+					return groupByNotDependentError(k+1, "PARTITION BY or ORDER BY clause of window '<unnamed window>'", b.columnText(col))
+				}
+			}
 		}
 	}
 	return nil

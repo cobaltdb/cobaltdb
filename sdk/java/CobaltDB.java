@@ -36,8 +36,8 @@ import java.util.Properties;
  *
  * <h2>Requirements:</h2>
  * <pre>
- * Maven: mysql:mysql-connector-java:8.0.33
- * Gradle: implementation 'mysql:mysql-connector-java:8.0.33'
+ * Maven: com.mysql:mysql-connector-j:8.4.0
+ * Gradle: implementation 'com.mysql:mysql-connector-j:8.4.0'
  * </pre>
  */
 public class CobaltDB {
@@ -46,7 +46,7 @@ public class CobaltDB {
         System.err.println("WARNING: This is a community example, not a production SDK. Use at your own risk.");
     }
 
-    public static final String VERSION = "0.6.1";
+    public static final String VERSION = "0.20.0";
     public static final int DEFAULT_PORT = 3307;
     public static final String DEFAULT_HOST = "127.0.0.1";
     public static final String DEFAULT_USER = "admin";
@@ -63,8 +63,25 @@ public class CobaltDB {
      */
     public static Connection connect(String host, int port, String user, String password)
             throws SQLException {
-        String url = String.format("jdbc:mysql://%s:%d/?allowPublicKeyRetrieval=true&useSSL=false",
-                host, port);
+        return connect(host, port, user, password, false);
+    }
+
+    /**
+     * Connect to a CobaltDB server with explicit TLS requirement.
+     *
+     * @param host Server hostname
+     * @param port MySQL protocol port (default: 3307)
+     * @param user Username
+     * @param password Password
+     * @param requireSSL If true, require TLS (sslMode=REQUIRED); otherwise prefer TLS (sslMode=PREFERRED)
+     * @return JDBC Connection
+     * @throws SQLException if connection fails
+     */
+    public static Connection connect(String host, int port, String user, String password, boolean requireSSL)
+            throws SQLException {
+        String sslMode = requireSSL ? "REQUIRED" : "PREFERRED";
+        String url = String.format("jdbc:mysql://%s:%d/?sslMode=%s&allowPublicKeyRetrieval=true",
+                host, port, sslMode);
         Properties props = new Properties();
         props.setProperty("user", user);
         props.setProperty("password", password);

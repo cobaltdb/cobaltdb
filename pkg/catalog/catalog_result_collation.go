@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -49,6 +50,40 @@ const jsonExtractMarker = "\x00jsonx"
 // does (the scale was lost: 10).
 const decimalMarker = "\x00decimal:"
 
+// unsignedMarker + the declared type marks a result column that reads a
+// BIGINT/INT ... UNSIGNED column: the outer query's column stays
+// unsigned, so x.u - 1 of a 0 over a derived table is 1690, as in MySQL
+// (it was -1).
+const unsignedMarker = "\x00unsigned:"
+
+// binaryMarker + the declared type marks a result column that reads a
+// BINARY/VARBINARY/BLOB column, or a hex literal or CAST AS BINARY: the
+// outer query's column stays a binary string, so f | f, BIT_OR(f) and
+// LIKE over a derived table work on bytes, as in MySQL (they read the
+// bytes as numbers).
+const binaryMarker = "\x00binary:"
+
+// approxMarker + the declared type marks a result column that reads a
+// FLOAT/DOUBLE/REAL column or is a DOUBLE expression: the outer query's
+// column stays approximate, so SUM(x) of 0.1 and 0.2 over a derived table
+// is 0.30000000000000004, as in MySQL (it was rounded to 0.3 as a
+// DECIMAL sum).
+const approxMarker = "\x00approx:"
+
+// enumMarker + an ENUM type is the "collation" of a derived column whose
+// values are that ENUM's members (information_schema's ENUM columns):
+// a utf8mb4_bin column of that declared type, sorted by member position.
+const enumMarker = "\x00enum:"
+
+// approximateDeclaredType reports a FLOAT, DOUBLE or REAL declared type.
+func approximateDeclaredType(sqlType string) bool {
+	t := strings.ToUpper(strings.TrimSpace(sqlType))
+	if i := strings.IndexAny(t, "( "); i >= 0 {
+		t = t[:i]
+	}
+	return t == "FLOAT" || t == "DOUBLE" || t == "REAL"
+}
+
 // isResultMarker reports a marker that takes the place of a collation
 // (JSON or DECIMAL), which is no collation of its own.
 func isResultMarker(c string) bool { return strings.HasPrefix(c, "\x00") }
@@ -87,7 +122,51 @@ func (c *Catalog) resultColumnCollations(stmt query.Statement, depth int) []name
 		// The first branch names the columns; MySQL aggregates the
 		// collations, and a case-insensitive one wins over binary only
 		// when explicit, so the first branch's is a close approximation.
-		return c.resultColumnCollations(s.Left, depth+1)
+		// A column the first branch gives none (a literal, a number) takes
+		// a later branch's column collation, which beats a literal's in
+		// MySQL ('B' UNION ALL e of a _ci column compares folded).
+		left := c.resultColumnCollations(s.Left, depth+1)
+		if left == nil {
+			return nil
+		}
+		var right []namedCollation
+		for i := range left {
+			if lc := left[i].collation; lc == "" && isNullItem(setOpBranchItem(s.Left, i)) || strings.HasPrefix(lc, decimalMarker) {
+				// A NULL branch takes the other's DECIMAL, and two
+				// DECIMALs make the wider one (MySQL: DECIMAL(6,2) UNION
+				// DECIMAL(5,3) is DECIMAL(7,3), its values -3.500).
+				if right == nil {
+					if right = c.resultColumnCollations(s.Right, depth+1); right == nil {
+						break
+					}
+				}
+				if i < len(right) && strings.HasPrefix(right[i].collation, decimalMarker) {
+					left[i].collation = mergedDecimalMarker(lc, right[i].collation)
+					continue
+				}
+			}
+			// A number's marker (DECIMAL, UNSIGNED) is no collation:
+			// beside a text column the set operation column is text
+			// under its collation (u UNION t of an INT UNSIGNED u and a
+			// _ci t de-duplicates 't1' and 'T1').
+			if c := left[i].collation; c != "" && !strings.HasPrefix(c, decimalMarker) && !strings.HasPrefix(c, unsignedMarker) && !strings.HasPrefix(c, approxMarker) {
+				continue
+			}
+			if right == nil {
+				if right = c.resultColumnCollations(s.Right, depth+1); right == nil {
+					break
+				}
+			}
+			if i < len(right) && right[i].collation != "" && !isResultMarker(right[i].collation) {
+				left[i].collation = right[i].collation
+			} else if i < len(right) && strings.HasPrefix(right[i].collation, approxMarker) && !strings.HasPrefix(left[i].collation, approxMarker) {
+				// A DOUBLE branch makes a number column DOUBLE (0.1 UNION
+				// ALL r sums in floats); beside text the values are
+				// strings, which arithmetic reads as doubles anyway.
+				left[i].collation = approxMarker + "DOUBLE"
+			}
+		}
+		return left
 	case *query.SelectStmtWithCTE:
 		return c.selectColumnCollations(s.Select, depth)
 	}
@@ -117,21 +196,10 @@ func (c *Catalog) refColumnCollations(ref *query.TableRef, depth int) []namedCol
 	case ref.JoinGroup != nil:
 		return nil
 	}
-	if t, ok := c.tables[ref.Name]; ok {
-		out := make([]namedCollation, len(t.Columns))
-		for i, col := range t.Columns {
-			out[i] = namedCollation{col.Name, col.Collation}
-			if strings.EqualFold(col.Type, "JSON") {
-				out[i].collation = jsonResultMarker
-			} else if col.Collation == "" && col.SQLType != "" && declaredLimitsFor(col.SQLType).isDecimal {
-				out[i].collation = decimalMarker + col.SQLType
-			}
-		}
-		return out
-	}
-	if v, ok := c.views[ref.Name]; ok {
-		return c.resultColumnCollations(v, depth+1)
-	}
+	// A materialized CTE first, as the select path resolves the name:
+	// its collations are worked out already, while its view registration
+	// was walked again per reference (a chain of CTEs each reading the
+	// one before twice cost 2^depth).
 	if rs, ok := c.lookupCTEResult(ref.Name); ok {
 		out := make([]namedCollation, len(rs.columns))
 		for i, n := range rs.columns {
@@ -141,6 +209,27 @@ func (c *Catalog) refColumnCollations(ref *query.TableRef, depth int) []namedCol
 			}
 		}
 		return out
+	}
+	if t, ok := c.tables[ref.Name]; ok {
+		out := make([]namedCollation, len(t.Columns))
+		for i, col := range t.Columns {
+			out[i] = namedCollation{col.Name, col.Collation}
+			if strings.EqualFold(col.Type, "JSON") {
+				out[i].collation = jsonResultMarker
+			} else if col.Collation == "" && col.SQLType != "" && declaredLimitsFor(col.SQLType).isDecimal {
+				out[i].collation = decimalMarker + col.SQLType
+			} else if col.Collation == "" && unsignedIntegerType(col.SQLType) {
+				out[i].collation = unsignedMarker + col.SQLType
+			} else if col.SQLType != "" && binaryDeclaredType(col.SQLType) {
+				out[i].collation = binaryMarker + col.SQLType
+			} else if col.Collation == "" && approximateDeclaredType(col.SQLType) {
+				out[i].collation = approxMarker + col.SQLType
+			}
+		}
+		return out
+	}
+	if v, ok := c.views[ref.Name]; ok {
+		return c.resultColumnCollations(v, depth+1)
 	}
 	return nil
 }
@@ -205,6 +294,12 @@ func (c *Catalog) selectColumnCollations(s *query.SelectStmt, depth int) []named
 				coll = decimalMarker + fmt.Sprintf("DECIMAL(65,%d)", sc)
 			}
 		}
+		if coll == "" {
+			coll = binarySyntaxMarker(unaliased(col))
+		}
+		if coll == "" && !plainColumnRef(col) && query.ApproximateExpr(unaliased(col), &EvalContext{Catalog: c, Columns: c.sourceColumnDefs(refs, sources)}) {
+			coll = approxMarker + "DOUBLE"
+		}
 		if cast, ok := unaliased(col).(*query.CastExpr); ok && coll == "" && cast.Length > 18 {
 			switch strings.ToUpper(cast.TypeName) {
 			case "DECIMAL", "NUMERIC", "DEC", "FIXED":
@@ -228,6 +323,21 @@ func (c *Catalog) derivedDecimalScale(col query.Expression, refs []*query.TableR
 	if !hasAvgOrDivision(e) {
 		return 0, false
 	}
+	ev := &EvalContext{Catalog: c, Columns: c.sourceColumnDefs(refs, sources)}
+	if query.ApproximateExpr(e, ev) {
+		return 0, false
+	}
+	sc, ok := query.DecimalScale(e, ev)
+	if !ok || sc > 30 {
+		return 0, false
+	}
+	return sc, true
+}
+
+// sourceColumnDefs is the columns of a query over refs, as an EvalContext
+// reads them (declared types of base tables, the result types of derived
+// sources); sources has one entry per non-nil ref.
+func (c *Catalog) sourceColumnDefs(refs []*query.TableRef, sources []collationSource) []ColumnDef {
 	var cols []ColumnDef
 	i := -1 // sources has one entry per non-nil ref
 	for _, ref := range refs {
@@ -255,15 +365,65 @@ func (c *Catalog) derivedDecimalScale(col query.Expression, refs []*query.TableR
 			}
 		}
 	}
-	ev := &EvalContext{Catalog: c, Columns: cols}
-	if query.ApproximateExpr(e, ev) {
-		return 0, false
+	return cols
+}
+
+// branchStoredText returns how a number that is item i of side becomes
+// the text of a set operation's string column: MySQL stores a DECIMAL
+// value with its internal fraction digits (query.StoredDecimalText:
+// SUM(d) of a DECIMAL(6,2) is '-3.50', d / 3 and AVG(d) nine digits,
+// truncated), or nil when side is no plain query block. Callers hold
+// c.mu; the function returned needs no lock.
+func (c *Catalog) branchStoredText(side query.Statement, i int) func(interface{}) (string, bool) {
+	sel, ok := side.(*query.SelectStmt)
+	if !ok || sel == nil || i >= len(sel.Columns) {
+		return nil
 	}
-	sc, ok := query.DecimalScale(e, ev)
-	if !ok || sc > 30 {
-		return 0, false
+	for _, col := range sel.Columns {
+		if _, star := col.(*query.StarExpr); star {
+			return nil
+		}
 	}
-	return sc, true
+	item := unaliased(sel.Columns[i])
+	switch x := item.(type) {
+	case *query.CaseExpr:
+		return nil // the chosen branch's own digits (scaledBranchValue)
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "IF", "IFNULL", "COALESCE", "NULLIF":
+			// MySQL stores the chosen argument's digits (IFNULL(e, 0)
+			// is '0' or '1.5'), which the value no longer tells.
+			return nil
+		}
+	}
+	var sources []collationSource
+	refs := []*query.TableRef{sel.From}
+	for _, j := range sel.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	for _, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		alias := ref.Alias
+		if alias == "" {
+			alias = ref.Name
+		}
+		sources = append(sources, collationSource{alias, c.refColumnCollations(ref, 0)})
+	}
+	ev := &EvalContext{Columns: c.sourceColumnDefs(refs, sources)}
+	return func(v interface{}) (string, bool) {
+		return query.StoredDecimalText(item, v, ev)
+	}
+}
+
+// SetOpStoredText is branchStoredText for the engine's set operations.
+func (c *Catalog) SetOpStoredText(side query.Statement, i int) func(interface{}) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.branchStoredText(side, i)
 }
 
 // hasAvgOrDivision reports an AVG call or a / operator in e, outside
@@ -308,14 +468,23 @@ var collationKeepingFunctions = map[string]bool{
 	"SUBSTRING": true, "SUBSTR": true, "MID": true, "LEFT": true, "RIGHT": true, "CONCAT": true,
 	"CONCAT_WS": true, "COALESCE": true, "IFNULL": true, "NULLIF": true, "REPLACE": true, "MIN": true,
 	"MAX": true, "ANY_VALUE": true, "LPAD": true, "RPAD": true, "REVERSE": true,
-	"IF": true, "IIF": true, "GREATEST": true, "LEAST": true,
+	"IF": true, "IIF": true, "GREATEST": true, "LEAST": true, "MYSQL_TRIM": true,
 }
 
 // collationArgs are the arguments whose collation a collation-keeping
-// function takes: IF's result branches, not its condition.
+// function takes: IF's result branches, not its condition, and the
+// string of TRIM(... FROM str) (MYSQL_TRIM(str, remstr, mode)), as
+// TRIM(LEADING 'a' FROM NULL) is binary in MySQL.
 func collationArgs(fc *query.FunctionCall) []query.Expression {
-	if n := strings.ToUpper(fc.Name); (n == "IF" || n == "IIF") && len(fc.Args) == 3 {
+	switch n := strings.ToUpper(fc.Name); {
+	case (n == "IF" || n == "IIF") && len(fc.Args) == 3:
 		return fc.Args[1:]
+	case n == "MYSQL_TRIM" && len(fc.Args) > 0:
+		return fc.Args[:1]
+	case n == "NULLIF" && len(fc.Args) == 2:
+		// NULLIF returns its first argument: COLLATION(NULLIF('a', 0x61))
+		// is the connection's, NULLIF(0x61, 'a') binary.
+		return fc.Args[:1]
 	}
 	return fc.Args
 }
@@ -345,13 +514,33 @@ func exprCollation(e query.Expression, sources []collationSource, def string) st
 				}
 			}
 		}
+	case *query.JSONPathExpr:
+		if x.AsText {
+			return "utf8mb4_bin" // j->>'$.k'
+		}
 	case *query.FunctionCall:
 		if name, ok := explicitCollation(x); ok {
 			return normalizeCollation(name)
 		}
-		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
+		switch strings.ToUpper(x.Name) {
+		case "JSON_UNQUOTE", "JSON_QUOTE", "JSON_TYPE", "JSON_PRETTY":
+			return "utf8mb4_bin" // a JSON value's text
+		case "JSON_VALUE":
+			ret := query.JSONValueReturning(x)
+			if len(x.Args) == 2 || ret == nil {
+				return "utf8mb4_0900_bin"
+			}
+			switch strings.ToUpper(ret.TypeName) {
+			case "CHAR", "VARCHAR", "NCHAR", "TEXT":
+				return "utf8mb4_0900_bin"
+			}
+		}
+		if n := strings.ToUpper(x.Name); collationKeepingFunctions[n] || literalStringFunctions[n] {
 			for _, arg := range collationArgs(x) {
 				if coll := exprCollation(arg, sources, def); coll != "" {
+					if coll == jsonResultMarker || coll == jsonExtractMarker {
+						return "utf8mb4_bin" // CONCAT(j, ''): JSON text
+					}
 					return coll
 				}
 			}
@@ -389,6 +578,20 @@ func columnsWithCollations(names, collations []string) []ColumnDef {
 			case jsonExtractMarker:
 				cols[i].Type, cols[i].Collation, cols[i].jsonExtracted = "JSON", "", true
 			default:
+				if t, ok := strings.CutPrefix(collations[i], unsignedMarker); ok {
+					cols[i].SQLType, cols[i].Collation = t, ""
+				}
+				if t, ok := strings.CutPrefix(collations[i], binaryMarker); ok {
+					cols[i].SQLType, cols[i].Collation = t, ""
+				}
+				if t, ok := strings.CutPrefix(collations[i], enumMarker); ok {
+					cols[i].SQLType, cols[i].Collation = t, "utf8mb4_bin"
+				}
+				if t, ok := strings.CutPrefix(collations[i], approxMarker); ok {
+					// REAL: a FLOAT column's values print as floats
+					// (ColumnFloatText).
+					cols[i].Type, cols[i].SQLType, cols[i].Collation = "REAL", t, ""
+				}
 				if strings.HasPrefix(collations[i], decimalMarker) {
 					cols[i].SQLType, cols[i].Collation = strings.TrimPrefix(collations[i], decimalMarker), ""
 					if l := declaredLimitsFor(cols[i].SQLType); l.isDecimal {
@@ -576,4 +779,92 @@ func (c *Catalog) markOrderByJSON(stmt *query.SelectStmt, selectCols []selectCol
 			selectCols[idx].jsonKind = ctx.JSONColumnKind(x.Table, x.Column)
 		}
 	}
+}
+
+// unsignedIntegerType reports a declared UNSIGNED integer type.
+func unsignedIntegerType(sqlType string) bool {
+	t := strings.ToUpper(sqlType)
+	return strings.Contains(t, "UNSIGNED") && strings.Contains(t, "INT")
+}
+
+// binaryDeclaredType reports a declared BINARY, VARBINARY or BLOB type.
+func binaryDeclaredType(sqlType string) bool {
+	d, ok := mysqlDeclaredColumnType(sqlType)
+	return ok && binaryDataType(d.dataType)
+}
+
+// binarySyntaxMarker is the binary marker of a select item that is a
+// binary string by its syntax alone (binaryMarker): a hex or bit literal
+// (VARBINARY of its length) or CAST AS BINARY[(n)]; "" for others.
+func binarySyntaxMarker(e query.Expression) string {
+	if lit, ok := query.IsHexLiteral(e); ok && lit != nil {
+		return binaryMarker + fmt.Sprintf("VARBINARY(%d)", len(lit.Value))
+	}
+	if cast, ok := e.(*query.CastExpr); ok && strings.EqualFold(cast.TypeName, "BINARY") && cast.Charset == "" {
+		if cast.Length > 0 {
+			return binaryMarker + fmt.Sprintf("BINARY(%d)", cast.Length)
+		}
+		return binaryMarker + "VARBINARY(65535)"
+	}
+	return ""
+}
+
+// setOpBranchItem is select item i of side's first query block, inside
+// its parentheses, nil when it has none (a star).
+func setOpBranchItem(side query.Statement, i int) query.Expression {
+	for depth := 0; depth < 32; depth++ {
+		switch x := side.(type) {
+		case *query.UnionStmt:
+			side = x.Left
+			continue
+		case *query.SelectStmt:
+			if inner := parenthesizedQueryOf(x); inner != nil {
+				side = inner
+				continue
+			}
+			if i >= len(x.Columns) {
+				return nil
+			}
+			for _, col := range x.Columns {
+				if _, star := col.(*query.StarExpr); star {
+					return nil
+				}
+			}
+			return unaliased(x.Columns[i])
+		}
+		return nil
+	}
+	return nil
+}
+
+func isNullItem(e query.Expression) bool {
+	_, ok := e.(*query.NullLiteral)
+	return ok
+}
+
+// mergedDecimalMarker is the DECIMAL marker of a set operation column
+// whose branches carry markers a (possibly "": a NULL branch) and b: the
+// most integer digits and the largest scale.
+func mergedDecimalMarker(a, b string) string {
+	if a == "" {
+		return b
+	}
+	pa, sa := decimalPrecisionScaleOf(strings.TrimPrefix(a, decimalMarker))
+	pb, sb := decimalPrecisionScaleOf(strings.TrimPrefix(b, decimalMarker))
+	if sa == sb && pa >= pb {
+		return a
+	}
+	scale := sa
+	if sb > scale {
+		scale = sb
+	}
+	digits := pa - sa
+	if pb-sb > digits {
+		digits = pb - sb
+	}
+	p := digits + scale
+	if p > 65 {
+		p = 65
+	}
+	return decimalMarker + "DECIMAL(" + strconv.Itoa(p) + "," + strconv.Itoa(scale) + ")"
 }

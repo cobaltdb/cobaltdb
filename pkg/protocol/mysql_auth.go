@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	mysqlNativePassword      = "mysql_native_password"
-	mysqlCachingSHA2Password = "caching_sha2_password"
+	mysqlNativePassword      = "mysql_native_password" // #nosec G101 -- plugin name, not a credential
+	mysqlCachingSHA2Password = "caching_sha2_password" // #nosec G101 -- plugin name, not a credential
 
 	// caching_sha2_password AuthMoreData status bytes.
 	sha2RequestPublicKey  = 0x02

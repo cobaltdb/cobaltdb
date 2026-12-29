@@ -78,6 +78,28 @@ func (c *Catalog) IndexNeededByForeignKey(idxName string) bool {
 	return false
 }
 
+// ForeignKeysNeedingIndex lists the foreign keys of idxName's table that
+// need it (no other key starts with their columns), with their names.
+func (c *Catalog) ForeignKeysNeedingIndex(idxName string) (names []string, columns [][]string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	idx, ok := c.indexes[idxName]
+	if !ok {
+		return nil, nil
+	}
+	t, ok := c.tables[idx.TableName]
+	if !ok {
+		return nil, nil
+	}
+	for _, nfk := range foreignKeysByName(t) {
+		if columnsLead(idx.Columns, nfk.fk.Columns) && !c.keyLeadsWithLocked(t, nfk.fk.Columns, idxName) {
+			names = append(names, nfk.name)
+			columns = append(columns, nfk.fk.Columns)
+		}
+	}
+	return names, columns
+}
+
 // keyLeadsWithLocked reports whether the primary key, a UNIQUE column or
 // an index of t other than the excluded ones starts with cols.
 func (c *Catalog) keyLeadsWithLocked(t *TableDef, cols []string, exclude ...string) bool {

@@ -1,6 +1,7 @@
 package security
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -221,4 +222,13 @@ func TestEnableDisablePolicyExtra(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnablePolicy: %v", err)
 	}
+}
+
+// parseComplexExpression parses expr as an AND/OR/NOT combination (tests).
+func (m *Manager) parseComplexExpression(expr string) (PolicyExpr, error) {
+	parsed, ok, err := m.parseComplexExpressionDepth(expr, 0)
+	if !ok {
+		return nil, fmt.Errorf("could not parse complex expression")
+	}
+	return parsed, err
 }

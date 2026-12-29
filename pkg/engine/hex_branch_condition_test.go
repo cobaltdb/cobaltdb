@@ -21,7 +21,7 @@ func TestHexBranchInConditions(t *testing.T) {
 		"SELECT 0 OR IF(1, 'abc', 0x41)":                                  "false",
 		"SELECT IF(0, 'x', 0x41) IS TRUE":                                 "true",
 		"SELECT CASE WHEN 1 THEN 0x41 END IS NOT FALSE":                   "true",
-		"SELECT IF(0, 'x', 0x41) XOR 0":                                   "1",
+		"SELECT IF(0, 'x', 0x41) XOR 0":                                   "true",
 		"SELECT id FROM hb WHERE IF(n > 1, 0x41, 0x00) ORDER BY id":       "2 3",
 		"SELECT id FROM hb WHERE NULL OR IF(n = 1, 0x41, '') ORDER BY id": "1",
 	} {

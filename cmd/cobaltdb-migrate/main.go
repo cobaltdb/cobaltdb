@@ -16,6 +16,13 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 )
 
+// version is injected at build time via -ldflags="-X main.version=...".
+var version = "dev"
+
+// buildVersion is the version the binary was built with (main's flag
+// variable of the same name hides the package variable there).
+func buildVersion() string { return version }
+
 // Migration represents a single migration
 type Migration struct {
 	Version   int64
@@ -37,11 +44,16 @@ func main() {
 		driver  = flag.String("driver", "mysql", `Driver: "mysql" (a running server over the MySQL protocol) or "cobaltdb" (an embedded database file)`)
 		dsn     = flag.String("dsn", "", `Connection string (required). mysql: "user:pass@tcp(host:3307)/db"; cobaltdb: "database=/path/to/db"`)
 		dir     = flag.String("dir", "./migrations", "Migrations directory")
-		command = flag.String("cmd", "up", "Command: up, down, status, create")
+		command = flag.String("cmd", "up", "Command: up, down, status, create, version")
 		version = flag.Int64("version", 0, "Target version for up/down")
 		name    = flag.String("name", "", "Migration name for create command")
 	)
 	flag.Parse()
+
+	if *command == "version" {
+		fmt.Println("cobaltdb-migrate", buildVersion())
+		return
+	}
 
 	// Scaffolding new migration files does not require a database connection.
 	if *command == "create" {
@@ -80,7 +92,17 @@ func main() {
 	case "up":
 		err = migrateUp(db, *dir, *version)
 	case "down":
-		err = migrateDown(db, *dir, *version)
+		versionSet := false
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "version" {
+				versionSet = true
+			}
+		})
+		if !versionSet {
+			err = fmt.Errorf("target version required for down migration (use -version 0 to revert all)")
+		} else {
+			err = migrateDown(db, *dir, *version)
+		}
 	case "status":
 		err = showStatus(db, *dir)
 	case "create":
@@ -289,8 +311,8 @@ func migrateDown(db *sql.DB, dir string, targetVersion int64) error {
 		return fmt.Errorf("failed to get applied migrations: %w", err)
 	}
 
-	if targetVersion == 0 {
-		return fmt.Errorf("target version required for down migration")
+	if targetVersion < 0 {
+		return fmt.Errorf("target version must be >= 0 for down migration")
 	}
 
 	// Sort migrations in reverse order for down
@@ -357,17 +379,15 @@ func createMigration(dir, name string) error {
 		return fmt.Errorf("failed to create migrations directory: %w", err)
 	}
 
-	// Get next version number
-	version, err := getNextVersion(dir)
-	if err != nil {
-		return fmt.Errorf("failed to get next version: %w", err)
+	// Sanitize and validate name against path traversal.
+	name = strings.TrimSpace(strings.ToLower(name))
+	name = strings.ReplaceAll(name, " ", "_")
+	if name == "" || strings.Contains(name, "/") || strings.Contains(name, "\\") || strings.Contains(name, "..") {
+		return fmt.Errorf("invalid migration name %q: must not contain path separators or '..'", name)
 	}
 
-	// Sanitize name
-	name = strings.ToLower(name)
-	name = strings.ReplaceAll(name, " ", "_")
-
-	// Create migration files
+	// Create migration files using the same timestamp version in both filename
+	// and header comments so they match what loadMigrations parses.
 	timestamp := time.Now().Format("20060102150405")
 	baseName := fmt.Sprintf("%s_%s", timestamp, name)
 
@@ -375,13 +395,13 @@ func createMigration(dir, name string) error {
 	downFile := filepath.Join(dir, fmt.Sprintf("%s_down.sql", baseName))
 
 	// Create up file
-	upContent := fmt.Sprintf("-- Migration: %s\n-- Version: %d\n\n", name, version)
+	upContent := fmt.Sprintf("-- Migration: %s\n-- Version: %s\n\n", name, timestamp)
 	if err := os.WriteFile(upFile, []byte(upContent), 0600); err != nil {
 		return fmt.Errorf("failed to create up file: %w", err)
 	}
 
 	// Create down file
-	downContent := fmt.Sprintf("-- Rollback: %s\n-- Version: %d\n\n", name, version)
+	downContent := fmt.Sprintf("-- Rollback: %s\n-- Version: %s\n\n", name, timestamp)
 	if err := os.WriteFile(downFile, []byte(downContent), 0600); err != nil {
 		return fmt.Errorf("failed to create down file: %w", err)
 	}
@@ -592,26 +612,6 @@ func parseMigrationTime(value interface{}) (time.Time, error) {
 	default:
 		return time.Time{}, fmt.Errorf("unsupported migration timestamp type: %T", value)
 	}
-}
-
-func getNextVersion(dir string) (int64, error) {
-	migrations, err := loadMigrations(dir)
-	if err != nil {
-		return 1, err
-	}
-
-	if len(migrations) == 0 {
-		return 1, nil
-	}
-
-	maxVersion := int64(0)
-	for _, m := range migrations {
-		if m.Version > maxVersion {
-			maxVersion = m.Version
-		}
-	}
-
-	return maxVersion + 1, nil
 }
 
 func parseTimestamp(ts string) time.Time {

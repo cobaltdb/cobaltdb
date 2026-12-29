@@ -41,6 +41,12 @@ func (c *Catalog) CreateFTSIndexAs(name, keyName, tableName string, columns []st
 			return fmt.Errorf("Key column '%s' doesn't exist in table", col) //nolint:staticcheck // MySQL's message (1072)
 		}
 	}
+	if err := duplicateKeyPart(columns); err != nil {
+		return err
+	}
+	if err := fullTextColumnTypeError(table, columns); err != nil {
+		return err
+	}
 
 	ftsIndex := &FTSIndexDef{
 		Name:      name,
@@ -362,5 +368,43 @@ func (c *Catalog) SetFullTextOptions(name, parser, comment string) error {
 	}
 	idx.Parser, idx.Comment = strings.ToLower(parser), comment
 	c.invalidateSchemaCache()
+	return nil
+}
+
+// fullTextColumnTypeError refuses a FULLTEXT key over a column that holds
+// no characters, as MySQL does: 3152 for JSON, else 1283 (numbers, dates,
+// binary strings, ENUM/SET). Columns without a recorded declared type
+// pass, and only MySQL protocol sessions are checked, like
+// lobKeyPartError.
+func fullTextColumnTypeError(table *TableDef, columns []string) error {
+	if !updateSetSequential() {
+		return nil
+	}
+	for _, name := range columns {
+		ci := table.GetColumnIndex(name)
+		if ci < 0 {
+			continue
+		}
+		col := &table.Columns[ci]
+		declared := strings.ToUpper(strings.TrimSpace(col.SQLType))
+		if declared == "" {
+			continue
+		}
+		first := declared
+		if i := strings.IndexAny(first, "( "); i >= 0 {
+			first = first[:i]
+		}
+		switch first {
+		case "CHAR", "VARCHAR", "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT", "NCHAR", "NVARCHAR", "CHARACTER", "NATIONAL":
+			continue
+		case "LONG":
+			if !strings.Contains(declared, "VARBINARY") && !strings.Contains(declared, "BYTE") {
+				continue
+			}
+		case "JSON":
+			return &KeyDefinitionError{fmt.Sprintf("JSON column '%s' supports indexing only via generated columns on a specified JSON path.", col.Name)} // MySQL's 3152
+		}
+		return &KeyDefinitionError{fmt.Sprintf("Column '%s' cannot be part of FULLTEXT index", col.Name)} // MySQL's 1283
+	}
 	return nil
 }

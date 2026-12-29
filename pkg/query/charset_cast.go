@@ -136,3 +136,10 @@ func charsetRoundTrip(cs, s string) (string, bool) {
 	t := c.Decode(c.Encode(s))
 	return t, t != s
 }
+
+// CharsetHolds reports whether the character set cs holds every
+// character of s (unknown sets and utf8mb4 hold all).
+func CharsetHolds(cs, s string) bool {
+	_, changed := charsetRoundTrip(cs, s)
+	return !changed
+}

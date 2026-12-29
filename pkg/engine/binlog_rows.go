@@ -108,13 +108,18 @@ func (db *DB) FlushCommittedBinlogRows(schemaName string) (int, error) {
 	}
 	// Pair a tombstone immediately followed by a live write to the same
 	// (tree, key) into a single UPDATE_ROWS_EVENTv2 with before/after images.
+	const maxTableID48 = (uint64(1) << 48) - 1
 	for i := 0; i < len(ops); i++ {
 		cur := ops[i]
+		tableID := cur.schema.TableID & maxTableID48
+		if tableID == 0 {
+			tableID = 1
+		}
 		if cur.deleted && i+1 < len(ops) && !ops[i+1].deleted && ops[i+1].tree == cur.tree && ops[i+1].key == cur.key {
 			after := ops[i+1]
 			cols, beforeNorm := buildBinlogColumns(cur.schema.Types, cur.row)
 			_, afterNorm := buildBinlogColumns(after.schema.Types, after.row)
-			if _, err := bw.WriteUpdateRow(cur.schema.TableID, schemaName, cur.schema.Table, cols, beforeNorm, afterNorm, uint64(i+1), ts); err != nil {
+			if _, err := bw.WriteUpdateRow(tableID, schemaName, cur.schema.Table, cols, beforeNorm, afterNorm, uint64(i+1), ts); err != nil {
 				return emitted, err
 			}
 			emitted++
@@ -123,11 +128,11 @@ func (db *DB) FlushCommittedBinlogRows(schemaName string) (int, error) {
 		}
 		cols, normRow := buildBinlogColumns(cur.schema.Types, cur.row)
 		if cur.deleted {
-			if _, err := bw.WriteDeleteRow(cur.schema.TableID, schemaName, cur.schema.Table, cols, normRow, uint64(i+1), ts); err != nil {
+			if _, err := bw.WriteDeleteRow(tableID, schemaName, cur.schema.Table, cols, normRow, uint64(i+1), ts); err != nil {
 				return emitted, err
 			}
 		} else {
-			if _, err := bw.WriteInsertRow(cur.schema.TableID, schemaName, cur.schema.Table, cols, normRow, uint64(i+1), ts); err != nil {
+			if _, err := bw.WriteInsertRow(tableID, schemaName, cur.schema.Table, cols, normRow, uint64(i+1), ts); err != nil {
 				return emitted, err
 			}
 		}

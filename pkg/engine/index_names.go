@@ -142,17 +142,28 @@ func (db *DB) fullTextIndexOnTable(table, name string) string {
 // createKeyedFullTextIndex creates a FULLTEXT key of table named like
 // newIndex names indexes.
 func (db *DB) createKeyedFullTextIndex(table, name string, cols []string, parser, comment string) error {
+	_, err := db.createNamedFullTextIndex(table, name, cols, parser, comment)
+	return err
+}
+
+// createNamedFullTextIndex is createKeyedFullTextIndex returning the key's
+// name within its table.
+func (db *DB) createNamedFullTextIndex(table, name string, cols []string, parser, comment string) (string, error) {
 	catalogName, keyName, err := db.newIndex(table, name, cols)
 	if err != nil {
-		return err
+		return "", err
+	}
+	display := keyName
+	if display == "" {
+		display = catalogName
 	}
 	if err := db.catalog.CreateFTSIndexAs(catalogName, keyName, table, cols); err != nil {
-		return err
+		return "", err
 	}
 	if parser == "" && comment == "" {
-		return nil
+		return display, nil
 	}
-	return db.catalog.SetFullTextOptions(catalogName, parser, comment)
+	return display, db.catalog.SetFullTextOptions(catalogName, parser, comment)
 }
 
 // createTableKeyNames names the keys of a CREATE TABLE in definition order
@@ -161,7 +172,7 @@ func (db *DB) createKeyedFullTextIndex(table, name string, cols []string, parser
 // An explicit name a key before it has is MySQL's 1061 (dup), also when
 // that key was unnamed (`a INT UNIQUE, KEY a (b)`). The result is keyed like
 // KeyOrder ("c:" entries by lower-cased column), with the order itself.
-func createTableKeyNames(stmt *query.CreateTableStmt) (names map[string]string, refs []string, dup error) {
+func createTableKeyNames(stmt *query.CreateTableStmt) (names map[string]string, refs []string, dupRef string, dup error) {
 	order := stmt.KeyOrder
 	if len(order) == 0 { // a statement not from the parser
 		for _, col := range stmt.Columns {
@@ -222,6 +233,7 @@ func createTableKeyNames(stmt *query.CreateTableStmt) (names map[string]string, 
 		if k.name != "" {
 			if used[strings.ToLower(k.name)] && dup == nil {
 				dup = fmt.Errorf("Duplicate key name '%s'", k.name) //nolint:staticcheck // MySQL's message (1061)
+				dupRef = ref
 			}
 			used[strings.ToLower(k.name)] = true
 			names[ref] = k.name
@@ -244,7 +256,70 @@ func createTableKeyNames(stmt *query.CreateTableStmt) (names map[string]string, 
 		used[strings.ToLower(name)] = true
 		names[ref] = name
 	}
-	return names, refs, dup
+	return names, refs, dupRef, dup
+}
+
+// createTableKeyError is the first key error of a CREATE TABLE in
+// definition order, as MySQL prepares its keys one by one: a bad prefix
+// length (1089) or a key name used before (1061), the name first for a
+// key with both.
+func createTableKeyError(stmt *query.CreateTableStmt) error {
+	err := createTableKeyErrorBefore(stmt)
+	if !stmt.MultiplePrimaryKey {
+		return err
+	}
+	if err != nil && keyOrderPosition(stmt, err) < stmt.MultiplePrimaryKeyAt {
+		return err // a key before the second primary key fails first
+	}
+	return query.ErrMultiplePrimaryKey
+}
+
+// keyOrderPosition is the KeyOrder position of the key whose error
+// createTableKeyErrorBefore returned (keyErrorRef), or len(KeyOrder).
+func keyOrderPosition(stmt *query.CreateTableStmt, err error) int {
+	ref := keyErrorRef(stmt, err)
+	for i, r := range stmt.KeyOrder {
+		if strings.HasPrefix(r, "c:") {
+			r = "c:" + strings.ToLower(r[2:])
+		}
+		if r == ref {
+			return i
+		}
+	}
+	return len(stmt.KeyOrder)
+}
+
+// keyErrorRef is the KeyOrder reference of the key err (from
+// createTableKeyErrorBefore) is about.
+func keyErrorRef(stmt *query.CreateTableStmt, err error) string {
+	if prefixAt, prefixErr := catalog.CreateTableKeyPrefixError(stmt); prefixErr != nil && prefixErr.Error() == err.Error() {
+		return "k:" + strconv.Itoa(prefixAt)
+	}
+	_, _, dupRef, _ := createTableKeyNames(stmt)
+	return dupRef
+}
+
+// createTableKeyErrorBefore is createTableKeyError without the second
+// primary key.
+func createTableKeyErrorBefore(stmt *query.CreateTableStmt) error {
+	prefixAt, prefixErr := catalog.CreateTableKeyPrefixError(stmt)
+	_, refs, dupRef, dupErr := createTableKeyNames(stmt)
+	if prefixErr == nil || dupErr == nil {
+		if dupErr != nil {
+			return dupErr
+		}
+		return prefixErr
+	}
+	prefixRef := "k:" + strconv.Itoa(prefixAt)
+	for _, r := range refs {
+		switch r {
+		case dupRef:
+			return dupErr
+		case prefixRef:
+			return prefixErr
+		}
+	}
+	return dupErr
 }
 
 // declaredColumnName returns table's column named col (any case) as the

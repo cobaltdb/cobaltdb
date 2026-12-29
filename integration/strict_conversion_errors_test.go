@@ -239,6 +239,7 @@ func TestNullArgumentEndsEvaluation(t *testing.T) {
 		"FIELD(s, " + c + ")", "NULLIF(s, " + c + ")", "MAKETIME(1, n, " + c + ")",
 		"n BETWEEN " + c + " AND 9", "s LIKE " + c, "s LIKE 'a' ESCAPE " + c,
 		"n & " + c, "n << " + c, "n XOR " + c, "s + INTERVAL " + c + " DAY",
+		"GREATEST(s, " + c + ")", "LEAST(n, 1, " + c + ")",
 	} {
 		rowsToStr(t, db, sess, "SELECT "+e+" FROM nz WHERE id = 1")
 		if got := rowsToStr(t, db, sess, "SHOW WARNINGS"); got != "" {

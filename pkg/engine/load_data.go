@@ -109,7 +109,7 @@ func (db *DB) allowedServerFile(file string) (string, error) {
 }
 
 func openLoadDataFile(path string) (io.Reader, func(), error) {
-	f, err := os.Open(path) //nolint:gosec // path checked against the allowed directories or chosen by the embedding process
+	f, err := os.Open(path) // #nosec G304 -- path checked against the allowed directories or chosen by the embedding process
 	if err != nil {
 		return nil, nil, fmt.Errorf("File '%s' not found", path) //nolint:staticcheck // MySQL's message (29)
 	}

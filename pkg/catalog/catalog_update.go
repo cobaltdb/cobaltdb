@@ -51,6 +51,12 @@ type updateSnapshot struct {
 	// rowBase counts the rows a chunked scan wrote already (warnings
 	// name a row by its ordinal in the statement).
 	rowBase int
+	// readRows counts the live rows the scan read, matched or not, and
+	// readRow is the current row's count: MySQL's warnings name an
+	// UPDATE's row by the rows it read (0: by the rows matched).
+	readRows, readRow int
+	// inRead: the rows a primary key range read covers (nil: all).
+	inRead func(row []interface{}) bool
 	// readsOnEntries: the scan gives its entries the reads of their rows
 	// (readOnWrite) rather than recording them; not when the entries are
 	// rebuilt after the scan (orderedSetEvaluation).
@@ -171,6 +177,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 		defer c.mu.RUnlock()
 		return c.updateWithJoinLocked(ctx, stmt, args)
 	}
+	stmt = c.updateInReadOrder(table, stmt)
 
 	// PK-changing SET clauses — single- or composite-column primary keys —
 	// take the buffered path as a deferred rekey (refactor.md §1.16 Phase 2
@@ -226,7 +233,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 		if flush != nil && ts.pendingLen() > scanStart {
 			ts.truncatePending(scanStart)
 		}
-		return 0, rowsAffected, err
+		return 0, rowsAffected, conversionFirst(err)
 	}
 	if ordered {
 		setIdx, err := updateSetColumnIndices(table, stmt)
@@ -361,9 +368,79 @@ func (c *Catalog) buildUpdateSnapshot(snap *updateSnapshot, table *TableDef, stm
 		clear(snap.fkRefs)
 	}
 	snap.triggers = c.getTriggersForTableLocked(table.Name, "UPDATE")
-	snap.scanOrder = len(stmt.OrderBy) == 0 && !hasBeforeTrigger(snap.triggers)
+	snap.scanOrder = (len(stmt.OrderBy) == 0 || stmt.ReadOrder) && !hasBeforeTrigger(snap.triggers)
 	snap.done = statementRows{}
+	snap.readRows, snap.readRow = 0, 0
+	snap.inRead = c.updateReadRange(table, stmt, args)
 	return nil
+}
+
+// updateReadRange returns which rows MySQL's UPDATE reads when its WHERE
+// bounds a single INTEGER primary key: the key ranges (ORed conditions
+// on the key are a union of ranges, as MySQL's range optimizer reads
+// them), whose rows its warnings count; nil when it reads every row.
+func (c *Catalog) updateReadRange(table *TableDef, stmt *query.UpdateStmt, args []interface{}) func(row []interface{}) bool {
+	if stmt.Where == nil || len(table.PrimaryKey) != 1 {
+		return nil
+	}
+	pk := table.GetColumnIndex(table.PrimaryKey[0])
+	if pk < 0 || table.Columns[pk].Type != "INTEGER" {
+		return nil
+	}
+	names := []string{table.Name}
+	if stmt.Alias != "" {
+		names = []string{stmt.Alias}
+	}
+	isPK := pkReference(table.PrimaryKey[0], names, true)
+	value := func(e query.Expression) (int64, bool) {
+		switch e.(type) {
+		case *query.NumberLiteral, *query.PlaceholderExpr:
+			return exactIntLiteral(c.extractLiteralValue(e, args))
+		}
+		return 0, false
+	}
+	var rangeOf func(e query.Expression) ([]pkRange, bool)
+	rangeOf = func(e query.Expression) ([]pkRange, bool) {
+		if b, ok := e.(*query.BinaryExpr); ok && b.Operator == query.TokenOr {
+			l, ok1 := rangeOf(b.Left)
+			r, ok2 := rangeOf(b.Right)
+			if !ok1 || !ok2 {
+				return nil, false
+			}
+			return append(append([]pkRange(nil), l...), r...), true
+		}
+		return pkConjunctRange(e, isPK, value)
+	}
+	ranges := []pkRange{{loInf: true, hiInf: true}}
+	found := false
+	for _, cj := range andConjuncts(stmt.Where) {
+		r, ok := rangeOf(cj)
+		if !ok {
+			continue // a condition on something else
+		}
+		found = true
+		if ranges = intersectPKRanges(ranges, r); len(ranges) > maxGapRanges {
+			return nil
+		}
+	}
+	if !found {
+		return nil
+	}
+	return func(row []interface{}) bool {
+		if pk >= len(row) {
+			return true
+		}
+		v, ok := exactIntLiteral(row[pk])
+		if !ok {
+			return true
+		}
+		for _, r := range ranges {
+			if (r.loInf || v >= r.lo) && (r.hiInf || v <= r.hi) {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *TableDef, tree btree.TreeStore, treeName string, key []byte, row []interface{},
@@ -382,7 +459,12 @@ func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *Table
 	// single-table UPDATE's SET items left to right, each reading the
 	// values assigned before it (SET a = a + 1, b = a: b gets the new a).
 	evalRow := sequentialSetRow(stmt, row, updatedRow)
-	setWarningRow(snap.rowBase + len(*entries) + 1) // so do the SET values' conversions
+	setWarningColumns(stmt, table, updateSetColumns(stmt))
+	warnRow := snap.rowBase + len(*entries) + 1
+	if snap.readRow > 0 && len(stmt.OrderBy) == 0 {
+		warnRow = snap.readRow
+	}
+	setWarningRow(warnRow) // so do the SET values' conversions
 	for i, setClause := range stmt.Set {
 		colIdx := setColumnIndices[i]
 		if colIdx >= 0 {
@@ -411,7 +493,7 @@ func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *Table
 	// Check all constraints before applying the update. *entries holds the rows
 	// already staged by this statement so within-statement unique collisions are caught.
 	// Conversion warnings and errors name the row, as MySQL's do.
-	setWarningRow(snap.rowBase + len(*entries) + 1)
+	setWarningRow(warnRow)
 	err := c.checkConstraintsForUpdate(table, tree, key, row, updatedRow, snap, ts, args, treeName, *entries)
 	setWarningRow(0)
 	if err != nil {
@@ -642,6 +724,9 @@ func (c *Catalog) processUpdateRowSnapshot(ctx context.Context, table *TableDef,
 	if !live {
 		return nil
 	}
+	if snap.inRead == nil || snap.inRead(row) {
+		snap.readRows++
+	}
 	if stmt.Where != nil {
 		matched, err := evaluateWhere(c, row, table.Columns, stmt.Where, args)
 		if err != nil {
@@ -651,6 +736,8 @@ func (c *Catalog) processUpdateRowSnapshot(ctx context.Context, table *TableDef,
 			return nil
 		}
 	}
+	snap.readRow = snap.readRows
+	defer func() { snap.readRow = 0 }()
 	return c.processUpdateRowDataSnapshot(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, entries, rowsAffected, snap, ts)
 }
 
@@ -665,6 +752,7 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 	indexedRows := snap.indexedRows
 	useIndex := snap.useIndex
 	useBuffer := c.isBufferedMode()
+	defer bindFieldCopies(table.Name, updateFieldCopies(table, stmt))() // catalog_field_copy.go
 
 	// Pre-calculate column indices for SET clauses
 	setColumnIndices := make([]int, len(stmt.Set))
@@ -773,6 +861,9 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 			if !live {
 				continue
 			}
+			if snap.inRead == nil || snap.inRead(row) {
+				snap.readRows++
+			}
 
 			if stmt.Where != nil {
 				matched, err := evaluateWhere(c, row, table.Columns, stmt.Where, args)
@@ -801,7 +892,10 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 			}
 
 			n := len(entries)
-			if err := c.processUpdateRowDataSnapshot(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected, snap, ts); err != nil {
+			snap.readRow = snap.readRows
+			err = c.processUpdateRowDataSnapshot(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected, snap, ts)
+			snap.readRow = 0
+			if err != nil {
 				iter.Close()
 				return entries, rowsAffected, err
 			}
@@ -841,6 +935,9 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 				if !live {
 					continue
 				}
+				if snap.inRead == nil || snap.inRead(row) {
+					snap.readRows++
+				}
 				if stmt.Where != nil {
 					matched, err := evaluateWhere(c, row, table.Columns, stmt.Where, args)
 					if err != nil {
@@ -850,7 +947,10 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 						continue
 					}
 				}
-				if err := c.processUpdateRowDataSnapshot(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected, snap, ts); err != nil {
+				snap.readRow = snap.readRows
+				err = c.processUpdateRowDataSnapshot(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected, snap, ts)
+				snap.readRow = 0
+				if err != nil {
 					return entries, rowsAffected, err
 				}
 				if err := chunk(); err != nil {
@@ -882,12 +982,15 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 	if table.Type == "foreign" {
 		return 0, 0, fmt.Errorf("cannot update foreign table '%s'", stmt.Table)
 	}
+	defer bindErrorTable(table)()
 
 	// Handle UPDATE with JOIN or target alias. The join path models the target
 	// table as a SELECT source, which lets qualified alias references resolve.
 	if stmt.Alias != "" || stmt.From != nil || len(stmt.Joins) > 0 {
 		return c.updateWithJoinLocked(ctx, stmt, args)
 	}
+	defer bindFieldCopies(table.Name, updateFieldCopies(table, stmt))()
+	stmt = c.updateInReadOrder(table, stmt)
 
 	// PK-changing SET clauses — single- or composite-column primary keys —
 	// take the buffered path as a deferred rekey (refactor.md §1.16 Phase 2
@@ -951,7 +1054,7 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 		setColumnIndices, ts, useBuffer, args,
 	)
 	if err != nil {
-		return 0, rowsAffected, err
+		return 0, rowsAffected, conversionFirst(err)
 	}
 	if ordered {
 		entries, rowsAffected, err = c.evaluateOrderedSet(table, stmt, entries, args, func(e updateEntry, ents *[]updateEntry, ra *int64) error {
@@ -961,7 +1064,7 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 					tree = trees[i]
 				}
 			}
-			return c.processUpdateRowData(ctx, table, tree, e.treeName, e.key, e.oldRow, stmt, args, setColumnIndices, ents, ra)
+			return c.processUpdateRowData(ctx, table, tree, e.treeName, e.key, e.oldRow, stmt, args, setColumnIndices, ents, ra, 0)
 		})
 		if err != nil {
 			return 0, rowsAffected, err
@@ -1034,6 +1137,8 @@ func (c *Catalog) resolveUpdateTargetRows(
 ) ([]updateEntry, int64, error) {
 	var entries []updateEntry
 	rowsAffected := int64(0)
+	read := 0 // the live rows read, matched or not
+	inRead := c.updateReadRange(table, stmt, args)
 
 	for treeIdx, tree := range trees {
 		treeName := treeNames[treeIdx]
@@ -1060,7 +1165,7 @@ func (c *Catalog) resolveUpdateTargetRows(
 				if !found {
 					continue
 				}
-				if err := c.processUpdateRow(ctx, table, tree, treeName, key, valueData, stmt, args, setColumnIndices, &entries, &rowsAffected); err != nil {
+				if err := c.processUpdateRow(ctx, table, tree, treeName, key, valueData, stmt, args, setColumnIndices, &entries, &rowsAffected, &read, inRead); err != nil {
 					return nil, rowsAffected, err
 				}
 			}
@@ -1098,6 +1203,9 @@ func (c *Catalog) resolveUpdateTargetRows(
 			if !live {
 				continue
 			}
+			if inRead == nil || inRead(row) {
+				read++
+			}
 
 			// Apply WHERE clause if present
 			if stmt.Where != nil {
@@ -1114,7 +1222,7 @@ func (c *Catalog) resolveUpdateTargetRows(
 				c.recordManagerRead(treeName, string(key), valueData, tree)
 			}
 
-			if err := c.processUpdateRowData(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected); err != nil {
+			if err := c.processUpdateRowData(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected, read); err != nil {
 				return nil, rowsAffected, err
 			}
 		}
@@ -1139,6 +1247,9 @@ func (c *Catalog) resolveUpdateTargetRows(
 				if !live {
 					continue
 				}
+				if inRead == nil || inRead(row) {
+					read++
+				}
 				if stmt.Where != nil {
 					matched, err := evaluateWhere(c, row, table.Columns, stmt.Where, args)
 					if err != nil {
@@ -1148,7 +1259,7 @@ func (c *Catalog) resolveUpdateTargetRows(
 						continue
 					}
 				}
-				if err := c.processUpdateRowData(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected); err != nil {
+				if err := c.processUpdateRowData(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected, read); err != nil {
 					return nil, rowsAffected, err
 				}
 			}
@@ -1400,16 +1511,67 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 			q = owner
 		}
 		if q == "" || strings.EqualFold(set.Table, targetAlias) || strings.EqualFold(set.Table, stmt.Table) {
+			if set.Table != "" && targetTable.GetColumnIndex(set.Column) < 0 {
+				return 0, 0, fmt.Errorf("Unknown column '%s.%s' in 'field list'", set.Table, set.Column) //nolint:staticcheck // MySQL's message (1054)
+			}
 			targetSets = append(targetSets, set)
 			continue
 		}
-		if _, ok := joinedTables[q]; !ok {
+		jt, ok := joinedTables[q]
+		if !ok {
 			return 0, 0, fmt.Errorf("unknown table '%s' in UPDATE SET", set.Table)
+		}
+		if jt.def != nil && jt.def.GetColumnIndex(set.Column) < 0 {
+			return 0, 0, fmt.Errorf("Unknown column '%s.%s' in 'field list'", set.Table, set.Column) //nolint:staticcheck // MySQL's message (1054)
 		}
 		if _, seen := otherSets[q]; !seen {
 			otherOrder = append(otherOrder, q)
 		}
 		otherSets[q] = append(otherSets[q], set)
+	}
+	// An unqualified name in a SET value that two joined tables have is
+	// 1052 'in field list', as MySQL resolves the values after the ON
+	// and WHERE conditions and the SET targets (SET a.x = v with v in
+	// both tables).
+	if err := c.checkAmbiguousSetValues(stmt, selectStmt); err != nil {
+		return 0, 0, err
+	}
+	// SET a.x = b.y of a VARCHAR into a VARCHAR is a field copy
+	// (catalog_field_copy.go).
+	for _, set := range stmt.Set {
+		dstTable, dstName := targetTable, stmt.Table
+		if q := strings.ToLower(set.Table); q != "" && !strings.EqualFold(set.Table, targetAlias) && !strings.EqualFold(set.Table, stmt.Table) {
+			jt, ok := joinedTables[q]
+			if !ok || jt.def == nil {
+				continue
+			}
+			dstTable, dstName = jt.def, jt.name
+		}
+		i := dstTable.GetColumnIndex(set.Column)
+		if i < 0 {
+			continue
+		}
+		var src *ColumnDef
+		switch v := set.Value.(type) {
+		case *query.QualifiedIdentifier:
+			if strings.EqualFold(v.Table, targetAlias) || strings.EqualFold(v.Table, stmt.Table) {
+				src = columnRefIn(v, targetTable, v.Table)
+			} else if jt, ok := joinedTables[strings.ToLower(v.Table)]; ok && jt.def != nil {
+				src = columnRefIn(v, jt.def, v.Table)
+			}
+		case *query.Identifier:
+			src = columnRefIn(v, targetTable)
+			for _, jt := range joinedTables {
+				if jt.def != nil && jt.def != targetTable {
+					if s := columnRefIn(v, jt.def); s != nil {
+						src = s
+					}
+				}
+			}
+		}
+		if fieldCopyTypes(src, &dstTable.Columns[i]) {
+			defer bindFieldCopies(dstName, []string{set.Column})()
+		}
 	}
 	var total int64
 	if len(targetSets) > 0 {
@@ -1705,13 +1867,16 @@ func (c *Catalog) joinedDeleteFor(target, from *query.DeleteStmt, args []interfa
 // processUpdateRow processes a single row update from index lookup (valueData is raw bytes)
 
 func (c *Catalog) processUpdateRow(ctx context.Context, table *TableDef, tree btree.TreeStore, treeName string, key []byte, valueData []byte,
-	stmt *query.UpdateStmt, args []interface{}, setColumnIndices []int, entries *[]updateEntry, rowsAffected *int64) error {
+	stmt *query.UpdateStmt, args []interface{}, setColumnIndices []int, entries *[]updateEntry, rowsAffected *int64, read *int, inRead func([]interface{}) bool) error {
 	row, live, err := decodeLiveRow(valueData, len(table.Columns))
 	if err != nil {
 		return fmt.Errorf("update: failed to decode row in table %s: %w", table.Name, err)
 	}
 	if !live {
 		return nil // Skip soft-deleted rows
+	}
+	if inRead == nil || inRead(row) {
+		*read++
 	}
 	// Index may return superset of matching rows (e.g. composite index prefix match),
 	// so always re-check WHERE clause to ensure correctness.
@@ -1724,12 +1889,12 @@ func (c *Catalog) processUpdateRow(ctx context.Context, table *TableDef, tree bt
 			return nil
 		}
 	}
-	return c.processUpdateRowData(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, entries, rowsAffected)
+	return c.processUpdateRowData(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, entries, rowsAffected, *read)
 }
 
 // processUpdateRowData processes a single row update from scan path (row is already decoded)
 func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tree btree.TreeStore, treeName string, key []byte, row []interface{},
-	stmt *query.UpdateStmt, args []interface{}, setColumnIndices []int, entries *[]updateEntry, rowsAffected *int64) error {
+	stmt *query.UpdateStmt, args []interface{}, setColumnIndices []int, entries *[]updateEntry, rowsAffected *int64, readRow int) error {
 
 	// Apply Row-Level Security check for UPDATE
 	if allowed, rlsErr := c.checkRowAccessLocked(ctx, stmt.Table, table.Columns, row, security.PolicyUpdate); rlsErr != nil || !allowed {
@@ -1744,7 +1909,14 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 	// single-table UPDATE's SET items left to right, each reading the
 	// values assigned before it (SET a = a + 1, b = a: b gets the new a).
 	evalRow := sequentialSetRow(stmt, row, updatedRow)
-	setWarningRow(len(*entries) + 1) // so do the SET values' conversions
+	setWarningColumns(stmt, table, updateSetColumns(stmt))
+	// Warnings name the row by the rows the scan read (readRow), as
+	// MySQL's do, or by the rows matched.
+	warnRow := len(*entries) + 1
+	if readRow > 0 && len(stmt.OrderBy) == 0 {
+		warnRow = readRow
+	}
+	setWarningRow(warnRow) // so do the SET values' conversions
 	for i, setClause := range stmt.Set {
 		colIdx := setColumnIndices[i]
 		if colIdx >= 0 {
@@ -1814,7 +1986,7 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 	// unchanged columns), so we use the non-FK variant here. A BEFORE
 	// UPDATE trigger runs first (runBeforeUpdateTriggers validates).
 	if !c.hasBeforeTriggerLocked(table.Name, "UPDATE") {
-		setWarningRow(len(*entries) + 1) // conversions name the row, as MySQL's do
+		setWarningRow(warnRow) // conversions name the row, as MySQL's do
 		err := c.validateUpdatedRowNonFKConstraints(table, updatedRow, row, updateSetColumns(stmt), args)
 		setWarningRow(0)
 		if err != nil {
@@ -1998,6 +2170,10 @@ func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt 
 	if err := StrictConversionError(); err != nil {
 		return err // its WHERE or SET met a conversion strict mode refuses
 	}
+	entries, err := c.updatePartitionTargets(table, stmt, entries)
+	if err != nil {
+		return err
+	}
 	pkColIdx := -1
 	if len(table.PrimaryKey) > 0 {
 		pkColIdx = table.GetColumnIndex(table.PrimaryKey[0])
@@ -2103,6 +2279,9 @@ func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt 
 			if target != entry.treeName {
 				entry.targetTree = target
 				pkChanged = true
+				if k, fresh := movedRowKey(table); fresh {
+					newKey = []byte(k)
+				}
 				if tt := c.tableTrees[target]; tt != nil {
 					checkTree = tt
 				}
@@ -2559,6 +2738,17 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 	if k, changed := rekeyedPrimaryKey(table, entry); changed {
 		newRowKey = k
 	}
+	// A keyless row moving to another partition takes a new row id.
+	movedKey := ""
+	if len(table.PrimaryKey) == 0 && table.Partition != nil {
+		if v, err := c.partitionValue(table, entry.newRow); err == nil {
+			if name, err := table.partitionForValue(v); err == nil && name != entry.treeName {
+				if k, fresh := movedRowKey(table); fresh {
+					movedKey, newRowKey = k, k
+				}
+			}
+		}
+	}
 
 	var idxUpdates []PendingIndexUpdate
 	for idxName, idxDef := range c.indexes {
@@ -2665,6 +2855,8 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			newKeyStr, ok := string(entry.key), true
 			if len(table.PrimaryKey) > 0 {
 				newKeyStr, ok = buildCompositePK(table, entry.newRow)
+			} else if movedKey != "" && partitionMoved {
+				newKeyStr = movedKey
 			}
 			if !ok {
 				return nil, nil, fmt.Errorf("PRIMARY KEY constraint failed: primary key value is NULL")
@@ -2759,6 +2951,10 @@ func (c *Catalog) attachUpdateRead(entries []updateEntry, n int, rd readSig, tre
 func (c *Catalog) bufferUpdateEntries(table *TableDef, stmt *query.UpdateStmt, entries []updateEntry, ts *catalogTxnState, after func(*updateEntry) error) error {
 	if err := StrictConversionError(); err != nil {
 		return err // its WHERE or SET met a conversion strict mode refuses
+	}
+	entries, err := c.updatePartitionTargets(table, stmt, entries)
+	if err != nil {
+		return err
 	}
 	fke := NewForeignKeyEnforcer(c)
 	untrackReferenceRows := fke.trackUpdatingReferenceRows(stmt.Table, entries)
@@ -2996,4 +3192,150 @@ func BindSequentialUpdateSet() func() {
 func updateSetSequential() bool {
 	_, ok := sequentialUpdateSets.Load(goroutineID())
 	return ok
+}
+
+// conversionFirst is the error an UPDATE's row scan returns: a conversion
+// strict mode refuses (s + 0 of '2024-01-01' in the WHERE) that this or an
+// earlier row met comes before err, as MySQL stops at it; the scan reads
+// rows in order. A row lock wait stays itself.
+func conversionFirst(err error) error {
+	var wait *RowLockWait
+	if cerr := StrictConversionError(); cerr != nil && !errors.As(err, &wait) {
+		return cerr
+	}
+	return err
+}
+
+// updateInReadOrder is stmt ordered as MySQL writes its rows in MySQL
+// sessions: in the order it reads them through the WHERE's index range
+// (rowPickOrder), which decides whether a changed unique value is still
+// held when its row is written (UPDATE t SET a = b, b = a WHERE a > 2
+// frees a = 4 before the row taking it). Only for statements that change
+// a unique key, without their own ORDER BY or LIMIT.
+func (c *Catalog) updateInReadOrder(table *TableDef, stmt *query.UpdateStmt) *query.UpdateStmt {
+	if !updateSetSequential() || len(stmt.OrderBy) != 0 || stmt.Limit != nil || stmt.Where == nil || !c.setChangesUniqueKey(table, stmt) {
+		return stmt
+	}
+	order := c.rowPickOrder(table, &query.SelectStmt{From: &query.TableRef{Name: table.Name}, Where: stmt.Where})
+	if order == nil {
+		return stmt
+	}
+	ordered := *stmt
+	ordered.OrderBy = order
+	ordered.ReadOrder = true
+	return &ordered
+}
+
+// setChangesUniqueKey reports whether stmt sets a column of table's
+// primary key or of a unique index.
+func (c *Catalog) setChangesUniqueKey(table *TableDef, stmt *query.UpdateStmt) bool {
+	set := map[string]bool{}
+	for _, sc := range stmt.Set {
+		set[strings.ToLower(sc.Column)] = true
+	}
+	for _, name := range table.PrimaryKey {
+		if set[strings.ToLower(name)] {
+			return true
+		}
+	}
+	for _, idx := range c.indexes {
+		if idx == nil || !idx.Unique || !strings.EqualFold(idx.TableName, table.Name) {
+			continue
+		}
+		for _, name := range idx.Columns {
+			if set[strings.ToLower(name)] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// updatePartitionTargets checks where an UPDATE of a partitioned table
+// moves its rows: a row leaving the statement's PARTITION (...) set is
+// 1748, and under UPDATE IGNORE that row, or one no partition takes
+// (1526), is dropped with the error as a warning, as MySQL does. A table
+// with a primary key runs IGNORE row by row in the engine (dml_ignore.go);
+// a keyless one failed as a whole, and the set was not checked at all.
+func (c *Catalog) updatePartitionTargets(table *TableDef, stmt *query.UpdateStmt, entries []updateEntry) ([]updateEntry, error) {
+	if stmt == nil || table.Partition == nil || (!stmt.Ignore && len(stmt.PartitionSet) == 0) {
+		return entries, nil
+	}
+	var selected map[string]bool
+	if len(stmt.PartitionSet) > 0 {
+		var err error
+		if selected, err = selectedPartitions(table, stmt.PartitionSet); err != nil {
+			return nil, err
+		}
+	}
+	kept := entries[:0:0]
+	for i := range entries {
+		v, err := c.partitionValue(table, entries[i].newRow)
+		var target string
+		if err == nil {
+			target, err = table.partitionForValue(v)
+		}
+		if err == nil && selected != nil && !selected[target] {
+			err = errRowNotInPartitionSet
+		}
+		if IsPartitionMiss(err) {
+			if !stmt.Ignore {
+				return nil, err
+			}
+			noteWarning(err)
+			continue
+		}
+		kept = append(kept, entries[i])
+	}
+	return kept, nil
+}
+
+// movedRowKey is the key a keyless row takes when an UPDATE moves it to
+// another partition: a new row id, as InnoDB inserts the row there with a
+// new DB_ROW_ID (it then follows the partition's other rows in a scan, and
+// no tombstone of the old partition shares its key). A table with an
+// AUTO_INCREMENT column keeps the row's key: its row ids share that
+// counter, which an UPDATE must not advance.
+func movedRowKey(table *TableDef) (string, bool) {
+	if len(table.PrimaryKey) > 0 {
+		return "", false
+	}
+	for i := range table.Columns {
+		if table.Columns[i].AutoIncrement {
+			return "", false
+		}
+	}
+	next, err := nextAutoIncrement(table)
+	if err != nil {
+		return "", false
+	}
+	return formatKey(next), true
+}
+
+// checkAmbiguousSetValues reports MySQL's 1052 for an unqualified name
+// in a multi-table UPDATE's SET values that more than one joined table
+// has: they are checked as the select list of the join (sel).
+func (c *Catalog) checkAmbiguousSetValues(stmt *query.UpdateStmt, sel *query.SelectStmt) error {
+	if sel.From == nil {
+		return nil
+	}
+	values := make([]query.Expression, 0, len(stmt.Set))
+	for _, set := range stmt.Set {
+		if set.Value != nil {
+			values = append(values, set.Value)
+		}
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	var from *TableDef
+	if t, err := c.getTableLocked(sel.From.Name); err == nil {
+		from = t
+	} else if t, ok := c.resolveJoinTableDef(sel.From); ok {
+		from = t
+	}
+	chk := *sel
+	chk.Columns = values
+	chk.OrderBy, chk.GroupBy, chk.Having = nil, nil, nil
+	return c.checkAmbiguousColumns(&chk, from)
 }

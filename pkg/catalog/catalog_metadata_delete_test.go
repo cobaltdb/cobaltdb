@@ -291,7 +291,7 @@ func TestAlterTableDropColumnRejectsForeignKeyColumns(t *testing.T) {
 		Table: "drop_ref_col_parent",
 		Columns: []*query.ColumnDef{
 			{Name: "id", Type: query.TokenInteger, PrimaryKey: true},
-			{Name: "code", Type: query.TokenText},
+			{Name: "code", Type: query.TokenText, Unique: true},
 		},
 	}); err != nil {
 		t.Fatalf("CreateTable referenced parent: %v", err)
@@ -448,7 +448,7 @@ func TestAlterTableRenameReferencedColumnPersistsForeignKeys(t *testing.T) {
 		Table: "rename_ref_col_parent",
 		Columns: []*query.ColumnDef{
 			{Name: "id", Type: query.TokenInteger, PrimaryKey: true},
-			{Name: "code", Type: query.TokenText},
+			{Name: "code", Type: query.TokenText, Unique: true},
 		},
 	}); err != nil {
 		t.Fatalf("CreateTable parent: %v", err)
@@ -551,7 +551,7 @@ func TestRollbackRenameReferencedColumnRestoresForeignKeys(t *testing.T) {
 		Table: "rollback_rename_ref_col_parent",
 		Columns: []*query.ColumnDef{
 			{Name: "id", Type: query.TokenInteger, PrimaryKey: true},
-			{Name: "code", Type: query.TokenText},
+			{Name: "code", Type: query.TokenText, Unique: true},
 		},
 	}); err != nil {
 		t.Fatalf("CreateTable parent: %v", err)

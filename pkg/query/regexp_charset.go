@@ -74,3 +74,10 @@ func regexpPatternOfNullSubject(name string, args []interface{}, ev Evaluator) e
 	_, err := ev.EvalFunctionCall("REGEXP_LIKE", probe, false)
 	return err
 }
+
+// RegexpCharsetMismatch is regexpCharsetMismatch for callers checking a
+// statement before it runs (MySQL resolves every call, also one a CASE or
+// MAKE_SET never evaluates).
+func RegexpCharsetMismatch(name string, exprs []Expression, ev Evaluator) error {
+	return regexpCharsetMismatch(name, exprs, ev)
+}

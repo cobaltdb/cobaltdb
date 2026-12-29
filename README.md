@@ -1,7 +1,7 @@
 # CobaltDB
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v0.10.0-blue?style=flat-square" alt="Release v0.10.0">
+  <img src="https://img.shields.io/badge/release-v0.21.0-blue?style=flat-square" alt="Release v0.21.0">
   <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26+">
   <img src="https://img.shields.io/badge/MySQL-8.4_compatible-4479A1?style=flat-square&logo=mysql&logoColor=white" alt="MySQL 8.4 compatible">
   <img src="https://img.shields.io/badge/CGO-free-555?style=flat-square" alt="CGO-free">
@@ -46,7 +46,7 @@ holds a bounded page cache and each statement's working set.
   health endpoints.
 - A single static binary, cross-compiled for Linux, macOS and Windows.
 
-> **Status:** v0.10.0 is a production candidate for single-node use. It is
+> **Status:** v0.21.0 is a production candidate for single-node use. It is
 > not a clustered database: replication has no automatic failover. See
 > [Known differences from MySQL](#known-differences-from-mysql) and
 > [Limitations](#limitations).
@@ -214,17 +214,25 @@ install on MySQL.
 
 ### Known differences from MySQL
 
-- Isolation is read committed with lost-update prevention. There is no
-  repeatable read except for transactions started `WITH CONSISTENT
-  SNAPSHOT`, whose reads see one snapshot; `SERIALIZABLE` is refused.
-- `INTEGER` is a 64-bit type (as in SQLite); `INT`, `SMALLINT` and the other
-  declared integer types keep MySQL's ranges.
-- `MATCH ... AGAINST` follows InnoDB's rules but reads every row: `FULLTEXT`
-  indexes do not speed it up yet.
-- `ONLY_FULL_GROUP_BY` is reported, not enforced.
-- Replication uses CobaltDB's own protocol, not binlogs or GTIDs.
-- Buffers and set operations of lines and polygons (`ST_Buffer` of a
-  polygon, `ST_Union`, ...) are not implemented.
+- **Schemas:** Single shared database namespace by default; pass
+  `-multi-database` for isolated per-database namespaces under
+  `<data>/databases/<name>`.
+- **Full-text postings:** `MATCH ... AGAINST` follows InnoDB's rules and uses
+  bounded in-memory inverted postings (not persisted across restarts); beyond
+  that limit it falls back to scanning rows.
+- **Replication:** Native replication uses CobaltDB's own protocol. Outbound
+  MySQL v4 ROW-format binlog + GTID streaming is available via `-binlog-dir`
+  (`COM_BINLOG_DUMP_GTID`, `SHOW BINARY LOG STATUS`, `FLUSH BINARY LOGS`), and
+  inbound GTID-based replication is supported via `CHANGE REPLICATION SOURCE TO`
+  / `START REPLICA` / `STOP REPLICA` / `SHOW REPLICA STATUS` as well as
+  `cobaltdb-cli binlog-apply` and `binlog-sync` (polling-based; no automatic
+  failover or multi-source channels).
+- **Spatial:** Cartesian `ST_Union`, `ST_Intersection`, `ST_Difference`,
+  `ST_SymDifference` and `ST_Buffer` are supported; geographic SRS operations
+  are refused.
+- **Legacy client accommodations:** `mysql_native_password` remains `ACTIVE`
+  (alongside the `caching_sha2_password` default) and `@@have_ssl` /
+  `@@default_authentication_plugin` remain readable for older connectors.
 
 [docs/MYSQL_COMPATIBILITY.md](docs/MYSQL_COMPATIBILITY.md) has the details.
 
@@ -459,8 +467,9 @@ Layout:
 - Full-text inverted postings are maintained in memory (bounded, not
   persisted across restarts); beyond that limit `MATCH` falls back to
   scanning rows.
-- A hash join's build side and a `GROUP BY` that returns every group are
-  still held in memory.
+- `INNER`/`LEFT` joins past 64 MiB and `GROUP BY` states past 32 MiB spill
+  to scratch files; `RIGHT`/`FULL` joins, joined derived tables/CTEs/views,
+  and final `GROUP BY` result sets without `LIMIT` are still held in memory.
 - Encryption keys support offline rotation via `cobaltdb-cli rekey`;
   online/in-place rotation is not yet supported.
 

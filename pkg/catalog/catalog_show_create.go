@@ -30,13 +30,11 @@ import (
 // Moodle 5 refuses a server older than 8.4.
 const MySQLServerVersion = "8.4.6-CobaltDB"
 
-// DefaultCollation is the collation the engine reports for strings
-// (information_schema, SHOW CREATE TABLE, @@collation_*). String
-// comparisons, ordering, grouping and UNIQUE are binary (case- and
-// accent-sensitive) whatever COLLATE a column declares, so the engine
-// reports utf8mb4_bin, not MySQL's case-insensitive utf8mb4_general_ci it
-// used to claim; a dump loaded into MySQL then keeps the same semantics.
-const DefaultCollation = "utf8mb4_bin"
+// DefaultCollation is the collation the engine reports and uses by default
+// for strings (information_schema, SHOW CREATE TABLE, @@collation_*), matching
+// MySQL 8.4 (#13). Explicit COLLATE clauses and persisted table collations
+// continue to override this default.
+const DefaultCollation = "utf8mb4_0900_ai_ci"
 
 // mysqlQuote backquotes an identifier.
 func mysqlQuote(name string) string {
@@ -103,6 +101,9 @@ func mysqlColumnDefaultText(col ColumnDef) string {
 	}
 	if col.DefaultIsExpr && !strings.EqualFold(col.Default, "NULL") {
 		return "(" + mysqlGeneratedText(col.Default) + ")" // DEFAULT (now()), DEFAULT (_utf8mb4'x')
+	}
+	if show, _, ok := literalDefaultTexts(&col); ok {
+		return show // INT DEFAULT 0x41 is '65', DATE DEFAULT 101 '2000-01-01'
 	}
 	// MySQL 8 takes a TEXT, BLOB or JSON default only as an expression:
 	// a literal one (`longtext NOT NULL DEFAULT ''`) made a dump that
@@ -370,12 +371,25 @@ func mysqlPartitionClause(t *TableDef) string {
 	if kind == "" {
 		return ""
 	}
+	cols := info.Columns
+	if len(cols) == 0 && info.Column != "" {
+		cols = []string{info.Column}
+	}
+	if info.Linear {
+		kind = "LINEAR " + kind
+	}
 	version, head := "50100", ""
 	switch {
 	case info.ColumnsForm:
-		version, head = "50500", kind+"  COLUMNS("+info.Column+")"
+		version, head = "50500", kind+"  COLUMNS("+strings.Join(cols, ",")+")"
 	case info.Expr != "":
 		head = kind + " (" + mysqlGeneratedText(info.Expr) + ")"
+	case info.Type == query.PartitionTypeKey && info.Algorithm == 1:
+		// MySQL writes KEY's column list unquoted; ALGORITHM = 2 is the
+		// default and not shown.
+		head = kind + " */ /*!50611 ALGORITHM = 1 */ /*!50100 (" + strings.Join(cols, ",") + ")"
+	case info.Type == query.PartitionTypeKey:
+		head = kind + " (" + strings.Join(cols, ",") + ")"
 	case info.Column == "":
 		head = kind + " ()"
 	default:
@@ -389,6 +403,8 @@ func mysqlPartitionClause(t *TableDef) string {
 	for i, p := range info.Partitions {
 		def := "PARTITION " + p.Name
 		switch {
+		case info.Type == query.PartitionTypeRange && len(p.Bounds) > 0:
+			def += " VALUES LESS THAN (" + partitionBoundsText(p.Bounds) + ")"
 		case info.Type == query.PartitionTypeRange && (p.IsMax || p.MaxValue == math.MaxInt64):
 			if info.ColumnsForm {
 				def += " VALUES LESS THAN (MAXVALUE)"
@@ -400,22 +416,76 @@ func mysqlPartitionClause(t *TableDef) string {
 		case info.Type == query.PartitionTypeRange:
 			def += " VALUES LESS THAN (" + strconv.FormatInt(p.MaxValue, 10) + ")"
 		case info.Type == query.PartitionTypeList:
-			var vals []string
-			for _, k := range p.ListKeys {
-				switch {
-				case k == "NULL":
-					vals = append([]string{"NULL"}, vals...) // MySQL lists NULL first
-				case strings.HasPrefix(k, "S:"):
-					vals = append(vals, mysqlCommentLiteral(k[2:]))
-				default:
-					vals = append(vals, k[2:])
-				}
-			}
-			def += " VALUES IN (" + strings.Join(vals, ",") + ")"
+			def += " VALUES IN (" + partitionListText(p.ListKeys, len(info.Columns) > 1) + ")"
+		}
+		// MySQL's option order (sql_partition.cc add_partition_options).
+		if p.MaxRows != "" {
+			def += " MAX_ROWS = " + p.MaxRows
+		}
+		if p.MinRows != "" {
+			def += " MIN_ROWS = " + p.MinRows
+		}
+		if p.Comment != "" {
+			def += " COMMENT = " + mysqlCommentLiteral(p.Comment)
 		}
 		parts[i] = def + " ENGINE = InnoDB"
 	}
 	return out + "\n(" + strings.Join(parts, ",\n ") + ") */"
+}
+
+// partitionListKeyText is one LIST key as MySQL writes it.
+func partitionListKeyText(k string) string {
+	switch {
+	case k == "NULL":
+		return "NULL"
+	case strings.HasPrefix(k, "S:"):
+		return mysqlCommentLiteral(k[2:])
+	case len(k) > 2 && k[1] == ':':
+		return k[2:]
+	}
+	return k
+}
+
+// partitionListText is a LIST partition's values as SHOW CREATE TABLE and
+// PARTITION_DESCRIPTION write them: NULL first, tuples parenthesized.
+func partitionListText(keys []string, tuples bool) string {
+	var vals []string
+	for _, k := range keys {
+		if tuples {
+			parts := strings.Split(k, "\x1f")
+			for i := range parts {
+				parts[i] = partitionListKeyText(parts[i])
+			}
+			vals = append(vals, "("+strings.Join(parts, ",")+")")
+			continue
+		}
+		if k == "NULL" {
+			vals = append([]string{"NULL"}, vals...) // MySQL lists NULL first
+			continue
+		}
+		vals = append(vals, partitionListKeyText(k))
+	}
+	return strings.Join(vals, ",")
+}
+
+// partitionBoundsText is a RANGE COLUMNS tuple bound as MySQL writes it.
+func partitionBoundsText(bounds []interface{}) string {
+	parts := make([]string, len(bounds))
+	for i, b := range bounds {
+		switch v := b.(type) {
+		case string:
+			if v == maxValueBound {
+				parts[i] = "MAXVALUE"
+			} else {
+				parts[i] = mysqlCommentLiteral(v)
+			}
+		case float64:
+			parts[i] = strconv.FormatFloat(v, 'f', -1, 64)
+		default:
+			parts[i] = fmt.Sprint(v)
+		}
+	}
+	return strings.Join(parts, ",")
 }
 
 // mysqlCommentLiteral quotes a comment as SHOW CREATE TABLE writes it:
@@ -452,10 +522,18 @@ func (c *Catalog) MySQLCreateView(name string) (string, bool) {
 		body = text // MySQL's canonical form (catalog_view_definition.go)
 	}
 	if columns != "" {
-		columns += " "
+		columns = viewColumnListSQL(columns) + " "
+	}
+	check := ""
+	if viewCheckOptionRe.MatchString(c.viewSQL[name]) {
+		if viewLocalCheckOptionRe.MatchString(c.viewSQL[name]) {
+			check = " WITH LOCAL CHECK OPTION"
+		} else {
+			check = " WITH CASCADED CHECK OPTION"
+		}
 	}
 	return "CREATE ALGORITHM=" + viewAlgorithm(c.viewSQL[name]) + " DEFINER=`root`@`localhost` SQL SECURITY " + viewSecurity(c.viewSQL[name]) + " VIEW " +
-		mysqlQuote(name) + " " + columns + "AS " + body, true
+		mysqlQuote(name) + " " + columns + "AS " + body + check, true
 }
 
 // catalogEpoch stands in for creation times the catalog does not keep.
@@ -468,7 +546,8 @@ type triggerDefinition struct {
 }
 
 // triggerBodyPattern finds the action of a CREATE TRIGGER statement.
-var triggerBodyPattern = regexp.MustCompile(`(?is)\bFOR\s+EACH\s+ROW\s+(.*?)\s*;?\s*$`)
+// (A FOLLOWS/PRECEDES clause is not part of it.)
+var triggerBodyPattern = regexp.MustCompile(`(?is)\bFOR\s+EACH\s+ROW\s+(?:(?:FOLLOWS|PRECEDES)\s+(?:` + "`[^`]*`" + `|\S+)\s+)?(.*?)\s*;?\s*$`)
 
 // triggerDefinitions lists the triggers on tables the session may see, by
 // table then name.
@@ -504,6 +583,7 @@ func (c *Catalog) triggerDefinitions() []triggerDefinition {
 }
 
 type routineDefinition struct {
+	key                            string // the routine's key in c.procedures
 	name, body, sql, kind, returns string
 	created                        int64  // Unix seconds, 0 when unknown
 	sqlMode                        string // creation sql_mode (storedSQLMode)
@@ -620,7 +700,7 @@ func (c *Catalog) routineDefinitions() []routineDefinition {
 					fbody = strings.TrimRight(strings.TrimSpace(sql[i:]), ";")
 				}
 			}
-			out = append(out, routineDefinition{name: stmt.Name, body: fbody, sql: sql,
+			out = append(out, routineDefinition{key: name, name: stmt.Name, body: fbody, sql: sql,
 				kind: "FUNCTION", returns: strings.ToLower(stmt.ReturnType), created: c.routineCreated[name], sqlMode: storedSQLMode(stmt.SQLMode)})
 			continue
 		}
@@ -631,7 +711,7 @@ func (c *Catalog) routineDefinitions() []routineDefinition {
 		if stmt != nil {
 			mode = storedSQLMode(stmt.SQLMode)
 		}
-		out = append(out, routineDefinition{name: name, body: body, sql: sql, kind: "PROCEDURE", created: c.routineCreated[name], sqlMode: mode})
+		out = append(out, routineDefinition{key: name, name: name, body: body, sql: sql, kind: "PROCEDURE", created: c.routineCreated[name], sqlMode: mode})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
 	return out
@@ -653,7 +733,11 @@ func (c *Catalog) TriggerCreateInfo(name string) (sql, created string, ok bool) 
 			if tr.created > 0 {
 				created = time.Unix(0, tr.created).UTC().Format("2006-01-02 15:04:05.00")
 			}
-			return tr.sql, created, true
+			// MySQL's form: definer, quoted names, the body as written
+			// (without FOLLOWS/PRECEDES, which only placed the trigger).
+			sql = "CREATE DEFINER=`root`@`localhost` TRIGGER " + mysqlQuote(tr.name) + " " +
+				tr.timing + " " + tr.event + " ON " + mysqlQuote(tr.table) + " FOR EACH ROW " + tr.body
+			return sql, created, true
 		}
 	}
 	return "", "", false
@@ -663,12 +747,96 @@ func (c *Catalog) TriggerCreateInfo(name string) (sql, created string, ok bool) 
 func (c *Catalog) ProcedureCreateSQL(name string) (string, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	for n := range c.procedures {
+	for n, stmt := range c.procedures {
 		if strings.EqualFold(n, name) {
-			return c.procedureSQL[n], true
+			return mysqlRoutineCreateSQL(stmt, c.procedureSQL[n]), true
 		}
 	}
 	return "", false
+}
+
+// mysqlRoutineCreateSQL is SHOW CREATE PROCEDURE/FUNCTION's text in
+// MySQL's form (sp_head's show_create_routine): the definer, the quoted
+// name, the parameters as written, RETURNS in the canonical type with
+// its character set, one line per characteristic that is not the default,
+// then the body as written. sql is the stored text, returned when its
+// parts cannot be found.
+func mysqlRoutineCreateSQL(stmt *query.CreateProcedureStmt, sql string) string {
+	if stmt == nil || stmt.BodyText == "" {
+		parsed, err := query.Parse(sql)
+		if err != nil {
+			return sql
+		}
+		if stmt, _ = parsed.(*query.CreateProcedureStmt); stmt == nil || stmt.BodyText == "" {
+			return sql
+		}
+	}
+	var b strings.Builder
+	b.WriteString("CREATE DEFINER=`root`@`localhost` ")
+	if stmt.IsFunction {
+		b.WriteString("FUNCTION ")
+	} else {
+		b.WriteString("PROCEDURE ")
+	}
+	b.WriteString(mysqlQuote(stmt.Name))
+	b.WriteString("(" + stmt.ParamText + ")")
+	if stmt.IsFunction {
+		b.WriteString(" RETURNS " + mysqlRoutineReturnType(stmt.ReturnType))
+	}
+	b.WriteString("\n")
+	deterministic, access := routineCharacteristics(sql)
+	comment, security := routineCommentSecurity(sql)
+	if access != "CONTAINS SQL" {
+		b.WriteString("    " + access + "\n")
+	}
+	if deterministic == "YES" {
+		b.WriteString("    DETERMINISTIC\n")
+	}
+	if security == "INVOKER" {
+		b.WriteString("    SQL SECURITY INVOKER\n")
+	}
+	if comment != "" {
+		b.WriteString("    COMMENT '" + strings.ReplaceAll(strings.ReplaceAll(comment, "\\", "\\\\"), "'", "''") + "'\n")
+	}
+	b.WriteString(stmt.BodyText)
+	return b.String()
+}
+
+// mysqlRoutineReturnType is a RETURNS type as MySQL prints it: the
+// canonical type, CHARSET for character types (the default utf8mb4 when
+// none was written) and COLLATE when one was.
+func mysqlRoutineReturnType(typeText string) string {
+	charset, collation := "", ""
+	for _, m := range routineTypeCharset.FindAllStringSubmatch(typeText, -1) {
+		if strings.EqualFold(m[1], "COLLATE") {
+			collation = strings.ToLower(m[2])
+		} else {
+			charset = strings.ToLower(m[2])
+		}
+	}
+	base := strings.TrimSpace(routineTypeCharset.ReplaceAllString(typeText, ""))
+	if up := strings.ToUpper(base); strings.Contains(up, "ZEROFILL") && !strings.Contains(up, "UNSIGNED") {
+		i := strings.Index(up, "ZEROFILL")
+		base = base[:i] + "UNSIGNED " + base[i:] // ZEROFILL implies UNSIGNED
+	}
+	d, ok := mysqlDeclaredColumnType(base)
+	if !ok {
+		return strings.ToLower(typeText)
+	}
+	out := d.columnType
+	if d.charLen != nil && !binaryDataType(d.dataType) {
+		if charset == "" && collation != "" {
+			charset = collationCharset(normalizeCollation(collation))
+		}
+		if charset == "" {
+			charset = "utf8mb4"
+		}
+		out += " CHARSET " + charset
+		if collation != "" {
+			out += " COLLATE " + collation
+		}
+	}
+	return out
 }
 
 // sortedRoutines lists the stored procedures and functions by name.

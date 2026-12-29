@@ -19,7 +19,7 @@ func (c *MySQLClient) handleLoadDataLocal(sql string, ld *query.LoadDataStmt) er
 	if err := c.authorizeStatement(sql); err != nil {
 		return c.sendErrorPacket(mysqlErrAccessDenied, sanitizeMySQLError(err))
 	}
-	if c.capabilities&mysqlClientLocalFiles == 0 {
+	if c.capabilities&mysqlClientLocalFiles == 0 || (c.server != nil && c.server.localInfileDisabled.Load()) {
 		return c.sendErrorPacket(3948, "Loading local data is disabled; this must be enabled on both the client and server sides")
 	}
 	seq := c.sequence + 1
@@ -34,10 +34,15 @@ func (c *MySQLClient) handleLoadDataLocal(sql string, ld *query.LoadDataStmt) er
 	// neither its size nor memory bounds it; a reader goroutine owns the
 	// connection until the terminating empty packet, draining the rest when
 	// the statement stops early.
+	var maxBytes int64
+	if c.server != nil {
+		maxBytes = c.server.maxLocalInfileBytes.Load()
+	}
 	pr, pw := io.Pipe()
 	transfer := make(chan error, 1)
 	go func() {
 		stopped := false
+		var totalBytes int64
 		for {
 			chunk, err := c.readInfilePacket()
 			if err != nil {
@@ -51,6 +56,13 @@ func (c *MySQLClient) handleLoadDataLocal(sql string, ld *query.LoadDataStmt) er
 				return
 			}
 			if !stopped {
+				totalBytes += int64(len(chunk))
+				if maxBytes > 0 && totalBytes > maxBytes {
+					limitErr := fmt.Errorf("LOCAL INFILE size %d exceeds max_local_infile_bytes (%d)", totalBytes, maxBytes)
+					pw.CloseWithError(limitErr)
+					stopped = true // drain remaining packets cleanly so the connection stays synchronized
+					continue
+				}
 				if _, err := pw.Write(chunk); err != nil {
 					stopped = true // the statement stopped reading: drain
 				}

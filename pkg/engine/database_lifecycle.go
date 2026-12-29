@@ -456,6 +456,7 @@ func Open(path string, opts *Options) (*DB, error) {
 	collector := metrics.NewCollector(0) // Use default interval
 
 	systemTZ, _ := ParseTimeZone(opts.DefaultTimeZone, time.UTC) // validated above
+	catalog.SetSystemTimeZone(systemTZ)                          // CONVERT_TZ's 'SYSTEM'
 	db := &DB{
 		systemTZ:     systemTZ,
 		path:         path,
@@ -469,6 +470,13 @@ func Open(path string, opts *Options) (*DB, error) {
 		indexAdvisor: advisor.NewIndexAdvisor(),
 		status:       newServerStatus(),
 	}
+	// Implicit transactions (autocommit statements, locking reads) take
+	// catalog transaction IDs from a range of their own: the transaction
+	// manager numbers Tx transactions from 1, and an implicit transaction
+	// sharing a Tx's ID was found by the Tx's Rollback from another
+	// goroutine (BindTransactionToCurrentGoroutine matches IDs), which
+	// rolled the wrong one back and left the Tx's row locks held.
+	db.nextTxnID.Store(implicitTxnIDBase)
 
 	// Initialize audit logger if configured
 	if opts.Security.AuditConfig != nil && opts.Security.AuditConfig.Enabled {
@@ -890,7 +898,7 @@ func (db *DB) createNew() error {
 		}
 	}
 	db.catalog.SetSecureFilePriv(priv)
-	if db.path != "" && db.path != ":memory:" {
+	if !db.options.CoreStorage.InMemory && db.path != "" && db.path != ":memory:" {
 		if uuid, err := catalog.LoadOrCreateServerUUID(filepath.Dir(db.path), false); err == nil {
 			db.catalog.SetServerUUID(uuid)
 		}
@@ -1214,7 +1222,7 @@ func (db *DB) loadExisting() error {
 		}
 	}
 	db.catalog.SetSecureFilePriv(priv)
-	if db.path != "" && db.path != ":memory:" {
+	if !db.options.CoreStorage.InMemory && db.path != "" && db.path != ":memory:" {
 		if uuid, err := catalog.LoadOrCreateServerUUID(filepath.Dir(db.path), db.options.CoreStorage.ReadOnly); err == nil {
 			db.catalog.SetServerUUID(uuid)
 		}

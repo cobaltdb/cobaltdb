@@ -27,6 +27,8 @@ var integerArgumentPositions = map[string][]int{
 	// MAKEDATE(2024.5, 1.5) is 2025-01-02, MAKETIME('1x', 2, 3) 01:02:03.
 	"MAKEDATE": {0, 1}, "MAKETIME": {0, 1}, "WEEK": {1}, "YEARWEEK": {1},
 	"EXPORT_SET": {0, 4}, "FORMAT": {1},
+	// INET_NTOA(1.5) is 0.0.0.2 and INET_NTOA('x') 0.0.0.0, warned.
+	"INET_NTOA": {0},
 }
 
 // NumericResultFunction reports a builtin that returns a number (or
@@ -86,6 +88,34 @@ func integerArguments(fn string, exprs []Expression, args []interface{}, ev Eval
 			noteIntegerTruncation(ev, args[i])
 		}
 		args[i] = integerArgument(args[i])
+	}
+}
+
+// noteIntegerTextArguments warns for the text arguments MySQL reads with
+// val_int that integerArguments leaves to their handlers: CHAR's codes
+// and CONV's bases (CHAR('65x') is 'A', warned).
+func noteIntegerTextArguments(fn string, exprs []Expression, args []interface{}, ev Evaluator) {
+	var positions []int
+	switch strings.ToUpper(fn) {
+	case "CHAR":
+		for i := range args {
+			positions = append(positions, i)
+		}
+	case "CONV":
+		positions = []int{1, 2}
+	default:
+		return
+	}
+	for _, i := range positions {
+		if i >= len(args) || args[i] == nil {
+			continue
+		}
+		if i < len(exprs) {
+			if _, hex := IsHexLiteral(exprs[i]); hex {
+				continue
+			}
+		}
+		noteIntegerTruncation(ev, args[i])
 	}
 }
 
@@ -195,6 +225,30 @@ func ConstantIntegerArgument(e Expression) (int64, bool) {
 			return n, ok // TRUNCATE(1.555, 0x01) has one decimal
 		}
 		v = x.Value
+	case *FunctionCall:
+		// IF over a literal condition is the branch it chooses, as MySQL
+		// folds the constant: ROUND(1.23456, IF(0, 'x', 2.5)) has three
+		// decimals.
+		if !strings.EqualFold(x.Name, "IF") || len(x.Args) != 3 || neg {
+			return 0, false
+		}
+		var truth bool
+		switch c := x.Args[0].(type) {
+		case *NumberLiteral:
+			if strings.ContainsAny(c.Raw, "xX") {
+				return 0, false
+			}
+			truth = c.Value != 0
+		case *BooleanLiteral:
+			truth = c.Value
+		case *NullLiteral:
+		default:
+			return 0, false
+		}
+		if truth {
+			return ConstantIntegerArgument(x.Args[1])
+		}
+		return ConstantIntegerArgument(x.Args[2])
 	default:
 		return 0, false
 	}

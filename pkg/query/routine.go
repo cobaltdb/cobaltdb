@@ -51,6 +51,11 @@ func (s *OpenCursorStmt) statementNode()   {}
 type FetchCursorStmt struct {
 	Name string
 	Into []string
+	// IntoError is the syntax error of an INTO naming a user variable
+	// (FETCH assigns local variables only), reported by
+	// RoutineDefinitionError after the cursor is checked (MySQL's 1324
+	// comes first, as its parser resolves the cursor before INTO).
+	IntoError error
 }
 
 func (s *FetchCursorStmt) nodeType() string { return "FetchCursorStmt" }
@@ -65,6 +70,10 @@ func (s *CloseCursorStmt) statementNode()   {}
 type BlockStmt struct {
 	Label string
 	Body  []Statement
+	// Condition names a DECLARE ... CONDITION, which parses to an empty
+	// block (it runs nothing) that keeps its place among the
+	// declarations (RoutineDefinitionError checks their order).
+	Condition string
 }
 
 func (s *BlockStmt) nodeType() string { return "BlockStmt" }
@@ -250,11 +259,20 @@ func (p *Parser) parseRoutineStatement() (Statement, bool, error) {
 		if _, err := p.expect(TokenInto); err != nil {
 			return nil, true, err
 		}
+		start := p.pos
 		into, err := p.parseIntoTargets()
 		if err != nil {
 			return nil, true, err
 		}
-		return &FetchCursorStmt{Name: name, Into: into}, true, nil
+		fetch := &FetchCursorStmt{Name: name, Into: into}
+		for i := start; i < p.pos; i++ {
+			if strings.HasPrefix(p.tokens[i].Literal, "@") {
+				// FETCH assigns local variables only (MySQL's grammar).
+				fetch.IntoError = syntaxErrorAt(fmt.Errorf("FETCH INTO a user variable"), p.input, p.tokens[i])
+				break
+			}
+		}
+		return fetch, true, nil
 	case cur.Type == TokenCase:
 		stmt, err := p.parseCaseStatement()
 		return stmt, true, err
@@ -290,7 +308,10 @@ func (p *Parser) expectEnd(kind, label string) error {
 		}
 		p.advance()
 	}
-	if label != "" && p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, label) {
+	if label != "" && p.current().Type == TokenIdentifier {
+		if !strings.EqualFold(p.current().Literal, label) {
+			return fmt.Errorf("End-label %s without match", p.current().Literal) //nolint:staticcheck // MySQL's message (1310)
+		}
 		p.advance()
 	}
 	return nil
@@ -415,7 +436,7 @@ func (p *Parser) parseDeclare() (Statement, error) {
 			p.conditions = map[string]string{}
 		}
 		p.conditions[strings.ToLower(names[0])] = cond
-		return &BlockStmt{}, nil
+		return &BlockStmt{Condition: names[0]}, nil
 	}
 	stmt := &DeclareVarStmt{Names: names, Type: p.declaredTypeText()}
 	if stmt.Type == "" {
@@ -449,7 +470,7 @@ func (p *Parser) declaredTypeText() string {
 			}
 			depth--
 		}
-		parts = append(parts, tok.Literal)
+		parts = append(parts, typeTokenText(tok))
 		p.advance()
 	}
 	text := strings.Join(parts, " ")
@@ -490,7 +511,7 @@ func (p *Parser) parseHandlerCondition() (string, error) {
 		p.advance() // a name from DECLARE ... CONDITION
 		return cond, nil
 	}
-	return "", fmt.Errorf("handler condition %q is not supported", tok.Literal)
+	return "", fmt.Errorf("Undefined CONDITION: %s", tok.Literal) //nolint:staticcheck // MySQL's message (1319)
 }
 
 // parseCaseStatement parses the CASE statement.

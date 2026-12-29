@@ -374,15 +374,27 @@ func (a *Authenticator) CreateUser(username, password string, isAdmin bool) erro
 
 // ValidateCredentials checks if the username and password are valid without
 // creating a session. Returns nil on success or ErrInvalidCredentials.
+// Enforces account lockout and constant-cost decoy hashing on unknown users
+// to prevent brute-force attacks and username timing enumeration.
 func (a *Authenticator) ValidateCredentials(username, password string) error {
 	if err := validateCredentialInput(username, password); err != nil {
 		return err
 	}
 
+	key := failedAttemptKey(username, "")
+	a.failedMu.RLock()
+	if attempt, exists := a.failedAttempts[key]; exists && time.Now().Before(attempt.lockUntil) {
+		a.failedMu.RUnlock()
+		return fmt.Errorf("account temporarily locked due to too many failed attempts")
+	}
+	a.failedMu.RUnlock()
+
 	a.mu.RLock()
 	user, exists := a.users[username]
 	if !exists {
 		a.mu.RUnlock()
+		_ = passwordHasher(password, authDecoySalt)
+		a.recordFailedAttempt(key)
 		return ErrInvalidCredentials
 	}
 	salt := user.Salt
@@ -391,8 +403,13 @@ func (a *Authenticator) ValidateCredentials(username, password string) error {
 
 	passwordHash := passwordHasher(password, salt)
 	if subtle.ConstantTimeCompare([]byte(passwordHash), []byte(passwordHashStored)) != 1 {
+		a.recordFailedAttempt(key)
 		return ErrInvalidCredentials
 	}
+
+	a.failedMu.Lock()
+	delete(a.failedAttempts, key)
+	a.failedMu.Unlock()
 
 	return nil
 }
@@ -827,6 +844,7 @@ func (a *Authenticator) DeleteUser(username string) error {
 	}
 
 	delete(a.users, username)
+	delete(a.sha2Cache, username)
 
 	// Invalidate all sessions for this user
 	for token, session := range a.sessions {
@@ -835,6 +853,36 @@ func (a *Authenticator) DeleteUser(username string) error {
 		}
 	}
 
+	return a.persistLocked()
+}
+
+// RenameUser renames an account (RENAME USER), keeping its password,
+// grants and administrator flag; its sessions end.
+func (a *Authenticator) RenameUser(oldName, newName string) error {
+	if err := validateUsername(newName); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	user, exists := a.users[oldName]
+	if !exists {
+		return ErrUserNotFound
+	}
+	if oldName == newName {
+		return nil
+	}
+	if _, taken := a.users[newName]; taken {
+		return ErrUserExists
+	}
+	delete(a.users, oldName)
+	user.Username = newName
+	a.users[newName] = user
+	delete(a.sha2Cache, oldName)
+	for token, session := range a.sessions {
+		if session.Username == oldName {
+			delete(a.sessions, token)
+		}
+	}
 	return a.persistLocked()
 }
 
@@ -919,6 +967,33 @@ func (a *Authenticator) HasActionOnAnyTable(username, action string) bool {
 	return false
 }
 
+// HasAnyPrivilegeOnDatabase reports whether the user holds any privilege on
+// database (a global grant or any database-/table-scoped grant in database).
+// Protocol USE / COM_INIT_DB uses it to enforce MySQL 1044 before lookup.
+func (a *Authenticator) HasAnyPrivilegeOnDatabase(username, database string) bool {
+	if validateUsername(username) != nil || len(database) > maxPermissionTargetBytes {
+		return false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	user, exists := a.users[username]
+	if !exists {
+		return false
+	}
+	if user.IsAdmin {
+		return true
+	}
+	for _, perm := range user.Permissions {
+		if len(perm.Actions) == 0 {
+			continue
+		}
+		if perm.Database == "" || strings.EqualFold(perm.Database, database) {
+			return true
+		}
+	}
+	return false
+}
+
 // HasAnyPrivilegeOnTable reports whether the user holds some privilege on
 // table (a global grant counts). information_schema lists only such tables,
 // as MySQL does.
@@ -990,7 +1065,7 @@ func (a *Authenticator) GrantPermission(username, database, table string, action
 
 	// Check if permission already exists and update it
 	for i, perm := range user.Permissions {
-		if perm.Database == database && perm.Table == table {
+		if strings.EqualFold(perm.Database, database) && perm.Table == table {
 			// Merge actions
 			actionMap := make(map[string]bool)
 			for _, a := range perm.Actions {
@@ -1044,7 +1119,7 @@ func (a *Authenticator) RevokePermission(username, database, table string, actio
 
 	// Find and update permission
 	for i, perm := range user.Permissions {
-		if perm.Database == database && perm.Table == table {
+		if strings.EqualFold(perm.Database, database) && perm.Table == table {
 			actionMap := make(map[string]bool)
 			for _, a := range perm.Actions {
 				actionMap[a] = true

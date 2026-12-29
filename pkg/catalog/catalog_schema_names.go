@@ -32,6 +32,25 @@ func (c *Catalog) NoteSchemaName(name string) error {
 	return c.tree.Put(key, []byte("{}"))
 }
 
+// ForgetSchemaName removes a recorded name (DROP DATABASE of a name other
+// than the session's).
+func (c *Catalog) ForgetSchemaName(name string) error {
+	name = strings.ToLower(name)
+	if c == nil || name == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.tree == nil {
+		return nil
+	}
+	key := []byte(schemaNamePrefix + name)
+	if _, err := c.tree.Get(key); err != nil {
+		return nil
+	}
+	return c.tree.Delete(key)
+}
+
 // SchemaNames returns the recorded names of the database.
 func (c *Catalog) SchemaNames() []string {
 	c.mu.RLock()

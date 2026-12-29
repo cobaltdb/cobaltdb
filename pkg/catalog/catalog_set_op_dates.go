@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -48,12 +49,16 @@ const maxTemporalTypeDepth = 32
 func (c *Catalog) setOpDateWidening(stmt *query.UnionStmt) []int {
 	left := c.statementTemporalTypes(stmt.Left, 1)
 	right := c.statementTemporalTypes(stmt.Right, 1)
+	text := c.setOpTextOf(stmt).noWiden // no temporal column over the whole tree
 	var out []int
 	for i := 0; i < len(left) && i < len(right); i++ {
+		if i < len(text) && text[i] {
+			continue
+		}
 		t := combineTemporal(left[i], right[i])
 		w := 0
 		switch {
-		case t.kind == "DATETIME" && (left[i].kind == "DATE" || right[i].kind == "DATE" || left[i].fsp != right[i].fsp):
+		case t.kind == "DATETIME" && (left[i].kind == "DATE" || right[i].kind == "DATE" || left[i].kind == "TIME" || right[i].kind == "TIME" || left[i].fsp != right[i].fsp):
 			w = t.fsp + 1
 		case t.kind == "TIME" && left[i].kind == "TIME" && right[i].kind == "TIME" && left[i].fsp != right[i].fsp:
 			w = -(t.fsp + 1)
@@ -81,9 +86,9 @@ func combineTemporal(a, b temporalType) temporalType {
 		return a
 	case a.kind == "TIME" && b.kind == "TIME":
 		return temporalType{kind: "TIME", fsp: max(a.fsp, b.fsp)}
-	case a.kind == "TIME" || b.kind == "TIME":
-		return temporalType{} // a TIME with a date: not modeled
 	}
+	// A TIME beside a DATE or DATETIME makes a DATETIME whose TIME values
+	// read on the statement's day (PadTemporalDigits), as in MySQL.
 	return temporalType{kind: "DATETIME", fsp: max(a.fsp, b.fsp)}
 }
 
@@ -226,27 +231,46 @@ func (c *Catalog) selectTemporalTypes(s *query.SelectStmt, depth int) []temporal
 			}
 		case *query.CastExpr:
 			out = append(out, castTemporal(e))
-		default:
-			t := temporalType{}
-			if temporalExprTyper != nil {
-				t = declaredTemporal(temporalExprTyper(e, func(q, name string) string {
-					c := column(q, name)
-					switch c.kind {
-					case "DATE":
-						return "DATE"
-					case "DATETIME":
-						if c.fsp > 0 {
-							return "DATETIME(" + strconv.Itoa(c.fsp) + ")"
-						}
-						return "DATETIME"
-					}
-					return ""
-				}))
+		case *query.FunctionCall:
+			// MIN/MAX of a column are that column's type (MAX(dt) UNION
+			// d is a string column of the DATE's text).
+			if name := strings.ToUpper(e.Name); (name == "MIN" || name == "MAX") && len(e.Args) == 1 && !e.Distinct {
+				switch a := e.Args[0].(type) {
+				case *query.Identifier:
+					out = append(out, column("", a.Name))
+					continue
+				case *query.QualifiedIdentifier:
+					out = append(out, column(a.Table, a.Column))
+					continue
+				}
 			}
-			out = append(out, t)
+			out = append(out, c.exprTemporal(e, column))
+		default:
+			out = append(out, c.exprTemporal(e, column))
 		}
 	}
 	return out
+}
+
+// exprTemporal is the static temporal type of expression e
+// (temporalExprTyper over column's types).
+func (c *Catalog) exprTemporal(e query.Expression, column func(table, name string) temporalType) temporalType {
+	if temporalExprTyper == nil {
+		return temporalType{}
+	}
+	return declaredTemporal(temporalExprTyper(e, func(q, name string) string {
+		c := column(q, name)
+		switch c.kind {
+		case "DATE":
+			return "DATE"
+		case "DATETIME":
+			if c.fsp > 0 {
+				return "DATETIME(" + strconv.Itoa(c.fsp) + ")"
+			}
+			return "DATETIME"
+		}
+		return ""
+	}))
 }
 
 // declaredTemporal is the temporal type of a declared column type.
@@ -320,10 +344,24 @@ func widenDates(row []interface{}, widen []int) []interface{} {
 
 // PadTemporalDigits is text, a value of a set operation column typed
 // DATETIME(fsp) (TIME(fsp) when isTime), in that type: a DATE
-// ('YYYY-MM-DD') as its midnight, and a date-time or time of fewer
-// fractional digits padded with zeros. ok is false when text needs no
+// ('YYYY-MM-DD') as its midnight, a TIME as that time on the statement's
+// day, and a date-time or time of fewer fractional digits padded with
+// zeros. ok is false when text needs no
 // change or is no such value.
 func PadTemporalDigits(text string, isTime bool, fsp int) (string, bool) {
+	if !isTime && timeText(text) {
+		// A TIME beside dates: the date-time it is on the statement's
+		// day, at the column's digits.
+		t, ok := timeOnStatementDay(text)
+		if !ok {
+			return "", false
+		}
+		layout := "2006-01-02 15:04:05"
+		if fsp > 0 {
+			layout += "." + strings.Repeat("0", fsp)
+		}
+		return t.Format(layout), true
+	}
 	if !isTime && len(text) == 10 && text[4] == '-' && text[7] == '-' {
 		text += " 00:00:00"
 		if fsp > 0 {
@@ -371,4 +409,115 @@ func timeText(s string) bool {
 		}
 	}
 	return true
+}
+
+// HybridTimeAsDatetime is the value a TIME text of a hybrid item (MIN,
+// MAX, ANY_VALUE, IFNULL, COALESCE, IF, CASE, GREATEST, LEAST, a scalar
+// subquery) takes in a set operation column typed DATETIME(fsp): MySQL
+// stores such an item through its string, which names no date-time, so
+// the column gets the zero date-time with warning 1292 (an error in a
+// strict CREATE TABLE ... SELECT); row counts the rows met so far.
+func HybridTimeAsDatetime(v interface{}, column string, row, fsp int) (string, bool) {
+	text, ok := v.(string)
+	if !ok {
+		if s, isStringer := v.(fmt.Stringer); isStringer {
+			text, ok = s.String(), true
+		}
+	}
+	if !ok || !timeText(text) {
+		return "", false
+	}
+	noteConversion(fmt.Errorf("Incorrect datetime value: '%s' for column '%s' at row %d", text, column, row)) //nolint:staticcheck // MySQL's message (1292)
+	out := "0000-00-00 00:00:00"
+	if fsp > 0 {
+		out += "." + strings.Repeat("0", fsp)
+	}
+	return out, true
+}
+
+// HybridSetOpItems marks the select items of s, a set operation branch,
+// that MySQL evaluates as hybrid items (MIN, MAX, ANY_VALUE, IFNULL,
+// COALESCE, IF, CASE, GREATEST, LEAST, scalar subqueries), whose TIME
+// values reach a DATETIME column through their text
+// (HybridTimeAsDatetime); nil for other sides.
+func HybridSetOpItems(s query.Statement) []bool {
+	sel, ok := s.(*query.SelectStmt)
+	if !ok {
+		return nil
+	}
+	var out []bool
+	for i, c := range sel.Columns {
+		e := c
+		if a, isAlias := e.(*query.AliasExpr); isAlias {
+			e = a.Expr
+		}
+		hybrid := false
+		switch x := e.(type) {
+		case *query.StarExpr:
+			return nil
+		case *query.SubqueryExpr, *query.CaseExpr:
+			hybrid = true
+		case *query.FunctionCall:
+			switch strings.ToUpper(x.Name) {
+			case "MIN", "MAX", "ANY_VALUE", "IFNULL", "COALESCE", "IF", "GREATEST", "LEAST":
+				hybrid = true
+			}
+		}
+		if hybrid {
+			if out == nil {
+				out = make([]bool, len(sel.Columns))
+			}
+			out[i] = true
+		}
+	}
+	return out
+}
+
+// setOpItemName is the name of column i of a set operation: its first
+// branch's item's, for warnings.
+func setOpItemName(s query.Statement, i int) string {
+	for depth := 0; depth < maxTemporalTypeDepth; depth++ {
+		switch x := s.(type) {
+		case *query.UnionStmt:
+			s = x.Left
+			continue
+		case *query.SelectStmt:
+			if i >= len(x.Columns) {
+				return ""
+			}
+			switch e := x.Columns[i].(type) {
+			case *query.AliasExpr:
+				return e.Alias
+			case *query.Identifier:
+				return e.Name
+			case *query.QualifiedIdentifier:
+				return e.Column
+			}
+			if i < len(x.ColumnText) {
+				return x.ColumnText[i]
+			}
+		}
+		return ""
+	}
+	return ""
+}
+
+// zeroHybridDates is row with the TIME values of hybrid items in
+// DATETIME columns of widen (setOpDateWidening) the zero date-time
+// (HybridTimeAsDatetime; a copy when one changes); n numbers the row.
+func zeroHybridDates(row []interface{}, widen []int, hybrid []bool, stmt query.Statement, n int) []interface{} {
+	copied := false
+	for i, h := range hybrid {
+		if !h || i >= len(widen) || widen[i] <= 0 || i >= len(row) {
+			continue
+		}
+		if out, ok := HybridTimeAsDatetime(row[i], setOpItemName(stmt, i), n, widen[i]-1); ok {
+			if !copied {
+				row = append([]interface{}(nil), row...)
+				copied = true
+			}
+			row[i] = out
+		}
+	}
+	return row
 }

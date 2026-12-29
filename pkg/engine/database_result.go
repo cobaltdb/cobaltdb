@@ -32,6 +32,28 @@ type Result struct {
 	// explicitly (or the updated row's, for ON DUPLICATE KEY UPDATE); see
 	// OKInsertID.
 	explicitInsertID int64
+	// records and duplicates are MySQL's "Records: n  Duplicates: d" info
+	// of a multi-row INSERT/REPLACE, INSERT ... SELECT, ALTER TABLE and
+	// CREATE TABLE ... SELECT (hasInfo); see RecordsInfo.
+	records, duplicates int64
+	// ignoredUpdates counts the ON DUPLICATE KEY UPDATE updates an INSERT
+	// IGNORE skipped (duplicates in MySQL's info).
+	ignoredUpdates int64
+	hasInfo        bool
+	// message is another OK packet info text ("Statement prepared" for
+	// an SQL PREPARE); see Message.
+	message string
+}
+
+// Message is the OK packet info text of a statement MySQL answers with
+// one other than the record or row counts ("Statement prepared").
+func (r Result) Message() string { return r.message }
+
+// RecordsInfo is the record count and duplicate count of MySQL's OK
+// packet info ("Records: 2  Duplicates: 1  Warnings: 0"), ok false for a
+// statement MySQL sends none for.
+func (r Result) RecordsInfo() (records, duplicates int64, ok bool) {
+	return r.records, r.duplicates, r.hasInfo
 }
 
 // OKInsertID is the insert id MySQL's OK packet carries (mysqli's
@@ -66,16 +88,33 @@ type Rows struct {
 	// through Query (SELECT ... INTO OUTFILE): the MySQL protocol's OK.
 	affected  int64
 	columns   []string
-	declTypes []string       // declared types of the result columns, when known
-	nullItems []bool         // columns of bare NULL select items: MySQL's NULL type (#89)
-	origins   []ColumnOrigin // base-table columns the result columns read (resultColumnOrigins)
+	declTypes []string // declared types of the result columns, when known
+	// holderTypes are the column types of a prepare response where they
+	// differ from declTypes (windowValueHolderType), or "".
+	holderTypes []string
+	// setOpLeaves are a set operation result's branches' column types in
+	// statement order (setOpDeclTypes folds them as MySQL does).
+	setOpLeaves [][]string
+	nullItems   []bool // columns of bare NULL select items: MySQL's NULL type (#89)
+	// lengths are MySQL's display lengths of a SELECT's truth-valued
+	// items (a = b is LONGLONG of length 1), 0 for the others.
+	lengths []int
+	// displayLengths are MySQL's display lengths of other integer items
+	// (v + 1 is 12, COUNT(*) 21), which only the wire metadata carries
+	// (ColumnWireTypeHints).
+	displayLengths []int
+	origins        []ColumnOrigin // base-table columns the result columns read (resultColumnOrigins)
 	// originsFn computes origins on the first ColumnOrigins call: only the
 	// MySQL protocol and CREATE TABLE ... SELECT read them, and working
 	// them out was 7% of a point SELECT.
 	originsFn func() []ColumnOrigin
-	rows      [][]interface{}
-	pos       int
-	closed    bool
+	// prepareProbe marks the Rows of a PrepareColumns probe: MySQL's
+	// prepare metadata is the statement's before it plans a temporary
+	// table (MAX(date_col) of a grouped query is a utf8mb4 string item).
+	prepareProbe bool
+	rows         [][]interface{}
+	pos          int
+	closed       bool
 	// call marks the result of a CALL; more holds the result sets of its
 	// procedure's later SELECTs (NextResultSet).
 	call bool
@@ -217,6 +256,66 @@ func (r *Rows) ColumnTypeHints() []string {
 	return hints
 }
 
+// ColumnWireTypeHints is ColumnTypeHints with the display lengths MySQL
+// gives integer expressions written into their hints (v + 1 is
+// BIGINT(12), LENGTH(s) BIGINT(10) UNSIGNED), for the MySQL protocol's
+// column definitions; the type's own length is left unmarked.
+func (r *Rows) ColumnWireTypeHints() []string {
+	hints := r.ColumnTypeHints()
+	if r != nil && r.setOpLeaves != nil {
+		for i, h := range hints {
+			if n, ok := setOpTextChars(h, r.setOpLeaves, i); ok {
+				// A set operation's TEXT column goes out with its
+				// branches' longest length in characters, as MySQL's
+				// temporary table field has it: TEXT UNION TEXT is
+				// 65,535 characters (1,048,560 bytes in utf8mb4 results),
+				// not a MEDIUMTEXT's 16,777,215.
+				hints[i] = "LONGTEXT(" + strconv.Itoa(n) + ")"
+				if r.prepareProbe && setOpLongTextLeaf(r.setOpLeaves, i) {
+					// A string function's result past a TEXT's 65,535
+					// bytes is a MEDIUM_BLOB, which MySQL's type holder
+					// keeps in a prepare (TEXT UNION UPPER(t) is 250).
+					hints[i] = "MEDIUMTEXTHOLDER(" + strconv.Itoa(n) + ")"
+				}
+			}
+		}
+	}
+	if r != nil && r.prepareProbe && r.setOpLeaves != nil {
+		for i, h := range hints {
+			// A set operation's ENUM/SET column (beside NULLs) is MySQL's
+			// type holder of that type in a prepare (247/248).
+			if strings.HasPrefix(h, "ENUM(") || strings.HasPrefix(h, "SET(") {
+				base, rest, _ := strings.Cut(h, "(")
+				hints[i] = base + "HOLDER(" + rest
+			}
+		}
+	}
+	if r != nil && r.prepareProbe {
+		for i, h := range r.holderTypes {
+			if h != "" && i < len(hints) {
+				hints[i] = h
+			}
+		}
+	}
+	for i, n := range r.displayLengths {
+		if n <= 0 || i >= len(hints) || r.prepareProbe && i < len(r.holderTypes) && r.holderTypes[i] != "" {
+			continue
+		}
+		base, rest, _ := strings.Cut(hints[i], " ")
+		own := map[string]int{"BIGINT": 20, "INT": 11, "MEDIUMINT": 9, "SMALLINT": 6, "TINYINT": 4}[base]
+		if own == 0 || (rest != "" && rest != "UNSIGNED") {
+			continue
+		}
+		if rest == "UNSIGNED" && base != "BIGINT" {
+			own--
+		}
+		if n != own {
+			hints[i] = strings.TrimSpace(base + "(" + strconv.Itoa(n) + ") " + rest)
+		}
+	}
+	return hints
+}
+
 // ColumnTypeHintsDeclared is ColumnTypeHints with, per column, whether its
 // hint comes from the column's declared type, so that every value the
 // column can hold has it, rather than from the values at hand (a streamed
@@ -262,6 +361,11 @@ func (r *Rows) ColumnTypeHintsDeclared() ([]string, []bool) {
 		}
 		if fits {
 			hints[i], declared[i] = h, true
+		}
+	}
+	for i, n := range r.lengths {
+		if n > 0 && i < len(hints) && hints[i] == "BIGINT" {
+			hints[i] = "BIGINT(" + strconv.Itoa(n) + ")"
 		}
 	}
 	// A bare NULL select item is MySQL's NULL column type, with or
@@ -1072,6 +1176,47 @@ func (r *Rows) AffectedRows() int64 {
 func columnHasValue(rows [][]interface{}, i int) bool {
 	for _, row := range rows {
 		if i < len(row) && row[i] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// setOpTextChars is the length in characters of a set operation column
+// hinted h, a TEXT type, from its leaves' declared types: the longest of
+// their character and text types (TINYTEXT 255, TEXT 65,535, a string
+// function's LONGTEXT(n) n). ok is false for other columns, for a leaf of
+// another kind, and past what a LONGTEXT(n) hint can carry.
+func setOpTextChars(h string, leaves [][]string, i int) (int, bool) {
+	switch strings.ToUpper(h) {
+	case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT", "DECLTEXT":
+	default:
+		return 0, false
+	}
+	chars := int64(0)
+	for _, leaf := range leaves {
+		if i >= len(leaf) || leaf[i] == "" || leaf[i] == setOpNullLeaf {
+			continue
+		}
+		k, n, _ := setOpTypeParts(leaf[i])
+		switch k {
+		case "TEXT", "CHAR", "VARCHAR", "ENUM":
+		default:
+			return 0, false
+		}
+		chars = max(chars, int64(n))
+	}
+	if chars <= 0 || chars >= 1<<30 {
+		return 0, false
+	}
+	return int(chars), true
+}
+
+// setOpLongTextLeaf reports a leaf whose column i is a string function's
+// LONGTEXT(n) result (longTextDecl).
+func setOpLongTextLeaf(leaves [][]string, i int) bool {
+	for _, leaf := range leaves {
+		if i < len(leaf) && plainLongText(leaf[i]) != leaf[i] && strings.HasPrefix(strings.ToUpper(leaf[i]), "LONGTEXT(") {
 			return true
 		}
 	}

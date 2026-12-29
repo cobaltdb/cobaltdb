@@ -330,6 +330,43 @@ func appendJSONMatches(result []interface{}, val interface{}, rest *JSONPath) []
 	return append(result, val)
 }
 
+// getFound is Get for the rest of a wildcard path, telling a JSON null
+// it reaches (found: MySQL's wildcards list it) from no match.
+func (jp *JSONPath) getFound(data interface{}) (interface{}, bool) {
+	if jp.multiMatch() {
+		val, err := jp.Get(data)
+		return val, err == nil && val != nil
+	}
+	current := data
+	for _, segment := range jp.Segments {
+		if strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]") {
+			arr, ok := current.([]interface{})
+			if !ok {
+				if idx, isIdx := jsonArrayIndex(segment, 1); isIdx && idx == 0 {
+					continue // a scalar is a one-element array
+				}
+				return nil, false
+			}
+			idx, isIdx := jsonArrayIndex(segment, len(arr))
+			if !isIdx || idx < 0 || idx >= len(arr) {
+				return nil, false
+			}
+			current = arr[idx]
+			continue
+		}
+		obj, ok := current.(map[string]interface{})
+		if !ok {
+			return nil, false
+		}
+		val, exists := obj[segment]
+		if !exists {
+			return nil, false
+		}
+		current = val
+	}
+	return current, true
+}
+
 // multiMatch reports a path with a wildcard, ** or an array range, whose
 // result is the array of its matches.
 func (jp *JSONPath) multiMatch() bool {
@@ -367,7 +404,7 @@ func (jp *JSONPath) Get(data interface{}) (interface{}, error) {
 				}
 				// Pre-order, the node itself first ($**.b includes a b
 				// at this level), then its members.
-				if val, err := rest.Get(v); err == nil && val != nil {
+				if val, found := rest.getFound(v); found {
 					result = appendJSONMatches(result, val, rest)
 				}
 				switch x := v.(type) {
@@ -410,7 +447,7 @@ func (jp *JSONPath) Get(data interface{}) (interface{}, error) {
 			for _, k := range keys {
 				// A member the rest of the path does not reach adds
 				// nothing (it is no error), as in MySQL.
-				if val, err := rest.Get(obj[k]); err == nil && val != nil {
+				if val, found := rest.getFound(obj[k]); found {
 					result = appendJSONMatches(result, val, rest)
 				}
 			}
@@ -446,7 +483,7 @@ func (jp *JSONPath) Get(data interface{}) (interface{}, error) {
 				// An element the rest of the path does not reach (a number
 				// or an object without the key in $.a[*].b) adds nothing;
 				// its error made the whole extraction NULL.
-				if val, err := subPath.Get(elem); err == nil && val != nil {
+				if val, found := subPath.getFound(elem); found {
 					result = appendJSONMatches(result, val, subPath)
 				}
 			}
@@ -470,8 +507,7 @@ func (jp *JSONPath) Get(data interface{}) (interface{}, error) {
 			rest := &JSONPath{Segments: jp.Segments[i+1:]}
 			var result []interface{}
 			for _, elem := range arr[lo : hi+1] {
-				val, err := rest.Get(elem)
-				if err == nil && val != nil {
+				if val, found := rest.getFound(elem); found {
 					result = appendJSONMatches(result, val, rest)
 				}
 			}

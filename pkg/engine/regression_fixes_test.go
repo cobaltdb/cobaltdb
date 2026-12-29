@@ -1891,7 +1891,7 @@ func TestRegression_BitwiseOperators(t *testing.T) {
 func TestRegression_LargeIntegerPrecision(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
-	mustExec(t, db, "CREATE TABLE li (v INTEGER)")
+	mustExec(t, db, "CREATE TABLE li (v BIGINT)")
 	mustExec(t, db, "INSERT INTO li VALUES (9007199254740993),(9223372036854775807)")
 
 	if got := scalar(t, db, "SELECT v FROM li WHERE v = 9007199254740993"); got != "9007199254740993" {
@@ -2481,7 +2481,7 @@ func TestRegression_RenameReferencedColumnUpdatesForeignKeys(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE rename_ref_col_parent (id INTEGER PRIMARY KEY, code TEXT)")
+	mustExec(t, db, "CREATE TABLE rename_ref_col_parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
 	mustExec(t, db, "CREATE TABLE rename_ref_col_child (id INTEGER PRIMARY KEY, parent_code TEXT, FOREIGN KEY (parent_code) REFERENCES rename_ref_col_parent(code))")
 	mustExec(t, db, "INSERT INTO rename_ref_col_parent VALUES (1, 'A')")
 	mustExec(t, db, "ALTER TABLE rename_ref_col_parent RENAME COLUMN code TO account_code")
@@ -2505,7 +2505,7 @@ func TestRegression_NonPrimaryReferencedForeignKeyActions(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE nonpk_fk_parent (id INTEGER PRIMARY KEY, code TEXT)")
+	mustExec(t, db, "CREATE TABLE nonpk_fk_parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
 	mustExec(t, db, "CREATE TABLE nonpk_fk_child (id INTEGER PRIMARY KEY, parent_code TEXT, FOREIGN KEY (parent_code) REFERENCES nonpk_fk_parent(code) ON DELETE RESTRICT ON UPDATE CASCADE)")
 	mustExec(t, db, "INSERT INTO nonpk_fk_parent VALUES (1, 'A')")
 	mustExec(t, db, "INSERT INTO nonpk_fk_child VALUES (1, 'A')")
@@ -2523,7 +2523,7 @@ func TestRegression_AlterTableAddForeignKeyValidatesNonPrimaryReferencedColumn(t
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE alter_nonpk_fk_parent (id INTEGER PRIMARY KEY, code TEXT)")
+	mustExec(t, db, "CREATE TABLE alter_nonpk_fk_parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
 	mustExec(t, db, "CREATE TABLE alter_nonpk_fk_child (id INTEGER PRIMARY KEY, parent_code TEXT)")
 	mustExec(t, db, "INSERT INTO alter_nonpk_fk_parent VALUES (1, 'A')")
 	mustExec(t, db, "INSERT INTO alter_nonpk_fk_child VALUES (1, 'A')")
@@ -2538,7 +2538,7 @@ func TestRegression_CompositeForeignKeyRequiresSameReferencedRow(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE composite_fk_parent (id INTEGER PRIMARY KEY, tenant_id INTEGER, user_id INTEGER)")
+	mustExec(t, db, "CREATE TABLE composite_fk_parent (id INTEGER PRIMARY KEY, tenant_id INTEGER, user_id INTEGER, UNIQUE (tenant_id, user_id))")
 	mustExec(t, db, "CREATE TABLE composite_fk_child (id INTEGER PRIMARY KEY, tenant_id INTEGER, user_id INTEGER, FOREIGN KEY (tenant_id, user_id) REFERENCES composite_fk_parent(tenant_id, user_id))")
 	mustExec(t, db, "INSERT INTO composite_fk_parent VALUES (1, 1, 2)")
 	mustExec(t, db, "INSERT INTO composite_fk_parent VALUES (2, 2, 1)")
@@ -2609,15 +2609,17 @@ func TestRegression_ForeignKeyCascadeActionHonorsChildUnique(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE cascade_unique_parent (id INTEGER PRIMARY KEY, code TEXT)")
-	mustExec(t, db, "CREATE TABLE cascade_unique_child (id INTEGER PRIMARY KEY, parent_code TEXT UNIQUE, FOREIGN KEY (parent_code) REFERENCES cascade_unique_parent(code) ON UPDATE CASCADE)")
+	// Include the parent ID in the referenced key. Equal codes remain legal
+	// for different parents, so only the child's UNIQUE can reject this update.
+	mustExec(t, db, "CREATE TABLE cascade_unique_parent (id INTEGER PRIMARY KEY, code TEXT, UNIQUE (id, code))")
+	mustExec(t, db, "CREATE TABLE cascade_unique_child (id INTEGER PRIMARY KEY, parent_id INTEGER, parent_code TEXT UNIQUE, FOREIGN KEY (parent_id, parent_code) REFERENCES cascade_unique_parent(id, code) ON UPDATE CASCADE)")
 	mustExec(t, db, "INSERT INTO cascade_unique_parent VALUES (1, 'A')")
 	mustExec(t, db, "INSERT INTO cascade_unique_parent VALUES (2, 'B')")
-	mustExec(t, db, "INSERT INTO cascade_unique_child VALUES (1, 'A')")
-	mustExec(t, db, "INSERT INTO cascade_unique_child VALUES (2, 'B')")
+	mustExec(t, db, "INSERT INTO cascade_unique_child VALUES (1, 1, 'A')")
+	mustExec(t, db, "INSERT INTO cascade_unique_child VALUES (2, 2, 'B')")
 
-	if _, err := db.Exec(context.Background(), "UPDATE cascade_unique_parent SET code = 'B' WHERE id = 1"); err == nil {
-		t.Fatal("ON UPDATE CASCADE bypassed child UNIQUE constraint")
+	if _, err := db.Exec(context.Background(), "UPDATE cascade_unique_parent SET code = 'B' WHERE id = 1"); err == nil || !strings.Contains(err.Error(), "parent_code") {
+		t.Fatalf("expected child UNIQUE failure, got %v", err)
 	}
 	if got := scalar(t, db, "SELECT code FROM cascade_unique_parent WHERE id = 1"); got != "A" {
 		t.Fatalf("parent update should have been rejected, got code %s", got)
@@ -2631,8 +2633,8 @@ func TestRegression_ForeignKeyCascadeUpdatePropagatesThroughChain(t *testing.T) 
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE cascade_chain_parent (id INTEGER PRIMARY KEY, code TEXT)")
-	mustExec(t, db, "CREATE TABLE cascade_chain_child (id INTEGER PRIMARY KEY, pcode TEXT, FOREIGN KEY (pcode) REFERENCES cascade_chain_parent(code) ON UPDATE CASCADE)")
+	mustExec(t, db, "CREATE TABLE cascade_chain_parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
+	mustExec(t, db, "CREATE TABLE cascade_chain_child (id INTEGER PRIMARY KEY, pcode TEXT UNIQUE, FOREIGN KEY (pcode) REFERENCES cascade_chain_parent(code) ON UPDATE CASCADE)")
 	mustExec(t, db, "CREATE TABLE cascade_chain_grandchild (id INTEGER PRIMARY KEY, ccode TEXT, FOREIGN KEY (ccode) REFERENCES cascade_chain_child(pcode) ON UPDATE CASCADE)")
 	mustExec(t, db, "INSERT INTO cascade_chain_parent VALUES (1, 'A')")
 	mustExec(t, db, "INSERT INTO cascade_chain_child VALUES (10, 'A')")
@@ -2651,8 +2653,8 @@ func TestRegression_ForeignKeySetNullUpdatePropagatesThroughChain(t *testing.T) 
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE setnull_chain_parent (id INTEGER PRIMARY KEY, code TEXT)")
-	mustExec(t, db, "CREATE TABLE setnull_chain_child (id INTEGER PRIMARY KEY, pcode TEXT, FOREIGN KEY (pcode) REFERENCES setnull_chain_parent(code) ON UPDATE SET NULL)")
+	mustExec(t, db, "CREATE TABLE setnull_chain_parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
+	mustExec(t, db, "CREATE TABLE setnull_chain_child (id INTEGER PRIMARY KEY, pcode TEXT UNIQUE, FOREIGN KEY (pcode) REFERENCES setnull_chain_parent(code) ON UPDATE SET NULL)")
 	mustExec(t, db, "CREATE TABLE setnull_chain_grandchild (id INTEGER PRIMARY KEY, ccode TEXT, FOREIGN KEY (ccode) REFERENCES setnull_chain_child(pcode) ON UPDATE SET NULL)")
 	mustExec(t, db, "INSERT INTO setnull_chain_parent VALUES (1, 'A')")
 	mustExec(t, db, "INSERT INTO setnull_chain_child VALUES (10, 'A')")
@@ -2671,8 +2673,8 @@ func TestRegression_ForeignKeySetNullDeletePropagatesThroughChain(t *testing.T) 
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE del_setnull_chain_parent (id INTEGER PRIMARY KEY, code TEXT)")
-	mustExec(t, db, "CREATE TABLE del_setnull_chain_child (id INTEGER PRIMARY KEY, pcode TEXT, FOREIGN KEY (pcode) REFERENCES del_setnull_chain_parent(code) ON DELETE SET NULL)")
+	mustExec(t, db, "CREATE TABLE del_setnull_chain_parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
+	mustExec(t, db, "CREATE TABLE del_setnull_chain_child (id INTEGER PRIMARY KEY, pcode TEXT UNIQUE, FOREIGN KEY (pcode) REFERENCES del_setnull_chain_parent(code) ON DELETE SET NULL)")
 	mustExec(t, db, "CREATE TABLE del_setnull_chain_grandchild (id INTEGER PRIMARY KEY, ccode TEXT, FOREIGN KEY (ccode) REFERENCES del_setnull_chain_child(pcode) ON UPDATE SET NULL)")
 	mustExec(t, db, "INSERT INTO del_setnull_chain_parent VALUES (1, 'A')")
 	mustExec(t, db, "INSERT INTO del_setnull_chain_child VALUES (10, 'A')")
@@ -2691,8 +2693,8 @@ func TestRegression_ForeignKeySetNullDeleteChainRestrictRollsBack(t *testing.T) 
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE del_restrict_chain_parent (id INTEGER PRIMARY KEY, code TEXT)")
-	mustExec(t, db, "CREATE TABLE del_restrict_chain_child (id INTEGER PRIMARY KEY, pcode TEXT, FOREIGN KEY (pcode) REFERENCES del_restrict_chain_parent(code) ON DELETE SET NULL)")
+	mustExec(t, db, "CREATE TABLE del_restrict_chain_parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
+	mustExec(t, db, "CREATE TABLE del_restrict_chain_child (id INTEGER PRIMARY KEY, pcode TEXT UNIQUE, FOREIGN KEY (pcode) REFERENCES del_restrict_chain_parent(code) ON DELETE SET NULL)")
 	mustExec(t, db, "CREATE TABLE del_restrict_chain_grandchild (id INTEGER PRIMARY KEY, ccode TEXT, FOREIGN KEY (ccode) REFERENCES del_restrict_chain_child(pcode) ON UPDATE RESTRICT)")
 	mustExec(t, db, "INSERT INTO del_restrict_chain_parent VALUES (1, 'A')")
 	mustExec(t, db, "INSERT INTO del_restrict_chain_child VALUES (10, 'A')")
@@ -2791,7 +2793,7 @@ func TestRegression_CompositeForeignKeySetDefaultActions(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE composite_setdefault_parent (id INTEGER PRIMARY KEY, tenant_id INTEGER, code INTEGER)")
+	mustExec(t, db, "CREATE TABLE composite_setdefault_parent (id INTEGER PRIMARY KEY, tenant_id INTEGER, code INTEGER, UNIQUE (tenant_id, code))")
 	mustExec(t, db, "CREATE TABLE composite_setdefault_child (id INTEGER PRIMARY KEY, tenant_id INTEGER DEFAULT 0, code INTEGER DEFAULT 0, FOREIGN KEY (tenant_id, code) REFERENCES composite_setdefault_parent(tenant_id, code) ON DELETE SET DEFAULT ON UPDATE SET DEFAULT)")
 	mustExec(t, db, "INSERT INTO composite_setdefault_parent VALUES (1, 0, 0)")
 	mustExec(t, db, "INSERT INTO composite_setdefault_parent VALUES (2, 1, 10)")
@@ -2813,7 +2815,7 @@ func TestRegression_CompositeForeignKeySetDefaultRejectsDanglingDefaults(t *test
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE composite_setdefault_bad_parent (id INTEGER PRIMARY KEY, tenant_id INTEGER, code INTEGER)")
+	mustExec(t, db, "CREATE TABLE composite_setdefault_bad_parent (id INTEGER PRIMARY KEY, tenant_id INTEGER, code INTEGER, UNIQUE (tenant_id, code))")
 	mustExec(t, db, "CREATE TABLE composite_setdefault_bad_child (id INTEGER PRIMARY KEY, tenant_id INTEGER DEFAULT 9, code INTEGER DEFAULT 9, FOREIGN KEY (tenant_id, code) REFERENCES composite_setdefault_bad_parent(tenant_id, code) ON DELETE SET DEFAULT)")
 	mustExec(t, db, "INSERT INTO composite_setdefault_bad_parent VALUES (1, 1, 10)")
 	mustExec(t, db, "INSERT INTO composite_setdefault_bad_child VALUES (10, 1, 10)")
@@ -2824,7 +2826,7 @@ func TestRegression_CompositeForeignKeySetDefaultRejectsDanglingDefaults(t *test
 		t.Fatalf("composite child FK should remain unchanged after invalid SET DEFAULT, got %s", got)
 	}
 
-	mustExec(t, db, "CREATE TABLE composite_setdefault_multi_parent (id INTEGER PRIMARY KEY, tenant_id INTEGER, code INTEGER)")
+	mustExec(t, db, "CREATE TABLE composite_setdefault_multi_parent (id INTEGER PRIMARY KEY, tenant_id INTEGER, code INTEGER, UNIQUE (tenant_id, code))")
 	mustExec(t, db, "CREATE TABLE composite_setdefault_multi_child (id INTEGER PRIMARY KEY, tenant_id INTEGER DEFAULT 0, code INTEGER DEFAULT 0, FOREIGN KEY (tenant_id, code) REFERENCES composite_setdefault_multi_parent(tenant_id, code) ON DELETE SET DEFAULT)")
 	mustExec(t, db, "INSERT INTO composite_setdefault_multi_parent VALUES (1, 0, 0)")
 	mustExec(t, db, "INSERT INTO composite_setdefault_multi_parent VALUES (2, 1, 10)")
@@ -2919,8 +2921,8 @@ func TestRegression_ForeignKeySetDefaultPropagatesThroughChain(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE setdefault_chain_parent (id INTEGER PRIMARY KEY, code TEXT)")
-	mustExec(t, db, "CREATE TABLE setdefault_chain_child (id INTEGER PRIMARY KEY, pcode TEXT DEFAULT 'DEFAULT', FOREIGN KEY (pcode) REFERENCES setdefault_chain_parent(code) ON DELETE SET DEFAULT)")
+	mustExec(t, db, "CREATE TABLE setdefault_chain_parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
+	mustExec(t, db, "CREATE TABLE setdefault_chain_child (id INTEGER PRIMARY KEY, pcode TEXT UNIQUE DEFAULT 'DEFAULT', FOREIGN KEY (pcode) REFERENCES setdefault_chain_parent(code) ON DELETE SET DEFAULT)")
 	mustExec(t, db, "CREATE TABLE setdefault_chain_grandchild (id INTEGER PRIMARY KEY, ccode TEXT, FOREIGN KEY (ccode) REFERENCES setdefault_chain_child(pcode) ON UPDATE CASCADE)")
 	mustExec(t, db, "INSERT INTO setdefault_chain_parent VALUES (1, 'A')")
 	mustExec(t, db, "INSERT INTO setdefault_chain_parent VALUES (2, 'DEFAULT')")
@@ -2940,8 +2942,8 @@ func TestRegression_ForeignKeyCascadeUpdateChainRestrictRollsBack(t *testing.T) 
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE cascade_restrict_parent (id INTEGER PRIMARY KEY, code TEXT)")
-	mustExec(t, db, "CREATE TABLE cascade_restrict_child (id INTEGER PRIMARY KEY, pcode TEXT, FOREIGN KEY (pcode) REFERENCES cascade_restrict_parent(code) ON UPDATE CASCADE)")
+	mustExec(t, db, "CREATE TABLE cascade_restrict_parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
+	mustExec(t, db, "CREATE TABLE cascade_restrict_child (id INTEGER PRIMARY KEY, pcode TEXT UNIQUE, FOREIGN KEY (pcode) REFERENCES cascade_restrict_parent(code) ON UPDATE CASCADE)")
 	mustExec(t, db, "CREATE TABLE cascade_restrict_grandchild (id INTEGER PRIMARY KEY, ccode TEXT, FOREIGN KEY (ccode) REFERENCES cascade_restrict_child(pcode) ON UPDATE RESTRICT)")
 	mustExec(t, db, "INSERT INTO cascade_restrict_parent VALUES (1, 'A')")
 	mustExec(t, db, "INSERT INTO cascade_restrict_child VALUES (10, 'A')")
@@ -2965,15 +2967,17 @@ func TestRegression_ForeignKeyCascadeUniqueFailureRollsBackStatement(t *testing.
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE cascade_unique_stmt_parent (id INTEGER PRIMARY KEY, code TEXT)")
-	mustExec(t, db, "CREATE TABLE cascade_unique_stmt_child (id INTEGER PRIMARY KEY, parent_code TEXT UNIQUE, FOREIGN KEY (parent_code) REFERENCES cascade_unique_stmt_parent(code) ON UPDATE CASCADE)")
+	// Include the parent ID in the referenced key. Equal codes remain legal
+	// for different parents, so only the child's UNIQUE can reject this update.
+	mustExec(t, db, "CREATE TABLE cascade_unique_stmt_parent (id INTEGER PRIMARY KEY, code TEXT, UNIQUE (id, code))")
+	mustExec(t, db, "CREATE TABLE cascade_unique_stmt_child (id INTEGER PRIMARY KEY, parent_id INTEGER, parent_code TEXT UNIQUE, FOREIGN KEY (parent_id, parent_code) REFERENCES cascade_unique_stmt_parent(id, code) ON UPDATE CASCADE)")
 	mustExec(t, db, "INSERT INTO cascade_unique_stmt_parent VALUES (1, 'A')")
 	mustExec(t, db, "INSERT INTO cascade_unique_stmt_parent VALUES (2, 'B')")
-	mustExec(t, db, "INSERT INTO cascade_unique_stmt_child VALUES (1, 'A')")
-	mustExec(t, db, "INSERT INTO cascade_unique_stmt_child VALUES (2, 'B')")
+	mustExec(t, db, "INSERT INTO cascade_unique_stmt_child VALUES (1, 1, 'A')")
+	mustExec(t, db, "INSERT INTO cascade_unique_stmt_child VALUES (2, 2, 'B')")
 
-	if _, err := db.Exec(context.Background(), "UPDATE cascade_unique_stmt_parent SET code = 'Z'"); err == nil {
-		t.Fatal("multi-row ON UPDATE CASCADE bypassed child UNIQUE constraint")
+	if _, err := db.Exec(context.Background(), "UPDATE cascade_unique_stmt_parent SET code = 'Z'"); err == nil || !strings.Contains(err.Error(), "parent_code") {
+		t.Fatalf("expected multi-row child UNIQUE failure, got %v", err)
 	}
 	if got := scalar(t, db, "SELECT code FROM cascade_unique_stmt_parent WHERE id = 1"); got != "A" {
 		t.Fatalf("failed cascade should roll back first parent row, got %s", got)
@@ -3017,7 +3021,7 @@ func TestRegression_ForeignKeyCascadeActionsRollbackWithTransaction(t *testing.T
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE cascade_txn_upd_parent (id INTEGER PRIMARY KEY, code TEXT)")
+	mustExec(t, db, "CREATE TABLE cascade_txn_upd_parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
 	mustExec(t, db, "CREATE TABLE cascade_txn_upd_child (id INTEGER PRIMARY KEY, parent_code TEXT UNIQUE, FOREIGN KEY (parent_code) REFERENCES cascade_txn_upd_parent(code) ON UPDATE CASCADE)")
 	mustExec(t, db, "INSERT INTO cascade_txn_upd_parent VALUES (1, 'A')")
 	mustExec(t, db, "INSERT INTO cascade_txn_upd_child VALUES (1, 'A')")
@@ -3050,7 +3054,7 @@ func TestRegression_ForeignKeyCascadeActionsRollbackToSavepoint(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE cascade_sp_upd_parent (id INTEGER PRIMARY KEY, code TEXT)")
+	mustExec(t, db, "CREATE TABLE cascade_sp_upd_parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
 	mustExec(t, db, "CREATE TABLE cascade_sp_upd_child (id INTEGER PRIMARY KEY, parent_code TEXT UNIQUE, FOREIGN KEY (parent_code) REFERENCES cascade_sp_upd_parent(code) ON UPDATE CASCADE)")
 	mustExec(t, db, "INSERT INTO cascade_sp_upd_parent VALUES (1, 'A')")
 	mustExec(t, db, "INSERT INTO cascade_sp_upd_child VALUES (1, 'A')")
@@ -3179,7 +3183,7 @@ func TestRegression_DropForeignKeyColumnRejected(t *testing.T) {
 		t.Fatal("DROP COLUMN removed a local foreign key column")
 	}
 
-	mustExec(t, db, "CREATE TABLE drop_ref_col_parent (id INTEGER PRIMARY KEY, code TEXT)")
+	mustExec(t, db, "CREATE TABLE drop_ref_col_parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE)")
 	mustExec(t, db, "CREATE TABLE drop_ref_col_child (id INTEGER PRIMARY KEY, parent_code TEXT, CONSTRAINT drop_ref_col_child_parent_fk FOREIGN KEY (parent_code) REFERENCES drop_ref_col_parent(code))")
 	if _, err := db.Exec(context.Background(), "ALTER TABLE drop_ref_col_parent DROP COLUMN code"); err == nil {
 		t.Fatal("DROP COLUMN removed a referenced foreign key column")
@@ -3297,9 +3301,9 @@ func TestRegression_SystemVariables(t *testing.T) {
 	if got := scalar(t, db, "SELECT @@autocommit"); got != "1" {
 		t.Errorf("@@autocommit = %s", got)
 	}
-	// Unknown system variable resolves to NULL rather than erroring.
-	if rows := queryRows(t, db, "SELECT @@nonexistent_var x"); rows[0][0] != nil {
-		t.Errorf("@@nonexistent_var = %v, want NULL", rows[0][0])
+	// An unknown system variable is MySQL's 1193.
+	if _, err := db.Query(context.Background(), "SELECT @@nonexistent_var x"); err == nil || !strings.Contains(err.Error(), "Unknown system variable 'nonexistent_var'") {
+		t.Errorf("@@nonexistent_var: %v, want 1193", err)
 	}
 }
 

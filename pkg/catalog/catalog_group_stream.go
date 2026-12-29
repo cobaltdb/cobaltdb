@@ -42,10 +42,27 @@ func (c *Catalog) groupByStreamable(table *TableDef, stmt *query.SelectStmt, sel
 		return false
 	}
 	cols, _, ok := withEmbeddedAggregates(stmt, selectCols)
-	if !ok || !streamableAggregates(cols, true) {
+	if !ok || !streamableAggregates(cols, true) || c.distinctApproxSums(cols, table.Columns) {
 		return false
 	}
 	return !c.groupsReadBackward(table, stmt, specs) || backwardFoldable(table, cols)
+}
+
+// distinctApproxSums reports whether a SUM/AVG(DISTINCT) of cols has a
+// DOUBLE argument over columns: its distinct values are added in sorted
+// order (sortedDistinctNumbers), which the folder, adding them as met,
+// does not follow. Without columns (a grouped join, whose columns are
+// known only once it runs) every SUM/AVG(DISTINCT) counts.
+func (c *Catalog) distinctApproxSums(cols []selectColInfo, columns []ColumnDef) bool {
+	for _, ci := range cols {
+		if !ci.isAggregate || !ci.isDistinct || (ci.aggregateType != "SUM" && ci.aggregateType != "AVG") {
+			continue
+		}
+		if columns == nil || c.withMinMaxFold(ci, columns).approxArg {
+			return true
+		}
+	}
+	return false
 }
 
 // backwardFoldable reports whether groups read backward (groupsReadBackward:
@@ -411,9 +428,9 @@ func (g *groupFolder) newState(row []interface{}, key string) *groupState {
 		}
 		switch ci.aggregateType {
 		case "SUM":
-			st.accs[g.aggIdx[i]].sum = &sumAccumulator{approx: ci.approxArg}
+			st.accs[g.aggIdx[i]].sum = &sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 		case "AVG":
-			st.accs[g.aggIdx[i]].sum = &sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK}
+			st.accs[g.aggIdx[i]].sum = &sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 		case "GROUP_CONCAT":
 			st.accs[g.aggIdx[i]].more = &groupAccMore{}
 		}
@@ -563,7 +580,7 @@ func (g *groupFolder) finishHeld(st *groupState) error {
 // too: a group's values are counted again from the runs
 // (catalog_group_distinct_spill.go).
 func (g *groupFolder) noteDistinct(m *groupAccMore, ci selectColInfo, v interface{}) bool {
-	k := ValueToStringKey(v)
+	k := distinctNumberKey(ci.aggregateType, v)
 	if g.spill != nil && ci.aggregateType != "COUNT" {
 		if _, dup := m.vals[k]; dup {
 			return false
@@ -666,7 +683,7 @@ func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []i
 			if ci.aggregateExpr != nil {
 				v, err := evaluateExpression(c, row, table.Columns, ci.aggregateExpr, args)
 				if err != nil {
-					evalErr = fmt.Errorf("failed to evaluate aggregate expression in table %s: %w", table.Name, err)
+					evalErr = err // MySQL reports the error as is
 				}
 				return v, err == nil
 			}
@@ -755,10 +772,8 @@ func (c *Catalog) streamTableValues(table *TableDef, fn func([][]byte) error) er
 	}
 	pending := map[string][]byte{}
 	if ts := c.getCurrentTxn(); ts != nil {
-		for _, m := range ts.pendingWriteMapsFor(table) {
-			for _, pw := range m.all() {
-				pending[pw.Key] = pw.Value
-			}
+		for k, pw := range ts.pendingRowWrites(table) {
+			pending[k] = pw.Value
 		}
 	}
 	pkeys := make([]string, 0, len(pending))
@@ -786,6 +801,7 @@ func (c *Catalog) streamTableValues(table *TableDef, fn func([][]byte) error) er
 		return nil
 	}
 	pi := 0
+	used := map[string]bool{}
 	for _, tree := range trees {
 		iter, err := tree.Scan(nil, nil)
 		if err != nil {
@@ -805,6 +821,14 @@ func (c *Catalog) streamTableValues(table *TableDef, fn func([][]byte) error) er
 				pi++
 			}
 			if pv, own := pending[k]; own {
+				if len(trees) > 1 {
+					// A key in two partition trees (a moved row's
+					// tombstone): the transaction's version once.
+					if used[k] {
+						continue
+					}
+					used[k] = true
+				}
 				v = pv // the transaction's version of the row
 				if pi < len(pkeys) && pkeys[pi] == k {
 					pi++

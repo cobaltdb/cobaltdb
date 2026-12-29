@@ -33,7 +33,7 @@ func ValidateSQLMode(mode string) error {
 
 // SetServerTransactionIsolation sets the server's transaction isolation
 // level (@@GLOBAL.transaction_isolation, mysqld's --transaction-isolation),
-// the one MySQL protocol sessions start with: READ-COMMITTED unless set.
+// the one MySQL protocol sessions start with: REPEATABLE-READ unless set.
 // A REPEATABLE-READ or SERIALIZABLE session reads one view per transaction
 // (read_view.go). It applies to sessions created afterwards; call it
 // before serving.

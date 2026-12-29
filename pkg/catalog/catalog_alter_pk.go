@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // AlterTablePrimaryKey implements ALTER TABLE ... ADD PRIMARY KEY (cols) and,
@@ -86,12 +88,16 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 	if !exists {
 		return ErrTableNotFound
 	}
-	if table.Partition != nil {
-		return fmt.Errorf("changing the primary key of partitioned table %s is not supported", tableName)
+	if table.Partition != nil && len(partitionColumnNames(table.Partition)) == 0 && table.Partition.Type == query.PartitionTypeKey {
+		// KEY () partitions by the primary key: its rows would move.
+		if len(columns) == 0 {
+			return fmt.Errorf("Field in list of fields for partition function not found in table") //nolint:staticcheck // MySQL's message (1488)
+		}
+		return fmt.Errorf("changing the primary key of %s, partitioned by KEY (), is not supported", tableName)
 	}
 	c.freezeIndexOrderLocked(table)
 	if (len(columns) == 0 || replace) && len(table.PrimaryKey) == 0 {
-		return fmt.Errorf("can't DROP 'PRIMARY'; check that column/key exists")
+		return fmt.Errorf("Can't DROP 'PRIMARY'; check that column/key exists") //nolint:staticcheck // MySQL's message (1091)
 	}
 	if len(columns) > 0 && len(table.PrimaryKey) > 0 && dropping == "" && !replace {
 		return fmt.Errorf("multiple primary key defined")
@@ -126,7 +132,7 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 			return fmt.Errorf("Key column '%s' doesn't exist in table", name) //nolint:staticcheck // MySQL's message (1072)
 		}
 		if newTable.Columns[idx].PrimaryKey {
-			return fmt.Errorf("duplicate column name '%s' in primary key", name)
+			return fmt.Errorf("Duplicate column name '%s'", name) //nolint:staticcheck // MySQL's message (1060)
 		}
 		newTable.Columns[idx].PrimaryKey = true
 		newTable.Columns[idx].NotNull = true
@@ -147,6 +153,9 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 			return err // ADD PRIMARY KEY (t) of a TEXT column (1170)
 		}
 	}
+	if table.Partition != nil && len(newTable.PrimaryKey) > 0 && !keyHoldsAll(newTable.PrimaryKey, partitionColumnNames(table.Partition)) {
+		return fmt.Errorf("A PRIMARY KEY must include all columns in the table's partitioning function (prefixed columns are not considered).") //nolint:staticcheck // MySQL's message (1503)
+	}
 	for _, col := range newTable.Columns {
 		if col.AutoIncrement && !strings.EqualFold(col.Name, dropping) && !c.autoIncrementIsKeyLocked(&newTable, col.Name) {
 			return fmt.Errorf("Incorrect table definition; there can be only one auto column and it must be defined as a key") //nolint:staticcheck // MySQL's message (1075)
@@ -155,7 +164,14 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 
 	type row = struct{ key, data []byte }
 	var oldRows []row
-	tree, hasTree := c.tableTrees[tableName]
+	// A partitioned table's rows are in its partition trees, read as one
+	// store whose keys lead with the partition's position (prefix): a row
+	// keeps its partition, as the new key holds every partitioning column.
+	tree, hasTree := c.rowStoreLocked(table)
+	prefix := 0
+	if table.Partition != nil {
+		prefix = 2
+	}
 	if hasTree {
 		iter, err := tree.Scan(nil, nil)
 		if err != nil {
@@ -178,7 +194,8 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 	oldSeq := atomic.LoadInt64(&table.AutoIncSeq)
 	seq := oldSeq
 	newRows := make([]row, 0, len(oldRows))
-	live := make(map[string]bool, len(oldRows))
+	live := make(map[string]bool, len(oldRows)) // row keys taken by a live row
+	used := make(map[string]bool, len(oldRows)) // store keys written
 	type tomb struct {
 		key  string
 		data []byte
@@ -204,8 +221,9 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 			}
 			key = k
 		}
+		stored := string(r.key[:prefix]) + key
 		if deleted {
-			tombs = append(tombs, tomb{key, r.data})
+			tombs = append(tombs, tomb{stored, r.data})
 			continue
 		}
 		if live[key] {
@@ -220,11 +238,12 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 				msg: fmt.Sprintf("duplicate entry '%s' for key 'PRIMARY'", v)}
 		}
 		live[key] = true
-		newRows = append(newRows, row{[]byte(key), r.data})
+		used[stored] = true
+		newRows = append(newRows, row{[]byte(stored), r.data})
 	}
 	for _, t := range tombs {
-		if !live[t.key] {
-			live[t.key] = true
+		if !used[t.key] && !live[t.key[prefix:]] {
+			used[t.key] = true
 			newRows = append(newRows, row{[]byte(t.key), t.data})
 		}
 	}
@@ -267,7 +286,7 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 // rekeyTreeLocked replaces a table tree's rows (from) by to and rebuilds
 // the table's indexes.
 func (c *Catalog) rekeyTreeLocked(tableName string, from, to []struct{ key, data []byte }) error {
-	tree := c.tableTrees[tableName]
+	tree, _ := c.rowStoreByNameLocked(tableName)
 	for _, r := range from {
 		if err := tree.Delete(r.key); err != nil {
 			return fmt.Errorf("failed to remove row during ALTER TABLE: %w", err)
@@ -296,7 +315,7 @@ func (c *Catalog) undoAlterPrimaryKeyEntry(entry undoEntry, errorPrefix string) 
 	}
 	tbl.buildColumnIndexCache()
 	atomic.StoreInt64(&tbl.AutoIncSeq, entry.oldAutoIncSeq)
-	if _, ok := c.tableTrees[entry.tableName]; ok {
+	if _, ok := c.rowStoreByNameLocked(entry.tableName); ok {
 		from := make([]struct{ key, data []byte }, len(entry.newRowKeys))
 		for i, k := range entry.newRowKeys {
 			from[i].key = k

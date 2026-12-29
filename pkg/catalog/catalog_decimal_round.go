@@ -3,6 +3,7 @@ package catalog
 import (
 	"math"
 	"math/big"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -115,7 +116,10 @@ func (a *sumAccumulator) average(count int64) interface{} {
 		if a.hasDecl && a.declScale > frac {
 			frac = a.declScale
 		}
-		if frac > 0 && frac <= 30 { // integers keep the float quotient
+		// A declared scale past MySQL's 30 (DECIMAL(65,30) * 1.43) is
+		// 30, as the type of the product is.
+		frac = min(frac, 30)
+		if frac > 0 { // integers keep the float quotient
 			sum := a.exact
 			if sum == nil {
 				sum, _ = exactRat(roundToDecimals(a.fsum, a.scale))
@@ -129,13 +133,13 @@ func (a *sumAccumulator) average(count int64) interface{} {
 		// An exact integer sum (past BIGINT, or a Decimal with no
 		// decimals): MySQL's AVG of it has scale 4.
 		q := new(big.Rat).Quo(a.exact, new(big.Rat).SetInt64(count))
-		return query.ExactFraction(query.RoundRat(q, a.scale+4))
+		return query.ExactFraction(query.RoundRat(q, a.scale+DivPrecisionIncrement()))
 	}
 	if !a.isFloat && (a.isum >= 1<<53 || a.isum <= -(1<<53)) {
 		// An integer sum past 2^53: divided exactly (MySQL's AVG of
 		// integers has scale 4), as a float64 loses its digits.
 		q := new(big.Rat).Quo(new(big.Rat).SetInt64(a.isum), new(big.Rat).SetInt64(count))
-		return query.ExactFraction(query.RoundRat(q, 4))
+		return query.ExactFraction(query.RoundRat(q, DivPrecisionIncrement()))
 	}
 	if !a.isFloat && !a.approx {
 		// An integer sum: MySQL's quotient of a DECIMAL with nine
@@ -163,8 +167,42 @@ func (c *Catalog) windowAccumulator(we *query.WindowExpr, table *TableDef) sumAc
 	acc := sumAccumulator{approx: c.windowArgApprox(we, table)}
 	if table != nil && len(we.Args) > 0 {
 		acc.declScale, acc.hasDecl = c.aggregateArgScale(we.Args[0], table.Columns)
+		acc.quiet = c.quietAggregateArg(we.Args[0], table.Columns)
+		// MySQL stores a window argument that reads columns in its
+		// window table at its scale; a constant one is evaluated as is:
+		// SUM(CAST(1/3 AS DECIMAL(30,12)) / 7) OVER () adds full quotients.
+		acc.roundArg = !c.constantArgument(we.Args[0])
+		acc.roundResult = true
 	}
 	return acc
+}
+
+// constantArgument reports an expression of literals, casts, operators
+// and deterministic builtin functions of them only (no columns, stored
+// functions or subqueries): MySQL's constant items, which a window
+// evaluates as they are (AVG(0.1 / TRUNCATE(1.5, 5)) OVER () adds full
+// quotients).
+func (c *Catalog) constantArgument(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.CastExpr:
+		return c.constantArgument(x.Expr)
+	case *query.UnaryExpr:
+		return c.constantArgument(x.Expr)
+	case *query.BinaryExpr:
+		return c.constantArgument(x.Left) && c.constantArgument(x.Right)
+	case *query.FunctionCall:
+		name := strings.ToUpper(x.Name)
+		if isAggregateFuncName(name) || c.storedFunction(x.Name) != nil || query.HasNonDeterministicFunction(x) || x.Filter != nil || len(x.OrderBy) > 0 {
+			return false
+		}
+		for _, arg := range x.Args {
+			if !c.constantArgument(arg) {
+				return false
+			}
+		}
+		return true
+	}
+	return constantExpr(e)
 }
 
 // decimalModulo is a % b computed exactly for decimal operands (MOD(2.5,

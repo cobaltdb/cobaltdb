@@ -704,11 +704,58 @@ func perPackageMetrics(packages []listedPackage, markers []probeMarker, nativeBl
 func matchingBlocks(key string, blocks []profileBlock) []profileBlock {
 	var result []profileBlock
 	for _, b := range blocks {
-		if b.File == key || strings.HasSuffix(b.File, "/"+key) || strings.HasSuffix(key, "/"+b.File) {
+		if fileKeyMatches(b.File, key) {
 			result = append(result, b)
 		}
 	}
 	return result
+}
+
+func fileKeyMatches(file, key string) bool {
+	return file == key || strings.HasSuffix(file, "/"+key) || strings.HasSuffix(key, "/"+file)
+}
+
+// blockIndex answers matchingBlocks for many keys over one block list: the
+// blocks are grouped by file once and each key's matches are kept, so a
+// metric costs O(blocks + keys x files) instead of O(keys x blocks), which
+// had grown past the coverage job's time limit.
+type blockIndex struct {
+	blocks []profileBlock
+	byFile map[string][]int
+	files  []string
+	cache  map[string][]profileBlock
+}
+
+func newBlockIndex(blocks []profileBlock) *blockIndex {
+	x := &blockIndex{blocks: blocks, byFile: map[string][]int{}, cache: map[string][]profileBlock{}}
+	for i, b := range blocks {
+		if _, ok := x.byFile[b.File]; !ok {
+			x.files = append(x.files, b.File)
+		}
+		x.byFile[b.File] = append(x.byFile[b.File], i)
+	}
+	return x
+}
+
+// matching returns the blocks matchingBlocks(key, blocks) returns, in the
+// same order.
+func (x *blockIndex) matching(key string) []profileBlock {
+	if r, ok := x.cache[key]; ok {
+		return r
+	}
+	var idx []int
+	for _, f := range x.files {
+		if fileKeyMatches(f, key) {
+			idx = append(idx, x.byFile[f]...)
+		}
+	}
+	sort.Ints(idx)
+	r := make([]profileBlock, len(idx))
+	for i, j := range idx {
+		r[i] = x.blocks[j]
+	}
+	x.cache[key] = r
+	return r
 }
 
 func containsPosition(b profileBlock, pos token.Position) bool {
@@ -726,8 +773,9 @@ func containsPosition(b profileBlock, pos token.Position) bool {
 
 func lineMetric(sources []sourceFile, blocks []profileBlock) metric {
 	var result metric
+	index := newBlockIndex(blocks)
 	for _, source := range sources {
-		fileBlocks := matchingBlocks(source.ProfileKey, blocks)
+		fileBlocks := index.matching(source.ProfileKey)
 		lineCovered := make(map[int]bool)
 		ast.Inspect(source.AST, func(node ast.Node) bool {
 			stmt, ok := node.(ast.Stmt)
@@ -759,12 +807,13 @@ func lineMetric(sources []sourceFile, blocks []profileBlock) metric {
 
 func probeMetric(markers []probeMarker, blocks []profileBlock, kind string) metric {
 	var result metric
+	index := newBlockIndex(blocks)
 	for _, marker := range markers {
 		if marker.Kind != kind {
 			continue
 		}
 		result.Total++
-		for _, b := range matchingBlocks(marker.ProfileKey, blocks) {
+		for _, b := range index.matching(marker.ProfileKey) {
 			if marker.Line >= b.StartLine && marker.Line <= b.EndLine && b.Execution > 0 {
 				result.Covered++
 				break

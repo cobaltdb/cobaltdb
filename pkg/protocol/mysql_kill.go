@@ -157,8 +157,7 @@ func (c *MySQLClient) processList(full bool) error {
 	c.server.mu.Unlock()
 	sort.Slice(targets, func(i, j int) bool { return targets[i].connID < targets[j].connID })
 
-	columns := []string{"Id", "User", "Host", "db", "Command", "Time", "State", "Info"}
-	return c.sendResultSetFromRows(engine.NewRows(columns, c.processRowsFor(targets, full)))
+	return c.sendResultSetFromRows(engine.NewShowRows(engine.ProcesslistColumns, c.processRowsFor(targets, full), engine.ProcesslistSpec(full)...))
 }
 
 // processRows is information_schema.PROCESSLIST for this connection: the

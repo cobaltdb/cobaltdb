@@ -142,7 +142,8 @@ func TestRepairAndCheckKeepLegacyPrefixIndexes(t *testing.T) {
 		t.Fatalf("CHECK TABLE lg: %s", got)
 	}
 	expectGeneration(t, db, "legacy")
-	if got := legacyRows(t, db, "REPAIR TABLE lg"); !strings.HasSuffix(got, "|repair|status|OK") {
+	// InnoDB's answer is a note; the index format is kept.
+	if got := legacyRows(t, db, "REPAIR TABLE lg"); !strings.HasSuffix(got, "|repair|note|The storage engine for the table doesn't support repair") {
 		t.Fatalf("REPAIR TABLE lg: %s", got)
 	}
 	expectGeneration(t, db, "legacy")

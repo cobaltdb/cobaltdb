@@ -50,6 +50,7 @@ var ErrAutoIncrementExhausted = errors.New("Failed to read auto-increment value 
 // wrapped the counter to negative numbers, and the value went through
 // a float64 that refused 2^63-1 itself as out of range.
 func nextAutoIncrement(table *TableDef) (int64, error) {
+	inc, off := autoIncrementStep()
 	for {
 		cur := atomic.LoadInt64(&table.AutoIncSeq)
 		if cur == math.MaxInt64 {
@@ -58,10 +59,87 @@ func nextAutoIncrement(table *TableDef) (int64, error) {
 			}
 			return cur, nil
 		}
-		if atomic.CompareAndSwapInt64(&table.AutoIncSeq, cur, cur+1) {
-			return cur + 1, nil
+		next := autoIncrementAfter(cur, inc, off)
+		// The counter holds the next value less one, as InnoDB stores the
+		// next value: v + increment after a generated v (so a session
+		// with another increment continues from there).
+		if atomic.CompareAndSwapInt64(&table.AutoIncSeq, cur, autoIncrementCounterAfter(next, inc)) {
+			return next, nil
 		}
 	}
+}
+
+// autoIncrementStep is the bound session's auto_increment_increment and
+// auto_increment_offset (1 and 1 unbound). An offset past the increment
+// is ignored, as InnoDB ignores it: the values are then multiples of the
+// increment.
+func autoIncrementStep() (inc, off int64) {
+	f := boundSQLModeFlags()
+	inc, off = f.AutoIncrementIncrement, f.AutoIncrementOffset
+	if inc < 1 {
+		inc = 1
+	}
+	if off < 1 {
+		off = 1
+	}
+	if off > inc {
+		off = 0 // InnoDB's innobase_next_autoinc: multiples of the increment
+	}
+	return inc, off
+}
+
+// autoIncrementAfter is the first value of the series off, off + inc,
+// off + 2*inc, ... past cur (MySQL's compute_next_insert_id), the largest
+// int64 when the series passes it.
+func autoIncrementAfter(cur, inc, off int64) int64 {
+	if inc == 1 {
+		if cur == math.MaxInt64 {
+			return cur
+		}
+		return cur + 1
+	}
+	if cur < off {
+		return off
+	}
+	k := (cur-off)/inc + 1
+	if k > (math.MaxInt64-off)/inc {
+		return math.MaxInt64
+	}
+	return off + k*inc
+}
+
+// autoIncrementCounterAfter is the counter after the value v was
+// generated or written: the next value less one, v + inc - 1.
+func autoIncrementCounterAfter(v, inc int64) int64 {
+	if inc <= 1 || v > math.MaxInt64-inc {
+		return v
+	}
+	return v + inc - 1
+}
+
+// autoIncrementRaiseTarget is the counter an explicit value v raises it
+// to: the next series value after v less one (InnoDB's
+// innobase_next_autoinc), v itself with increment 1.
+func autoIncrementRaiseTarget(v int64) int64 {
+	inc, off := autoIncrementStep()
+	if inc == 1 {
+		return v
+	}
+	return autoIncrementAfter(v, inc, off) - 1
+}
+
+// AutoIncrementIncrement is the statement's auto_increment_increment.
+func AutoIncrementIncrement() int64 {
+	inc, _ := autoIncrementStep()
+	return inc
+}
+
+// NextAutoIncrementAfter is the value a generated AUTO_INCREMENT takes
+// after counter cur under the statement's auto_increment_increment and
+// auto_increment_offset.
+func NextAutoIncrementAfter(cur int64) int64 {
+	inc, off := autoIncrementStep()
+	return autoIncrementAfter(cur, inc, off)
 }
 
 // autoIncrementUnsignedBigint reports whether the table's AUTO_INCREMENT

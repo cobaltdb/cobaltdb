@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"math/big"
 	"regexp"
 	"strconv"
@@ -98,6 +99,11 @@ func unixTimestamp(v interface{}) interface{} {
 	if !ok {
 		return int64(0)
 	}
+	if len(digits) > 6 && t.Nanosecond()%1000 == 0 {
+		// The parse rounded the fraction to microseconds, carrying into
+		// the second ('... 00:00:00.9999996' is 00:00:01.000000).
+		digits = fmt.Sprintf("%06d", t.Nanosecond()/1000)
+	}
 	t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, clockLocation())
 	secs := t.Unix()
 	if secs < 0 || secs > maxUnixTimestamp {
@@ -147,3 +153,7 @@ func datetimeJunk(s string) (truncated, hasTime bool) {
 
 // timeZoneOffsetRe is the offset a date-time literal may end with.
 var timeZoneOffsetRe = regexp.MustCompile(`^[+-]\d{2}:\d{2}$`)
+
+// UnixTimestampScale is the package function for the query package
+// (query.UnixTimestampScaler).
+func (ctx *EvalContext) UnixTimestampScale(text string) int { return UnixTimestampScale(text) }

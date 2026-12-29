@@ -29,13 +29,24 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 	// so a query without ORDER BY returns them in the last sorted
 	// window's order: SELECT id, ROW_NUMBER() OVER (ORDER BY v DESC)
 	// lists the highest v first. order is that sequence of row indexes.
-	var order []int
-	for colIdx, ci := range selectCols {
-		if !ci.isWindow || ci.windowExpr == nil {
-			continue
-		}
+	order := c.emptyWindowsPreSort(rows, selectCols, table, stmt, args, fullRows)
+	var sortedBefore *query.WindowExpr // the last window with keys
+	evalOrder, _ := windowEvalOrder(selectCols)
+	for _, colIdx := range evalOrder {
+		ci := selectCols[colIdx]
 
 		we := ci.windowExpr
+		if len(we.PartitionBy) > 0 || len(we.OrderBy) > 0 {
+			// The rows in the order MySQL's filesort leaves them, ties
+			// included (catalog_window_filesort.go); a window ordered as
+			// the one before is not sorted again, as in MySQL.
+			if !sameWindowOrdering(we, sortedBefore) {
+				if o := c.windowFilesortOrder(we, rows, fullRows, selectCols, table, stmt, args, order); o != nil {
+					order = o
+				}
+			}
+			sortedBefore = we
+		}
 
 		// Build partition groups
 		partitions := make(map[string][]windowPartEntry)
@@ -90,6 +101,14 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 		}
 		perRow := make(map[*query.WindowExpr][]interface{}, len(ci.embeddedWindows))
 		for _, we := range ci.embeddedWindows {
+			if (len(we.PartitionBy) > 0 || len(we.OrderBy) > 0) && !sameWindowOrdering(we, sortedBefore) {
+				if o := c.windowFilesortOrder(we, rows, fullRows, selectCols, table, stmt, args, order); o != nil {
+					order = o
+				}
+			}
+			if len(we.PartitionBy) > 0 || len(we.OrderBy) > 0 {
+				sortedBefore = we
+			}
 			perRow[we], order = c.computeWindowExprColumn(we, rows, fullRows, selectCols, table, args, order)
 		}
 		// Aggregates outside the windows (SUM(v) / SUM(SUM(v)) OVER ()) read
@@ -1766,6 +1785,10 @@ func (c *Catalog) evalWindowStatAgg(rows [][]interface{}, colIdx int, entries []
 		frame = newWindowFrameResolver(we, entries)
 	}
 	approx := c.windowArgApprox(we, table) // a DOUBLE BIT_* argument rounds half to even
+	bitBinary, bitBytes := false, 0
+	if table != nil && len(we.Args) > 0 && isBitAggregate(strings.ToUpper(we.Function)) {
+		bitBytes, bitBinary = c.binaryBitAggregateLen(we.Args[0], table.Columns)
+	}
 	cc := c.newCancelCheck()
 	peerEnd := -1
 	for i, entry := range entries {
@@ -1790,7 +1813,12 @@ func (c *Catalog) evalWindowStatAgg(rows [][]interface{}, colIdx int, entries []
 			frameVals = vals[start : end+1]
 			c.windowFrameRows.Add(int64(end - start + 1))
 		}
-		rows[entry.originalIdx][colIdx] = computeStdevVar(frameVals, we.Function, approx)
+		v := bitAggregateValue(frameVals, we.Function, approx, bitBinary, bitBytes)
+		if err := aggregateFailureErr(v); err != nil {
+			noteWarning(err) // 3513/3514: the frame's value is NULL
+			v = nil
+		}
+		rows[entry.originalIdx][colIdx] = v
 	}
 }
 

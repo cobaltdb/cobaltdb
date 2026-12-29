@@ -126,7 +126,49 @@ func JSONTypedSyntax(e Expression) bool {
 // jsonTypedExpr reports whether e has MySQL's JSON type.
 func jsonTypedExpr(e Expression, ev Evaluator) bool {
 	switch x := e.(type) {
+	case *CaseExpr:
+		// A CASE whose results are all JSON (or NULL) is JSON.
+		found := false
+		for _, w := range x.Whens {
+			if _, null := w.Result.(*NullLiteral); null {
+				continue
+			}
+			if !jsonTypedExpr(w.Result, ev) {
+				return false
+			}
+			found = true
+		}
+		if x.Else != nil {
+			if _, null := x.Else.(*NullLiteral); !null {
+				if !jsonTypedExpr(x.Else, ev) {
+					return false
+				}
+				found = true
+			}
+		}
+		return found
 	case *FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "IF", "IFNULL", "COALESCE":
+			args := x.Args
+			if strings.EqualFold(x.Name, "IF") {
+				if len(args) != 3 {
+					return false
+				}
+				args = args[1:]
+			}
+			found := false
+			for _, a := range args {
+				if _, null := a.(*NullLiteral); null {
+					continue
+				}
+				if !jsonTypedExpr(a, ev) {
+					return false
+				}
+				found = true
+			}
+			return found
+		}
 		return jsonTextFunctions[strings.ToUpper(x.Name)]
 	case *CastExpr:
 		return strings.EqualFold(x.TypeName, "JSON")
@@ -154,6 +196,13 @@ func embedJSONArguments(name string, exprs []Expression, args []interface{}, ev 
 		first, step = 0, 1
 	case "JSON_OBJECT":
 		first, step = 1, 2
+	case "MEMBER_OF":
+		// The value: a JSON-typed one is a document, a binary string
+		// MySQL's opaque value (0x41 MEMBER OF ('["A"]') is 0).
+		if len(args) > 0 && len(exprs) > 0 {
+			args[0] = JSONArgument(exprs[0], args[0], ev)
+		}
+		return
 	case "JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_ARRAY_APPEND", "JSON_ARRAY_INSERT":
 		// The values of (path, value) pairs: a JSON-typed value is
 		// embedded as JSON, a string stays a JSON string.
@@ -196,8 +245,13 @@ func jsonExtractionsAsText(name string, exprs []Expression, args []interface{}) 
 	if !jsonTextStringFunctions[strings.ToUpper(name)] {
 		return
 	}
+	hex := strings.EqualFold(name, "HEX")
 	for i := 0; i < len(args) && i < len(exprs); i++ {
 		args[i] = JSONExtractionText(exprs[i], args[i])
+		if n, isInt := args[i].(int64); isInt && hex && jsonOperandKind(exprs[i]) == 2 {
+			// HEX reads the JSON text too: HEX(j->'$.k') of 1 is '31'.
+			args[i] = strconv.FormatInt(n, 10)
+		}
 	}
 }
 
@@ -231,7 +285,12 @@ func jsonExtractionsAsDocuments(name string, exprs []Expression, args []interfac
 			args[i] = s
 		}
 	}
-	if strings.EqualFold(name, "JSON_PRETTY") && len(args) > 0 && len(exprs) > 0 && jsonTypedExpr(exprs[0], nil) {
+	if strings.EqualFold(name, "JSON_VALID") && len(args) > 0 && len(exprs) > 0 && args[0] != nil && (jsonTypedExpr(exprs[0], nil) || jsonOperandKind(exprs[0]) == 2) {
+		// A JSON-typed value is valid JSON whatever its Go form (an
+		// extracted number, CAST(1 AS JSON)): MySQL's JSON_VALID is 1.
+		args[0] = "true"
+	}
+	if (strings.EqualFold(name, "JSON_PRETTY") || strings.EqualFold(name, "JSON_VALUE") && len(args) == 2) && len(args) > 0 && len(exprs) > 0 && jsonTypedExpr(exprs[0], nil) {
 		// A JSON function's document keeps its numbers' types (a DECIMAL's
 		// scale); a string argument is parsed, so its numbers are read as
 		// MySQL reads JSON text.
@@ -290,10 +349,25 @@ func JSONArgument(e Expression, v interface{}, ev Evaluator) interface{} {
 	if v == nil {
 		return v
 	}
+	if b, ok := v.(bool); ok && choosesValue(e) {
+		// CASE/IF/COALESCE/... are no boolean functions: their TRUE is
+		// the integer 1 (JSON_ARRAY(CASE WHEN b THEN TRUE ELSE 1 END)
+		// is [1]).
+		if b {
+			return int64(1)
+		}
+		return int64(0)
+	}
 	if t, ok := extractedNumberText(e, v, ev); ok {
 		return t // an extracted number as the document writes it (1, 2.0)
 	}
 	if !jsonTypedExpr(e, ev) {
+		if t, ok := jsonGeometryValue(e, v, ev); ok {
+			return JSONText(t) // a geometry: its GeoJSON
+		}
+		if t, ok := jsonOpaqueValue(e, v, ev); ok {
+			return t // a binary string: MySQL's opaque value
+		}
 		if te, ok := ev.(TemporalJSONEvaluator); ok {
 			if t, ok := te.TemporalJSONValue(e, v); ok {
 				return t
@@ -448,6 +522,9 @@ func decimalJSONValue(e Expression, v interface{}, ev Evaluator) interface{} {
 	default:
 		return v
 	}
+	if fc, ok := e.(*FunctionCall); ok && strings.EqualFold(fc.Name, "UNIX_TIMESTAMP") && v == int64(0) {
+		return v // of a text naming no date-time: JSON_ARRAY(UNIX_TIMESTAMP('abc')) is [0]
+	}
 	if zeroDecimalResult(e, v) && !ApproximateExpr(e, ev) {
 		if _, ok := decimalScaleOf(e, ev); ok {
 			return int64(0)
@@ -484,8 +561,83 @@ func decimalJSONValue(e Expression, v interface{}, ev Evaluator) interface{} {
 	if t, ok := jsonExactDecimal(e, ev); ok {
 		return t // a division: its exact, truncated digits
 	}
+	if t, ok := chosenBranchDecimalJSON(e, v, ev); ok {
+		return t
+	}
 	if t, ok := DecimalText(e, v, ev).(string); ok {
 		return JSONText(t)
 	}
 	return v
+}
+
+// choosesValue reports an expression returning one of its arguments
+// (CASE, IF, IFNULL, COALESCE, NULLIF, GREATEST, LEAST), whose type is
+// never MySQL's boolean.
+func choosesValue(e Expression) bool {
+	switch x := e.(type) {
+	case *CaseExpr:
+		return true
+	case *AliasExpr:
+		return choosesValue(x.Expr)
+	case *FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "IF", "IFNULL", "COALESCE", "NULLIF", "GREATEST", "LEAST":
+			return true
+		}
+	}
+	return false
+}
+
+// chosenBranchDecimalJSON writes an IF/CASE value with the scale of the
+// branch it came from, as MySQL embeds it: JSON_ARRAY(IF(a, 1, 2.50))
+// is [1] or [2.50], CASE ... THEN b ELSE -1 END of a DECIMAL(8,2) -3
+// is [-3.00]. A DOUBLE branch makes the result a DOUBLE.
+func chosenBranchDecimalJSON(e Expression, v interface{}, ev Evaluator) (interface{}, bool) {
+	var branches []Expression
+	switch x := e.(type) {
+	case *FunctionCall:
+		if !strings.EqualFold(x.Name, "IF") || len(x.Args) != 3 {
+			return nil, false
+		}
+		branches = x.Args[1:]
+	case *CaseExpr:
+		for _, w := range x.Whens {
+			branches = append(branches, w.Result)
+		}
+		if x.Else != nil {
+			branches = append(branches, x.Else)
+		}
+	default:
+		return nil, false
+	}
+	var f float64
+	switch n := v.(type) {
+	case float64:
+		f = n
+	case int64:
+		f = float64(n)
+	default:
+		return nil, false
+	}
+	if f == 0 || math.IsNaN(f) || math.IsInf(f, 0) || math.Abs(f) >= 1e15 {
+		return nil, false // a zero DECIMAL is 0 in JSON
+	}
+	for _, b := range branches {
+		if ApproximateExpr(b, ev) {
+			return nil, false
+		}
+	}
+	branch, err := chosenBranch(ev, e, 0)
+	if err != nil || branch == e {
+		return nil, false
+	}
+	sc, ok := decimalScaleOf(branch, ev)
+	if !ok || sc <= 0 || sc > 30 {
+		return nil, false
+	}
+	t, ok := DecimalFloatText(f, sc)
+	if !ok {
+		return nil, false
+	}
+	return JSONText(t), true
 }

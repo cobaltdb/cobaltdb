@@ -313,6 +313,10 @@ const (
 
 	// ! (MySQL's logical NOT with unary-operator precedence: ! 1+1 is 1)
 	TokenBang
+
+	// MySQL 8.4 reserved words (#32)
+	TokenQualify
+	TokenTablesample
 )
 
 // Token represents a lexical token
@@ -589,6 +593,10 @@ var keywords = map[string]TokenType{
 	"COSINE_SIMILARITY": TokenCosineSimilarity,
 	"L2_DISTANCE":       TokenL2Distance,
 	"INNER_PRODUCT":     TokenInnerProduct,
+
+	// MySQL 8.4 reserved words (#32)
+	"QUALIFY":     TokenQualify,
+	"TABLESAMPLE": TokenTablesample,
 }
 
 // LookupKeyword checks if an identifier is a keyword
@@ -707,6 +715,10 @@ func TokenTypeString(t TokenType) string {
 		return "UNKNOWN"
 	case TokenDuplicate:
 		return "DUPLICATE"
+	case TokenQualify:
+		return "QUALIFY"
+	case TokenTablesample:
+		return "TABLESAMPLE"
 	default:
 		return "UNKNOWN"
 	}

@@ -81,17 +81,15 @@ func (c *Catalog) applyDistinctFolding(rows [][]interface{}, folds []foldKind) [
 type groupBySpec struct {
 	index int              // >=0 for simple column, -1 for expression
 	expr  query.Expression // non-nil for expression GROUP BY
+	desc  bool             // read from a descending index part (groupReadIndex)
 }
 
-// computeAggregatesWithGroupByTo computes a grouped statement's result
-// rows; with emit set (a nested statement's bound sink, for a statement whose result
-// rows need no further processing) streamed groups pass their result rows
-// to it a batch at a time and return none (catalog_group_emit.go).
-func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string, emit RowSink) ([]string, [][]interface{}, error) {
-	// Check if table exists
-	// Parse GROUP BY column indices (for simple column refs) and expressions
-	groupBySpecs := make([]groupBySpec, len(stmt.GroupBy))
-	for i, gb := range stmt.GroupBy {
+// groupBySpecsFor resolves the GROUP BY expressions groupBy of stmt
+// over table: columns by index, select aliases and positions by what they
+// name, other expressions as themselves.
+func groupBySpecsFor(table *TableDef, stmt *query.SelectStmt, groupBy []query.Expression, selectCols []selectColInfo) []groupBySpec {
+	groupBySpecs := make([]groupBySpec, len(groupBy))
+	for i, gb := range groupBy {
 		if ident, ok := gb.(*query.Identifier); ok {
 			idx := table.GetColumnIndex(ident.Name)
 			if idx >= 0 {
@@ -143,6 +141,72 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 			groupBySpecs[i] = groupBySpec{index: -1, expr: gb}
 		}
 	}
+	return groupBySpecs
+}
+
+// roundedGroupArguments marks selectCols to add their SUM/AVG arguments
+// rounded to their DECIMAL scale (selectColInfo.roundArg, read by sum
+// accumulators; items with embedded aggregates pass it on,
+// withEmbeddedAggregates), as MySQL's temporary table for GROUP BY
+// stores them; it returns selectCols.
+func roundedGroupArguments(selectCols []selectColInfo) []selectColInfo {
+	for i := range selectCols {
+		selectCols[i].roundArg = true
+	}
+	return selectCols
+}
+
+// computeAggregatesOrdered computes a grouped statement's result rows;
+// with emit set (a nested statement's bound sink, for a statement whose
+// result rows need no further processing) streamed groups pass their
+// result rows to it a batch at a time and return none
+// (catalog_group_emit.go); coverOrder
+// (ungroupedCoveringOrder, whole statements only) puts an ungrouped
+// aggregate's rows in a covering index's order.
+func (c *Catalog) computeAggregatesOrdered(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string, emit RowSink, coverOrder []*query.OrderByExpr) ([]string, [][]interface{}, error) {
+	// Check if table exists
+	// Parse GROUP BY column indices (for simple column refs) and expressions
+	groupBySpecs := groupBySpecsFor(table, stmt, stmt.GroupBy, selectCols)
+	if !stmt.Rollup && len(stmt.OrderBy) == 0 {
+		// Groups read through a descending index come in its order.
+		if idx := c.groupReadIndex(table, stmt, groupBySpecs); idx != nil {
+			for i := range groupBySpecs {
+				groupBySpecs[i].desc = idx.partDesc(i)
+			}
+		}
+	}
+	// A WITH ROLLUP level meets its rows in the order of MySQL's sort by
+	// the whole GROUP BY list (catalog_rollup.go).
+	sortSpecs, rollupSort, rollupIndex := groupBySpecs, false, false
+	if full, ok := rollupSortGroups(stmt); ok {
+		sortSpecs, rollupSort = groupBySpecsFor(table, stmt, full, selectCols), true
+		rollupIndex = c.groupIndexRead(table, stmt, sortSpecs, true) != nil
+	}
+	// An ungrouped aggregate MySQL reads through a covering index meets
+	// its rows in that index's order (catalog_covering_order.go).
+	coverSorted := false
+	if len(coverOrder) == 0 && !rollupSort && c.wherePrefilterSafe(stmt.Where) {
+		// A grouping MySQL reads through an index meets each group's rows
+		// in the index's order (catalog_covering_order.go).
+		order := c.groupIndexRowOrder(table, stmt, groupBySpecs)
+		if order == nil {
+			order = c.groupedCoveringOrder(table, stmt, groupBySpecs)
+		}
+		if order != nil {
+			sortSpecs, rollupIndex, coverSorted = orderedSpecs(table, stmt, order, selectCols), true, true
+		}
+	}
+	if len(coverOrder) > 0 && c.wherePrefilterSafe(stmt.Where) {
+		sortSpecs, rollupIndex, coverSorted = orderedSpecs(table, stmt, coverOrder, selectCols), true, true
+	}
+	// MySQL groups rows it does not read through an index in a
+	// temporary table, which holds each SUM/AVG argument in a field of
+	// its type: a quotient (h / 70000) is added rounded to its scale.
+	// Sort-based aggregates (a DISTINCT one, GROUP_CONCAT) and WITH
+	// ROLLUP make it sort the rows instead, read unrounded.
+	if len(stmt.GroupBy) > 0 && !rollupSort && !sortBasedAggregates(stmt) && c.groupIndexRead(table, stmt, groupBySpecs, false) == nil {
+		selectCols = roundedGroupArguments(append([]selectColInfo(nil), selectCols...))
+	}
 
 	var groups map[string][][]interface{}
 	var groupOrder []string
@@ -166,7 +230,7 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 		coveringUsed := false
 		if c.limitIsZero(stmt, args) {
 			indexed = true
-		} else if stmt.Where != nil && stmt.AsOf == nil && len(stmt.Joins) == 0 && !c.selectNeedsFullRowsForRLS(table.Name) {
+		} else if stmt.Where != nil && stmt.AsOf == nil && len(stmt.Joins) == 0 && !coverSorted && !c.selectNeedsFullRowsForRLS(table.Name) {
 			if covCols, ok := collectGroupByCoveringCols(table, stmt, groupBySpecs, selectCols); ok {
 				covRows, covOK, covErr := c.tryCoveringGroupByRows(table, stmt, covCols, args)
 				if covErr != nil {
@@ -194,9 +258,13 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 		// (catalog_filesort_ties.go).
 		var sortPlan *filesortPlan
 		if err == nil && !coveringUsed && c.wherePrefilterSafe(stmt.Where) {
-			sortPlan = c.groupFilesortPlan(table, stmt, groupBySpecs)
+			sortPlan = c.groupFilesortPlan(table, stmt, sortSpecs, rollupSort && !rollupIndex)
 		}
-		if err == nil && !indexed && sortPlan == nil && c.groupByStreamable(table, stmt, selectCols, groupBySpecs) {
+		// A rollup level MySQL reads through an index on the whole
+		// GROUP BY list meets its rows in key order (the grand total of
+		// GROUP BY g WITH ROLLUP over KEY (g) adds them by g).
+		rollupIndexOrder := err == nil && !coveringUsed && rollupIndex && sortPlan == nil && c.wherePrefilterSafe(stmt.Where)
+		if err == nil && !indexed && sortPlan == nil && !rollupIndexOrder && c.groupByStreamable(table, stmt, selectCols, groupBySpecs) {
 			c.selectScans.Add(1)
 			groupOrder, states, folder, err = c.streamGroups(table, stmt, args, groupBySpecs, selectCols)
 			if err != nil {
@@ -231,12 +299,17 @@ func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.Se
 				effectiveKeys = append(effectiveKeys, k)
 			}
 			sort.Strings(effectiveKeys)
+			if indexed && !coveringUsed && sortPlan == nil && !rollupIndexOrder {
+				// Index candidates in the index's order, as MySQL's range
+				// read meets them (a DOUBLE sum's last digits).
+				effectiveKeys = c.orderIndexCandidatesBy(table, stmt, args, effectiveKeys, func(k string) []byte { return effectiveData[k] })
+			}
 			for _, k := range effectiveKeys {
 				allValues = append(allValues, effectiveData[k])
 			}
-			if sortPlan != nil {
+			if sortPlan != nil || rollupIndexOrder {
 				var sorted bool
-				if allValues, sorted = c.filesortGroupInput(table, stmt, groupStmt.Where, args, groupBySpecs, sortPlan, allValues); sorted && groupStmt.Where != nil {
+				if allValues, sorted = c.filesortGroupInput(table, stmt, groupStmt.Where, args, sortSpecs, sortPlan, allValues); sorted && groupStmt.Where != nil {
 					// Filtered: the WHERE's warnings are raised once.
 					noWhere := *groupStmt
 					noWhere.Where = nil
@@ -357,7 +430,7 @@ func (c *Catalog) computeEmptyGroupResult(noGroups bool, stmt *query.SelectStmt,
 			case "COUNT":
 				resultRow[i] = int64(0)
 			case "BIT_AND", "BIT_OR", "BIT_XOR":
-				resultRow[i] = computeBitAggregate(nil, ci.aggregateType)
+				resultRow[i] = bitAggregateValue(nil, ci.aggregateType, false, ci.bitBinary, ci.bitBytes)
 			case "SUM", "AVG", "MIN", "MAX":
 				resultRow[i] = nil
 			}
@@ -411,7 +484,7 @@ func (c *Catalog) groupAggregateValue(ci selectColInfo, groupRows [][]interface{
 				// degrading the aggregate to NULL/empty (the same contract
 				// as the grouped WHERE evaluation fixes).
 				if err != nil && firstAggErr == nil {
-					firstAggErr = fmt.Errorf("failed to evaluate aggregate expression in table %s: %w", table.Name, err)
+					firstAggErr = err // MySQL reports the error as is
 				}
 				return v, err == nil
 			}
@@ -888,7 +961,19 @@ func (c *Catalog) computeAggregatesForExpr(expr query.Expression, groupRows [][]
 		if len(fc.Args) > 0 {
 			argScale, argScaleOK = c.aggregateArgScale(fc.Args[0], exprColumns)
 		}
-		aggResults[fc] = reduceBasicAggregateScaled(toUpperFast(fc.Name), values, len(aggregateRows), isCountStar, fc.Distinct, c.groupConcatSeparatorForRows(fc, aggregateRows, exprColumns, args), c.approxAggregateArg(fc, exprColumns), argScale, argScaleOK)
+		if name := toUpperFast(fc.Name); isBitAggregate(name) && len(fc.Args) > 0 {
+			if n, binary := c.binaryBitAggregateLen(fc.Args[0], exprColumns); binary {
+				if fc.Distinct {
+					values = distinctAggregateValues(values)
+				}
+				aggResults[fc] = bitAggregateValue(values, name, false, true, n)
+				if err := aggregateFailureErr(aggResults[fc]); err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
+		aggResults[fc] = reduceBasicAggregateScaled(toUpperFast(fc.Name), values, len(aggregateRows), isCountStar, fc.Distinct, c.groupConcatSeparatorForRows(fc, aggregateRows, exprColumns, args), c.approxAggregateArg(fc, exprColumns), argScale, argScaleOK, c.quietFnArg(fc, exprColumns))
 		if err := aggregateFailureErr(aggResults[fc]); err != nil {
 			return nil, err
 		}
@@ -1013,6 +1098,58 @@ type sumAccumulator struct {
 	// (aggregateArgScale): AVG divides with MySQL's digits for it.
 	declScale int
 	hasDecl   bool
+	// roundArg: each value is first rounded to declScale, as MySQL keeps
+	// a window's (or a temporary table's) running sum in a field of the
+	// argument's type: AVG(0.1 / b) OVER () adds 0.1 / 949.9 as 0.00011.
+	roundArg bool
+	// roundResult: a window's SUM is returned at declScale, as MySQL keeps
+	// it in a field of its result type: SUM(0.1 / TRUNCATE(1.5, 5))
+	// OVER () * 100000000, whose constant argument is added unrounded, is
+	// 6667000.00000.
+	roundResult bool
+	// quiet: the argument is a column MySQL reads as a number without a
+	// warning for some values (TEXT/BLOB, short VARCHAR/VARBINARY ones,
+	// EvalContext.QuietNumber): SUM(text_col) of 'abc' is quiet there.
+	quiet *quietArg
+}
+
+// quietArg is a SUM/AVG argument column whose values QuietNumber judges.
+type quietArg struct {
+	ctx  *EvalContext
+	e    query.Expression
+	json bool // a JSON column, read by JSONColumnNumber
+}
+
+// quietAggregateArg is expr's quietArg over columns, or nil when expr is
+// no TEXT, BLOB, VARCHAR or VARBINARY column.
+func (c *Catalog) quietAggregateArg(expr query.Expression, columns []ColumnDef) *quietArg {
+	var col *ColumnDef
+	ctx := &EvalContext{Catalog: c, Columns: columns}
+	switch x := expr.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	if col == nil {
+		return nil
+	}
+	t := strings.ToUpper(col.SQLType)
+	if strings.EqualFold(col.Type, "JSON") && !col.jsonExtracted {
+		return &quietArg{ctx: ctx, e: expr, json: true}
+	}
+	if !strings.Contains(t, "TEXT") && !strings.Contains(t, "BLOB") && !strings.HasPrefix(t, "VARCHAR") && !strings.HasPrefix(t, "VARBINARY") {
+		return nil
+	}
+	return &quietArg{ctx: ctx, e: expr}
+}
+
+// quietFnArg is quietAggregateArg of fc's first argument.
+func (c *Catalog) quietFnArg(fc *query.FunctionCall, columns []ColumnDef) *quietArg {
+	if fc == nil || len(fc.Args) == 0 {
+		return nil
+	}
+	return c.quietAggregateArg(fc.Args[0], columns)
 }
 
 // add folds one value into the sum. NULLs and non-numeric values are ignored,
@@ -1023,7 +1160,19 @@ func (a *sumAccumulator) add(v interface{}) {
 	}
 	// A string is summed as its leading number and TRUE as 1, like
 	// arithmetic (MySQL: SUM('3x') is 3); they used to be skipped.
-	v = arithmeticOperand(v)
+	if a.quiet != nil && a.quiet.json {
+		if n, ok := a.quiet.ctx.JSONColumnNumber(a.quiet.e, v, "DOUBLE"); ok {
+			v = n // SUM(j) of true adds 1
+		}
+	}
+	if a.quiet != nil && a.quiet.ctx.QuietNumber(a.quiet.e, v) {
+		v = quietArithmeticOperand(v)
+	} else {
+		v = arithmeticOperand(v)
+	}
+	if a.roundArg && a.hasDecl && !a.approx {
+		v = roundToDeclScale(v, min(a.declScale, 30)) // DECIMAL's largest scale
+	}
 	if a.exact == nil && (needsExactSum(v) || a.floatSumLosesDigits(v)) {
 		a.exact = a.exactSoFar()
 	}
@@ -1090,7 +1239,9 @@ func (a *sumAccumulator) floatSumLosesDigits(v interface{}) bool {
 		if f != math.Trunc(f) {
 			var ok bool
 			if d, ok = decimalPlaces(f); !ok {
-				return false
+				// A DECIMAL value past a float64's decimals (a product of
+				// DECIMAL(65,30) values): MySQL sums it exactly.
+				return a.hasDecl
 			}
 		}
 	case int64:
@@ -1127,6 +1278,14 @@ func (a *sumAccumulator) result() interface{} {
 	if !a.has {
 		return nil
 	}
+	v := a.rawResult()
+	if a.roundResult && a.hasDecl && !a.approx {
+		v = roundToDeclScale(v, min(a.declScale, 30))
+	}
+	return v
+}
+
+func (a *sumAccumulator) rawResult() interface{} {
 	if a.exact != nil {
 		return query.ExactNumber(a.exact)
 	}
@@ -1159,9 +1318,12 @@ func reduceBasicAggregateApprox(funcName string, values []interface{}, groupSize
 
 // reduceBasicAggregateScaled is reduceBasicAggregateApprox whose AVG knows
 // its argument's declared DECIMAL scale (sumAccumulator.declScale).
-func reduceBasicAggregateScaled(funcName string, values []interface{}, groupSize int, isCountStar, distinct bool, separator string, approx bool, scale int, scaleOK bool) interface{} {
+func reduceBasicAggregateScaled(funcName string, values []interface{}, groupSize int, isCountStar, distinct bool, separator string, approx bool, scale int, scaleOK bool, quiet ...*quietArg) interface{} {
 	if distinct && !isCountStar {
-		values = distinctAggregateValues(values)
+		values = distinctNumberValues(funcName, values)
+		if funcName == "SUM" || funcName == "AVG" {
+			values = sortedDistinctNumbers(values, approx)
+		}
 	}
 	switch funcName {
 	case "COUNT":
@@ -1176,13 +1338,13 @@ func reduceBasicAggregateScaled(funcName string, values []interface{}, groupSize
 		}
 		return count
 	case "SUM":
-		acc := sumAccumulator{approx: approx}
+		acc := sumAccumulator{approx: approx, declScale: scale, hasDecl: scaleOK, quiet: firstQuiet(quiet)}
 		for _, v := range values {
 			acc.add(v)
 		}
 		return acc.result()
 	case "AVG":
-		acc := sumAccumulator{approx: approx, declScale: scale, hasDecl: scaleOK}
+		acc := sumAccumulator{approx: approx, declScale: scale, hasDecl: scaleOK, quiet: firstQuiet(quiet)}
 		var count int64
 		for _, v := range values {
 			if v == nil {
@@ -1245,6 +1407,9 @@ func reduceBasicAggregateScaled(funcName string, values []interface{}, groupSize
 		}
 		obj := make(map[string]interface{})
 		for _, v := range values {
+			if f, failed := v.(aggregateFailure); failed {
+				return f // a NULL (3158) or binary (3144) member name
+			}
 			pair, ok := v.(jsonObjectAggPair)
 			if !ok {
 				continue
@@ -1306,6 +1471,9 @@ func (c *Catalog) collectAggregateInput(ci selectColInfo, row []interface{}, col
 		// writes it).
 		if len(ci.aggregateArgs) >= 1 {
 			if v, ok := fallback(); ok {
+				if t, ok := branchFieldText(ci.aggregateArgs[0], v, &EvalContext{Catalog: c, Columns: columns}); ok {
+					return t, true
+				}
 				return query.StringContextText(ci.aggregateArgs[0], v, &EvalContext{Catalog: c, Columns: columns}), true
 			} else {
 				return v, ok
@@ -1316,8 +1484,14 @@ func (c *Catalog) collectAggregateInput(ci selectColInfo, row []interface{}, col
 			return nil, false
 		}
 		key, err := evaluateExpression(c, row, columns, ci.aggregateArgs[0], args)
-		if err != nil || key == nil {
+		if err != nil {
 			return nil, false
+		}
+		if key == nil {
+			return aggregateFailure{errJSONNullMemberName}, true
+		}
+		if updateSetSequential() && jsonArgumentKind(ci.aggregateArgs[0], key, &EvalContext{Catalog: c, Columns: columns}) == jsonArgBinary {
+			return aggregateFailure{errJSONFromBinary}, true
 		}
 		val, err := evaluateJSONValueArg(c, row, columns, ci.aggregateArgs[1], args)
 		if err != nil {
@@ -2429,8 +2603,11 @@ func aggregateLiteral(call *query.FunctionCall, v interface{}) query.Expression 
 		}
 	}
 	lit := valueToLiteral(v)
-	if nl, ok := lit.(*query.NumberLiteral); ok {
-		nl.Source = call
+	switch l := lit.(type) {
+	case *query.NumberLiteral:
+		l.Source = call
+	case *query.StringLiteral:
+		l.Source = call
 	}
 	return lit
 }
@@ -2762,6 +2939,14 @@ func minMaxFolded(fn string, values []interface{}, fold foldKind) interface{} {
 	return best
 }
 
+// firstQuiet is quiet's first element, or nil.
+func firstQuiet(quiet []*quietArg) *quietArg {
+	if len(quiet) == 0 {
+		return nil
+	}
+	return quiet[0]
+}
+
 // approxAggregateArg reports a SUM/AVG whose argument is a DOUBLE over
 // columns (sumAccumulator.approx).
 func (c *Catalog) approxAggregateArg(fc *query.FunctionCall, columns []ColumnDef) bool {
@@ -2797,6 +2982,7 @@ func (c *Catalog) withMinMaxFold(ci selectColInfo, columns []ColumnDef) selectCo
 			expr = &query.Identifier{Name: ci.aggregateCol}
 		}
 		ci.approxArg = expr != nil && query.ApproximateExpr(expr, &EvalContext{Catalog: c, Columns: columns})
+		ci.bitBytes, ci.bitBinary = c.binaryBitAggregateLen(expr, columns)
 		return ci
 	}
 	if ci.aggregateType == "SUM" || ci.aggregateType == "AVG" {
@@ -2807,6 +2993,9 @@ func (c *Catalog) withMinMaxFold(ci selectColInfo, columns []ColumnDef) selectCo
 		}
 		ci.approxArg = expr != nil && query.ApproximateExpr(expr, &EvalContext{Catalog: c, Columns: columns})
 		ci.argScale, ci.argScaleOK = c.aggregateArgScale(expr, columns)
+		if expr != nil {
+			ci.quietArg = c.quietAggregateArg(expr, columns)
+		}
 		return ci
 	}
 	groupConcatDistinct := ci.aggregateType == "GROUP_CONCAT" && ci.isDistinct
@@ -2867,4 +3056,56 @@ func computeBitAggregate(values []interface{}, funcName string) interface{} {
 		return int64(acc)
 	}
 	return acc
+}
+
+// roundToDeclScale is v rounded half away from zero to scale decimals,
+// as a DECIMAL(p,scale) field stores it (sumAccumulator.roundArg); v
+// itself when it has no more decimals or is no decimal number.
+func roundToDeclScale(v interface{}, scale int) interface{} {
+	switch x := v.(type) {
+	case float64:
+		if d, ok := decimalPlaces(x); ok && d <= scale {
+			return v
+		}
+		return query.RoundFloatDecimal(x, scale)
+	case query.Decimal:
+		return query.ExactFraction(query.RoundRat(x.Rat(), scale))
+	}
+	return v
+}
+
+// branchFieldText is the text of an IF/CASE/IFNULL/COALESCE value whose
+// branches are all exact numbers, as GROUP_CONCAT reads it: MySQL stores
+// its argument in a field of the expression's type, a DECIMAL of the
+// widest branch's scale, so GROUP_CONCAT(IF(a, 0, 2.5)) writes 0.0 where
+// CONCAT writes the branch's own 0.
+func branchFieldText(e query.Expression, v interface{}, ev *EvalContext) (string, bool) {
+	switch x := e.(type) {
+	case *query.CaseExpr:
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "IF", "IFNULL", "COALESCE":
+		default:
+			return "", false
+		}
+	default:
+		return "", false
+	}
+	scale, ok := query.DecimalScale(e, ev)
+	if !ok {
+		scale = query.WidestBranchScale(e, ev)
+	}
+	if scale <= 0 {
+		return "", false
+	}
+	switch n := v.(type) {
+	case int64:
+		return query.DecimalFloatText(float64(n), scale)
+	case float64:
+		return query.DecimalFloatText(n, scale)
+	case query.Decimal:
+		r := query.RoundRat(n.Rat(), scale)
+		return r.FloatString(scale), true
+	}
+	return "", false
 }

@@ -22,10 +22,35 @@ func doubleCharColumnText(expr query.Expression, col *ColumnDef, val interface{}
 		// a TEXT column (query.ApproximateExpr below tells a DOUBLE).
 		f, ok = float64(n), true
 	}
-	if !ok || col == nil || col.Type != "TEXT" || col.SQLType == "" || expr == nil || ctx == nil {
+	if !ok || col == nil || col.SQLType == "" || expr == nil || ctx == nil {
 		return "", false
 	}
-	if !query.ApproximateExpr(expr, ctx) {
+	if col.Type != "TEXT" {
+		if !binaryStringColumn(col) || !doubleForText(expr, ctx) {
+			return "", false
+		}
+		// BINARY(n) and VARBINARY(n) store a DOUBLE the same way
+		// (Field_str::store): -2.5 into BINARY(3) is '-2' padded.
+		l := declaredLimitsFor(col.SQLType)
+		n := 0
+		if l != nil && l.binaryLen > 0 {
+			n = l.binaryLen
+		} else if l != nil && l.bytesBinary && l.maxBytes > 0 {
+			n = l.maxBytes
+		}
+		if n <= 0 {
+			return "", false
+		}
+		text, tooWide := mysqlGcvt(f, n)
+		if tooWide {
+			if lenient, _ := lenientWrite(); !lenient {
+				return "", false
+			}
+			noteWarning(fmt.Errorf("Data truncated for column '%s'", col.Name)) //nolint:staticcheck // MySQL's message
+		}
+		return text, true
+	}
+	if !doubleForText(expr, ctx) {
 		return "", false
 	}
 	if lobTextColumn(col) {
@@ -46,6 +71,16 @@ func doubleCharColumnText(expr query.Expression, col *ColumnDef, val interface{}
 		noteWarning(fmt.Errorf("Data truncated for column '%s'", col.Name)) //nolint:staticcheck // MySQL's message
 	}
 	return text, true
+}
+
+// doubleForText reports a DOUBLE-typed expression, PI()'s fixed-decimal
+// DOUBLEs included (MySQL stores PI() into CHAR(6) as '3.1416').
+func doubleForText(expr query.Expression, ctx *EvalContext) bool {
+	if query.ApproximateExpr(expr, ctx) {
+		return true
+	}
+	_, pi := query.FixedDoubleDecimals(expr)
+	return pi
 }
 
 // lobTextColumn reports a TEXT or BLOB type column (TINYTEXT ...

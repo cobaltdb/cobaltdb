@@ -20,14 +20,22 @@ import (
 // (WithSession); without a session, SET statements are accepted and have no
 // effect, as before.
 type Session struct {
+	// statusOnce makes status, the session's statement counters
+	// (statementCounters).
+	statusOnce sync.Once
+	status     *sessionStatus
+
 	mu sync.Mutex
+	// handlers are the session's open HANDLERs by lower-case name
+	// (handler.go).
+	handlers map[string]*tableHandler
 	// xa is the session's XA branch before XA PREPARE (xa.go).
 	xa               *xaBranch
 	foreignKeyChecks bool
 	autocommitOff    bool   // SET autocommit = 0
 	nextTxnReadOnly  *bool  // SET TRANSACTION READ ONLY|WRITE until the next transaction ends (session_txn_mode.go)
+	release          bool   // COMMIT/ROLLBACK RELEASE: close the connection after the answer (TakeRelease)
 	nextTxnIsolation string // SET TRANSACTION ISOLATION LEVEL ... until the next transaction ends (session_txn_mode.go)
-	isolationDefault bool   // transaction_isolation is the built-in default the session started with, not chosen (session_txn_mode.go)
 	safeUpdates      bool   // SET sql_safe_updates = 1 (safe_updates.go)
 	selectLimit      int64  // SET sql_select_limit = n; 0 = unlimited (the default)
 	// doubleQuotedStrings reads "text" as a string (MySQL's default
@@ -73,6 +81,10 @@ type Session struct {
 	// clientCharset and resultsCharset are character_set_client and
 	// character_set_results (session_charset.go); "" is the default.
 	clientCharset, resultsCharset string
+	// resultsCollation is the collation character_set_results was set
+	// with (the handshake's, SET NAMES cs COLLATE c); "" is the set's
+	// default collation (ResultsCollationID).
+	resultsCollation string
 	// clientCodec/resultsCodec are their converters (nil: UTF-8 or
 	// binary), read by the protocol per statement without the mutex.
 	clientCodec, resultsCodec atomic.Pointer[charset.Codec]
@@ -80,6 +92,11 @@ type Session struct {
 	// number (diagnostics.go).
 	diag      []Diagnostic
 	diagCount int
+	diagRead  bool // the last statement read them (WarningCount)
+	// failedDiag are the conditions a failing statement raised before its
+	// error, which RecordError keeps ahead of it (failedCount counts them).
+	failedDiag  []Diagnostic
+	failedCount int
 }
 
 // SetReportChangedRows makes ROW_COUNT() report the rows an UPDATE
@@ -99,12 +116,9 @@ func NewSession() *Session {
 	}
 	// The server's transaction characteristics (SET GLOBAL, the server's
 	// configuration), as of the session's start.
-	// SET GLOBAL afterwards leaves the session's alone. A session that
-	// starts with the built-in default has chosen no level
-	// (isolationDefault), so WITH CONSISTENT SNAPSHOT still takes its view.
+	// SET GLOBAL afterwards leaves the session's alone.
 	iso := catalog.ServerTransactionIsolation()
 	s.setSwitchLocked("TRANSACTION_ISOLATION", iso)
-	s.isolationDefault = iso == catalog.DefaultTransactionIsolation
 	readOnly := int64(0)
 	if catalog.ServerTransactionReadOnly() {
 		readOnly = 1
@@ -320,7 +334,7 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 		}
 		s.ansiQuotes, s.noAutoValueOnZero, s.pipesAsConcat = false, false, false
 		s.noBackslashEscapes = false
-		s.modeFlags = catalog.SQLModeFlags{}
+		s.modeFlags = catalog.SQLModeFlags{NoDivisionByZeroCheck: true}
 		strict := false
 		for _, m := range strings.Split(mode, ",") {
 			switch m = strings.TrimSpace(m); m {
@@ -338,8 +352,18 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 				s.modeFlags.NoUnsignedSubtraction = true
 			case "TIME_TRUNCATE_FRACTIONAL":
 				s.modeFlags.TimeTruncateFractional = true
-			case "STRICT_TRANS_TABLES", "STRICT_ALL_TABLES", "TRADITIONAL":
+			case "ALLOW_INVALID_DATES":
+				s.modeFlags.AllowInvalidDates = true
+			case "HIGH_NOT_PRECEDENCE":
+				s.modeFlags.HighNotPrecedence = true
+			case "REAL_AS_FLOAT":
+				s.modeFlags.RealAsFloat = true
+			case "ERROR_FOR_DIVISION_BY_ZERO":
+				s.modeFlags.NoDivisionByZeroCheck = false
+			case "STRICT_TRANS_TABLES", "STRICT_ALL_TABLES":
 				strict = true
+			case "TRADITIONAL":
+				strict, s.modeFlags.NoDivisionByZeroCheck = true, false
 			}
 		}
 		s.nonStrict = !strict
@@ -453,8 +477,25 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 // globalScope reports a SET target of GLOBAL or PERSIST scope (SET GLOBAL
 // x, @@GLOBAL.x, SET PERSIST x, PERSIST_ONLY).
 func globalScope(name string) bool {
+	switch variableScope(name) {
+	case "GLOBAL", "PERSIST", "PERSIST_ONLY":
+		return true
+	}
+	return false
+}
+
+// variableScope is the scope a SET assignment's name is written with:
+// GLOBAL, PERSIST, PERSIST_ONLY, SESSION, LOCAL, or "" for none. The
+// scope word must be followed by '.' or a space, so
+// global_connection_memory_limit names a variable.
+func variableScope(name string) string {
 	n := strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(name), "@@"))
-	return strings.HasPrefix(n, "GLOBAL") || strings.HasPrefix(n, "PERSIST")
+	for _, p := range []string{"PERSIST_ONLY", "PERSIST", "GLOBAL", "SESSION", "LOCAL"} {
+		if len(n) > len(p) && strings.HasPrefix(n, p) && (n[len(p)] == '.' || n[len(p)] == ' ') {
+			return p
+		}
+	}
+	return ""
 }
 
 // Autocommit reports whether each statement commits on its own (MySQL
@@ -521,6 +562,12 @@ func (s *Session) systemVariableLocked(name string) (interface{}, bool) {
 		n = "TRANSACTION_ISOLATION" // the names MySQL 5.7 used
 	case "TX_READ_ONLY":
 		n = "TRANSACTION_READ_ONLY"
+	case "IDENTITY":
+		n = "LAST_INSERT_ID" // MySQL's synonym
+	case "PSEUDO_THREAD_ID":
+		if _, set := s.systemVars[n]; !set {
+			n = "CONNECTION_ID" // the connection's id unless set
+		}
 	}
 	if n == "SQL_SELECT_LIMIT" {
 		switch {
@@ -569,6 +616,10 @@ func (s *Session) variable(name string) (interface{}, bool) {
 // variable's plain value: the wrapper reached them as a value and
 // arithmetic on it failed ("cannot add non-numeric values").
 func (s *Session) parseVariable(name string) (interface{}, bool) {
+	if strings.HasPrefix(name, "@@") && catalog.VariableReadScopeError(name) != nil {
+		// Left to the catalog, which refuses the scope (1238).
+		return nil, false
+	}
 	v, ok := s.variable(name)
 	if !ok || strings.HasPrefix(name, "@@") {
 		return v, ok
@@ -652,7 +703,10 @@ func (s *Session) SetUserVariableScaled(name string, v interface{}, scale int) {
 func systemVarName(name string) string {
 	n := strings.ToUpper(strings.TrimPrefix(name, "@@"))
 	for _, p := range []string{"SESSION.", "LOCAL.", "GLOBAL.", "PERSIST_ONLY.", "PERSIST.", "SESSION", "LOCAL", "GLOBAL", "PERSIST_ONLY", "PERSIST"} {
-		if strings.HasPrefix(n, p) && len(n) > len(p) {
+		// A scope written without a separator ("SESSIONx" once spaces are
+		// removed) is no scope of a name that goes on with '_':
+		// SESSION_TRACK_GTIDS and LOCAL_INFILE are names.
+		if strings.HasPrefix(n, p) && len(n) > len(p) && n[len(p)] != '_' {
 			n = n[len(p):]
 			break
 		}
@@ -699,6 +753,17 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, ar
 	if len(rows.declTypes) > 0 {
 		if s, ok := decimalTypeScale(rows.declTypes[0]); ok {
 			scale = s
+			if f, isFloat := v.(float64); isFloat && isUserVariable(a.Name) {
+				// The variable keeps the decimal value whole: a quotient's
+				// nine-digit words past its shown scale (SET @q = 1/7 is
+				// 0.142857142, AVG of an INT 2.333333333, as in MySQL).
+				text := strconv.FormatFloat(f, 'f', -1, 64)
+				if dot := strings.IndexByte(text, '.'); dot >= 0 {
+					if digits := len(text) - dot - 1; digits > s && digits <= s+9 && digits <= 30 {
+						scale = digits
+					}
+				}
+			}
 		}
 	}
 	if _, isFloat := v.(float64); isFloat && scale < 0 && isUserVariable(a.Name) {
@@ -767,6 +832,8 @@ func (s *Session) recordResult(stmt query.Statement, r Result) {
 		s.systemVars = make(map[string]interface{})
 	}
 	switch stmt.(type) {
+	case *query.CallProcedureStmt:
+		// ROW_COUNT() keeps the body's last statement's count.
 	case *query.InsertStmt, *query.UpdateStmt, *query.DeleteStmt, *query.LoadDataStmt:
 		s.systemVars["ROW_COUNT"] = r.RowsAffected
 		if s.changedRows {
@@ -778,6 +845,25 @@ func (s *Session) recordResult(stmt query.Statement, r Result) {
 	if r.LastInsertID > 0 {
 		s.systemVars["LAST_INSERT_ID"] = r.LastInsertID
 	}
+}
+
+// lastRowCount is ROW_COUNT(): the last statement's row count.
+func (s *Session) lastRowCount() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, _ := s.systemVars["ROW_COUNT"].(int64)
+	return n
+}
+
+// recordSelectInto records SELECT ... INTO's row count (the rows it
+// assigned: 1, or 0 with NOT FOUND), which ROW_COUNT() reads after it.
+func (s *Session) recordSelectInto(n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.systemVars == nil {
+		s.systemVars = make(map[string]interface{})
+	}
+	s.systemVars["ROW_COUNT"] = n
 }
 
 // recordRowsReturned records a statement that returned rows (SELECT,
@@ -978,5 +1064,47 @@ func (s *Session) sqlModeFlags() catalog.SQLModeFlags {
 			}
 		}
 	}
+	if v, ok := s.systemVars["DIV_PRECISION_INCREMENT"]; ok {
+		if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n >= 0 && n <= 30 {
+			f.DivPrecisionIncrement = int(n) + 1
+		}
+	}
+	for name, field := range map[string]*int64{"AUTO_INCREMENT_INCREMENT": &f.AutoIncrementIncrement, "AUTO_INCREMENT_OFFSET": &f.AutoIncrementOffset} {
+		if v, ok := s.systemVars[name]; ok {
+			if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n >= 1 && n <= 65535 {
+				*field = n
+			}
+		}
+	}
 	return f
+}
+
+// parserModes are the sql_mode switches the parser reads for sql:
+// HIGH_NOT_PRECEDENCE when it has a NOT, REAL_AS_FLOAT when it names
+// REAL (statements without them keep the statement cache).
+func (s *Session) parserModes(sql string) (highNot, realAsFloat bool) {
+	if s == nil {
+		return false, false
+	}
+	s.mu.Lock()
+	f := s.modeFlags
+	s.mu.Unlock()
+	if !f.HighNotPrecedence && !f.RealAsFloat {
+		return false, false
+	}
+	up := strings.ToUpper(sql)
+	return f.HighNotPrecedence && strings.Contains(up, "NOT"), f.RealAsFloat && strings.Contains(up, "REAL")
+}
+
+// unscopedVariableName is a SET assignment's system variable name as
+// written, without @@ and its scope (MySQL's 1193 names it so).
+func unscopedVariableName(name string) string {
+	n := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "@@"))
+	for _, p := range []string{"SESSION", "LOCAL", "GLOBAL", "PERSIST_ONLY", "PERSIST"} {
+		if len(n) > len(p) && strings.EqualFold(n[:len(p)], p) && (n[len(p)] == '.' || n[len(p)] == ' ') {
+			n = strings.TrimSpace(n[len(p)+1:])
+			break
+		}
+	}
+	return strings.Trim(strings.TrimPrefix(n, "@@"), "`")
 }

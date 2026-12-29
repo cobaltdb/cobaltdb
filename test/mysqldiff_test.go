@@ -309,6 +309,9 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 		"P01-REPEATABLE-READ":   "#15-18",
 		"P01-ST-UNION":          "#28",
 	}
+	// Roadmap items closed since: their cases now expect one answer from
+	// both servers.
+	closedCases := map[string]bool{"P01-INTEGER-RANGE": true, "P01-DEFAULT-COLLATION": true, "P01-REPEATABLE-READ": true, "P01-ST-UNION": true}
 	byID := map[string]DiffCase{}
 	for _, c := range f.Cases {
 		byID[c.ID] = c
@@ -322,8 +325,8 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 		if c.Task != task {
 			t.Errorf("%s: task %s, want %s", id, c.Task, task)
 		}
-		if !c.KnownDifference() {
-			t.Errorf("%s: no step pins a per-side difference", id)
+		if c.KnownDifference() != !closedCases[id] {
+			t.Errorf("%s: per-side difference %v, want %v", id, c.KnownDifference(), !closedCases[id])
 		}
 	}
 	var sawWarning, sawAffected, sawMultiset, sawTwoConns bool

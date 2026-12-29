@@ -1,5 +1,7 @@
 package catalog
 
+import "fmt"
+
 // Truthy reports whether v is true as a condition, as MySQL reads it (a
 // non-zero number; a string by its leading number). Stored program
 // conditions (IF, WHILE, ...) use it.
@@ -17,6 +19,13 @@ func FitToDeclaredType(v interface{}, sqlType, name string) (interface{}, error)
 	row := []interface{}{v}
 	if err := enforceColumnTypes(t, row); err != nil {
 		return nil, err
+	}
+	// The ENUM check a column implies is a CHECK constraint, which a
+	// routine's value has not: an unknown member is 1265 here.
+	if values := enumValues(sqlType); values != nil {
+		if s, ok := toString(row[0]); ok && !enumMember(values, s) && s != "" {
+			return nil, fmt.Errorf("Data truncated for column '%s' at row 1", name) //nolint:staticcheck // MySQL's message (1265)
+		}
 	}
 	return row[0], nil
 }

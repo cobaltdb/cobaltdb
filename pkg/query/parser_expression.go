@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // parseOrderByList parses ORDER BY expressions
@@ -155,7 +154,7 @@ func (p *Parser) parseAnd() (Expression, error) {
 
 // parseNot parses NOT expressions
 func (p *Parser) parseNot() (Expression, error) {
-	if p.current().Type == TokenNot {
+	if p.current().Type == TokenNot && !p.highNotPrecedence {
 		// Check for NOT EXISTS - handle directly as ExistsExpr{Not: true}
 		if p.peek().Type == TokenExists {
 			p.advance() // consume NOT
@@ -396,11 +395,50 @@ func (p *Parser) parseInExpr(left Expression, not bool) (Expression, error) {
 		if _, err := p.expect(TokenRParen); err != nil {
 			return nil, err
 		}
+		if len(list) == 1 {
+			// IN ((SELECT ...)) is an IN subquery in MySQL, not a list of
+			// one scalar subquery.
+			if sq, ok := list[0].(*SubqueryExpr); ok && sq.Query != nil {
+				subquery, list = sq.Query, nil
+			}
+		}
+	}
+	if subquery != nil && queryExprHasLimit(subquery) {
+		return nil, notSupportedYet("LIMIT & IN/ALL/ANY/SOME subquery")
 	}
 	if row, ok := left.(*RowExpr); ok {
 		return rowInList(row, list, subquery, not)
 	}
 	return &InExpr{Expr: left, List: list, Not: not, Subquery: subquery}, nil
+}
+
+// queryExprHasLimit reports whether a subquery's own query expression has
+// a LIMIT, which MySQL refuses in IN/ALL/ANY/SOME subqueries (1235): its
+// SELECT, or the branches of the set operation, WITH query or
+// parenthesized query the parser wrapped as SELECT * FROM (...) AS
+// __derived_n; not a derived table the query reads.
+func queryExprHasLimit(st Statement) bool {
+	switch s := st.(type) {
+	case *SelectStmt:
+		if s == nil {
+			return false
+		}
+		if s.Limit != nil {
+			return true
+		}
+		if s.From != nil && strings.HasPrefix(s.From.Alias, "__derived_") && len(s.Joins) == 0 &&
+			len(s.Columns) == 1 && isStar(s.Columns[0]) && s.Where == nil && len(s.GroupBy) == 0 {
+			if s.From.Subquery != nil {
+				return queryExprHasLimit(s.From.Subquery)
+			}
+			return queryExprHasLimit(s.From.SubqueryStmt)
+		}
+	case *UnionStmt:
+		return s != nil && (s.Limit != nil || queryExprHasLimit(s.Left) || queryExprHasLimit(s.Right))
+	case *SelectStmtWithCTE:
+		return s != nil && queryExprHasLimit(s.Select)
+	}
+	return false
 }
 
 // comparisonExpr builds left op right; a comparison of two rows becomes
@@ -439,6 +477,9 @@ func (p *Parser) parseQuantifiedComparison(left Expression, op TokenType) (Expre
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, err
 	}
+	if queryExprHasLimit(subquery) {
+		return nil, notSupportedYet("LIMIT & IN/ALL/ANY/SOME subquery")
+	}
 	switch {
 	case op == TokenEq && !all:
 		return &InExpr{Expr: left, Subquery: subquery}, nil
@@ -464,9 +505,19 @@ func comparisonExpr(left Expression, op TokenType, right Expression) (Expression
 		return &InExpr{Expr: rrow, Subquery: sq.Query, Compare: mirroredComparison(op)}, nil
 	}
 	if !lok || !rok {
-		return nil, fmt.Errorf("row value misused: a row can only be compared with another row")
+		return nil, operandColumnsError(left)
 	}
 	return rowComparison(lrow.Items, op, rrow.Items)
+}
+
+// operandColumnsError is MySQL's 1241 for a row compared with a value of
+// another width: the width the left operand e has.
+func operandColumnsError(e Expression) error {
+	n := 1
+	if row, ok := e.(*RowExpr); ok {
+		n = len(row.Items)
+	}
+	return fmt.Errorf("Operand should contain %d column(s)", n) //nolint:staticcheck // MySQL's message (1241)
 }
 
 // mirroredComparison is op with its operands swapped (a < b is b > a).
@@ -497,9 +548,29 @@ func RowComparison(l []Expression, op TokenType, r []Expression) (Expression, er
 // Operands that appear twice are cloned.
 func rowComparison(l []Expression, op TokenType, r []Expression) (Expression, error) {
 	if len(l) != len(r) {
-		return nil, fmt.Errorf("row values have different sizes (%d and %d)", len(l), len(r))
+		return nil, fmt.Errorf("Operand should contain %d column(s)", len(l)) //nolint:staticcheck // MySQL's message (1241)
+	}
+	// Items that are rows compare as rows themselves; a row next to a
+	// scalar is 1241.
+	for i := range l {
+		lr, lok := l[i].(*RowExpr)
+		rr, rok := r[i].(*RowExpr)
+		if lok != rok {
+			return nil, operandColumnsError(l[i])
+		}
+		if lok {
+			if _, err := rowComparison(lr.Items, op, rr.Items); err != nil {
+				return nil, err
+			}
+		}
 	}
 	pair := func(i int, op TokenType) Expression {
+		lr, lok := l[i].(*RowExpr)
+		rr, rok := r[i].(*RowExpr)
+		if lok && rok {
+			e, _ := rowComparison(lr.Items, op, rr.Items) // checked above
+			return e
+		}
 		return &BinaryExpr{Left: CloneExpression(l[i]), Operator: op, Right: CloneExpression(r[i])}
 	}
 	combine := func(join TokenType, op TokenType) Expression {
@@ -550,7 +621,7 @@ func rowInList(row *RowExpr, list []Expression, subquery *SelectStmt, not bool) 
 	for _, item := range list {
 		other, ok := item.(*RowExpr)
 		if !ok {
-			return nil, fmt.Errorf("row value misused: a row can only be compared with another row")
+			return nil, operandColumnsError(row)
 		}
 		eq, err := rowComparison(row.Items, TokenEq, other.Items)
 		if err != nil {
@@ -1007,6 +1078,9 @@ func (p *Parser) parsePrimary() (Expression, error) {
 					return nil, fmt.Errorf("expected column name after '.'")
 				}
 				p.advance()
+				if p.current().Type == TokenLParen {
+					return p.parseFunctionCall(col.Literal) // db.f(...): a stored function of the database
+				}
 				return p.jsonPathAfter(&QualifiedIdentifier{Table: tok.Literal, Column: col.Literal})
 			}
 			// Check for function call
@@ -1317,13 +1391,14 @@ func (p *Parser) parseConvert() (Expression, error) {
 		lit, isLit := expr.(*StringLiteral)
 		switch {
 		case isLit && lit.Hex:
-			if text, ok := introducedHexText(cs, lit.Value); ok {
-				result = &StringLiteral{Value: text}
-				if utf8Charset(cs) && !utf8.ValidString(text) {
-					// CONVERT(0xFF USING utf8mb4) is NULL in strict mode,
-					// with warning 1300, as CAST(0xFF AS CHAR) is.
-					result = &CastExpr{Expr: expr, DataType: TokenText, TypeName: "CHAR", Length: -1, Scale: -1, Charset: strings.ToLower(cs), Using: true}
-				}
+			if _, ok := introducedHexText(cs, lit.Value); ok {
+				// The cast reads the bytes in cs (CONVERT(0xFF USING
+				// utf8mb4) is NULL in strict mode, with warning 1300, as
+				// CAST(0xFF AS CHAR) is) and keeps cs's default collation
+				// (implicit derivation): CONVERT(X'E282' USING latin1)
+				// beats a literal in comparisons and COLLATION() reports
+				// it, whatever the connection's collation.
+				result = &CastExpr{Expr: expr, DataType: TokenText, TypeName: "CHAR", Length: -1, Scale: -1, Charset: strings.ToLower(cs), Using: true}
 			}
 		case !strings.EqualFold(cs, "binary"):
 			// CONVERT(x USING cs) is text of cs's default collation, a
@@ -1331,6 +1406,10 @@ func (p *Parser) parseConvert() (Expression, error) {
 			// CONVERT(varbinary_col USING utf8mb4) = 'OK' compares under
 			// utf8mb4_0900_ai_ci.
 			result = &CastExpr{Expr: expr, DataType: TokenText, TypeName: "CHAR", Length: -1, Scale: -1, Charset: strings.ToLower(cs), Using: true}
+		default:
+			// CONVERT(x USING binary) is x's bytes, a binary string, as
+			// CAST(x AS BINARY) is (COLLATION() reports binary).
+			result = &CastExpr{Expr: expr, DataType: TokenIdentifier, TypeName: "BINARY", Length: -1, Scale: -1}
 		}
 	default:
 		return nil, fmt.Errorf("expected , or USING in CONVERT, got %s", p.current().Literal)
@@ -1372,6 +1451,9 @@ func (p *Parser) parseIdentifierOrFunction() (Expression, error) {
 			return nil, fmt.Errorf("expected IDENTIFIER, got %s", col.Literal)
 		}
 		p.advance()
+		if p.current().Type == TokenLParen {
+			return p.parseFunctionCall(col.Literal) // db.f(...): a stored function of the database
+		}
 		return p.jsonPathAfter(&QualifiedIdentifier{Table: tok.Literal, Column: col.Literal})
 	}
 
@@ -1582,7 +1664,7 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		if parts := extractCompositeParts[field]; parts != nil {
 			return extractComposite(parts, source), nil
 		}
-		return &FunctionCall{Name: extractFieldToFunc(field), Args: []Expression{source}}, nil
+		return &FunctionCall{Name: extractFieldToFunc(field), Args: []Expression{source}, Extract: true}, nil
 	}
 
 	// GET_FORMAT({DATE | TIME | DATETIME | TIMESTAMP}, 'EUR'): the type
@@ -1663,9 +1745,16 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	// Check for DISTINCT keyword (e.g., COUNT(DISTINCT col))
 	distinct := false
 	if p.current().Type == TokenDistinct {
+		if noDistinctAggregates[upperName] {
+			// MySQL's grammar has no DISTINCT for these aggregates.
+			return nil, syntaxErrorAt(fmt.Errorf("syntax error near DISTINCT: %s takes no DISTINCT", upperName), p.input, p.current())
+		}
 		distinct = true
 		p.advance()
 	} else if p.current().Type == TokenAll {
+		if upperName == "GROUP_CONCAT" {
+			return nil, syntaxErrorAt(fmt.Errorf("syntax error near ALL: GROUP_CONCAT takes no ALL"), p.input, p.current())
+		}
 		// ALL is the default aggregate quantifier; consume it so
 		// COUNT(ALL col) parses the same as COUNT(col).
 		p.advance()
@@ -1683,12 +1772,21 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	if p.current().Type != TokenRParen {
 		for {
 			argPos := p.pos
-			arg, err := p.parseExpression()
-			if err != nil {
-				return nil, err
+			arg, kept := p.takeLookahead()
+			if !kept {
+				var err error
+				if arg, err = p.parseExpression(); err != nil {
+					return nil, err
+				}
 			}
 			if err := p.windowIntegerArgument(upperName, len(args), argPos); err != nil {
 				return nil, err
+			}
+			if upperName == "JSON_VALUE" && len(args) == 1 {
+				// MySQL's grammar takes a text literal as the path.
+				if sl, ok := arg.(*StringLiteral); !ok || sl.Hex {
+					return nil, syntaxErrorAt(fmt.Errorf("syntax error: json_value takes a string literal path"), p.input, p.tokens[argPos])
+				}
 			}
 			args = append(args, arg)
 			if len(args) > maxParserListItems {
@@ -1725,6 +1823,11 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	}
 	// Check for OVER clause (window function)
 	if p.current().Type == TokenOver {
+		if distinct && upperName != "MIN" && upperName != "MAX" {
+			// MySQL runs no DISTINCT window aggregate; the window
+			// silently counted every value.
+			return nil, notSupportedYet("<window function>(DISTINCT ..)")
+		}
 		return p.parseWindowExpr(toUpperFast(name), args, filter)
 	}
 
@@ -1736,7 +1839,7 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		}
 	}
 
-	if err := checkFunctionArity(toUpperFast(name), len(args)); err != nil {
+	if err := checkFunctionArity(toUpperFast(name), name, len(args)); err != nil {
 		if p.pos > 0 && p.pos <= len(p.tokens) {
 			// MySQL reports it at the call's closing parenthesis.
 			return nil, syntaxErrorAt(err, p.input, p.tokens[p.pos-1])
@@ -1886,7 +1989,7 @@ func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, e
 		return nil, err
 	}
 	if p.current().Type == TokenOver {
-		return p.parseWindowExpr(toUpperFast(name), args, filter)
+		return nil, notSupportedYet("group_concat as window function")
 	}
 
 	if distinct && orderBy == nil && len(args) > 0 {
@@ -1997,7 +2100,23 @@ func (p *Parser) identifierExpr(name string) Expression {
 		v, ok := p.variables(name)
 		switch {
 		case ok:
-			return valueLiteral(v)
+			lit := valueLiteral(v)
+			if strings.HasPrefix(name, "@@") {
+				switch l := lit.(type) {
+				case *NumberLiteral:
+					l.SysVar = name
+				case *StringLiteral:
+					l.SysVar = name
+				}
+			} else {
+				switch l := lit.(type) {
+				case *NumberLiteral:
+					l.UserVar = name
+				case *StringLiteral:
+					l.UserVar = name
+				}
+			}
+			return lit
 		case !strings.HasPrefix(name, "@@"):
 			return &NullLiteral{}
 		}
@@ -2026,6 +2145,10 @@ func valueLiteral(v interface{}) Expression {
 		return &NumberLiteral{Value: x.Value, Raw: x.Text}
 	case int64:
 		return &NumberLiteral{Value: float64(x), Raw: strconv.FormatInt(x, 10)}
+	case uint64:
+		// A BIGINT UNSIGNED value (SET @v = 18446744073709551615) reads
+		// back as the literal it was, unsigned: it was a string.
+		return &NumberLiteral{Value: float64(x), Raw: strconv.FormatUint(x, 10)}
 	case float64:
 		return &NumberLiteral{Value: x, Raw: strconv.FormatFloat(x, 'g', -1, 64)}
 	case bool:
@@ -2095,6 +2218,7 @@ func (p *Parser) parseTrimFrom() (Expression, bool, error) {
 			if mode != "" {
 				return nil, false, fmt.Errorf("expected FROM in TRIM, got %s", p.current().Literal)
 			}
+			p.keepLookahead(start, e)
 			p.pos, p.placeholderCount = start, startPH
 			return nil, false, nil
 		}
@@ -2121,6 +2245,9 @@ func (p *Parser) parseSubstringFrom(name string) (Expression, bool, error) {
 	start, startPH := p.pos, p.placeholderCount
 	str, err := p.parseExpression()
 	if err != nil || p.current().Type != TokenFrom {
+		if err == nil {
+			p.keepLookahead(start, str)
+		}
 		p.pos, p.placeholderCount = start, startPH
 		return nil, false, nil
 	}
@@ -2204,4 +2331,13 @@ var castTypeNames = map[string]bool{
 	"BOOLEAN": true, "BOOL": true, "BLOB": true, "VARBINARY": true, "GEOMETRY": true,
 	"POINT": true, "LINESTRING": true, "POLYGON": true, "MULTIPOINT": true,
 	"MULTILINESTRING": true, "MULTIPOLYGON": true, "GEOMETRYCOLLECTION": true,
+}
+
+// noDistinctAggregates are the aggregates MySQL's grammar gives no
+// DISTINCT (STD(DISTINCT x) is 1064); ALL they take.
+var noDistinctAggregates = map[string]bool{
+	"BIT_AND": true, "BIT_OR": true, "BIT_XOR": true,
+	"STD": true, "STDDEV": true, "STDDEV_POP": true, "STDDEV_SAMP": true,
+	"VARIANCE": true, "VAR_POP": true, "VAR_SAMP": true,
+	"JSON_ARRAYAGG": true, "JSON_OBJECTAGG": true,
 }

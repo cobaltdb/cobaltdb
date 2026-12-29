@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // errIncorrectPrefixKey is MySQL's 1089 for a key prefix length on a
@@ -100,6 +102,18 @@ func lobKeyPartError(table *TableDef, cols, options []string) error {
 	return nil
 }
 
+// LOBKeyPartError is lobKeyPartError for a key a statement adds to
+// table: nil for an unknown table.
+func (c *Catalog) LOBKeyPartError(table string, cols, options []string) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, ok := c.tables[table]
+	if !ok {
+		return nil
+	}
+	return lobKeyPartError(t, cols, options)
+}
+
 // KeyDefinitionError is a key MySQL refuses for its columns' types (1170,
 // 3152); callers that add context to index errors return it as is, so the
 // MySQL protocol sends MySQL's text.
@@ -125,4 +139,41 @@ func (c *Catalog) keysAfterChangeLocked(table *TableDef, column string) error {
 		}
 	}
 	return nil
+}
+
+// CreateTableKeyPrefixError is the 1089 a CREATE TABLE's keys give for a
+// prefix length their column's type does not take, with the position in
+// stmt.Indexes of the first key giving it (-1 without one).
+func CreateTableKeyPrefixError(stmt *query.CreateTableStmt) (int, error) {
+	table := &TableDef{Columns: make([]ColumnDef, len(stmt.Columns))}
+	for i, col := range stmt.Columns {
+		table.Columns[i] = ColumnDef{Name: col.Name, SQLType: col.SQLType}
+	}
+	for i, idx := range stmt.Indexes {
+		if _, err := keyPartOptions(table, idx.Columns, idx.ColumnOptions); err != nil {
+			return i, err
+		}
+	}
+	return -1, nil
+}
+
+// PrimaryKeyTypeError is the error MySQL gives first when a MODIFY or
+// CHANGE of the primary key column old of table gives it a type no key
+// part takes whole (1170, 3152), before its NULL is refused (1171); nil
+// otherwise.
+func (c *Catalog) PrimaryKeyTypeError(table, old, sqlType string) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, err := c.getTableLocked(table)
+	if err != nil || sqlType == "" {
+		return nil
+	}
+	ci := t.GetColumnIndex(old)
+	if ci < 0 {
+		return nil
+	}
+	copied := *t
+	copied.Columns = append([]ColumnDef(nil), t.Columns...)
+	copied.Columns[ci].SQLType = sqlType
+	return lobKeyPartError(&copied, copied.PrimaryKey, copied.PrimaryKeyOptions)
 }

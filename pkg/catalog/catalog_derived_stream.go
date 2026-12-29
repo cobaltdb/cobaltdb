@@ -105,7 +105,7 @@ func (c *Catalog) eachSelectBatch(sel *query.SelectStmt, args []interface{}, fn 
 		derivedBatches.Add(1)
 		return fn(cols, rows)
 	})
-	cols, rows, err := c.selectLocked(sel, args)
+	cols, rows, err := c.selectBlock(sel, args)
 	unbind()
 	if err != nil || called {
 		return err
@@ -122,9 +122,24 @@ func (c *Catalog) eachDerivedBatch(ref *query.TableRef, args []interface{}, fn b
 		named = ref.SubqueryStmt
 		sel, _ = ref.SubqueryStmt.(*query.SelectStmt)
 	}
+	checked := false
+	nameColumns := func(cols []string) ([]string, error) {
+		cols = derivedColumnNames(named, cols)
+		if !checked {
+			checked = true
+			if err := duplicateDerivedColumn(ref, cols); err != nil {
+				return nil, err
+			}
+		}
+		return cols, nil
+	}
 	if u, ok := ref.SubqueryStmt.(*query.UnionStmt); ok && unionStreamable(u) {
 		return c.eachUnionBatch(u, args, func(cols []string, rows [][]interface{}) error {
-			return fn(derivedColumnNames(named, cols), rows)
+			cols, err := nameColumns(cols)
+			if err != nil {
+				return err
+			}
+			return fn(cols, rows)
 		})
 	}
 	if sel == nil {
@@ -134,8 +149,14 @@ func (c *Catalog) eachDerivedBatch(ref *query.TableRef, args []interface{}, fn b
 		}
 		return fn(cols, rows)
 	}
-	return c.eachSelectBatch(sel, args, func(cols []string, rows [][]interface{}) error {
-		return fn(derivedColumnNames(named, cols), rows)
+	block, done := withoutIgnoredOrder(sel)
+	defer done()
+	return c.eachSelectBatch(block, args, func(cols []string, rows [][]interface{}) error {
+		cols, err := nameColumns(cols)
+		if err != nil {
+			return err
+		}
+		return fn(cols, rows)
 	})
 }
 

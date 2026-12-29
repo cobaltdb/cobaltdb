@@ -54,7 +54,7 @@ func (db *DB) resolveDefaultValues(stmt query.Statement) (query.Statement, error
 					table = t
 				}
 			}
-			v, err := db.replaceDefaults(set.Value, table, set.Column)
+			v, err := db.replaceDefaults(set.Value, table, set.Column, tables)
 			if err != nil {
 				return nil, err
 			}
@@ -73,7 +73,7 @@ func (db *DB) resolveDefaultValues(stmt query.Statement) (query.Statement, error
 					if _, bare := e.(*query.DefaultExpr); bare {
 						continue
 					}
-					v, err := db.replaceDefaults(e, cp.Table, "")
+					v, err := db.replaceDefaults(e, cp.Table, "", map[string]string{strings.ToLower(cp.Table): cp.Table})
 					if err != nil {
 						return nil, err
 					}
@@ -88,7 +88,7 @@ func (db *DB) resolveDefaultValues(stmt query.Statement) (query.Statement, error
 		}
 		cp := query.CloneStatement(s).(*query.InsertStmt)
 		for _, set := range cp.OnConflict.DoUpdate {
-			v, err := db.replaceDefaults(set.Value, cp.Table, set.Column)
+			v, err := db.replaceDefaults(set.Value, cp.Table, set.Column, map[string]string{strings.ToLower(cp.Table): cp.Table})
 			if err != nil {
 				return nil, err
 			}
@@ -156,7 +156,7 @@ func isDefaultValue(e query.Expression) bool {
 
 // replaceDefaults returns e with DEFAULT (column's default) and
 // DEFAULT(col) (col's, in table) replaced.
-func (db *DB) replaceDefaults(e query.Expression, table, column string) (query.Expression, error) {
+func (db *DB) replaceDefaults(e query.Expression, table, column string, quals map[string]string) (query.Expression, error) {
 	var firstErr error
 	holder := struct{ E query.Expression }{e}
 	walkUpsertColumns(reflect.ValueOf(&holder).Elem().Field(0), func(v reflect.Value) bool {
@@ -164,13 +164,24 @@ func (db *DB) replaceDefaults(e query.Expression, table, column string) (query.E
 		if !isDefaultValue(x) {
 			return false
 		}
-		col := column
+		col, from := column, table
 		if fc, ok := x.(*query.FunctionCall); ok {
-			if _, name := columnRefParts(fc.Args[0]); name != "" {
+			if qual, name := columnRefParts(fc.Args[0]); name != "" {
+				if err := db.defaultCallColumnError(qual, name, &from, quals); err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					return true
+				}
 				col = name
+				if qual == "" {
+					if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+						col = name[dot+1:]
+					}
+				}
 			}
 		}
-		def, err := db.columnDefaultValue(table, col)
+		def, err := db.columnDefaultValue(from, col)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -183,6 +194,40 @@ func (db *DB) replaceDefaults(e query.Expression, table, column string) (query.E
 		return true
 	})
 	return holder.E, firstErr
+}
+
+// defaultCallColumnError is MySQL's 1054 for DEFAULT(col) naming a
+// column the statement's table lacks, or qualified by a name that is no
+// table of the statement (quals: qualifier -> table); a known qualifier
+// sets *table to its table.
+func (db *DB) defaultCallColumnError(qual, name string, table *string, quals map[string]string) error {
+	text := name
+	if qual != "" {
+		text = qual + "." + name
+	} else if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+		qual, name = name[:dot], name[dot+1:]
+	}
+	unknown := fmt.Errorf("Unknown column '%s' in 'field list'", text) //nolint:staticcheck // MySQL's message (1054)
+	if qual != "" {
+		if i := strings.LastIndexByte(qual, '.'); i >= 0 {
+			qual = qual[i+1:] // db.t.col
+		}
+		t, ok := quals[strings.ToLower(qual)]
+		if !ok {
+			return unknown
+		}
+		*table = t
+	}
+	t, err := db.catalog.GetTable(*table)
+	if err != nil {
+		return nil // the statement reports the table
+	}
+	for _, c := range t.Columns {
+		if strings.EqualFold(c.Name, name) {
+			return nil
+		}
+	}
+	return unknown
 }
 
 // columnDefaultValue is the expression of a column's default: NULL for a

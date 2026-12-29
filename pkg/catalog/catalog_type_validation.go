@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -20,14 +21,20 @@ import (
 // TABLE's default collation as written ("" for none), or
 // unknownTableCollation for ALTER TABLE: tables keep their collation
 // normalized (latin1 is stored as utf8mb4), so the character set limit
-// applies only to a column that names its own.
-func validateDeclaredType(col *query.ColumnDef, tableCollation string) error {
+// applies only to a column that names its own. listCollation is the
+// collation an ENUM or SET column without its own (and without a known
+// table collation) compares its members under: the table's stored one, or
+// the catalog's default.
+func validateDeclaredTypeIn(col *query.ColumnDef, tableCollation, listCollation string) error {
 	if col == nil || col.SQLType == "" {
 		return nil
 	}
 	t := strings.ToUpper(strings.TrimSpace(col.SQLType))
+	if col.AutoIncrement && (strings.HasPrefix(t, "ENUM") || strings.HasPrefix(t, "SET")) {
+		return fmt.Errorf("Incorrect column specifier for column '%s'", col.Name) //nolint:staticcheck // MySQL's message (1063)
+	}
 	if strings.HasPrefix(t, "ENUM") || strings.HasPrefix(t, "SET") {
-		return validateListMembers(col, tableCollation)
+		return validateListMembers(col, tableCollation, listCollation)
 	}
 	base, args := t, ""
 	if i := strings.IndexByte(t, '('); i >= 0 {
@@ -37,8 +44,16 @@ func validateDeclaredType(col *query.ColumnDef, tableCollation string) error {
 		}
 	}
 	if col.AutoIncrement {
-		switch base {
-		case "FLOAT", "DOUBLE", "REAL", "DOUBLE PRECISION":
+		// Only integer columns number rows (MySQL 8.4 dropped FLOAT and
+		// DOUBLE; VARCHAR, DECIMAL, DATE, ... AUTO_INCREMENT were taken).
+		first := base
+		if f := strings.Fields(base); len(f) > 0 {
+			first = f[0]
+		}
+		switch first {
+		case "TINYINT", "SMALLINT", "MEDIUMINT", "MIDDLEINT", "INT", "INTEGER", "BIGINT", "BOOL", "BOOLEAN", "SERIAL",
+			"INT1", "INT2", "INT3", "INT4", "INT8":
+		default:
 			return fmt.Errorf("Incorrect column specifier for column '%s'", col.Name) //nolint:staticcheck // MySQL's message (1063)
 		}
 	}
@@ -91,6 +106,16 @@ func validateDeclaredType(col *query.ColumnDef, tableCollation string) error {
 		if okM && okD && m < d {
 			return fmt.Errorf("For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column '%s').", col.Name) //nolint:staticcheck // MySQL's message (1427)
 		}
+	case "YEAR":
+		if n, ok := num(0); ok && n != 4 {
+			return fmt.Errorf("Invalid display width. Use YEAR instead.") //nolint:staticcheck // MySQL's message (1818)
+		}
+	case "TEXT", "BLOB":
+		if n, ok := num(0); ok && n > 4294967295 {
+			return widthError(4294967295)
+		} else if !ok && strings.TrimSpace(parts[0]) != "" {
+			return widthError(4294967295) // past int64
+		}
 	case "DATETIME", "TIMESTAMP", "TIME":
 		if p, ok := num(0); ok && p > 6 {
 			return fmt.Errorf("Too-big precision %d specified for '%s'. Maximum is 6.", p, col.Name) //nolint:staticcheck // MySQL's message (1426)
@@ -138,28 +163,50 @@ func varcharLimit(collation, tableCollation string) int64 {
 	return 65535 // latin1, ascii, binary, NOCASE, ...
 }
 
-// validateListMembers refuses an ENUM or SET with a member listed twice
-// (MySQL's 1291), compared case-insensitively under a _ci collation.
-func validateListMembers(col *query.ColumnDef, tableCollation string) error {
+// validateListMembers refuses an ENUM or SET member past 255 characters
+// (3505), a SET of more than 64 members (1097) or with a comma in a member
+// (1367), and a member listed twice (1291): without trailing spaces
+// (enumValues drops them, as MySQL does) and with ASCII letters folded
+// under a _ci collation, as MySQL compares them ('Ä' and 'ä' stay apart).
+func validateListMembers(col *query.ColumnDef, tableCollation, listCollation string) error {
 	kind, members := "ENUM", enumValues(col.SQLType)
 	if members == nil {
 		kind, members = "SET", setValues(col.SQLType)
+	}
+	for _, m := range members {
+		if utf8.RuneCountInString(m) > 255 {
+			return fmt.Errorf("Too long enumeration/set value for column %s.", col.Name) //nolint:staticcheck // MySQL's message (3505)
+		}
+	}
+	if kind == "SET" {
+		if len(members) > 64 {
+			return fmt.Errorf("Too many strings for column %s and SET", col.Name) //nolint:staticcheck // MySQL's message (1097)
+		}
+		for _, m := range members {
+			if strings.Contains(m, ",") {
+				return fmt.Errorf("Illegal set '%s' value found during parsing", m) //nolint:staticcheck // MySQL's message (1367)
+			}
+		}
 	}
 	collation := strings.ToLower(col.Collation)
 	if collation == "" && tableCollation != unknownTableCollation {
 		collation = strings.ToLower(tableCollation)
 	}
+	if collation == "" {
+		collation = strings.ToLower(listCollation)
+	}
 	fold := strings.HasSuffix(collation, "_ci")
-	seen := make(map[string]bool, len(members))
+	seen := make(map[string]string, len(members))
 	for _, m := range members {
 		key := m
 		if fold {
-			key = strings.ToLower(m)
+			key = asciiLower(key)
 		}
-		if seen[key] {
-			return fmt.Errorf("Column '%s' has duplicated value '%s' in %s", col.Name, m, kind) //nolint:staticcheck // MySQL's message (1291)
+		if first, ok := seen[key]; ok {
+			// Named as first listed: ENUM('a', 'A') repeats 'a'.
+			return fmt.Errorf("Column '%s' has duplicated value '%s' in %s", col.Name, first, kind) //nolint:staticcheck // MySQL's message (1291)
 		}
-		seen[key] = true
+		seen[key] = m
 	}
 	return nil
 }
@@ -191,8 +238,29 @@ func validateColumnDefault(col *ColumnDef) error {
 	if col.DefaultIsExpr {
 		return nil
 	}
-	switch col.defaultExpr.(type) {
-	case *query.StringLiteral, *query.NumberLiteral:
+	switch x := col.defaultExpr.(type) {
+	case *query.StringLiteral:
+		if setValues(col.SQLType) != nil && !x.Hex {
+			if _, err := strconv.Atoi(strings.TrimSpace(x.Value)); err == nil {
+				// SET DEFAULT '1': MySQL takes members only (an INSERT of
+				// '1' names them by bits).
+				return fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+			}
+		}
+	case *query.NumberLiteral:
+	case *query.BooleanLiteral:
+		// TRUE/FALSE are 1/0: no date (FALSE the zero date) and no
+		// ENUM/SET member, as MySQL refuses them.
+		if l := declaredLimitsFor(col.SQLType); l != nil && l.temporal != temporalNone {
+			if !x.Value {
+				return zeroDateDefault(col)
+			}
+			return fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+		}
+		if enumValues(col.SQLType) != nil || setValues(col.SQLType) != nil {
+			return fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+		}
+		return nil
 	default:
 		return nil
 	}
@@ -207,8 +275,12 @@ func validateColumnDefault(col *ColumnDef) error {
 		return nil
 	}
 	if s, ok := v.(string); ok {
-		if _, zero := parseZeroDate(s); zero {
-			return zeroDateDefault(col)
+		// Only a date column's zero date: VARCHAR DEFAULT '0000-00-00'
+		// and TIME DEFAULT '10:00:00' (read as 2010-00-00) are values.
+		if l := declaredLimitsFor(col.SQLType); l != nil && l.temporal != temporalNone {
+			if _, zero := parseZeroDate(s); zero {
+				return zeroDateDefault(col)
+			}
 		}
 	}
 	invalid := fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
@@ -254,6 +326,10 @@ func validateColumnDefault(col *ColumnDef) error {
 			col.defaultExpr = &query.StringLiteral{Value: member}
 			return nil
 		}
+		if text, ok := numberDefaultText(col, lit, v); ok {
+			col.Default = "'" + text + "'"
+			col.defaultExpr = &query.StringLiteral{Value: text}
+		}
 	}
 	if values := enumValues(col.SQLType); values != nil {
 		if s, ok := v.(string); ok {
@@ -285,6 +361,41 @@ func validateColumnDefault(col *ColumnDef) error {
 		}
 	}
 	return nil
+}
+
+// numberDefaultText is the text a character column stores for a number
+// literal DEFAULT, as MySQL stores it when the column is created: a
+// decimal keeps its scale ('1.50'), a double is MySQL's text of it
+// (1.5e3 is '1500', 2.5E-3 '0.0025') and a negative zero is '0.0'; the
+// literal as written went into SHOW CREATE TABLE and the default stored
+// the float's text ('1.5').
+func numberDefaultText(col *ColumnDef, lit *query.NumberLiteral, v interface{}) (string, bool) {
+	if !columnStoresText(col) {
+		return "", false
+	}
+	var text string
+	switch x := v.(type) {
+	case float64:
+		if strings.ContainsAny(lit.Raw, "eE") {
+			text = query.MySQLDoubleText(x)
+		} else if t, ok := query.DecimalText(lit, v, nil).(string); ok {
+			text = t
+		} else {
+			return "", false
+		}
+	case int64, query.Decimal:
+		t, ok := query.DecimalText(lit, v, nil).(string)
+		if !ok {
+			return "", false
+		}
+		text = t
+	default:
+		return "", false
+	}
+	if strings.HasPrefix(text, "-") && strings.Trim(text, "-0.") == "" {
+		text = text[1:]
+	}
+	return text, true
 }
 
 // zeroDateDefault checks a zero date DEFAULT: refused in sessions whose
@@ -384,4 +495,68 @@ func numericListDefault(col *ColumnDef, lit *query.NumberLiteral, v interface{})
 		return "", false, true
 	}
 	return s, true, true
+}
+
+// asciiLower lowercases s's ASCII letters only.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+// lenientLOBType is the TEXT or BLOB type a CREATE TABLE without strict
+// mode gives a VARCHAR or VARBINARY column longer than its character set
+// allows, as MySQL converts it (note 1246): MEDIUM or LONG by the bytes
+// it may hold. A column with a DEFAULT is not converted (1074 stays).
+func lenientLOBType(col *query.ColumnDef, tableCollation string) (string, bool) {
+	if col == nil || col.Default != nil {
+		return "", false
+	}
+	if lenient, _ := lenientWrite(); !lenient {
+		return "", false
+	}
+	t := strings.ToUpper(strings.TrimSpace(col.SQLType))
+	i := strings.IndexByte(t, '(')
+	j := strings.IndexByte(t, ')')
+	if i < 0 || j < i {
+		return "", false
+	}
+	base := strings.TrimSpace(t[:i])
+	n, err := strconv.ParseInt(strings.TrimSpace(t[i+1:j]), 10, 64)
+	if err != nil {
+		return "", false
+	}
+	binary := base == "VARBINARY"
+	if !binary && base != "VARCHAR" && base != "NVARCHAR" && base != "CHARACTER VARYING" {
+		return "", false
+	}
+	limit, width := int64(65535), int64(1)
+	if !binary {
+		limit = varcharLimit(col.Collation, tableCollation)
+		width = 65535 / limit // 4, 3 or 1 bytes a character
+	}
+	if n <= limit {
+		return "", false
+	}
+	from, to := "VARCHAR", "TEXT"
+	if binary {
+		from, to = "VARBINARY", "BLOB"
+	}
+	noteNote(fmt.Errorf("Converting column '%s' from %s to %s", col.Name, from, to)) //nolint:staticcheck // MySQL's message (1246)
+	if n*width <= 16777215 {
+		return "MEDIUM" + to, true
+	}
+	return "LONG" + to, true
+}
+
+// lobTypeOr is col's declared type, as lenientLOBType converted it.
+func lobTypeOr(converted map[string]string, col *query.ColumnDef) string {
+	if t, ok := converted[strings.ToLower(col.Name)]; ok {
+		return t
+	}
+	return col.SQLType
 }

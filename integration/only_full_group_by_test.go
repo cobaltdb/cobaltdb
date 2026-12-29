@@ -19,7 +19,8 @@ import (
 // MySQL sessions enforce ONLY_FULL_GROUP_BY (in MySQL 8.4's default
 // sql_mode): a grouped query's SELECT list and ORDER BY may name only
 // grouped expressions, aggregates, ANY_VALUE and columns functionally
-// dependent on the GROUP BY columns (keys: PRIMARY KEY and UNIQUE NOT NULL,
+// dependent on the GROUP BY columns (keys: PRIMARY KEY and UNIQUE NOT NULL
+// or made NOT NULL by a null-rejecting condition,
 // equalities of WHERE and inner join conditions, the preserved side's
 // equalities of a LEFT JOIN, columns a WHERE AND-chain fixes to one value),
 // else 1055; an aggregated query without GROUP BY may not name other
@@ -46,6 +47,20 @@ var onlyFullGroupBySetup = []string{
 }
 
 var onlyFullGroupByCases = []struct{ sql, want string }{
+	// The SELECT list (window arguments included) is reported first, then
+	// ORDER BY, then the window specifications.
+	{`SELECT id, SUM(n) OVER (ORDER BY id), AVG(n) FROM g`, "1140 In aggregated query without GROUP BY, expression #1 of SELECT list contains nonaggregated column 'p.g.id'; this is incompatible with sql_mode=only_full_group_by"},
+	{`SELECT AVG(n), SUM(n) OVER (PARTITION BY id) FROM g`, "1140 In aggregated query without GROUP BY, expression #2 of SELECT list contains nonaggregated column 'p.g.n'; this is incompatible with sql_mode=only_full_group_by"},
+	{`SELECT AVG(n), ROW_NUMBER() OVER (ORDER BY id) FROM g`, "1140 In aggregated query without GROUP BY, expression #1 of PARTITION BY or ORDER BY clause of window '<unnamed window>' contains nonaggregated column 'p.g.id'; this is incompatible with sql_mode=only_full_group_by"},
+	{`SELECT label, ROW_NUMBER() OVER (ORDER BY id) FROM g GROUP BY label ORDER BY n`, "1055 Expression #1 of ORDER BY clause is not in GROUP BY clause and contains nonaggregated column 'p.g.n' which is not functionally dependent on columns in GROUP BY clause; this is incompatible with sql_mode=only_full_group_by"},
+	{`SELECT label, SUM(n) OVER (ORDER BY id) FROM g GROUP BY label`, "1055 Expression #2 of SELECT list is not in GROUP BY clause and contains nonaggregated column 'p.g.n' which is not functionally dependent on columns in GROUP BY clause; this is incompatible with sql_mode=only_full_group_by"},
+	// A nullable UNIQUE column a WHERE (or an outer join's ON, for its
+	// null-supplying table) rejects NULL for is a key.
+	{`SELECT nu, label FROM g WHERE nu IS NOT NULL GROUP BY nu`, "1000|one"},
+	{`SELECT nu, label FROM g WHERE nu > 0 GROUP BY nu`, "1000|one"},
+	{`SELECT nu, label FROM g WHERE nu NOT BETWEEN 1 AND 2 GROUP BY nu`, "1000|one"},
+	{`SELECT nu, label FROM g WHERE nu > 0 OR id = 2 GROUP BY nu`, "1055 Expression #2 of SELECT list is not in GROUP BY clause and contains nonaggregated column 'p.g.label' which is not functionally dependent on columns in GROUP BY clause; this is incompatible with sql_mode=only_full_group_by"},
+	{`SELECT g.nu, g.label FROM ch LEFT JOIN g ON g.nu = ch.gid * 1000 GROUP BY g.nu ORDER BY g.nu`, "NULL|NULL;1000|one"},
 	{`SELECT label, COUNT(*) FROM g`, "1140 In aggregated query without GROUP BY, expression #1 of SELECT list contains nonaggregated column 'p.g.label'; this is incompatible with sql_mode=only_full_group_by"},
 	{`SELECT label, COUNT(*) FROM g WHERE 1=0`, "1140 In aggregated query without GROUP BY, expression #1 of SELECT list contains nonaggregated column 'p.g.label'; this is incompatible with sql_mode=only_full_group_by"},
 	{`SELECT label, COUNT(*) FROM e`, "1140 In aggregated query without GROUP BY, expression #1 of SELECT list contains nonaggregated column 'p.e.label'; this is incompatible with sql_mode=only_full_group_by"},

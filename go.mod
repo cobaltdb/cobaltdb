@@ -2,12 +2,12 @@ module github.com/cobaltdb/cobaltdb
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.26.12
 
 require (
 	github.com/chzyer/readline v1.5.1
 	github.com/go-sql-driver/mysql v1.10.0
-	github.com/klauspost/compress v1.18.7
+	github.com/klauspost/compress v1.20.2
 	github.com/petermattis/goid v0.0.0-20260625140558-4207c655779d
 	github.com/pierrec/lz4/v4 v4.1.27
 	github.com/vmihailenco/msgpack/v5 v5.4.1

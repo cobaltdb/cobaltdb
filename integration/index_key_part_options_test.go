@@ -49,7 +49,7 @@ func TestIndexKeyPartOptionsAndKeyOrder(t *testing.T) {
 	want := "CREATE TABLE `t` (\n  `id` int NOT NULL AUTO_INCREMENT,\n  `a` int DEFAULT NULL,\n  `b` int NOT NULL,\n  `c` text,\n" +
 		"  PRIMARY KEY (`id`),\n  UNIQUE KEY `u_nn` (`b`),\n  UNIQUE KEY `u_null` (`a`),\n  UNIQUE KEY `u2` (`b`,`a`),\n" +
 		"  KEY `zk` (`a`),\n  KEY `ak` (`c`(5)),\n  KEY `bb` (`b` DESC),\n  KEY `ac` (`a`,`c`(10) DESC),\n" +
-		"  FULLTEXT KEY `ft` (`c`)\n) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+		"  FULLTEXT KEY `ft` (`c`)\n) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
 	if ddl != want {
 		t.Errorf("SHOW CREATE TABLE:\n%s\nwant:\n%s", ddl, want)
 	}

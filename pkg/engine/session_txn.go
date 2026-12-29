@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
+	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
 // MySQL transaction rules for sessions (protocol connections).
@@ -49,7 +50,7 @@ func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.
 	switch s := stmt.(type) {
 	case *query.CommitStmt:
 		sess.transactionEnded()
-		return !active, nil, nil
+		return db.completeTransaction(ctx, sess, active, s.Chain, s.Release)
 	case *query.RollbackStmt:
 		if s.ToSavepoint == "" {
 			sess.transactionEnded()
@@ -57,6 +58,9 @@ func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.
 		if !active && s.ToSavepoint != "" {
 			// MySQL: no transaction holds the savepoint (1305).
 			return true, nil, fmt.Errorf("savepoint '%s' does not exist", s.ToSavepoint)
+		}
+		if s.ToSavepoint == "" {
+			return db.completeTransaction(ctx, sess, active, s.Chain, s.Release)
 		}
 		return !active, nil, nil
 	case *query.BeginStmt:
@@ -79,6 +83,11 @@ func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.
 			}
 			return nil
 		}, nil
+	case *query.ReleaseSavepointStmt:
+		if !active {
+			// MySQL: no transaction holds the savepoint (1305).
+			return true, nil, fmt.Errorf("savepoint '%s' does not exist", s.Name)
+		}
 	case *query.SavepointStmt:
 		// MySQL: with autocommit on and no transaction a SAVEPOINT is
 		// accepted and does nothing (a later ROLLBACK TO it fails, 1305);
@@ -105,6 +114,32 @@ func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.
 		_, err = db.execute(ctx, "", &query.BeginStmt{}, nil)
 	}
 	return false, nil, err
+}
+
+// completeTransaction applies COMMIT's or ROLLBACK's completion type:
+// AND CHAIN begins a new transaction with the ended one's access mode once
+// it ended, and RELEASE asks the server to close the connection after its
+// answer (Session.TakeRelease). active reports an open transaction; with
+// none the statement has nothing else to do.
+func (db *DB) completeTransaction(ctx context.Context, sess *Session, active, chain, release bool) (bool, func(context.Context) error, error) {
+	if release {
+		sess.requestRelease()
+	}
+	if !chain {
+		return !active, nil, nil
+	}
+	readOnly := sess.readOnlyNow()
+	if mt, ok := db.catalog.ManagerTransaction().(*txn.Transaction); ok && mt != nil {
+		readOnly = mt.ReadOnly
+	}
+	begin := func(ctx context.Context) error {
+		_, err := db.execute(ctx, "", &query.BeginStmt{ReadOnly: readOnly, ReadWrite: !readOnly}, nil)
+		return err
+	}
+	if !active {
+		return true, nil, begin(ctx)
+	}
+	return false, begin, nil
 }
 
 // beginForReadView begins the transaction a consistent read of stmt

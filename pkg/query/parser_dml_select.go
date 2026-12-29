@@ -9,13 +9,22 @@ import (
 	"unicode/utf8"
 )
 
+// errIncorrectAllDistinct is MySQL's 1221 for SELECT DISTINCT ALL.
+var errIncorrectAllDistinct = errors.New("Incorrect usage of ALL and DISTINCT") //nolint:staticcheck // MySQL's message (1221)
+
 // parseSelect parses a SELECT statement
 func (p *Parser) parseSelect() (*SelectStmt, error) {
+	p.selectDepth++
+	defer func() { p.selectDepth-- }()
+	if p.selectDepth > maxSelectNesting {
+		return nil, errSelectNesting
+	}
 	stmt := &SelectStmt{}
 	p.advance() // consume SELECT
 
 	// DISTINCT?
 	stmt.CalcFoundRows = p.skipSelectModifiers()
+	all := false
 	if p.match(TokenDistinct) {
 		stmt.Distinct = true
 	} else if isKeywordIdentifier(p.current(), "DISTINCTROW") && !p.current().Quoted {
@@ -23,10 +32,15 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 		stmt.Distinct = true
 	} else {
 		// ALL is the default SELECT mode; consume it when present.
-		_ = p.match(TokenAll)
+		all = p.match(TokenAll)
 	}
 	if p.skipSelectModifiers() {
 		stmt.CalcFoundRows = true
+	}
+	// DISTINCT and ALL together (in either order, modifiers between) are
+	// MySQL's 1221.
+	if (stmt.Distinct && p.current().Type == TokenAll) || (all && (p.current().Type == TokenDistinct || isKeywordIdentifier(p.current(), "DISTINCTROW") && !p.current().Quoted)) {
+		return nil, errIncorrectAllDistinct
 	}
 
 	// Column list
@@ -36,6 +50,7 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 	}
 	stmt.Columns = columns
 	stmt.ColumnText = texts
+	nameCastItems(columns, texts)
 
 	// SELECT ... INTO v[, v] (before FROM or at the end, as in MySQL).
 	if p.current().Type == TokenInto {
@@ -107,12 +122,24 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 		return nil, err
 	}
 
+	// INTO may also come before the locking clause (SELECT ... INTO @v
+	// FOR UPDATE), as in MySQL.
+	if p.current().Type == TokenInto && stmt.Into == nil && stmt.Outfile == nil && p.lockingClauseAfterInto() {
+		p.advance()
+		if err := p.parseSelectInto(stmt); err != nil {
+			return nil, err
+		}
+	}
+
 	if p.current().Type == TokenFor {
 		locking, err := p.parseSelectLockingClause()
 		if err != nil {
 			return nil, err
 		}
 		stmt.Locking = locking
+		if err := lockingTargetError(stmt); err != nil {
+			return nil, err
+		}
 	} else if strings.EqualFold(p.current().Literal, "LOCK") && p.peek().Type == TokenIn {
 		// MySQL LOCK IN SHARE MODE, the old spelling of FOR SHARE.
 		p.advance()
@@ -134,12 +161,36 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 		}
 	}
 
+	if err := groupFunctionUseError(stmt); err != nil {
+		return nil, err
+	}
+	if err := tooManyTablesError(stmt); err != nil {
+		return nil, err
+	}
 	return stmt, nil
 }
 
 // parseSelectInto parses what follows a SELECT's INTO: OUTFILE 'file'
 // [CHARACTER SET cs] [FIELDS ...] [LINES ...], DUMPFILE 'file', or
 // variables.
+// lockingClauseAfterInto reports whether the INTO at the current token is
+// followed, after its targets, by FOR UPDATE/SHARE or LOCK IN SHARE MODE.
+func (p *Parser) lockingClauseAfterInto() bool {
+	for i := p.pos + 1; i < len(p.tokens); i++ {
+		switch t := p.tokens[i]; t.Type {
+		case TokenFor:
+			return true
+		case TokenEOF, TokenSemicolon, TokenRParen:
+			return false
+		default:
+			if strings.EqualFold(t.Literal, "LOCK") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (p *Parser) parseSelectInto(stmt *SelectStmt) error {
 	if isKeywordIdentifier(p.current(), "OUTFILE") || isKeywordIdentifier(p.current(), "DUMPFILE") {
 		out := &OutfileClause{Dump: isKeywordIdentifier(p.current(), "DUMPFILE"), FileFormat: DefaultFileFormat()}
@@ -195,20 +246,24 @@ func (p *Parser) skipSelectModifiers() (calcFoundRows bool) {
 
 // skipIndexHints consumes MySQL index hints after a table reference:
 // {USE | FORCE | IGNORE} {INDEX | KEY} [FOR {JOIN | ORDER BY | GROUP BY}]
-// (names). The planner chooses indexes itself, so they are ignored.
-func (p *Parser) skipIndexHints() error {
+// (names), recorded in ref.IndexHints. The planner chooses indexes
+// itself.
+func (p *Parser) skipIndexHints(ref *TableRef) error {
 	for {
 		cur := p.current()
 		isHint := cur.Type == TokenUse || cur.Type == TokenIgnore || isKeywordIdentifier(cur, "FORCE")
 		if !isHint || (p.peek().Type != TokenIndex && p.peek().Type != TokenKey) {
 			return nil
 		}
+		hint := IndexHintClause{Kind: strings.ToUpper(cur.Literal)}
 		p.advance()
 		p.advance()
 		if p.match(TokenFor) {
 			switch {
 			case p.match(TokenJoin):
+				hint.For = "JOIN"
 			case p.current().Type == TokenOrder || p.current().Type == TokenGroup:
+				hint.For = strings.ToUpper(p.current().Literal) + " BY"
 				p.advance()
 				if _, err := p.expect(TokenBy); err != nil {
 					return err
@@ -224,9 +279,13 @@ func (p *Parser) skipIndexHints() error {
 			if p.current().Type == TokenEOF {
 				return fmt.Errorf("unterminated index hint")
 			}
+			if p.current().Type != TokenComma {
+				hint.Names = append(hint.Names, p.current().Literal)
+			}
 			p.advance()
 		}
 		p.advance()
+		ref.IndexHints = append(ref.IndexHints, hint)
 	}
 }
 
@@ -274,6 +333,48 @@ func (p *Parser) parseSelectLockingClause() (*SelectLockingClause, error) {
 	}
 
 	return locking, nil
+}
+
+// lockingTargetError refuses a FOR UPDATE/SHARE OF name that is no
+// table of the query block (its alias when it has one; MySQL's 3568) or
+// that is named twice (3569). Blocks with parenthesized joins are not
+// checked.
+func lockingTargetError(stmt *SelectStmt) error {
+	if stmt.Locking == nil || len(stmt.Locking.Targets) == 0 {
+		return nil
+	}
+	names := map[string]bool{}
+	refs := []*TableRef{stmt.From}
+	for _, j := range stmt.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	for _, r := range refs {
+		if r == nil || r.JoinGroup != nil {
+			return nil
+		}
+		name := r.Alias
+		if name == "" {
+			name = r.Name
+		}
+		names[name] = true
+	}
+	seen := map[string]bool{}
+	for _, target := range stmt.Locking.Targets {
+		name := target
+		if i := strings.LastIndexByte(name, '.'); i >= 0 {
+			name = name[i+1:]
+		}
+		if !names[name] {
+			return fmt.Errorf("Unresolved table name `%s` in locking clause.", name) //nolint:staticcheck // MySQL's message (3568)
+		}
+		if seen[name] {
+			return fmt.Errorf("Table `%s` appears in multiple locking clauses.", name) //nolint:staticcheck // MySQL's message (3569)
+		}
+		seen[name] = true
+	}
+	return nil
 }
 
 func (p *Parser) parseSelectLockingTargets() ([]string, error) {
@@ -357,6 +458,24 @@ func (p *Parser) parseSelectListWithText() ([]Expression, []string, error) {
 // expr parsed from tokens [from, to): its text as written (a string
 // literal's value), or "" when the item is aliased, a column reference or a
 // star, or its tokens do not map to the input.
+// introducedHex reports the token at i written as an introduced hex or
+// bit literal (_binary X'41', _utf8mb4 0x41).
+func (p *Parser) introducedHex(i int) bool {
+	if p.input == "" || i >= len(p.tokens) {
+		return false
+	}
+	t := p.tokens[i]
+	if t.Introducer == "" || t.End <= t.Pos || t.End > len(p.input) {
+		return false
+	}
+	rest := strings.TrimLeft(p.input[t.Pos+len(t.Introducer):t.End], " \t\r\n")
+	if len(rest) < 2 {
+		return false
+	}
+	c0, c1 := rest[0]|0x20, rest[1]|0x20
+	return (c0 == 'x' || c0 == 'b') && rest[1] == '\'' || rest[0] == '0' && (c1 == 'x' || c1 == 'b')
+}
+
 func (p *Parser) selectItemText(expr Expression, from, to int) string {
 	switch e := expr.(type) {
 	case *Identifier:
@@ -371,8 +490,11 @@ func (p *Parser) selectItemText(expr Expression, from, to int) string {
 	case *AliasExpr, *QualifiedIdentifier, *StarExpr:
 		return ""
 	case *StringLiteral:
-		if to == from+1 && !e.Hex { // X'41' is named as written
+		if to == from+1 && !e.Hex && !p.introducedHex(from) { // X'41' and _binary X'41' are named as written
 			return e.Value
+		}
+		if !e.Hex && to > from+1 && to <= len(p.tokens) && p.adjacentStrings(from, to) {
+			return p.tokens[from].Literal // 'a' 'b' is named a, as MySQL names it
 		}
 	}
 	if p.input == "" || to <= from || to > len(p.tokens) {
@@ -713,7 +835,7 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 		return nil, err
 	}
 
-	if err := p.skipIndexHints(); err != nil {
+	if err := p.skipIndexHints(ref); err != nil {
 		return nil, err
 	}
 	// Alias?
@@ -743,7 +865,7 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	if err := p.parseTableIndexHint(ref); err != nil {
 		return nil, err
 	}
-	if err := p.skipIndexHints(); err != nil {
+	if err := p.skipIndexHints(ref); err != nil {
 		return nil, err
 	}
 
@@ -1076,7 +1198,17 @@ func uniqueTableNames(stmt *SelectStmt) error {
 		return nil
 	}
 	seen := make(map[string]bool, len(stmt.Joins)+1)
+	derived := map[string]bool{}
 	check := func(ref *TableRef) error {
+		if ref != nil && (ref.Subquery != nil || ref.SubqueryStmt != nil) && ref.JoinGroup == nil && ref.Alias != "" {
+			// MySQL accepts a derived table named like a table, not two
+			// derived tables of one name.
+			if derived[ref.Alias] {
+				return fmt.Errorf("Not unique table/alias: '%s'", ref.Alias) //nolint:staticcheck // MySQL's message (1066)
+			}
+			derived[ref.Alias] = true
+			return nil
+		}
 		if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil {
 			return nil // MySQL accepts a derived table named like a table
 		}
@@ -1232,6 +1364,9 @@ func (p *Parser) parseWindowExpr(funcName string, args []Expression, filter Expr
 			return nil, err
 		}
 		windowExpr.Frame = frame
+		if err := frameBoundsError(frame); err != nil {
+			return nil, err
+		}
 		if frame.Mode == "ROWS" && (frameFractional(frame.Start) || frameFractional(frame.End)) {
 			return nil, fmt.Errorf("Window '<unnamed window>': frame start or end is negative, NULL or of non-integral type") //nolint:staticcheck // MySQL's message (3586)
 		}
@@ -1245,6 +1380,28 @@ func (p *Parser) parseWindowExpr(funcName string, args []Expression, filter Expr
 	}
 
 	return windowExpr, nil
+}
+
+// frameBoundsError is MySQL's check of a frame's bounds: 3584 for a
+// start at UNBOUNDED FOLLOWING, 3585 for an end at UNBOUNDED PRECEDING
+// and 3586 for an end before the start's side (CURRENT ROW AND 1
+// PRECEDING); two offsets on one side may cross (an empty frame).
+func frameBoundsError(f *WindowFrame) error {
+	if f.Start == nil || f.End == nil {
+		return nil
+	}
+	if f.Start.Type == "UNBOUNDED_FOLLOWING" {
+		return fmt.Errorf("Window '<unnamed window>': frame start cannot be UNBOUNDED FOLLOWING.") //nolint:staticcheck // MySQL's message (3584)
+	}
+	if f.End.Type == "UNBOUNDED_PRECEDING" {
+		return fmt.Errorf("Window '<unnamed window>': frame end cannot be UNBOUNDED PRECEDING.") //nolint:staticcheck // MySQL's message (3585)
+	}
+	side := map[string]int{"UNBOUNDED_PRECEDING": 0, "PRECEDING": 1, "CURRENT_ROW": 2, "FOLLOWING": 3, "UNBOUNDED_FOLLOWING": 4}
+	s, e := side[f.Start.Type], side[f.End.Type]
+	if e < s {
+		return fmt.Errorf("Window '<unnamed window>': frame start or end is negative, NULL or of non-integral type") //nolint:staticcheck // MySQL's message (3586)
+	}
+	return nil
 }
 
 func frameFractional(b *WindowFrameBound) bool {
@@ -1280,10 +1437,19 @@ func (p *Parser) parseWindowFrame() (*WindowFrame, error) {
 		}
 		frame.End = end
 	} else {
-		// Single bound form: "ROWS <bound>" means start..CURRENT ROW.
+		// Single bound form: "ROWS <bound>" means start..CURRENT ROW; a
+		// FOLLOWING start is a syntax error in MySQL's grammar.
+		boundPos := p.pos
 		start, err := p.parseWindowFrameBound()
 		if err != nil {
 			return nil, err
+		}
+		if start.Type == "FOLLOWING" || start.Type == "UNBOUNDED_FOLLOWING" {
+			at := p.pos - 1
+			if at < boundPos {
+				at = boundPos
+			}
+			return nil, syntaxErrorAt(fmt.Errorf("syntax error: a frame of one bound cannot start FOLLOWING"), p.input, p.tokens[at])
 		}
 		frame.Start = start
 		frame.End = &WindowFrameBound{Type: "CURRENT_ROW"}
@@ -1347,20 +1513,65 @@ func (p *Parser) parseWindowFrameBound() (*WindowFrameBound, error) {
 	case strings.EqualFold(p.current().Literal, "INTERVAL") && p.current().Type != TokenString:
 		// RANGE BETWEEN INTERVAL n unit PRECEDING ... over a temporal key.
 		p.advance()
+		if p.current().Type == TokenMinus && p.peek().Type == TokenNumber {
+			return nil, fmt.Errorf("Window '<unnamed window>': frame start or end is negative, NULL or of non-integral type") //nolint:staticcheck // MySQL's message (3586)
+		}
 		lit := p.current()
 		if lit.Type != TokenNumber && lit.Type != TokenString {
 			return nil, fmt.Errorf("expected a number after INTERVAL in a window frame")
 		}
-		offset, err := strconv.Atoi(strings.TrimSpace(lit.Literal))
-		if err != nil || offset < 0 {
-			return nil, fmt.Errorf("invalid frame interval: %s", lit.Literal)
-		}
 		p.advance()
 		unit := strings.ToUpper(p.current().Literal)
-		switch unit {
-		case "MICROSECOND", "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR":
-		default:
-			return nil, fmt.Errorf("unsupported window frame interval unit %s", p.current().Literal)
+		var offset int
+		if IsCompoundIntervalUnit(unit) {
+			// INTERVAL '1 1' DAY_HOUR: a compound amount is a number of
+			// months (YEAR_MONTH) or of microseconds.
+			months, micros, ok := compoundInterval(lit.Literal, unit)
+			if !ok || months < 0 || micros < 0 {
+				return nil, fmt.Errorf("invalid frame interval: %s", lit.Literal)
+			}
+			if unit == "YEAR_MONTH" {
+				offset, unit = int(months), "MONTH"
+			} else {
+				offset, unit = int(micros), "MICROSECOND"
+			}
+		} else {
+			switch unit {
+			case "MICROSECOND", "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR":
+			default:
+				return nil, fmt.Errorf("unsupported window frame interval unit %s", p.current().Literal)
+			}
+			text := strings.TrimSpace(lit.Literal)
+			if lit.Type == TokenString {
+				// A string amount is its leading integer: '1.5' HOUR is
+				// one hour, as INTERVAL reads it.
+				end := 0
+				for end < len(text) && text[end] >= '0' && text[end] <= '9' {
+					end++
+				}
+				text = text[:end]
+			}
+			n, err := strconv.Atoi(text)
+			if err != nil {
+				f, ferr := strconv.ParseFloat(text, 64)
+				if ferr != nil || f < 0 || math.IsInf(f, 0) || f > 1<<53 {
+					return nil, fmt.Errorf("invalid frame interval: %s", lit.Literal)
+				}
+				switch {
+				case unit == "SECOND" && !strings.ContainsAny(text, "eE"):
+					// A fractional SECOND keeps its fraction (1.5
+					// SECOND is 1,500,000 microseconds).
+					n, unit = int(math.Round(f*1e6)), "MICROSECOND"
+				case strings.ContainsAny(text, "eE"):
+					n = int(math.RoundToEven(f)) // a DOUBLE amount
+				default:
+					n = int(math.Round(f)) // 1.5 HOUR is two hours
+				}
+			}
+			if n < 0 {
+				return nil, fmt.Errorf("invalid frame interval: %s", lit.Literal)
+			}
+			offset = n
 		}
 		p.advance()
 		if p.match(TokenPreceding) {
@@ -1379,7 +1590,9 @@ func (p *Parser) parseInsert() (*InsertStmt, error) {
 	stmt := &InsertStmt{}
 	p.advance() // consume INSERT
 
-	p.consumeMySQLInsertModifiers()
+	if p.consumeMySQLInsertModifiers() {
+		stmt.Delayed = "INSERT"
+	}
 
 	// Check for SQLite-style INSERT OR conflict actions.
 	if p.current().Type == TokenOr {
@@ -1404,7 +1617,9 @@ func (p *Parser) parseInsert() (*InsertStmt, error) {
 		stmt.ConflictAction = ConflictIgnore
 		p.advance() // consume MySQL INSERT IGNORE
 	}
-	p.consumeMySQLInsertModifiers()
+	if p.consumeMySQLInsertModifiers() {
+		stmt.Delayed = "INSERT"
+	}
 
 	// INTO is optional in MySQL (INSERT t1 VALUES (1)).
 	return p.parseInsertTargetAndSource(stmt, false)
@@ -1415,20 +1630,61 @@ func (p *Parser) parseInsert() (*InsertStmt, error) {
 func (p *Parser) parseReplace() (*InsertStmt, error) {
 	stmt := &InsertStmt{ConflictAction: ConflictReplace}
 	p.advance() // consume REPLACE
-	p.consumeMySQLReplaceModifiers()
+	if p.consumeMySQLReplaceModifiers() {
+		stmt.Delayed = "REPLACE"
+	}
 	return p.parseInsertTargetAndSource(stmt, false)
 }
 
-func (p *Parser) consumeMySQLInsertModifiers() {
+// consumeMySQLInsertModifiers skips LOW_PRIORITY, HIGH_PRIORITY and
+// DELAYED, reporting DELAYED.
+func (p *Parser) consumeMySQLInsertModifiers() (delayed bool) {
 	for isMySQLInsertModifier(p.current()) {
+		delayed = delayed || toUpperFast(p.current().Literal) == "DELAYED"
 		p.advance()
+	}
+	return delayed
+}
+
+// parseInsertColumnList parses an INSERT's column list, whose names may
+// be qualified by the table (t.c, db.t.c) as MySQL allows; another
+// qualifier is MySQL's 1054.
+func (p *Parser) parseInsertColumnList(table string) ([]string, error) {
+	var ids []string
+	for {
+		tok := p.current()
+		if !(tok.Type == TokenIdentifier || (tok.Literal != "" && tok.Type != TokenEOF && tok.Type != TokenRParen && tok.Type != TokenComma)) {
+			return nil, fmt.Errorf("expected IDENTIFIER, got %s", tok.Literal)
+		}
+		parts := []string{tok.Literal}
+		p.advance()
+		for len(parts) < 3 && p.current().Type == TokenDot && p.peek().Literal != "" && p.peek().Type != TokenEOF {
+			p.advance()
+			parts = append(parts, p.current().Literal)
+			p.advance()
+		}
+		if len(parts) > 1 {
+			name := table
+			if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+				name = name[dot+1:]
+			}
+			if parts[len(parts)-2] != name {
+				return nil, fmt.Errorf("Unknown column '%s' in 'field list'", strings.Join(parts, ".")) //nolint:staticcheck // MySQL's message (1054)
+			}
+		}
+		ids = append(ids, parts[len(parts)-1])
+		if !p.match(TokenComma) {
+			return ids, nil
+		}
 	}
 }
 
-func (p *Parser) consumeMySQLReplaceModifiers() {
+func (p *Parser) consumeMySQLReplaceModifiers() (delayed bool) {
 	for isMySQLReplaceModifier(p.current()) {
+		delayed = delayed || toUpperFast(p.current().Literal) == "DELAYED"
 		p.advance()
 	}
+	return delayed
 }
 
 func isMySQLInsertModifier(tok Token) bool {
@@ -1511,7 +1767,7 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 		// Subquery after column list: (col1, col2) SELECT ...
 		p.advance()
 		if p.current().Type != TokenRParen { // () lists no columns (MySQL)
-			columns, err := p.parseIdentifierList()
+			columns, err := p.parseInsertColumnList(stmt.Table)
 			if err != nil {
 				return nil, err
 			}
@@ -2546,7 +2802,14 @@ func (p *Parser) parseWithCTE() (*SelectStmtWithCTE, error) {
 			return nil, err
 		}
 
-		query, err := p.parseSelect()
+		// A body may start with a parenthesized query: WITH w AS ((SELECT
+		// ... LIMIT 3) UNION SELECT ...).
+		var query *SelectStmt
+		if p.current().Type == TokenLParen && p.isParenthesizedQuery() {
+			query, err = p.parseParenthesizedQuery()
+		} else {
+			query, err = p.parseSelect()
+		}
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse CTE query: %w", err)
 		}
@@ -2562,6 +2825,14 @@ func (p *Parser) parseWithCTE() (*SelectStmtWithCTE, error) {
 
 		if _, err := p.expect(TokenRParen); err != nil {
 			return nil, err
+		}
+		for _, prev := range stmt.CTEs {
+			if prev.Name == cte.Name {
+				return nil, fmt.Errorf("Not unique table/alias: '%s'", cte.Name) //nolint:staticcheck // MySQL's message (1066)
+			}
+		}
+		if n, ok := queryColumnCount(cteQuery); ok && len(cte.Columns) > 0 && n != len(cte.Columns) && !(stmt.IsRecursive && readsTableNamed(cteQuery, cte.Name)) {
+			return nil, errColumnListCount // WITH c(a, b) AS (SELECT 1): MySQL's 1353
 		}
 
 		stmt.CTEs = append(stmt.CTEs, cte)
@@ -2616,7 +2887,33 @@ func (p *Parser) parseWithCTE() (*SelectStmtWithCTE, error) {
 // parseShow parses SHOW TABLES, SHOW CREATE TABLE, SHOW DATABASES, SHOW COLUMNS FROM
 func (p *Parser) parseShow() (Statement, error) {
 	p.advance() // consume SHOW
+	if isKeywordIdentifier(p.current(), "EXTENDED") {
+		// SHOW EXTENDED [FULL] COLUMNS|FIELDS|TABLES / INDEX|INDEXES|KEYS
+		// (EXTENDED TABLES adds MySQL's hidden temporary tables, none here).
+		next := toUpperFast(p.peek().Literal)
+		if next == "FULL" || next == "COLUMNS" || next == "FIELDS" || next == "TABLES" || next == "INDEX" || next == "INDEXES" || next == "KEYS" {
+			p.advance()
+			stmt, err := p.parseShowRest()
+			if err != nil {
+				return nil, err
+			}
+			switch s := stmt.(type) {
+			case *ShowColumnsStmt:
+				s.Extended = true
+			case *ShowIndexStmt:
+				s.Extended = true
+			case *ShowTablesStmt:
+			default:
+				return nil, syntaxErrorAt(fmt.Errorf("unexpected SHOW EXTENDED form"), p.input, p.current())
+			}
+			return stmt, nil
+		}
+	}
+	return p.parseShowRest()
+}
 
+// parseShowRest parses SHOW after the SHOW keyword (and EXTENDED).
+func (p *Parser) parseShowRest() (Statement, error) {
 	full := false
 	if p.current().Type == TokenFull || isKeywordIdentifier(p.current(), "FULL") {
 		full = true
@@ -2682,8 +2979,9 @@ func (p *Parser) parseShow() (Statement, error) {
 			return nil, fmt.Errorf("expected TABLE, VIEW, DATABASE, TRIGGER or PROCEDURE after SHOW CREATE")
 		}
 		p.advance()
+		ifNotExists := false
 		if kind == "DATABASE" && p.current().Type == TokenIf {
-			p.parseIfNotExists()
+			ifNotExists = p.parseIfNotExists()
 		}
 		tok := p.current()
 		if tok.Type != TokenEOF && tok.Type != TokenSemicolon {
@@ -2694,7 +2992,7 @@ func (p *Parser) parseShow() (Statement, error) {
 				name = p.current().Literal
 				p.advance()
 			}
-			return &ShowCreateTableStmt{Table: name, Kind: kind}, nil
+			return &ShowCreateTableStmt{Table: name, Kind: kind, IfNotExists: ifNotExists}, nil
 		}
 		return nil, fmt.Errorf("expected a name after SHOW CREATE")
 
@@ -2782,14 +3080,17 @@ func (p *Parser) parseShow() (Statement, error) {
 			p.advance()
 		}
 		switch upperVar {
-		case "VARIABLES", "STATUS", "WARNINGS", "ERRORS", "ENGINES", "COLLATION", "PROCESSLIST", "EVENTS":
-		case "TRIGGERS":
+		case "VARIABLES", "STATUS", "WARNINGS", "ERRORS", "ENGINES", "COLLATION", "PROCESSLIST":
+		case "TRIGGERS", "EVENTS":
 			// SHOW TRIGGERS [FROM db]: one database.
 			if p.current().Type == TokenFrom || p.current().Type == TokenIn {
 				p.advance()
 				p.advance()
 			}
 		case "FUNCTION":
+			if isKeywordIdentifier(p.current(), "CODE") {
+				return nil, p.showRoutineCode()
+			}
 			if !isKeywordIdentifier(p.current(), "STATUS") {
 				return nil, fmt.Errorf("expected STATUS after SHOW %s", varName)
 			}
@@ -2806,7 +3107,14 @@ func (p *Parser) parseShow() (Statement, error) {
 				p.advance()
 			}
 			upperVar = "OPEN TABLES"
-		case "PRIVILEGES", "PLUGINS", "PROFILES", "PROFILE":
+		case "PRIVILEGES", "PLUGINS", "PROFILES", "PROFILE", "REPLICAS":
+		case "STORAGE":
+			// SHOW STORAGE ENGINES is SHOW ENGINES.
+			if !isKeywordIdentifier(p.current(), "ENGINES") {
+				return nil, fmt.Errorf("expected ENGINES after SHOW STORAGE")
+			}
+			p.advance()
+			upperVar = "ENGINES"
 		case "ENGINE":
 			// SHOW ENGINE name STATUS|MUTEX (monitoring tools)
 			p.advance() // the engine name
@@ -2883,6 +3191,14 @@ func (p *Parser) parseShow() (Statement, error) {
 			return stmt, nil
 		}
 		switch upperVar {
+		case "PROCESSLIST", "PRIVILEGES", "PLUGINS", "PROFILES", "BINARY LOGS", "ENGINE STATUS", "ENGINE MUTEX":
+			// MySQL's grammar has nothing after these (no LIKE or WHERE).
+			if t := p.current(); t.Type != TokenSemicolon && t.Type != TokenEOF {
+				return nil, syntaxErrorAt(fmt.Errorf("unexpected token: %s", t.Literal), p.input, t)
+			}
+			return stmt, nil
+		}
+		switch upperVar {
 		case "WARNINGS", "ERRORS", "PROCESSLIST", "MASTER STATUS", "REPLICA STATUS", "SLAVE STATUS", "BINARY LOGS", "PRIVILEGES", "PLUGINS", "BINLOG EVENTS",
 			"PROFILES", "PROFILE", "ENGINE STATUS", "ENGINE MUTEX":
 			// The rest is not read.
@@ -2898,6 +3214,9 @@ func (p *Parser) parseShow() (Statement, error) {
 	case TokenProcedure:
 		// SHOW PROCEDURE STATUS [LIKE | WHERE]
 		p.advance()
+		if isKeywordIdentifier(p.current(), "CODE") {
+			return nil, p.showRoutineCode()
+		}
 		if !isKeywordIdentifier(p.current(), "STATUS") {
 			return nil, fmt.Errorf("expected STATUS after SHOW PROCEDURE")
 		}
@@ -3019,6 +3338,81 @@ func (p *Parser) parseExplain() (Statement, error) {
 	return &ExplainStmt{Statement: innerStmt, Format: format, Analyze: analyze}, nil
 }
 
+// checkTransactionCharacteristics checks SET [scope] TRANSACTION's
+// characteristics (tokens from start to the current one) against MySQL's
+// grammar: ISOLATION LEVEL level, READ WRITE or READ ONLY, comma
+// separated, at most one isolation level and one access mode (1064 at
+// the first token that breaks it).
+func (p *Parser) checkTransactionCharacteristics(start int) error {
+	toks := p.tokens[start:p.pos]
+	word := func(i int) string {
+		if i >= len(toks) || toks[i].Quoted || toks[i].Type == TokenString {
+			return ""
+		}
+		return strings.ToUpper(toks[i].Literal)
+	}
+	i := 0
+	switch word(0) {
+	case "GLOBAL", "SESSION", "LOCAL", "PERSIST", "PERSIST_ONLY":
+		i++
+	}
+	if word(i) != "TRANSACTION" {
+		return nil
+	}
+	i++
+	fail := func(at int) error {
+		tok := Token{Type: TokenEOF}
+		if at < len(toks) {
+			tok = toks[at]
+		}
+		return syntaxErrorAt(errors.New("invalid SET TRANSACTION characteristics"), p.input, tok)
+	}
+	isolation, access := false, false
+	for {
+		switch word(i) {
+		case "ISOLATION":
+			if isolation || word(i+1) != "LEVEL" {
+				return fail(i)
+			}
+			isolation = true
+			switch word(i + 2) {
+			case "SERIALIZABLE":
+				i += 3
+			case "READ":
+				if w := word(i + 3); w != "COMMITTED" && w != "UNCOMMITTED" {
+					return fail(i + 3)
+				}
+				i += 4
+			case "REPEATABLE":
+				if word(i+3) != "READ" {
+					return fail(i + 3)
+				}
+				i += 4
+			default:
+				return fail(i + 2)
+			}
+		case "READ":
+			if access {
+				return fail(i)
+			}
+			if w := word(i + 1); w != "ONLY" && w != "WRITE" {
+				return fail(i + 1)
+			}
+			access = true
+			i += 2
+		default:
+			return fail(i)
+		}
+		if i >= len(toks) {
+			return nil
+		}
+		if toks[i].Type != TokenComma {
+			return fail(i)
+		}
+		i++
+	}
+}
+
 // parseSetVar parses SET <variable> = <value> (for MySQL compatibility)
 func (p *Parser) parseSetVar() (Statement, error) {
 	p.advance() // consume SET
@@ -3042,6 +3436,9 @@ func (p *Parser) parseSetVar() (Statement, error) {
 	varName := strings.Join(varParts, " ")
 
 	if p.current().Type != TokenEq {
+		if err := p.checkTransactionCharacteristics(start); err != nil {
+			return nil, err
+		}
 		return &SetVarStmt{Variable: varName, Value: ""}, nil
 	}
 
@@ -3065,6 +3462,12 @@ func setTokenText(tok Token) string {
 	return tok.Literal
 }
 
+// joinSetName joins a SET target's tokens with spaces, but a qualified
+// name's period without them (NEW.note, as MySQL's 1193 writes it).
+func joinSetName(parts []string) string {
+	return strings.ReplaceAll(strings.Join(parts, " "), " . ", ".")
+}
+
 // parseSetAssignments parses `name = expression [, ...]` up to the end of
 // the statement, or returns nil when the SET has another form.
 func (p *Parser) parseSetAssignments() []*SetAssignment {
@@ -3084,7 +3487,7 @@ func (p *Parser) parseSetAssignments() []*SetAssignment {
 		if err != nil {
 			return nil
 		}
-		out = append(out, &SetAssignment{Name: strings.Join(name, " "), Value: value})
+		out = append(out, &SetAssignment{Name: joinSetName(name), Value: value})
 		if !p.match(TokenComma) {
 			break
 		}
@@ -3110,16 +3513,25 @@ func (p *Parser) parseUnion(left Statement) (Statement, error) {
 // legal after the final SELECT of a set-operation chain: an operand followed
 // by another set operation must not carry its own ORDER BY (the parser
 // previously accepted it and the executor silently dropped it — only the
-// chain-level ORDER BY is applied).
+// chain-level ORDER BY is applied). LIMIT and OFFSET are refused the
+// same way, as MySQL's grammar refuses them (SELECT a FROM t LIMIT 1
+// UNION SELECT 3 is 1064; the branch's limit was applied): a branch
+// needing them is parenthesized.
 func rejectMidChainOrderBy(operand Statement) error {
 	switch s := operand.(type) {
 	case *SelectStmt:
 		if len(s.OrderBy) > 0 {
 			return fmt.Errorf("ORDER BY must appear after the final SELECT in a set operation")
 		}
+		if s.Limit != nil || s.Offset != nil {
+			return fmt.Errorf("LIMIT must appear after the final SELECT in a set operation")
+		}
 	case *UnionStmt:
 		if len(s.OrderBy) > 0 {
 			return fmt.Errorf("ORDER BY must appear after the final SELECT in a set operation")
+		}
+		if s.Limit != nil || s.Offset != nil {
+			return fmt.Errorf("LIMIT must appear after the final SELECT in a set operation")
 		}
 	}
 	return nil
@@ -3274,6 +3686,8 @@ func (p *Parser) foldSetOp(left Statement, right Statement, op SetOpType, all bo
 		All:   all,
 		Op:    op,
 	}
+	markSetOpBranchItems(left)
+	markSetOpBranchItems(right)
 	switch r := right.(type) {
 	case *SelectStmt:
 		if r.OrderBy != nil {
@@ -3542,6 +3956,13 @@ func (p *Parser) parseParenthesizedQuery() (*SelectStmt, error) {
 	if err := p.parseOrderLimitOffset(wrapper); err != nil {
 		return nil, err
 	}
+	// (SELECT ...) INTO @v: placeInto refuses it where MySQL does (3954).
+	if p.current().Type == TokenInto {
+		p.advance()
+		if err := p.parseSelectInto(wrapper); err != nil {
+			return nil, err
+		}
+	}
 	return wrapper, nil
 }
 
@@ -3581,6 +4002,35 @@ func (p *Parser) parseColumnNameList() ([]string, error) {
 		return nil, err
 	}
 	return names, nil
+}
+
+// readsTableNamed reports whether q reads a table named name.
+func readsTableNamed(q Statement, name string) bool {
+	for _, t := range TablesReadBy(q) {
+		if strings.EqualFold(t, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// queryColumnCount is the number of columns q's select list names (its
+// first branch's for a set operation); ok is false with a *.
+func queryColumnCount(q Statement) (int, bool) {
+	switch s := q.(type) {
+	case *SelectStmtWithCTE:
+		return queryColumnCount(s.Select)
+	case *UnionStmt:
+		return queryColumnCount(s.Left)
+	case *SelectStmt:
+		for _, c := range s.Columns {
+			if _, star := c.(*StarExpr); star {
+				return 0, false
+			}
+		}
+		return len(s.Columns), true
+	}
+	return 0, false
 }
 
 // errColumnListCount is MySQL's 1353.
@@ -3641,13 +4091,18 @@ func (p *Parser) parseValuesStatement() (*SelectStmt, error) {
 		return nil, err
 	}
 	var body Statement
-	width := -1
+	width, rows := -1, 0
 	for {
-		if p.current().Type == TokenRow {
-			p.advance()
+		// Every row is ROW(...): MySQL's table value constructor takes no
+		// bare (...) lists.
+		if _, err := p.expect(TokenRow); err != nil {
+			return nil, syntaxErrorAt(err, p.input, p.current())
 		}
 		if _, err := p.expect(TokenLParen); err != nil {
 			return nil, err
+		}
+		if p.current().Type == TokenRParen {
+			return nil, fmt.Errorf("Each row of a VALUES clause must have at least one column, unless when used as source in an INSERT statement.") //nolint:staticcheck // MySQL's message (3942)
 		}
 		values, err := p.parseExpressionList()
 		if err != nil {
@@ -3656,8 +4111,9 @@ func (p *Parser) parseValuesStatement() (*SelectStmt, error) {
 		if _, err := p.expect(TokenRParen); err != nil {
 			return nil, err
 		}
+		rows++
 		if width >= 0 && len(values) != width {
-			return nil, fmt.Errorf("Column count doesn't match value count at row 2") //nolint:staticcheck // MySQL's message (1136)
+			return nil, fmt.Errorf("Column count doesn't match value count at row %d", rows) //nolint:staticcheck // MySQL's message (1136)
 		}
 		width = len(values)
 		row := &SelectStmt{Columns: values}
@@ -3744,4 +4200,51 @@ func resolveDeleteUsingTarget(stmt *DeleteStmt) {
 		stmt.Using = append(stmt.Using[:i:i], stmt.Using[i+1:]...)
 		return
 	}
+}
+
+// showRoutineCode parses SHOW PROCEDURE|FUNCTION CODE name (the current
+// token is CODE), which MySQL release builds refuse with 1289.
+func (p *Parser) showRoutineCode() error {
+	p.advance() // CODE
+	if _, err := p.expect(TokenIdentifier); err != nil {
+		return err
+	}
+	if p.match(TokenDot) {
+		if _, err := p.expect(TokenIdentifier); err != nil {
+			return err
+		}
+	}
+	if t := p.current(); t.Type != TokenEOF && t.Type != TokenSemicolon {
+		return syntaxErrorAt(fmt.Errorf("unexpected %s", t.Literal), p.input, t)
+	}
+	return errors.New("The 'SHOW PROCEDURE|FUNCTION CODE' feature is disabled; you need MySQL built with '--with-debug' to have it working") //nolint:staticcheck // MySQL's message (1289)
+}
+
+// nameCastItems gives a CAST that is a whole select item its item name
+// (CastExpr.ItemName: the alias, else the text), which MySQL's warnings
+// for it name.
+func nameCastItems(columns []Expression, texts []string) {
+	for i, col := range columns {
+		switch x := col.(type) {
+		case *CastExpr:
+			if i < len(texts) {
+				x.ItemName = texts[i]
+			}
+		case *AliasExpr:
+			if c, ok := x.Expr.(*CastExpr); ok {
+				c.ItemName = x.Alias
+			}
+		}
+	}
+}
+
+// adjacentStrings reports tokens [from, to) that are all string tokens:
+// adjacent literals MySQL concatenates.
+func (p *Parser) adjacentStrings(from, to int) bool {
+	for i := from; i < to; i++ {
+		if p.tokens[i].Type != TokenString {
+			return false
+		}
+	}
+	return true
 }

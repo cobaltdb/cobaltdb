@@ -76,7 +76,7 @@ func loadUCAFolds() {
 	if err != nil {
 		return
 	}
-	raw, err := io.ReadAll(r)
+	raw, err := io.ReadAll(r) // #nosec G110 -- embedded collation data
 	if err != nil {
 		return
 	}

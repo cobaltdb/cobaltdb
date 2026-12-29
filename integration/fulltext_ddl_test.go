@@ -73,7 +73,7 @@ func TestFullTextIndexesFollowDDL(t *testing.T) {
 	} {
 		mustExec(t, db, ctx, s)
 	}
-	want := "dd|CREATE TABLE `dd` (\n  `id` int NOT NULL,\n  `content` text,\n  PRIMARY KEY (`id`),\n  FULLTEXT KEY `body` (`content`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+	want := "dd|CREATE TABLE `dd` (\n  `id` int NOT NULL,\n  `content` text,\n  PRIMARY KEY (`id`),\n  FULLTEXT KEY `body` (`content`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
 	if got := rowsToStr(t, db, ctx, "SHOW CREATE TABLE dd"); got != want {
 		t.Errorf("before reopen:\n%s\nwant\n%s", got, want)
 	}

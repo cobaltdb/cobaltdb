@@ -9,14 +9,15 @@ import (
 // that query.Parse reads the same way: a "double-quoted" string becomes a
 // single-quoted one (DoubleQuotedStrings), || becomes OR (PipesAsOr), a
 // string with backslashes is escaped again (NoBackslashEscapes), and
-// GROUP_CONCAT(a, b) gets SEPARATOR ',' (MySQLGroupConcat). The stored
+// GROUP_CONCAT(a, b) gets SEPARATOR ',' (MySQLGroupConcat), and the type
+// REAL is FLOAT (RealAsFloat). The stored
 // text of views, triggers, stored programs and event bodies is parsed
 // again with query.Parse when a database opens or an event runs, so text
 // a MySQL session wrote ("abc", 1 || 0) failed or changed meaning after a
 // restart. Text that needs no change, or does not tokenize, is returned
 // as given.
 func EngineDialectText(sql string, opts ParseOptions) string {
-	if !opts.DoubleQuotedStrings && !opts.PipesAsOr && !opts.NoBackslashEscapes && !opts.MySQLGroupConcat {
+	if !opts.DoubleQuotedStrings && !opts.PipesAsOr && !opts.NoBackslashEscapes && !opts.MySQLGroupConcat && !opts.RealAsFloat {
 		return sql
 	}
 	tokens, err := tokenize(sql, opts.NoBackslashEscapes)
@@ -56,6 +57,8 @@ func EngineDialectText(sql string, opts ParseOptions) string {
 					replace(t, text[:q]+engineStringLiteral(t.Literal))
 				}
 			}
+		case opts.RealAsFloat && t.Type == TokenReal && strings.EqualFold(t.Literal, "REAL"):
+			replace(t, "FLOAT")
 		case opts.MySQLGroupConcat && t.Type == TokenIdentifier && !t.Quoted && strings.EqualFold(t.Literal, "GROUP_CONCAT"):
 			if pos, ok := twoArgumentGroupConcat(tokens, i); ok {
 				edits = append(edits, edit{pos, pos, " SEPARATOR ','"})

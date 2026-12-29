@@ -91,10 +91,11 @@ func TestGroupedAggregateWindowPrepareMetadata(t *testing.T) {
 			if want.typ != MySQLTypeNewDecimal {
 				continue
 			}
-			// Nullable, signed, a number (binary charset, no BINARY
-			// flag), as both pins send it.
-			if def.flags&(mysqlColumnFlagNotNull|mysqlColumnFlagUnsigned|mysqlColumnFlagBinary) != 0 || def.charset != mysqlCharsetBinary {
-				t.Errorf("prepare %s: column %q flags %#x charset %d, want nullable signed non-binary, charset 63", tc.sql, def.name, def.flags, def.charset)
+			// Nullable, signed, a number (binary charset). MySQL 8.4's
+			// prepare response flags it BINARY (0x80); the executed
+			// result, read from the window's temporary table, does not.
+			if def.flags&(mysqlColumnFlagNotNull|mysqlColumnFlagUnsigned) != 0 || def.flags&mysqlColumnFlagBinary == 0 || def.charset != mysqlCharsetBinary {
+				t.Errorf("prepare %s: column %q flags %#x charset %d, want nullable signed BINARY, charset 63", tc.sql, def.name, def.flags, def.charset)
 			}
 		}
 	}

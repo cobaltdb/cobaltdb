@@ -49,3 +49,33 @@ func TestFilesortTiesMatchMySQL(t *testing.T) {
 		}
 	}
 }
+
+// MySQL sorts a TEXT key like a VARCHAR one (std::sort past 16 rows,
+// nth_element under a LIMIT) but takes no bounded queue for a sort record
+// holding a TEXT or BLOB column, as key or as a column read; a primary
+// key <> v reads the ranges around v. The answers are MySQL 8.4's.
+func TestFilesortTiesTextKeysMatchMySQL(t *testing.T) {
+	db, ctx := mysqlWriteSession(t)
+	execAll(t, db, ctx,
+		"CREATE TABLE fsx (id INT PRIMARY KEY, t TEXT COLLATE utf8mb4_0900_ai_ci, c VARCHAR(4) COLLATE utf8mb4_0900_ai_ci)",
+		"INSERT INTO fsx WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 40) SELECT n, ELT(1 + (n * 7) % 4, NULL, 'a', 'b', 'A'), ELT(1 + (n * 5) % 3, NULL, 'b', 'a') FROM r")
+	for q, want := range map[string]string{
+		"SELECT id FROM fsx ORDER BY t LIMIT 3":               "12 28 16",
+		"SELECT id FROM fsx ORDER BY t LIMIT 13":              "40 20 24 16 28 12 32 36 4 8 25 21 23",
+		"SELECT id FROM fsx ORDER BY t":                       "40 20 24 16 28 12 32 8 36 4 33 35 31 29 37 27 25 39 23 21 1 19 3 17 15 5 13 11 7 9 2 38 6 34 10 30 14 26 18 22",
+		"SELECT id FROM fsx ORDER BY c LIMIT 5":               "15 9 3 12 6",
+		"SELECT id, t FROM fsx ORDER BY c LIMIT 5":            "30,b 33,A 18,b 12,<nil> 9,A",
+		"SELECT id FROM fsx WHERE id <> 5 ORDER BY t LIMIT 1": "12",
+		"SELECT id FROM fsx WHERE id <> 7 ORDER BY c LIMIT 2": "6 3",
+		// An ORDER BY of constants (a literal, or a literal select item
+		// by position or alias) is dropped: rows come in scan order.
+		"SELECT 'x' AS k, id FROM fsx WHERE id > 30 ORDER BY 1 LIMIT 3": "x,31 x,32 x,33",
+		"SELECT id FROM fsx WHERE id > 34 ORDER BY 'z', 2 + 2":          "35 36 37 38 39 40",
+		"SELECT 'x' AS k, id FROM fsx WHERE id > 30 ORDER BY k LIMIT 2": "x,31 x,32",
+		"SELECT '' AS k, t FROM fsx WHERE id < 5 ORDER BY 1 LIMIT 1":    ",A",
+	} {
+		if got := queryRowsText(t, db, ctx, q); got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+}

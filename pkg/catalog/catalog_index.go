@@ -40,6 +40,15 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 	if err != nil {
 		return err
 	}
+	if stmt.Unique && len(stmt.Columns) == 1 {
+		// A single-part unique index covers the column: MySQL drops its
+		// histogram.
+		defer func() {
+			if err == nil {
+				dropColumnHistogram(table, stmt.Columns[0])
+			}
+		}()
+	}
 
 	// Verify all index columns exist in the table; key parts take the
 	// column's declared spelling, as MySQL lists them.
@@ -50,6 +59,18 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 			return fmt.Errorf("column '%s' not found in table '%s'", colName, stmt.Table)
 		}
 		keyColumns[i] = table.Columns[ci].Name
+	}
+	if err := duplicateKeyPart(stmt.Columns); err != nil {
+		return err
+	}
+	if stmt.Unique && !stmt.Hidden && table.Partition != nil && updateSetSequential() {
+		names := partitionColumnNames(table.Partition)
+		if len(names) == 0 && table.Partition.Type == query.PartitionTypeKey {
+			names = table.PrimaryKey // KEY () partitions by the primary key
+		}
+		if !keyHoldsAll(keyColumns, names) {
+			return fmt.Errorf("A UNIQUE INDEX must include all columns in the table's partitioning function (prefixed columns are not considered).") //nolint:staticcheck // MySQL's message (1503)
+		}
 	}
 
 	if stmt.Spatial {
@@ -121,9 +142,15 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 	// base table (silent wrong results). Building under the exclusive lock keeps
 	// DDL and DML mutually exclusive, matching the documented "DDL blocks all
 	// DML" model, at the cost of blocking DML for the build duration.
-	tree := c.tableTrees[stmt.Table]
-	pendingWrites := c.pendingWritesForTable(stmt.Table)
-	if tree != nil {
+	// A partitioned table's rows are in its partition trees (it read the
+	// table's own tree, which holds none: the index stayed empty, and
+	// lookups through it missed every row written before it).
+	for _, treeName := range table.getPartitionTreeNames() {
+		tree := c.tableTrees[treeName]
+		if tree == nil {
+			continue
+		}
+		pendingWrites := c.pendingWritesForTable(treeName)
 		if err := c.populateIndexVisibleRowsLocked(indexTree, indexDef, table, tree, pendingWrites); err != nil {
 			delete(c.indexes, stmt.Index)
 			delete(c.indexTrees, stmt.Index)
@@ -749,7 +776,13 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 			if v == nil {
 				return nil, false, false, nil
 			}
-			vals = append(vals, v)
+			v, keep, usable := c.integerColumnInValue(tableName, ident.Name, v)
+			if !usable {
+				return nil, false, false, nil
+			}
+			if keep {
+				vals = append(vals, v)
+			}
 		}
 		return c.exactLookupValues(tableName, ident.Name, vals)
 	case *query.LikeExpr:
@@ -890,14 +923,16 @@ func (c *Catalog) pkLowerBoundKeys(tableName string, expr *query.BinaryExpr, arg
 // colName lies in [from, to], read from the table tree's sorted key set.
 // Integer keys are zero-padded to 20 characters, so they sort numerically
 // only when not negative: from must be >= 0. ok is false when the range
-// holds more than a quarter of the table (a scan is cheaper), for a
-// partitioned table, or when the tree keeps no sorted keys.
+// holds more than a quarter of the table (a scan is cheaper) or when the
+// tree keeps no sorted keys.
 // pkKeysNonNegative reports whether the table tree's smallest key is a
 // non-negative integer key (a negative one sorts before every other).
 func (c *Catalog) pkKeysNonNegative(tableName string) bool {
-	tree, ok := c.tableTreeForRead(tableName, c.tableTrees[tableName]).(interface {
-		KeysPage(from string, n int, desc bool) ([]string, error)
-	})
+	table := c.tables[tableName]
+	if table == nil {
+		return false
+	}
+	tree, ok := c.tableKeyPager(table)
 	if !ok {
 		return false
 	}
@@ -907,25 +942,66 @@ func (c *Catalog) pkKeysNonNegative(tableName string) bool {
 
 func (c *Catalog) pkRangeKeys(tableName, colName string, from, to int64) ([]string, bool, error) {
 	table := c.tables[tableName]
-	if table == nil || table.Partition != nil || from < 0 || len(table.PrimaryKey) != 1 || table.PrimaryKey[0] != colName {
+	if table == nil || table.Type == "foreign" || from < 0 || len(table.PrimaryKey) != 1 || table.PrimaryKey[0] != colName {
 		return nil, false, nil
 	}
 	if col := columnByName(table, colName); col == nil || col.Type != "INTEGER" {
 		return nil, false, nil
 	}
-	tree, ok := c.tableTreeForRead(tableName, c.tableTrees[tableName]).(interface {
+	// A partitioned table's keys are in its partition trees, each read
+	// alike (the range read every partition's rows: id > 199000 took 170
+	// ms of 200,000 rows).
+	treeNames := []string{tableName}
+	if table.Partition != nil {
+		treeNames = table.getPartitionTreeNames()
+	}
+	type rangedTree interface {
 		KeysInRange(start, end []byte, limit int) ([]string, bool, error)
 		Size() int
-	})
-	if !ok {
+	}
+	trees := make([]rangedTree, 0, len(treeNames))
+	size := 0
+	for _, name := range treeNames {
+		stored, exists := c.tableTrees[name]
+		if !exists {
+			continue
+		}
+		tree, ok := c.tableTreeForRead(name, stored).(rangedTree)
+		if !ok {
+			return nil, false, nil
+		}
+		trees = append(trees, tree)
+		size += tree.Size()
+	}
+	if len(trees) == 0 {
 		return nil, false, nil
 	}
 	if to < from {
 		return []string{}, true, nil
 	}
-	keys, ok, err := tree.KeysInRange([]byte(formatKey(from)), []byte(formatKey(to)), tree.Size()/4)
-	if !ok || err != nil {
-		return keys, ok, err
+	// A partitioned table read in index order (INSERT ... SELECT,
+	// BindOrderedPartitionReads) takes the range unless it holds every
+	// row, as MySQL reads a primary key range then (a scan reads the
+	// partitions one after the other).
+	most := size / 4
+	if _, ordered := orderedPartitionReads.Load(goroutineID()); ordered && table.Partition != nil {
+		most = size - 1
+	}
+	var keys []string
+	for _, tree := range trees {
+		limit := most - len(keys)
+		if limit < 0 {
+			limit = 0 // a negative limit is none
+		}
+		part, ok, err := tree.KeysInRange([]byte(formatKey(from)), []byte(formatKey(to)), limit)
+		if !ok || err != nil {
+			return part, ok, err
+		}
+		if len(trees) == 1 {
+			keys = part
+		} else {
+			keys = append(keys, part...)
+		}
 	}
 	// The transaction's own rows in the range: the table tree learns them
 	// at COMMIT. Negative keys sort before formatKey(0) ("000...-5"), so a
@@ -936,9 +1012,14 @@ func (c *Catalog) pkRangeKeys(tableName, colName string, from, to int64) ([]stri
 		if from > 0 {
 			start = []byte(formatKey(from))
 		}
-		if own := ts.pendingTreeRangeKeys(tableName, start, []byte(formatKey(to))); len(own) > 0 {
-			keys = append(append([]string(nil), keys...), own...)
+		for _, name := range treeNames {
+			if own := ts.pendingTreeRangeKeys(name, start, []byte(formatKey(to))); len(own) > 0 {
+				keys = append(append([]string(nil), keys...), own...)
+			}
 		}
+	}
+	if len(trees) > 1 {
+		keys = sortedUniqueKeys(keys) // a moved row's key in two partitions
 	}
 	return keys, true, nil
 }
@@ -1716,11 +1797,23 @@ func (c *Catalog) SetIndexInvisible(name string, invisible bool) error {
 // Indexes of the engine's own (hidden, implicit) and those with
 // functional key parts are left out.
 func (c *Catalog) IndexesNarrowedByDrop(table, column string) []*query.CreateIndexStmt {
+	return c.indexesOverColumn(table, column, true)
+}
+
+// IndexesOverColumn returns the definitions of table's indexes over
+// column, whole: an ALTER TABLE that drops the column and adds one of the
+// same name keeps them over the new column, as MySQL finds key parts by
+// name in the new definition.
+func (c *Catalog) IndexesOverColumn(table, column string) []*query.CreateIndexStmt {
+	return c.indexesOverColumn(table, column, false)
+}
+
+func (c *Catalog) indexesOverColumn(table, column string, narrow bool) []*query.CreateIndexStmt {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	var out []*query.CreateIndexStmt
 	for _, idx := range c.indexes {
-		if idx.TableName != table || idx.Hidden || idx.Implicit || idx.Temporary || len(idx.Columns) < 2 {
+		if idx.TableName != table || idx.Hidden || idx.Implicit || idx.Temporary || (narrow && len(idx.Columns) < 2) {
 			continue
 		}
 		pos := -1
@@ -1747,7 +1840,7 @@ func (c *Catalog) IndexesNarrowedByDrop(table, column string) []*query.CreateInd
 			Seq:       idx.Seq,
 		}
 		for i, col := range idx.Columns {
-			if i == pos {
+			if narrow && i == pos {
 				continue
 			}
 			stmt.Columns = append(stmt.Columns, col)
@@ -1772,4 +1865,47 @@ func noDateBetweenBound(table *TableDef, column, lo, hi string) bool {
 	_, okLo := parseFlexibleTime(lo)
 	_, okHi := parseFlexibleTime(hi)
 	return !okLo || !okHi
+}
+
+// duplicateKeyPart refuses a key naming a column twice (MySQL's 1060,
+// with the spelling the statement used last): KEY (a, a) was created
+// with the column repeated.
+func duplicateKeyPart(columns []string) error {
+	for i, col := range columns {
+		for _, earlier := range columns[:i] {
+			if strings.EqualFold(col, earlier) {
+				return &KeyDefinitionError{fmt.Sprintf("Duplicate column name '%s'", col)} // MySQL's 1060
+			}
+		}
+	}
+	return nil
+}
+
+// integerColumnInValue is the value an IN list item v of an INTEGER
+// column is looked up by: a string that is no number compares by its
+// leading number, as MySQL compares them ('a' is 0, '2x' 2), so it is
+// looked up as that integer (g IN ('a', 2) reads index kg, as MySQL's
+// range does), or not at all when no integer equals it ('2.5'). usable
+// is false when the lookup cannot stand for the comparison.
+func (c *Catalog) integerColumnInValue(tableName, colName string, v interface{}) (out interface{}, keep, usable bool) {
+	s, isText := v.(string)
+	table := c.tables[tableName]
+	if !isText || table == nil {
+		return v, true, true
+	}
+	col := columnByName(table, colName)
+	if col == nil || col.Type != "INTEGER" {
+		return v, true, true
+	}
+	if _, ok := c.coerceIndexSearchValue(tableName, colName, v); ok {
+		return v, true, true
+	}
+	f, ok := toFloat64(quietArithmeticOperand(s))
+	if !ok || math.IsNaN(f) || math.Abs(f) > 9.007199254740992e15 {
+		return v, false, false
+	}
+	if f != math.Trunc(f) {
+		return nil, false, true // no integer equals it
+	}
+	return int64(f), true, true
 }
