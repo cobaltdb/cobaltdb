@@ -280,12 +280,20 @@ func TestMySQLReplicaSQLPersistsAndResumesAcrossRestart(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
+	// The row is applied inside the sync step, before the step marks the
+	// IO thread connected, so the status may still read Connecting briefly.
 	var srcHost, srcUser, ioRun, sqlRun, execGTID, lastErr string
 	var srcPort, autoPos int
-	if err := db2.QueryRowContext(ctx, "SHOW REPLICA STATUS").Scan(
-		&srcHost, &srcUser, &srcPort, &ioRun, &sqlRun, &execGTID, &autoPos, &lastErr,
-	); err != nil {
-		t.Fatalf("SHOW REPLICA STATUS after restart: %v", err)
+	for {
+		if err := db2.QueryRowContext(ctx, "SHOW REPLICA STATUS").Scan(
+			&srcHost, &srcUser, &srcPort, &ioRun, &sqlRun, &execGTID, &autoPos, &lastErr,
+		); err != nil {
+			t.Fatalf("SHOW REPLICA STATUS after restart: %v", err)
+		}
+		if ioRun == "Yes" || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	if ioRun != "Yes" || sqlRun != "Yes" || execGTID == "" || lastErr != "" {
 		t.Fatalf("unexpected resumed SHOW REPLICA STATUS: io=%q sql=%q gtid=%q err=%q", ioRun, sqlRun, execGTID, lastErr)
