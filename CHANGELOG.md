@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-29
+
+### Security & Tooling
+
+- Go toolchain go1.26.12 (fixes the standard library advisories
+  GO-2026-7039 and GO-2026-7052) and github.com/klauspost/compress
+  v1.20.2 (GO-2026-6865); govulncheck, gosec and golangci-lint are clean,
+  and the full test suite passes again.
+
 ### Fixed
 
 - LOG(b, x) with a base b <= 0 does not evaluate x, as MySQL's
