@@ -174,8 +174,8 @@ Minimum signals:
 - `/health` status for liveness.
 - `/healthz` for the reason: all three answer 503 with an `error` field once
   the database's write-ahead log has failed (a flush or fsync failed, e.g.
-  on a full disk); every commit then fails until the server restarts, so a
-  failing liveness probe asks the orchestrator for that restart. While
+  on a full disk); every commit then fails until the server restarts, which
+  the server does by stopping itself (see Disk Full). While
   checkpoints fail but commits still succeed, `/healthz` stays 200 and adds
   a `warning` (how many failed since when, and the error): the WAL is not
   cut meanwhile and grows until a checkpoint succeeds.
@@ -226,11 +226,17 @@ WAL could still grow, commits kept succeeding and only checkpoints failed
 failed and the probes answered 503. After a restart no acknowledged row
 was missing and `CHECK TABLE` reported OK.
 
-1. Free space on the volume of the database file and its WAL (or grow it).
-   A server whose WAL failed does not resume by itself when space returns.
-2. Restart the server. The open replays the WAL; check `/ready`, then run
-   `CHECK TABLE` on the busiest tables.
-3. Clients saw errors for the statements that failed. A commit answered
+1. The server stops by itself about two seconds after its WAL fails
+   (logged at ERROR as "database failed, stopping the server") and exits
+   with status 1, so systemd's `Restart=on-failure` or Docker's restart
+   policy restarts it. An embedding program that sets
+   `ProductionConfig.KeepRunningOnDatabaseFailure` keeps it running with
+   failing probes instead.
+2. Free space on the volume of the database file and its WAL (or grow it):
+   until then the restarted server may fail to open or fail again.
+3. Once it is up, check `/ready`, then run `CHECK TABLE` on the busiest
+   tables. The open replays the WAL.
+4. Clients saw errors for the statements that failed. A commit answered
    with "commit applied but not durable" may or may not be in the restarted
    database: check before retrying it.
 

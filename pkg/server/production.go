@@ -76,6 +76,13 @@ type ProductionConfig struct {
 	HealthTLSConfig      *tls.Config
 	AdminToken           string
 	Logger               *logger.Logger
+	// KeepRunningOnDatabaseFailure keeps a server whose database failed
+	// (a failed write-ahead log: every commit fails until a restart)
+	// running with failing health probes. By default the server stops
+	// instead, as InnoDB aborts on a failed fsync, so a process supervisor
+	// (systemd, Docker's restart policy) restarts it: Docker does not
+	// restart a container whose health check fails.
+	KeepRunningOnDatabaseFailure bool
 }
 
 // DefaultProductionConfig returns a default production configuration
@@ -297,6 +304,10 @@ func (ps *ProductionServer) Start() error {
 		}
 	}
 
+	if ps.dbHealth != nil && !ps.Config.KeepRunningOnDatabaseFailure {
+		go ps.watchDatabase(ps.Lifecycle.shutdownCh)
+	}
+
 	return nil
 }
 
@@ -477,6 +488,35 @@ func (ps *ProductionServer) healthError() error {
 		}
 	}
 	return nil
+}
+
+// databaseWatchInterval is how often a running server checks its database.
+var databaseWatchInterval = 2 * time.Second
+
+// watchDatabase stops the server when its database fails (DB.HealthCheck:
+// a failed write-ahead log refuses every commit until a restart), until
+// shutdown closes. The caller's Wait then returns and closing the
+// database fails, so the process exits non-zero and its supervisor
+// restarts it; the restart replays the WAL.
+func (ps *ProductionServer) watchDatabase(shutdown <-chan struct{}) {
+	ticker := time.NewTicker(databaseWatchInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-shutdown:
+			return
+		case <-ticker.C:
+		}
+		err := ps.dbHealth()
+		if err == nil || errors.Is(err, engine.ErrDatabaseClosed) || !ps.Lifecycle.IsRunning() {
+			continue
+		}
+		ps.logErrorf("database failed, stopping the server so that its supervisor restarts it: %v", err)
+		if stopErr := ps.Lifecycle.Stop(); stopErr != nil {
+			ps.logErrorf("stopping after the database failed: %v", stopErr)
+		}
+		return
+	}
 }
 
 // writeHealthJSON writes a probe's JSON answer: 200 when healthy, else 503

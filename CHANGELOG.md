@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A server whose write-ahead log failed kept running and answered every
+  statement with an error until someone restarted it; Docker does not
+  restart a container whose health check fails. It now stops itself
+  within about two seconds and exits with status 1, as InnoDB aborts on
+  a failed fsync, so the supervisor's restart policy brings it back and
+  the open replays the WAL (disk-full drill: no acknowledged row lost).
+  `ProductionConfig.KeepRunningOnDatabaseFailure` keeps the old
+  behavior.
 - The health endpoints (`/health`, `/ready`, `/healthz`) reported a
   running server healthy whatever its database answered. Once the
   write-ahead log failed (a disk-full drill: a WAL write past the file

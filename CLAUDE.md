@@ -4289,6 +4289,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   with a self-signed certificate in the data directory
   (`-mysql-auto-tls`, `MySQLServerComponent.autoTLSConfig`), like MySQL's
   auto_generate_certs.
+- Failed database: a failed WAL (`WAL.Failure`, reported by
+  `DB.HealthCheck`) makes `/health`, `/ready` and `/healthz` answer 503,
+  and `ProductionServer.watchDatabase` stops the server so `main` exits 1
+  for its supervisor (`ProductionConfig.KeepRunningOnDatabaseFailure`
+  keeps it up); failing checkpoints are a `/healthz` warning
+  (`DB.CheckpointWarning`).
 - Shutdown: `Lifecycle.Stop` drains components implementing
   `server.Drainer` up to `-drain-timeout` (waiting the timeout out only
   when none does). `MySQLServer.Drain` (`mysql_drain.go`) closes the
