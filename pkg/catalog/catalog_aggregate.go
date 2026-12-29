@@ -1320,7 +1320,7 @@ func reduceBasicAggregateApprox(funcName string, values []interface{}, groupSize
 // its argument's declared DECIMAL scale (sumAccumulator.declScale).
 func reduceBasicAggregateScaled(funcName string, values []interface{}, groupSize int, isCountStar, distinct bool, separator string, approx bool, scale int, scaleOK bool, quiet ...*quietArg) interface{} {
 	if distinct && !isCountStar {
-		values = distinctNumberValues(funcName, values)
+		values = distinctNumberValues(funcName, distinctDecimalArgs(funcName, values, scale, scaleOK, approx))
 		if funcName == "SUM" || funcName == "AVG" {
 			values = sortedDistinctNumbers(values, approx)
 		}

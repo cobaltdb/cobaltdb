@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SUM(DISTINCT x) and AVG(DISTINCT x) of a DECIMAL expression with more
+  digits than its scale (a quotient such as 0.1 / b) added the values
+  unrounded, and told apart values equal at the scale. MySQL keeps the
+  distinct values in a field of x's type, so each is rounded to x's scale
+  first: AVG(DISTINCT 0.1 / b) over 949.9 and 33.505244 is 0.001545000 in
+  MySQL 8.4, where 0.001544941 was returned.
 - A SELECT whose client closed the connection (a client timeout, a pod
   that died) ran to its end: the server noticed only when it wrote the
   result. A client retrying a heavy query left every attempt running, and

@@ -2869,6 +2869,30 @@ func sortedDistinctNumbers(values []interface{}, approx bool) []interface{} {
 	return values
 }
 
+// distinctDecimalArgs rounds the values of SUM/AVG(DISTINCT x) of a
+// DECIMAL x to x's scale before they are told apart: MySQL keeps them in
+// a temporary table field of x's type (Aggregator_distinct), so a
+// quotient's extra digits are gone, and values equal at the scale count
+// once. A DOUBLE argument (approx) keeps its digits.
+func distinctDecimalArgs(fn string, values []interface{}, scale int, scaleOK, approx bool) []interface{} {
+	if (fn != "SUM" && fn != "AVG") || !scaleOK || approx {
+		return values
+	}
+	for i, v := range values {
+		values[i] = distinctDecimalArg(v, scale)
+	}
+	return values
+}
+
+// distinctDecimalArg is one value of distinctDecimalArgs.
+func distinctDecimalArg(v interface{}, scale int) interface{} {
+	switch v.(type) {
+	case float64, query.Decimal:
+		return roundToDeclScale(v, min(scale, 30))
+	}
+	return v
+}
+
 func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][]interface{}) interface{} {
 	switch ci.aggregateType {
 	case "COUNT":
@@ -2893,7 +2917,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		}
 	case "SUM":
 		if ci.isDistinct {
-			values = sortedDistinctNumbers(distinctNumberValues(ci.aggregateType, values), ci.approxArg)
+			values = sortedDistinctNumbers(distinctNumberValues(ci.aggregateType, distinctDecimalArgs(ci.aggregateType, values, ci.argScale, ci.argScaleOK, ci.approxArg)), ci.approxArg)
 		}
 		sacc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 		for _, v := range values {
@@ -2902,7 +2926,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		return sacc.result()
 	case "AVG":
 		if ci.isDistinct {
-			values = sortedDistinctNumbers(distinctNumberValues(ci.aggregateType, values), ci.approxArg)
+			values = sortedDistinctNumbers(distinctNumberValues(ci.aggregateType, distinctDecimalArgs(ci.aggregateType, values, ci.argScale, ci.argScaleOK, ci.approxArg)), ci.approxArg)
 		}
 		acc := sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK, roundArg: ci.roundArg, quiet: ci.quietArg}
 		var count int64
@@ -3706,7 +3730,8 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 			}
 			// A DOUBLE argument sums in floats, its values in ascending
 			// order (sortedDistinctNumbers).
-			return reduceBasicAggregateApprox(fn, values, len(aggregateRows), false, true, cat.groupConcatSeparatorForRows(fc, aggregateRows, columns, args), (fn == "SUM" || fn == "AVG") && cat.approxAggregateArg(fc, columns)), nil
+			scale, scaleOK := cat.aggregateArgScale(fc.Args[0], columns)
+			return reduceBasicAggregateScaled(fn, values, len(aggregateRows), false, true, cat.groupConcatSeparatorForRows(fc, aggregateRows, columns, args), (fn == "SUM" || fn == "AVG") && cat.approxAggregateArg(fc, columns), scale, scaleOK), nil
 		}
 	}
 	switch fn {

@@ -502,6 +502,11 @@ func (g *groupFolder) feed(st *groupState, row []interface{}) error {
 			continue
 		}
 		if ci.isDistinct && ci.aggregateType != "MIN" && ci.aggregateType != "MAX" {
+			// SUM/AVG(DISTINCT x) of a DECIMAL x: values at x's scale
+			// (distinctDecimalArgs); folded holds the argument's scale.
+			if f := g.folded[i]; (f.aggregateType == "SUM" || f.aggregateType == "AVG") && f.argScaleOK && !f.approxArg {
+				v = distinctDecimalArg(v, f.argScale)
+			}
 			// The first of equal values counts (distinctAggregateValues),
 			// keyed as computeAggregateValue keys them.
 			if v == nil || !g.noteDistinct(acc.more, ci, v) {

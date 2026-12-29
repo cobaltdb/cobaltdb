@@ -952,7 +952,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`jsonAggregates` in `groupIndexRead`): it sorts, reading a covering
   index leading with the GROUP BY columns in key order
   (`filesortPlan.keyInput`).
-- **DISTINCT aggregates** — SUM/AVG(DISTINCT) of a DOUBLE argument add
+- **DISTINCT aggregates** — SUM/AVG(DISTINCT) of a DECIMAL argument
+  round each value to the argument's scale before telling values apart
+  (`distinctDecimalArgs`, also in the streamed folder's `feed`), as
+  MySQL's Aggregator_distinct stores them; SUM/AVG(DISTINCT) of a DOUBLE argument add
   the distinct values in ascending order (`sortedDistinctNumbers`), as
   MySQL's sorted tree does; such aggregates do not stream
   (`distinctApproxSums`; a grouped join's never). The parser refuses
