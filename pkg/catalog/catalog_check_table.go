@@ -9,11 +9,18 @@ import (
 // CheckTable verifies a table for CHECK TABLE: every row decodes and every
 // secondary index holds exactly the entries its rows call for. It returns
 // one message per problem found (none when the table is consistent); an
-// index with problems is repaired by REINDEX (or REPAIR TABLE). The check
-// holds the catalog and every commit lock, so no write lands while it reads.
+// index with problems is repaired by REINDEX (or REPAIR TABLE).
+//
+// It reads under forUpdateMu held exclusively (no DML statement, direct
+// write or commit runs), the shared catalog lock and every commit lock, so
+// the rows and index entries it compares do not move while plain reads of
+// every table go on: the exclusive catalog lock it held made each read of
+// the server wait for the whole check (TestCheckTableDoesNotBlockReads).
 func (c *Catalog) CheckTable(tableName string) ([]string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.forUpdateMu.Lock()
+	defer c.forUpdateMu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	table, err := c.getTableLocked(tableName)
 	if err != nil {
 		return nil, err
@@ -27,6 +34,9 @@ func (c *Catalog) CheckTable(tableName string) ([]string, error) {
 		}
 	}()
 
+	if checkTableHook != nil {
+		checkTableHook()
+	}
 	trees := c.tableDataTreesLocked(table)
 	var problems []string
 	for _, tree := range trees {
@@ -102,6 +112,9 @@ func (c *Catalog) CheckTable(tableName string) ([]string, error) {
 	}
 	return problems, nil
 }
+
+// checkTableHook, when set by a test, runs once CheckTable holds its locks.
+var checkTableHook func()
 
 // TableChecksum returns a checksum of a table's live rows for CHECKSUM
 // TABLE: a CRC-32 over the rows in primary key order. Equal tables have

@@ -25,14 +25,37 @@ func (c *Catalog) ListTables() []string {
 	return tables
 }
 
+// Save persists the catalog: every definition, then every tree's pages.
+// The definitions are stored under the exclusive catalog lock and the
+// trees and pages written under the shared one, so reads go on while the
+// pages reach the disk: every DDL persists the schema through Save, and
+// holding the exclusive lock across the page writes stalled every
+// statement of the server after each DDL (TestCreateIndexDoesNotBlockReads).
+// Writers that may change trees meanwhile are the caller's to keep out
+// (persistSchema holds flushMu exclusively).
 func (c *Catalog) Save() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.saveLocked()
+	err := c.saveDefinitionsLocked()
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.flushSavedLocked()
 }
 
 // saveLocked is Save with c.mu held exclusively (PrefixAdoption.Save).
 func (c *Catalog) saveLocked() error {
+	if err := c.saveDefinitionsLocked(); err != nil {
+		return err
+	}
+	return c.flushSavedLocked()
+}
+
+// saveDefinitionsLocked stores every object's definition in the catalog
+// tree; c.mu is held exclusively.
+func (c *Catalog) saveDefinitionsLocked() error {
 	// Save table definitions to catalog tree
 	for _, tableDef := range c.tables {
 		if tableDef.Temporary {
@@ -138,6 +161,12 @@ func (c *Catalog) saveLocked() error {
 		}
 	}
 
+	return nil
+}
+
+// flushSavedLocked writes the catalog tree, every table and index tree and
+// the buffer pool's dirty pages; c.mu is held, shared at least.
+func (c *Catalog) flushSavedLocked() error {
 	// Flush the catalog B+Tree's in-memory data to its page
 	if c.tree != nil {
 		if err := c.tree.Flush(); err != nil {
@@ -154,9 +183,12 @@ func (c *Catalog) saveLocked() error {
 		return fmt.Errorf("failed to flush index trees: %w", err)
 	}
 
-	// Flush buffer pool to ensure all pages are written to disk
+	// Write the pool's dirty pages to disk. FlushDirty does not hold the
+	// pool's lock during the writes (FlushAll did, and every read needing
+	// a page waited for the whole flush); the callers keep page writers
+	// out meanwhile (flushMu), as checkpoints do.
 	if c.pool != nil {
-		if err := c.pool.FlushAll(); err != nil {
+		if err := c.pool.FlushDirty(); err != nil {
 			return fmt.Errorf("failed to flush buffer pool: %w", err)
 		}
 	}

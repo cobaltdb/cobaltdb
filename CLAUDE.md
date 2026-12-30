@@ -746,7 +746,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `viewNamed` or `getViewLocked`, listings read `c.views`), where they used
   to be registered in the shared maps under the exclusive lock, so a slow
   report stalled every statement (`TestWithQueryDoesNotBlockOtherStatements`).
-  The remaining serialization points are DDL and the single-writer commit path.
+  CREATE INDEX builds its tree under the shared lock with forUpdateMu held
+  exclusively (no DML statement or commit runs) and takes the exclusive
+  lock only to publish it, building again under it if the schema version
+  moved meanwhile (`buildIndexLocked`, `indexBuild.current`); CHECK TABLE
+  reads the same way, and `Catalog.Save` (every DDL's persistSchema) stores
+  definitions under the exclusive lock but writes pages under the shared
+  one with `BufferPool.FlushDirty`, which holds no pool lock during the
+  writes (`TestCreateIndexDoesNotBlockReads`, `TestSaveDoesNotBlockReads`).
+  Writes still wait for these, and column DDL (ADD/DROP/MODIFY COLUMN)
+  still holds the exclusive lock while it rewrites rows, stalling every
+  statement. The remaining serialization points are DDL and the
+  single-writer commit path.
 - **HA / clustering** — No built-in sharding, Raft/Paxos, or automatic failover.
 - **Outer queries over derived results** — a SELECT over a derived
   table, a view evaluated as one, or a materialized CTE runs in
@@ -4009,7 +4020,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   returns MySQL's result set (a missing table is reported in rows, not
   as an error). `Catalog.CheckTable` (`catalog_check_table.go`) rebuilds
   each index's expected entries (`expectedIndexEntries`, shared with
-  REINDEX) under the catalog and all commit locks and compares them with
+  REINDEX) under forUpdateMu, the shared catalog lock and all commit
+  locks and compares them with
   the index tree; REPAIR goes through `execute` as REINDEX so it persists
   (answered with InnoDB's "doesn't support repair" note). CHECKSUM TABLE
   is MySQL's (`catalog_checksum.go`, `newChecksumLayout`): per row a

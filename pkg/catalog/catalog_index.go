@@ -26,31 +26,109 @@ func (c *Catalog) ReplaceImplicitIndex(stmt *query.CreateIndexStmt) error {
 	return c.createIndex(stmt, true)
 }
 
-func (c *Catalog) createIndex(stmt *query.CreateIndexStmt, replaceImplicit bool) (err error) {
+// createIndex builds the index under forUpdateMu held exclusively and the
+// catalog lock held shared, then publishes it under the exclusive catalog
+// lock. forUpdateMu keeps every commit and DML statement out (they hold it
+// shared), so the table's rows cannot change during the build, while plain
+// reads of any table go on: building under the exclusive catalog lock
+// stalled every statement of the server for the whole build
+// (TestCreateIndexDoesNotBlockReads). DDL that does not take forUpdateMu
+// waits for the build's shared lock; one that ran between the build and
+// the publication (the schema version moved) makes it build again under
+// the exclusive lock.
+func (c *Catalog) createIndex(stmt *query.CreateIndexStmt, replaceImplicit bool) error {
 	// Exclusive against commits validating and applying (see schemaSeq);
 	// lock order forUpdateMu -> c.mu.
 	c.forUpdateMu.Lock()
 	defer c.forUpdateMu.Unlock()
+	b, err := func() (*indexBuild, error) {
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		return c.buildIndexLocked(stmt, replaceImplicit)
+	}()
+	if err != nil || b == nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !b.current(c) {
+		if err := b.discard(c, nil); err != nil {
+			return err
+		}
+		if b, err = c.buildIndexLocked(stmt, replaceImplicit); err != nil || b == nil {
+			return err
+		}
+	}
+	defer c.invalidateSchemaCache()
+	if err := c.publishIndexLocked(b); err != nil {
+		return b.discard(c, err)
+	}
+	return nil
+}
+
+// indexBuild is an index populated by buildIndexLocked and not yet
+// published, with what it was built from.
+type indexBuild struct {
+	stmt       *query.CreateIndexStmt
+	old        *IndexDef // the implicit index it replaces
+	table      *TableDef
+	keyColumns []string
+	indexDef   *IndexDef
+	indexTree  *btree.BTree
+	trees      map[string]btree.TreeStore // the row trees read
+	schemaVer  uint64
+}
+
+// current reports whether nothing the build read changed before the
+// exclusive lock was taken.
+func (b *indexBuild) current(c *Catalog) bool {
+	if c.schemaVersion.Load() != b.schemaVer || c.indexes[b.stmt.Index] != b.old || c.tables[b.stmt.Table] != b.table {
+		return false
+	}
+	for name, tree := range b.trees {
+		if c.tableTrees[name] != tree {
+			return false
+		}
+	}
+	return true
+}
+
+// discard frees the unpublished tree, joining a failure to err.
+func (b *indexBuild) discard(c *Catalog, err error) error {
+	var cleanup error
+	if b.indexTree.IsPaged() {
+		cleanup = btree.DiscardTree(b.indexTree)
+	} else {
+		cleanup = c.pool.FreePage(b.indexTree.RootPageID())
+	}
+	if cleanup != nil {
+		return errors.Join(err, fmt.Errorf("discarding index %s: %w", b.stmt.Index, cleanup))
+	}
+	return err
+}
+
+// buildIndexLocked checks the statement and populates the new index's
+// tree; it returns nil for an IF NOT EXISTS index that exists. The caller
+// holds c.mu (shared at least) and forUpdateMu exclusively.
+func (c *Catalog) buildIndexLocked(stmt *query.CreateIndexStmt, replaceImplicit bool) (_ *indexBuild, err error) {
+	schemaVer := c.schemaVersion.Load()
 	old := c.indexes[stmt.Index]
 	if old != nil {
 		if !replaceImplicit && stmt.IfNotExists {
-			return nil
+			return nil, nil
 		}
 		if !replaceImplicit || !old.Implicit || old.TableName != stmt.Table ||
 			(c.indexNeededByForeignKeyLocked(stmt.Index) && !c.implicitIndexCoveredByLocked(stmt.Index, stmt.Columns, stmt.ColumnOptions)) {
-			return fmt.Errorf("%w: %s", ErrIndexExists, stmt.Index)
+			return nil, fmt.Errorf("%w: %s", ErrIndexExists, stmt.Index)
 		}
 	} else if replaceImplicit {
-		return ErrIndexNotFound
+		return nil, ErrIndexNotFound
 	}
-	defer c.invalidateSchemaCache()
 
 	// Verify table exists
 	table, err := c.getTableLocked(stmt.Table)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Verify all index columns exist in the table; key parts take the
 	// column's declared spelling, as MySQL lists them.
@@ -58,12 +136,12 @@ func (c *Catalog) createIndex(stmt *query.CreateIndexStmt, replaceImplicit bool)
 	for i, colName := range stmt.Columns {
 		ci := table.GetColumnIndex(colName)
 		if ci < 0 {
-			return fmt.Errorf("column '%s' not found in table '%s'", colName, stmt.Table)
+			return nil, fmt.Errorf("column '%s' not found in table '%s'", colName, stmt.Table)
 		}
 		keyColumns[i] = table.Columns[ci].Name
 	}
 	if err := duplicateKeyPart(stmt.Columns); err != nil {
-		return err
+		return nil, err
 	}
 	if stmt.Unique && !stmt.Hidden && table.Partition != nil && updateSetSequential() {
 		names := partitionColumnNames(table.Partition)
@@ -71,29 +149,29 @@ func (c *Catalog) createIndex(stmt *query.CreateIndexStmt, replaceImplicit bool)
 			names = table.PrimaryKey // KEY () partitions by the primary key
 		}
 		if !keyHoldsAll(keyColumns, names) {
-			return fmt.Errorf("A UNIQUE INDEX must include all columns in the table's partitioning function (prefixed columns are not considered).") //nolint:staticcheck // MySQL's message (1503)
+			return nil, fmt.Errorf("A UNIQUE INDEX must include all columns in the table's partitioning function (prefixed columns are not considered).") //nolint:staticcheck // MySQL's message (1503)
 		}
 	}
 
 	if stmt.Spatial {
 		if err := checkSpatialIndexColumns(table, keyColumns); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if !stmt.Hidden && !stmt.Implicit && !stmt.Spatial {
 		if err := lobKeyPartError(table, keyColumns, stmt.ColumnOptions); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	columnOptions, err := keyPartOptions(table, keyColumns, stmt.ColumnOptions)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// Create B+Tree for the index
 	indexTree, err := btree.NewBTree(c.pool)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	indexDef := &IndexDef{
@@ -126,50 +204,57 @@ func (c *Catalog) createIndex(stmt *query.CreateIndexStmt, replaceImplicit bool)
 	if !stmt.Hidden && !stmt.Spatial {
 		indexDef.PrefixLengths = uniquePrefixLengths(table, keyColumns, columnOptions)
 	}
+	b := &indexBuild{
+		stmt: stmt, old: old, table: table, keyColumns: keyColumns,
+		indexDef: indexDef, indexTree: indexTree,
+		trees: map[string]btree.TreeStore{}, schemaVer: schemaVer,
+	}
 
 	// Until publication no other reader, transaction or catalog entry
 	// owns the new tree. Reclaim it even if population stops partway.
 	defer func() {
-		if err == nil {
-			return
-		}
-		var cleanup error
-		if indexTree.IsPaged() {
-			cleanup = btree.DiscardTree(indexTree)
-		} else {
-			cleanup = c.pool.FreePage(indexTree.RootPageID())
-		}
-		if cleanup != nil {
-			err = errors.Join(err, fmt.Errorf("discarding index %s: %w", stmt.Index, cleanup))
+		if err != nil {
+			err = b.discard(c, err)
 		}
 	}()
 
-	// Build the index synchronously while holding the exclusive catalog lock.
-	// A prior "online" background build (for >1000-row tables) populated the
-	// index under only a read lock, concurrently with buffered DML — that raced
-	// on the catalog-global c.indexTrees/c.indexes maps (a concurrent map
-	// read+write can crash the process) and left the index diverged from the
-	// base table (silent wrong results). Building under the exclusive lock keeps
-	// DDL and DML mutually exclusive, matching the documented "DDL blocks all
-	// DML" model, at the cost of blocking DML for the build duration.
-	// A partitioned table's rows are in its partition trees (it read the
-	// table's own tree, which holds none: the index stayed empty, and
-	// lookups through it missed every row written before it).
+	// No commit or DML statement runs during the build (forUpdateMu), so
+	// the rows read are the table's until publication. (A background
+	// build under a read lock alone, concurrently with buffered DML,
+	// raced on the catalog maps and left the index diverged from the
+	// table.) A partitioned table's rows are in its partition trees (it
+	// read the table's own tree, which holds none: the index stayed
+	// empty, and lookups through it missed every row written before it).
 	for _, treeName := range table.getPartitionTreeNames() {
 		tree := c.tableTrees[treeName]
+		b.trees[treeName] = tree
 		if tree == nil {
 			continue
 		}
 		pendingWrites := c.pendingWritesForTable(treeName)
 		if err := c.populateIndexVisibleRowsLocked(indexTree, indexDef, table, tree, pendingWrites); err != nil {
-			return fmt.Errorf("failed to populate index %s: %w", stmt.Index, err)
+			return nil, fmt.Errorf("failed to populate index %s: %w", stmt.Index, err)
 		}
 	}
+	if indexBuildHook != nil {
+		indexBuildHook(stmt.Index)
+	}
+	return b, nil
+}
+
+// indexBuildHook, when set by a test, runs after an index is populated and
+// before it is published.
+var indexBuildHook func(index string)
+
+// publishIndexLocked stores a built index and makes it the table's; the
+// caller holds c.mu exclusively and discards the tree on failure.
+func (c *Catalog) publishIndexLocked(b *indexBuild) error {
+	stmt, table, indexDef, old := b.stmt, b.table, b.indexDef, b.old
 	// A single-part unique key excludes a histogram on its column. Wait
 	// until the build succeeds, then persist both changes before publication.
 	var histogram *savedColumnHistogram
-	if indexDef.Unique && len(keyColumns) == 1 {
-		histogram = saveColumnHistogram(table, keyColumns[0])
+	if indexDef.Unique && len(b.keyColumns) == 1 {
+		histogram = saveColumnHistogram(table, b.keyColumns[0])
 	}
 	if histogram != nil {
 		if err := c.storeWithoutColumnHistogram(table, histogram.name); err != nil {
@@ -196,7 +281,7 @@ func (c *Catalog) createIndex(stmt *query.CreateIndexStmt, replaceImplicit bool)
 		c.appendUndoEntry(undoEntry{action: undoCreateIndex, indexName: stmt.Index, tableName: table.Name, oldHistogram: histogram})
 	}
 	c.indexes[stmt.Index] = indexDef
-	c.indexTrees[stmt.Index] = indexTree
+	c.indexTrees[stmt.Index] = b.indexTree
 	c.noteSchemaChange(stmt.Table)
 	return nil
 }
