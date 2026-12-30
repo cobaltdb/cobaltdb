@@ -1205,7 +1205,7 @@ func (a *sumAccumulator) add(v interface{}) {
 		if r, ok := exactRat(v); ok {
 			a.exact.Add(a.exact, r)
 			a.has = true
-			if d := ratDecimals(r); d > a.scale {
+			if d := exactScale(v, r); d > a.scale {
 				a.scale = d
 			}
 		}
@@ -3094,6 +3094,15 @@ func roundToDeclScale(v interface{}, scale int) interface{} {
 		}
 		return query.RoundFloatDecimal(x, scale)
 	case query.Decimal:
+		// A Decimal's text is canonical: its fraction digits are its
+		// scale, and it has more digits than a float64 holds, so one
+		// already at the scale is its own rounding (ExactFraction would
+		// give the same text back).
+		if n, ok := decimalTextScale(x); ok && n <= scale {
+			if digits, _ := query.SignificantDigits(string(x)); digits > 15 {
+				return v
+			}
+		}
 		return query.ExactFraction(query.RoundRat(x.Rat(), scale))
 	}
 	return v

@@ -145,6 +145,37 @@ func decimalArithmetic(a, b interface{}, op byte) (interface{}, bool) {
 }
 
 // ratDecimals is the number of decimals of a terminating decimal r.
+// exactScale is ratDecimals(r) for r = exactRat(v), read from a Decimal's
+// canonical text without converting r back to text (sums of DECIMAL
+// window frames spent most of their time there).
+func exactScale(v interface{}, r *big.Rat) int {
+	if d, ok := v.(query.Decimal); ok {
+		if n, ok := decimalTextScale(d); ok {
+			return n
+		}
+	}
+	return ratDecimals(r)
+}
+
+// decimalTextScale is the number of fraction digits of a Decimal in
+// canonical form ([-]digits[.digits], no leading zeros, no trailing
+// fraction zeros); ok is false for other text.
+func decimalTextScale(d query.Decimal) (int, bool) {
+	s := strings.TrimPrefix(string(d), "-")
+	intPart, frac, hasDot := strings.Cut(s, ".")
+	if intPart == "" || (len(intPart) > 1 && intPart[0] == '0') || (hasDot && (frac == "" || frac[len(frac)-1] == '0')) {
+		return 0, false
+	}
+	for _, part := range []string{intPart, frac} {
+		for i := 0; i < len(part); i++ {
+			if part[i] < '0' || part[i] > '9' {
+				return 0, false
+			}
+		}
+	}
+	return len(frac), true
+}
+
 func ratDecimals(r *big.Rat) int {
 	d := string(query.DecimalFromRat(r))
 	if i := strings.IndexByte(d, '.'); i >= 0 {

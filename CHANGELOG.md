@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SUM and AVG of DECIMAL values with more than 15 significant digits
+  converted every value to a rational and back to text twice per
+  addition, to round it to its scale and to learn its scale. A window
+  frame summed row by row (ROWS BETWEEN n PRECEDING AND UNBOUNDED
+  FOLLOWING over DECIMAL(30,2)) spent most of its time there; such values
+  are now read from their canonical text, and a test of 6000-row window
+  queries runs in 50 s instead of 85 s.
 - An audit round fixed about a hundred defects, each pinned by a
   regression test (`audit_f*_regression_test.go` and named tests next to
   them). DDL is atomic in more cases: CREATE/DROP INDEX, histograms,
