@@ -263,24 +263,28 @@ func (s *TreeSnapshot) visit(fn func(key string, value []byte) bool) {
 	}
 	for i := range s.tree.shards {
 		sh := &s.tree.shards[i]
-		sh.mu.RLock()
-		for k := range sh.data {
-			if v, ok := sh.resolveLocked(k, s.epoch); ok && !fn(k, v) {
-				sh.mu.RUnlock()
-				return
+		keepGoing := func() bool {
+			sh.mu.RLock()
+			defer sh.mu.RUnlock()
+			for k := range sh.data {
+				if v, ok := sh.resolveLocked(k, s.epoch); ok && !fn(k, v) {
+					return false
+				}
 			}
+			// Keys deleted after the snapshot.
+			for k := range sh.hist {
+				if _, live := sh.data[k]; live {
+					continue
+				}
+				if v, ok := sh.resolveLocked(k, s.epoch); ok && !fn(k, v) {
+					return false
+				}
+			}
+			return true
+		}()
+		if !keepGoing {
+			return
 		}
-		// Keys deleted after the snapshot.
-		for k := range sh.hist {
-			if _, live := sh.data[k]; live {
-				continue
-			}
-			if v, ok := sh.resolveLocked(k, s.epoch); ok && !fn(k, v) {
-				sh.mu.RUnlock()
-				return
-			}
-		}
-		sh.mu.RUnlock()
 	}
 }
 

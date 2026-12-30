@@ -35,6 +35,7 @@ func StreamEvents(path string, startPos uint32, skip *GTIDSet, emit func(Event) 
 		offset = int(startPos)
 	}
 
+	explicitTxn := false
 	skipTxn := false
 	curGTID := ""
 	for offset < len(data) {
@@ -63,6 +64,7 @@ func StreamEvents(path string, startPos uint32, skip *GTIDSet, emit func(Event) 
 			if !ok {
 				return fmt.Errorf("malformed GTID_LOG_EVENT at offset %d", offset)
 			}
+			explicitTxn = false
 			curGTID = fmt.Sprintf("%s:%d", u, gno)
 			skipTxn = skip != nil && skip.Contains(u, gno)
 		}
@@ -79,9 +81,18 @@ func StreamEvents(path string, startPos uint32, skip *GTIDSet, emit func(Event) 
 			}
 		}
 
-		if evType == EventQuery || evType == EventXID {
+		finished := evType == EventXID
+		if evType == EventQuery {
+			query, err := DecodeQueryBody(body)
+			if err != nil {
+				return err
+			}
+			explicitTxn, finished = queryTransactionBoundary(query.Query, explicitTxn)
+		}
+		if finished {
 			skipTxn = false
 			curGTID = ""
+			explicitTxn = false
 		}
 		offset = int(nextPos)
 	}

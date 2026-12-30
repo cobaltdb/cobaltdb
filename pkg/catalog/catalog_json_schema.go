@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"math/big"
 	"net/url"
 	"regexp"
 	"sort"
@@ -72,7 +74,7 @@ func jsonSchemaValidate(fn string, args []interface{}) (*schemaFailure, bool, er
 		}
 		dec := json.NewDecoder(strings.NewReader(text))
 		dec.UseNumber()
-		if err := dec.Decode(&parsed[i]); err != nil || dec.More() {
+		if err := dec.Decode(&parsed[i]); err != nil || dec.Decode(new(interface{})) != io.EOF {
 			if err == nil {
 				err = fmt.Errorf("The document root must not be followed by other values.") //nolint:staticcheck // the parser's words
 			}
@@ -193,8 +195,62 @@ func (v *schemaValidator) validate(schema map[string]interface{}, doc interface{
 	return nil
 }
 
+// schemaRational bounds decimal expansion before allocating exact arithmetic.
+func schemaRational(value interface{}) (*big.Rat, bool) {
+	n, ok := value.(json.Number)
+	if !ok || len(n) > 4096 {
+		return nil, false
+	}
+	text := string(n)
+	if i := strings.IndexAny(text, "eE"); i >= 0 {
+		exp, err := strconv.Atoi(text[i+1:])
+		if err != nil || exp < -4096 || exp > 4096 {
+			return nil, false
+		}
+	}
+	return new(big.Rat).SetString(text)
+}
+
 // number checks the numeric keywords, returning the one that fails.
 func (v *schemaValidator) number(schema map[string]interface{}, d json.Number) string {
+	if value, ok := schemaRational(d); ok {
+		if m, ok := schemaRational(schema["multipleOf"]); ok && m.Sign() > 0 {
+			if !new(big.Rat).Quo(value, m).IsInt() {
+				return "multipleOf"
+			}
+		} else if m, ok := schemaFloat(schema["multipleOf"]); ok && m > 0 {
+			f, _ := d.Float64()
+			if q := f / m; q != math.Trunc(q) {
+				return "multipleOf"
+			}
+		}
+		for _, key := range []string{"maximum", "minimum"} {
+			if m, ok := schemaRational(schema[key]); ok {
+				cmp := value.Cmp(m)
+				exclusiveKey := "exclusiveMaximum"
+				if key == "minimum" {
+					cmp = -cmp
+					exclusiveKey = "exclusiveMinimum"
+				}
+				exclusive, _ := schema[exclusiveKey].(bool)
+				if cmp > 0 || (exclusive && cmp == 0) {
+					return key
+				}
+			} else if m, ok := schemaFloat(schema[key]); ok {
+				f, _ := d.Float64()
+				exclusiveKey := "exclusiveMaximum"
+				if key == "minimum" {
+					f, m = -f, -m
+					exclusiveKey = "exclusiveMinimum"
+				}
+				exclusive, _ := schema[exclusiveKey].(bool)
+				if f > m || (exclusive && f == m) {
+					return key
+				}
+			}
+		}
+		return ""
+	}
 	f, err := d.Float64()
 	if err != nil {
 		return ""
@@ -358,14 +414,13 @@ func (v *schemaValidator) resolve(ref string) (map[string]interface{}, string, b
 		return nil, "", false
 	}
 	var cur interface{} = v.root
-	pointer := strings.TrimPrefix(ref, "#")
+	pointer, err := url.PathUnescape(strings.TrimPrefix(ref, "#"))
+	if err != nil || (pointer != "" && !strings.HasPrefix(pointer, "/")) {
+		return nil, "", false
+	}
 	if pointer != "" {
 		for _, raw := range strings.Split(strings.TrimPrefix(pointer, "/"), "/") {
-			tok, err := url.PathUnescape(raw)
-			if err != nil {
-				return nil, "", false
-			}
-			tok = strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")
+			tok := strings.ReplaceAll(strings.ReplaceAll(raw, "~1", "/"), "~0", "~")
 			switch c := cur.(type) {
 			case map[string]interface{}:
 				cur = c[tok]
@@ -384,7 +439,7 @@ func (v *schemaValidator) resolve(ref string) (map[string]interface{}, string, b
 	if !ok {
 		return nil, "", false
 	}
-	loc := "#" + pointer
+	loc := ref
 	return m, loc, true
 }
 
@@ -438,8 +493,8 @@ func schemaEqual(a, b interface{}) bool {
 func schemaCanonical(v interface{}) []byte {
 	switch x := v.(type) {
 	case json.Number:
-		if f, err := x.Float64(); err == nil {
-			return []byte(strconv.FormatFloat(f, 'g', -1, 64))
+		if n, ok := schemaRational(x); ok {
+			return []byte(n.RatString())
 		}
 	case []interface{}:
 		var buf bytes.Buffer
@@ -489,6 +544,9 @@ func schemaInt(v interface{}) (int, bool) {
 	f, ok := schemaFloat(v)
 	if !ok || f < 0 {
 		return 0, false
+	}
+	if f >= float64(math.MaxInt) {
+		return math.MaxInt, true
 	}
 	return int(f), true
 }

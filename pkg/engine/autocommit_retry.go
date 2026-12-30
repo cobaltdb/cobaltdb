@@ -176,11 +176,9 @@ func (db *DB) withRowLocks(ctx context.Context, run func() error) error {
 			if errors.Is(werr, catalog.ErrDeadlock) {
 				// InnoDB rolls the victim's whole transaction back, so the
 				// other transaction gets its locks at once.
-				txnID := db.catalog.CurrentTransactionID()
-				if rbErr := db.catalog.RollbackTransaction(); rbErr != nil {
+				if rbErr := db.rollbackExplicitTransaction(); rbErr != nil {
 					return errors.Join(werr, rbErr)
 				}
-				db.replTxnDiscard(txnID)
 			}
 			return werr
 		}

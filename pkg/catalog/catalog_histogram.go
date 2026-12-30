@@ -509,6 +509,45 @@ func (c *Catalog) SetColumnHistogram(table, column string, histogram *string) (b
 	return had, nil
 }
 
+// Keep only the affected statistic. Rolling back a column change must
+// leave statistics collected for other columns alone.
+type savedColumnHistogram struct {
+	name, value string
+}
+
+func saveColumnHistogram(t *TableDef, column string) *savedColumnHistogram {
+	for name, value := range t.Histograms {
+		if strings.EqualFold(name, column) {
+			return &savedColumnHistogram{name, value}
+		}
+	}
+	return nil
+}
+
+func (h *savedColumnHistogram) restore(t *TableDef) {
+	if h == nil {
+		return
+	}
+	if t.Histograms == nil {
+		t.Histograms = make(map[string]string)
+	}
+	t.Histograms[h.name] = h.value
+}
+
+// Persist the removal together with the definition, before the next Save.
+func (c *Catalog) storeWithoutColumnHistogram(t *TableDef, column string) error {
+	h := saveColumnHistogram(t, column)
+	if h == nil {
+		return c.storeTableDef(t)
+	}
+	dropColumnHistogram(t, column)
+	if err := c.storeTableDef(t); err != nil {
+		h.restore(t)
+		return err
+	}
+	return nil
+}
+
 // dropColumnHistogram removes a dropped column's histogram (c.mu held).
 func dropColumnHistogram(t *TableDef, column string) {
 	for name := range t.Histograms {

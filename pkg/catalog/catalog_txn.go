@@ -8,6 +8,7 @@ import (
 	"iter"
 	"math"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -498,6 +499,23 @@ func (c *Catalog) getCurrentTxnID() uint64 {
 
 // appendUndoEntry appends an undo entry to the current transaction's undo log.
 func (c *Catalog) appendUndoEntry(entry undoEntry) {
+	// DROP TEMPORARY TABLE survives rollback. Bind changes to the object
+	// that owned them, since a later CREATE can reuse its name. These
+	// writers hold c.mu for reading or writing. Rename keeps the TableDef pointer.
+	switch entry.action {
+	case undoInsert, undoUpdate, undoDelete,
+		undoCreateIndex, undoDropIndex, undoIndexAttributes, undoIndexOrder,
+		undoAlterAddColumn, undoAlterDropColumn, undoAlterRename, undoAlterRenameColumn,
+		undoAlterForeignKeys, undoAlterChecks, undoAlterModifyColumn, undoAlterPrimaryKey, undoAlterTableOptions:
+		name := entry.tableName
+		if entry.indexDef != nil {
+			name = entry.indexDef.TableName
+		}
+		if table := c.tables[name]; table != nil && table.Temporary {
+			entry.temporaryOwner = table
+		}
+	}
+
 	if ts := c.getCurrentTxn(); ts != nil {
 		ts.undoLog = append(ts.undoLog, entry)
 		return
@@ -669,6 +687,26 @@ func (c *Catalog) writesTemporaryTablesOnly(ts *catalogTxnState) bool {
 	return true
 }
 
+// A deferred drop is undone with its undo entry at a savepoint. Recheck
+// surviving entries before committing, including direct catalog callers
+// that do not run the SQL engine's end-of-ALTER validation.
+func (c *Catalog) validateIndexReplacements(ts *catalogTxnState) error {
+	for i := range ts.undoLog {
+		entry := &ts.undoLog[i]
+		if !entry.deferredIndexCheck {
+			continue
+		}
+		idx := entry.indexDef
+		c.mu.RLock()
+		missing := c.foreignKeyRequiresIndexLocked(idx)
+		c.mu.RUnlock()
+		if missing {
+			return fmt.Errorf("Cannot drop index '%s': needed in a foreign key constraint", idx.DisplayName()) //nolint:staticcheck // MySQL's message (1553)
+		}
+	}
+	return nil
+}
+
 func (c *Catalog) commitTransaction(durable *func() error) error {
 	ts := c.getCurrentTxn()
 
@@ -693,6 +731,12 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 	// commit locks).
 	c.forUpdateMu.RLock()
 	defer c.forUpdateMu.RUnlock()
+
+	if ts != nil {
+		if err := c.validateIndexReplacements(ts); err != nil {
+			return err
+		}
+	}
 
 	// When a txn.Manager bridge is active, commit through the Manager first.
 	// This performs conflict detection and updates the version store.
@@ -1347,17 +1391,17 @@ func (c *Catalog) RollbackTransaction() error {
 
 	undoLog := c.getCurrentTxnUndoLog()
 	if len(undoLog) > 0 {
-		// Determine if the undo log contains any DDL entries.
-		hasDDL := false
+		// Temporary row undo also resolves its owner under the catalog lock.
+		needsCatalogLock := false
 		for _, e := range undoLog {
-			if isDDLUndo(e.action) {
-				hasDDL = true
+			if e.temporaryOwner != nil || isDDLUndo(e.action) {
+				needsCatalogLock = true
 				break
 			}
 		}
 
 		var rollbackErr error
-		if !hasDDL {
+		if !needsCatalogLock {
 			// Snapshot tree and table-def references under a brief RLock,
 			// then replay DML undos without holding the catalog lock.
 			c.mu.RLock()
@@ -1444,6 +1488,26 @@ func (c *Catalog) replayUndoLog(startIdx, endIdx int, errorPrefix string) error 
 }
 
 func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
+	if owner := entry.temporaryOwner; owner != nil {
+		if c.tables[owner.Name] != owner {
+			return nil
+		}
+		// CREATE TEMPORARY TABLE survives rollback. If it reused the
+		// original name, keep both tables under their current names.
+		// Earlier undo records must then follow the original object.
+		if entry.action == undoAlterRename {
+			if c.tables[entry.oldName] != nil {
+				return nil
+			}
+			entry.newName = owner.Name
+		}
+		entry.tableName = owner.Name
+		if entry.indexDef != nil && entry.indexDef.TableName != owner.Name {
+			def := *entry.indexDef
+			def.TableName = owner.Name
+			entry.indexDef = &def
+		}
+	}
 	tree := entry.tableTree
 	if tree == nil {
 		tree = c.tableTrees[entry.tableName]
@@ -1592,6 +1656,7 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 	case undoAlterModifyColumn:
 		if tbl, exists := c.tables[entry.tableName]; exists {
 			tbl.Columns = entry.oldColumns
+			entry.oldHistogram.restore(tbl)
 			tbl.buildColumnIndexCache()
 			if t, e := c.rowStoreByNameLocked(entry.tableName); e {
 				for _, rd := range entry.oldRowData {
@@ -1796,11 +1861,19 @@ func (c *Catalog) undoDropTableEntry(entry undoEntry, errorPrefix string) error 
 }
 
 func (c *Catalog) undoCreateIndexEntry(entry undoEntry, errorPrefix string) error {
+	idx := c.indexes[entry.indexName]
 	delete(c.indexes, entry.indexName)
 	delete(c.indexTrees, entry.indexName)
-	if c.tree != nil {
+	// storeIndexDef skips temporary indexes, including renamed ones.
+	if c.tree != nil && (idx == nil || !idx.Temporary) {
 		if err := c.tree.Delete([]byte("idx:" + entry.indexName)); err != nil {
 			return fmt.Errorf("%s dropping index %s: %w", errorPrefix, entry.indexName, err)
+		}
+	}
+	if table := c.tables[entry.tableName]; table != nil && entry.oldHistogram != nil {
+		entry.oldHistogram.restore(table)
+		if err := c.storeTableDef(table); err != nil {
+			return fmt.Errorf("%s restoring histogram for %s: %w", errorPrefix, table.Name, err)
 		}
 	}
 	return nil
@@ -1827,6 +1900,7 @@ func (c *Catalog) undoAlterDropColumnEntry(entry undoEntry, errorPrefix string) 
 		return nil
 	}
 	tbl.Columns = entry.oldColumns
+	entry.oldHistogram.restore(tbl)
 	tbl.buildColumnIndexCache()
 	if t, e := c.rowStoreByNameLocked(entry.tableName); e && entry.droppedValues != nil {
 		if err := entry.droppedValues.restore(t); err != nil {
@@ -1834,6 +1908,9 @@ func (c *Catalog) undoAlterDropColumnEntry(entry undoEntry, errorPrefix string) 
 		}
 	}
 	for idxName, idxDef := range entry.droppedIndexes {
+		if entry.temporaryOwner != nil && idxDef != nil {
+			idxDef.TableName = tbl.Name
+		}
 		c.indexes[idxName] = idxDef
 	}
 	for idxName, idxTree := range entry.droppedIdxTrees {
@@ -1858,9 +1935,14 @@ func (c *Catalog) undoAlterRenameEntry(entry undoEntry, errorPrefix string) erro
 	if !exists {
 		return nil
 	}
+	if err := c.renameTemporaryWritesLocked(tbl, entry.oldName); err != nil {
+		return fmt.Errorf("%s restoring temporary writes for %s: %w", errorPrefix, entry.oldName, err)
+	}
 	delete(c.tables, entry.newName)
 	c.tables[entry.oldName] = tbl
 	tbl.Name = entry.oldName
+	tbl.ForeignKeys = entry.oldForeignKeys
+	c.moveRenameStateLocked(entry.newName, entry.oldName)
 	if entry.oldColumnChecks != nil {
 		tbl.Checks = cloneCheckDefs(entry.oldChecks)
 		restoreColumnChecks(tbl, entry.oldColumnChecks)
@@ -1890,11 +1972,7 @@ func (c *Catalog) undoAlterRenameEntry(entry undoEntry, errorPrefix string) erro
 			}
 		}
 	}
-	if stats, sExists := c.stats[entry.newName]; sExists {
-		delete(c.stats, entry.newName)
-		c.stats[entry.oldName] = stats
-	}
-	if c.tree != nil {
+	if c.tree != nil && !tbl.Temporary {
 		if err := c.tree.Delete([]byte("tbl:" + entry.newName)); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
 			return fmt.Errorf("%s removing renamed table def %s: %w", errorPrefix, entry.newName, err)
 		}
@@ -1931,11 +2009,8 @@ func (c *Catalog) undoAlterRenameColumnEntry(entry undoEntry, errorPrefix string
 			break
 		}
 	}
-	for i, pkCol := range tbl.PrimaryKey {
-		if strings.EqualFold(pkCol, entry.newName) {
-			tbl.PrimaryKey[i] = entry.oldName
-		}
-	}
+	tbl.PrimaryKey = entry.oldPrimaryKeyColumns
+	entry.oldHistogram.restore(tbl)
 	tbl.buildColumnIndexCache()
 	renameCheckColumnReferences(tbl, entry.newName, entry.oldName)
 	if err := c.renameFTSColumnLocked(entry.tableName, entry.newName, entry.oldName); err != nil {
@@ -1984,7 +2059,7 @@ func (c *Catalog) undoCreateViewEntry(entry undoEntry, errorPrefix string) error
 	delete(c.views, entry.viewName)
 	delete(c.viewSQL, entry.viewName)
 	delete(c.viewTemporary, entry.viewName)
-	if c.tree != nil {
+	if c.tree != nil && !entry.viewTemporary {
 		if err := c.tree.Delete([]byte("view:" + entry.viewName)); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
 			return fmt.Errorf("%s removing view %s: %w", errorPrefix, entry.viewName, err)
 		}
@@ -2151,6 +2226,9 @@ func (c *Catalog) undoDropForeignTableEntry(entry undoEntry, errorPrefix string)
 }
 
 func (c *Catalog) reverseIndexChanges(entry undoEntry, errorPrefix string, rollbackErr error) error {
+	if owner := entry.temporaryOwner; owner != nil && c.tables[owner.Name] != owner {
+		return rollbackErr
+	}
 	for j := len(entry.indexChanges) - 1; j >= 0; j-- {
 		idxChange := entry.indexChanges[j]
 		idxTree, exists := c.indexTrees[idxChange.indexName]
@@ -2351,6 +2429,10 @@ func (c *Catalog) PendingWriteTables() []string {
 	return out
 }
 
+func savepointIndex(sps []savepointEntry, name string) int {
+	return slices.IndexFunc(sps, func(sp savepointEntry) bool { return strings.EqualFold(sp.name, name) })
+}
+
 func (c *Catalog) Savepoint(name string) error {
 	if !c.isCurrentTxnActive() {
 		return fmt.Errorf("SAVEPOINT can only be used within a transaction")
@@ -2364,7 +2446,12 @@ func (c *Catalog) Savepoint(name string) error {
 		idle = ts.readSnapshot == nil && pwPos == 0 && readPos == 0 && undoPos == 0 &&
 			len(ts.rowLockSet) == 0 && len(ts.sharedLockSet) == 0
 	}
-	sps := append(c.getCurrentTxnSavepoints(), savepointEntry{
+	// Reusing a name replaces the old mark and moves it to the newest position.
+	sps := c.getCurrentTxnSavepoints()
+	if i := savepointIndex(sps, name); i >= 0 {
+		sps = slices.Delete(sps, i, i+1)
+	}
+	sps = append(sps, savepointEntry{
 		name:            name,
 		undoPos:         undoPos,
 		pendingWritePos: pwPos,
@@ -2382,13 +2469,7 @@ func (c *Catalog) RollbackToSavepoint(name string) error {
 
 	// Find the savepoint
 	sps := c.getCurrentTxnSavepoints()
-	spIdx := -1
-	for i := len(sps) - 1; i >= 0; i-- {
-		if strings.EqualFold(sps[i].name, name) {
-			spIdx = i
-			break
-		}
-	}
+	spIdx := savepointIndex(sps, name)
 	if spIdx < 0 {
 		return fmt.Errorf("savepoint '%s' does not exist", name)
 	}
@@ -2413,17 +2494,17 @@ func (c *Catalog) rollbackToPositions(ts *catalogTxnState, undoPos, pwPos, readP
 
 	undoLog := c.getCurrentTxnUndoLog()
 	if undoPos >= 0 && undoPos < len(undoLog) {
-		// Determine if affected undo entries contain DDL.
-		hasDDL := false
+		// Use the same ownership checks as full rollback.
+		needsCatalogLock := false
 		for i := len(undoLog) - 1; i >= undoPos; i-- {
-			if isDDLUndo(undoLog[i].action) {
-				hasDDL = true
+			if undoLog[i].temporaryOwner != nil || isDDLUndo(undoLog[i].action) {
+				needsCatalogLock = true
 				break
 			}
 		}
 
 		var rollbackErr error
-		if !hasDDL {
+		if !needsCatalogLock {
 			// Snapshot tree and table-def references under a brief RLock,
 			// then replay DML undos without holding the catalog lock.
 			c.mu.RLock()
@@ -2542,17 +2623,14 @@ func (c *Catalog) ReleaseSavepoint(name string) error {
 		return fmt.Errorf("RELEASE SAVEPOINT can only be used within a transaction")
 	}
 
-	// Find and remove the savepoint.  All savepoint state lives in the
-	// per-transaction struct (ts.savepoints), so no catalog lock is needed.
+	// RELEASE leaves later savepoints available for rollback.
 	sps := c.getCurrentTxnSavepoints()
-	for i := len(sps) - 1; i >= 0; i-- {
-		if strings.EqualFold(sps[i].name, name) {
-			// Remove this savepoint and all savepoints created after it
-			c.setCurrentTxnSavepoints(sps[:i])
-			return nil
-		}
+	i := savepointIndex(sps, name)
+	if i < 0 {
+		return fmt.Errorf("savepoint '%s' does not exist", name)
 	}
-	return fmt.Errorf("savepoint '%s' does not exist", name)
+	c.setCurrentTxnSavepoints(slices.Delete(sps, i, i+1))
+	return nil
 }
 
 func (c *Catalog) TxnID() uint64 {

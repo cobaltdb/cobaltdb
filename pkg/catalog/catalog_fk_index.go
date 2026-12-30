@@ -54,24 +54,37 @@ func (c *Catalog) ForeignKeysWithoutIndex(table string) []ForeignKeyIndexNeed {
 }
 
 // IndexNeededByForeignKey reports whether dropping index idxName would
-// leave a foreign key of its table without an index leading with its
-// columns (MySQL refuses that DROP INDEX with error 1553).
+// leave a child without an index or a parent without a unique key
+// (MySQL refuses that DROP INDEX with error 1553).
 func (c *Catalog) IndexNeededByForeignKey(idxName string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.indexNeededByForeignKeyLocked(idxName)
+}
+
+func (c *Catalog) indexNeededByForeignKeyLocked(idxName string) bool {
 	idx, ok := c.indexes[idxName]
 	if !ok {
 		return false
 	}
+	return c.foreignKeyRequiresIndexLocked(idx, idxName)
+}
+
+// Before a DROP, exclude the index itself. At commit the index has gone
+// and a replacement under the same name must be considered.
+func (c *Catalog) foreignKeyRequiresIndexLocked(idx *IndexDef, exclude ...string) bool {
 	t, ok := c.tables[idx.TableName]
 	if !ok {
 		return false
 	}
+	if idx.Unique && !idx.Hidden && !idx.prefixKeyed() && c.referencedKeyNeededLocked(t, idx.Columns, idx) {
+		return true
+	}
 	for _, fk := range t.ForeignKeys {
-		if !columnsLead(idx.Columns, fk.Columns) {
+		if !indexCoversForeignKey(idx, fk.Columns) {
 			continue
 		}
-		if !c.keyLeadsWithLocked(t, fk.Columns, idxName) {
+		if !c.keyLeadsWithLocked(t, fk.Columns, exclude...) {
 			return true
 		}
 	}
@@ -92,7 +105,7 @@ func (c *Catalog) ForeignKeysNeedingIndex(idxName string) (names []string, colum
 		return nil, nil
 	}
 	for _, nfk := range foreignKeysByName(t) {
-		if columnsLead(idx.Columns, nfk.fk.Columns) && !c.keyLeadsWithLocked(t, nfk.fk.Columns, idxName) {
+		if indexCoversForeignKey(idx, nfk.fk.Columns) && !c.keyLeadsWithLocked(t, nfk.fk.Columns, idxName) {
 			names = append(names, nfk.name)
 			columns = append(columns, nfk.fk.Columns)
 		}
@@ -103,7 +116,7 @@ func (c *Catalog) ForeignKeysNeedingIndex(idxName string) (names []string, colum
 // keyLeadsWithLocked reports whether the primary key, a UNIQUE column or
 // an index of t other than the excluded ones starts with cols.
 func (c *Catalog) keyLeadsWithLocked(t *TableDef, cols []string, exclude ...string) bool {
-	if columnsLead(t.PrimaryKey, cols) {
+	if primaryKeyCovers(t, cols) {
 		return true
 	}
 	if len(cols) == 1 {
@@ -114,7 +127,7 @@ func (c *Catalog) keyLeadsWithLocked(t *TableDef, cols []string, exclude ...stri
 		}
 	}
 	for name, idx := range c.indexes {
-		if !strings.EqualFold(idx.TableName, t.Name) || !columnsLead(idx.Columns, cols) {
+		if idx.Hidden || !strings.EqualFold(idx.TableName, t.Name) || !indexCoversForeignKey(idx, cols) {
 			continue
 		}
 		excluded := false
@@ -123,6 +136,79 @@ func (c *Catalog) keyLeadsWithLocked(t *TableDef, cols []string, exclude ...stri
 		}
 		if !excluded {
 			return true
+		}
+	}
+	return false
+}
+
+// A child key can have additional parts, including truncated ones, after
+// the foreign key. Its leading parts must contain the complete values.
+func indexCoversForeignKey(idx *IndexDef, cols []string) bool {
+	if !columnsLead(idx.Columns, cols) {
+		return false
+	}
+	for i, length := range idx.PrefixLengths {
+		if i < len(cols) && length > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func primaryKeyCovers(t *TableDef, cols []string) bool {
+	if !columnsLead(t.PrimaryKey, cols) {
+		return false
+	}
+	options, err := keyPartOptions(t, t.PrimaryKey, t.PrimaryKeyOptions)
+	if err != nil {
+		return false
+	}
+	for i, opt := range options {
+		if i < len(cols) && keyPartPrefixLength(opt) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// referencedKeyNeededLocked checks incoming references before dropping
+// the primary key (dropping == nil) or a secondary unique index.
+func (c *Catalog) referencedKeyNeededLocked(t *TableDef, cols []string, dropping *IndexDef) bool {
+	if dropping != nil && sameColumnList(t.PrimaryKey, cols) && primaryKeyCovers(t, cols) {
+		return false
+	}
+	return c.anyReferenceLocked(t, func(ref []string) bool {
+		return sameColumnList(cols, ref) && !c.hasSecondaryUniqueKeyLocked(t, ref, dropping)
+	})
+}
+
+// MissingReferencedKey checks incoming references after all key changes
+// in a multi-action ALTER have run, allowing a replacement unique key.
+func (c *Catalog) MissingReferencedKey(table string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t := c.tables[table]
+	if t == nil {
+		return false
+	}
+	return c.anyReferenceLocked(t, func(ref []string) bool {
+		return !c.hasUniqueKeyForColumnsLocked(t, ref)
+	})
+}
+
+func (c *Catalog) anyReferenceLocked(t *TableDef, match func([]string) bool) bool {
+	for _, child := range c.tables {
+		for _, fk := range child.ForeignKeys {
+			if !strings.EqualFold(fk.ReferencedTable, t.Name) {
+				continue
+			}
+			ref := fk.ReferencedColumns
+			if len(ref) == 0 {
+				ref = t.PrimaryKey
+			}
+			if match(ref) {
+				return true
+			}
 		}
 	}
 	return false
@@ -139,6 +225,31 @@ func columnsLead(key, cols []string) bool {
 		}
 	}
 	return true
+}
+
+// ImplicitIndexCoveredBy checks whether a proposed key can take over
+// the generated index's name without truncating any required part.
+func (c *Catalog) ImplicitIndexCoveredBy(name string, cols, options []string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.implicitIndexCoveredByLocked(name, cols, options)
+}
+
+func (c *Catalog) implicitIndexCoveredByLocked(name string, cols, options []string) bool {
+	idx := c.indexes[name]
+	if idx == nil || !idx.Implicit || !columnsLead(cols, idx.Columns) {
+		return false
+	}
+	t := c.tables[idx.TableName]
+	if t == nil {
+		return false
+	}
+	normalized, err := keyPartOptions(t, cols, options)
+	if err != nil {
+		return false
+	}
+	proposed := IndexDef{Columns: cols, PrefixLengths: uniquePrefixLengths(t, cols, normalized)}
+	return indexCoversForeignKey(&proposed, idx.Columns)
 }
 
 // IsImplicitIndexOf reports whether idxName is an index the engine created
@@ -199,7 +310,7 @@ func (c *Catalog) NewForeignKeyIndexNeed(table string) (ForeignKeyIndexNeed, boo
 	var implicit []string
 	for idxName, idx := range c.indexes {
 		if idx.Implicit && strings.EqualFold(idx.TableName, t.Name) {
-			if strings.EqualFold(idx.DisplayName(), name) && columnsLead(idx.Columns, fk.Columns) {
+			if strings.EqualFold(idx.DisplayName(), name) && indexCoversForeignKey(idx, fk.Columns) {
 				// The index it would generate exists: a second unnamed
 				// key on the column (Sequelize's sync alter) keeps it.
 				return ForeignKeyIndexNeed{}, false
@@ -240,7 +351,7 @@ func (c *Catalog) MoveServingImplicitIndexLast(table string) {
 		}
 		if idx.Implicit {
 			implicit = append(implicit, name)
-			if columnsLead(idx.Columns, fk.Columns) && (serving == nil || idx.Seq < serving.Seq) {
+			if indexCoversForeignKey(idx, fk.Columns) && (serving == nil || idx.Seq < serving.Seq) {
 				serving = idx
 			}
 		}

@@ -26,13 +26,19 @@ func fkScalingTimes(t *testing.T, parents, children int, indexed bool) (insert, 
 		}
 	}
 	exec("CREATE TABLE p (id INTEGER PRIMARY KEY)")
-	exec("CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id) ON DELETE CASCADE)")
+	const child = "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id) ON DELETE CASCADE)"
 	if indexed {
+		exec(child)
 		exec("CREATE INDEX c_pid ON c (pid)") // replaces the key's implicit index
-	} else if err := db.catalog.DropIndex("pid"); err != nil {
-		// The foreign key gets an index as in InnoDB; the scanned case drops
-		// it in the catalog (DROP INDEX refuses to).
-		t.Fatal(err)
+	} else {
+		// The catalog installs the constraint without the SQL engine's
+		// automatic index. Keep the FK in place for the scan comparison.
+		if _, err := db.catalog.ExecuteQuery(child); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(db.catalog.ForeignKeyNames("c")) != 1 || (len(db.catalog.ForeignKeysWithoutIndex("c")) == 0) != indexed {
+		t.Fatalf("unexpected child key setup (indexed=%v)", indexed)
 	}
 	bulk := func(table string, n int, row func(i int) string) {
 		for i := 0; i < n; i += 1000 {

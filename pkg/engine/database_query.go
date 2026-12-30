@@ -844,6 +844,11 @@ func (db *DB) BeginWith(ctx context.Context, opts *txn.Options) (*Tx, error) {
 	if opts != nil && opts.Isolation == txn.Serializable {
 		return nil, fmt.Errorf("%w: SERIALIZABLE requested", ErrIsolationNotSupported)
 	}
+	// A second registration would replace the current transaction. Check
+	// before waiting for a connection the caller may itself be holding.
+	if !db.closed.Load() && db.catalog != nil && db.catalog.CurrentTransactionID() != 0 {
+		return nil, catalog.ErrGoroutineHasTransaction
+	}
 	// Acquire connection
 	if err := db.acquireConnection(ctx); err != nil {
 		return nil, err

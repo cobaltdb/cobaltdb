@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -211,7 +212,7 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 					continue
 				}
 				if len(existingRow) > i && columnValuesEqual(&table.Columns[i], rowValues[i], existingRow[i]) {
-					if stmt.ConflictAction == query.ConflictIgnore {
+					if ignoresDuplicate(stmt, []string{col.Name}) {
 						noteWarning(duplicateColumnError(table.Name, col.Name, rowValues[i]))
 						return true, nil
 					}
@@ -247,7 +248,7 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 			iter.Close()
 		}
 		if duplicateKey != nil {
-			if stmt.ConflictAction == query.ConflictIgnore {
+			if ignoresDuplicate(stmt, []string{col.Name}) {
 				noteWarning(duplicateColumnError(table.Name, col.Name, rowValues[i]))
 				return true, nil
 			} else if stmt.ConflictAction == query.ConflictReplace {
@@ -362,7 +363,7 @@ func (c *Catalog) buildBufferedInsertIndexesSnapshot(table *TableDef, stmt *quer
 			// in this txn; a pending insert always counts (read-your-writes).
 			netState := c.indexKeyPendingState(idx.name, indexKey)
 			if (err == nil && netState != -1) || netState == 1 {
-				if stmt.ConflictAction == query.ConflictIgnore {
+				if ignoresDuplicate(stmt, idx.def.Columns) {
 					noteWarning(duplicateIndexRowError(table, idx.def, idx.name, indexKey, rowValues))
 					return nil, true, nil
 				}
@@ -606,14 +607,67 @@ func (c *Catalog) validateInsertRowSnapshot(table *TableDef, tree btree.TreeStor
 	if err := c.checkForeignKeyConstraintsSnapshot(table, rowValues, ts, fkRefs); err != nil {
 		return key, ignoresViolations(stmt), ignorableViolation(stmt, err)
 	}
+	if doNothing(stmt) && len(stmt.OnConflict.Columns) > 0 {
+		for _, idx := range idxSnap {
+			if c.conflictsWithTargetIndex(table, stmt.OnConflict.Columns, rowValues, ts, idx) {
+				return key, true, nil
+			}
+		}
+	}
 	return key, false, nil
+}
+
+// A row can violate several keys. Check the named index before reporting
+// a different duplicate, so the result does not depend on index order.
+func (c *Catalog) conflictsWithTargetIndex(table *TableDef, target []string, row []interface{}, ts *catalogTxnState, idx indexSnapshot) bool {
+	if !idx.def.Unique || idx.tree == nil || !matchesConflictKey(target, idx.def.Columns) {
+		return false
+	}
+	key, ok := buildCompositeIndexKey(table, idx.def, row)
+	if !ok || key == "" {
+		return false
+	}
+	value, err := idx.tree.Get([]byte(key))
+	if ts != nil {
+		c.recordManagerReadTs(ts, idx.name, key, value, nil)
+	}
+	state := c.indexKeyPendingState(idx.name, key)
+	if state == 1 || (err == nil && state != -1) {
+		noteWarning(duplicateIndexRowError(table, idx.def, idx.name, key, row))
+		return true
+	}
+	return false
+}
+
+func doNothing(stmt *query.InsertStmt) bool {
+	return stmt.OnConflict != nil && stmt.OnConflict.DoUpdate == nil
+}
+
+// An explicit conflict target names a complete key, in any order.
+func matchesConflictKey(target, key []string) bool {
+	if len(target) != len(key) {
+		return false
+	}
+	for _, col := range key {
+		if !slices.ContainsFunc(target, func(name string) bool { return strings.EqualFold(name, col) }) {
+			return false
+		}
+	}
+	return true
+}
+
+func ignoresDuplicate(stmt *query.InsertStmt, key []string) bool {
+	if stmt.ConflictAction != query.ConflictIgnore {
+		return false
+	}
+	return !doNothing(stmt) || len(stmt.OnConflict.Columns) == 0 || matchesConflictKey(stmt.OnConflict.Columns, key)
 }
 
 // ignoresViolations reports whether stmt is INSERT IGNORE, which skips a
 // row that fails a CHECK or FOREIGN KEY constraint (MySQL makes the error
 // a warning) as it skips one with a duplicate key.
 func ignoresViolations(stmt *query.InsertStmt) bool {
-	return stmt.ConflictAction == query.ConflictIgnore
+	return stmt.ConflictAction == query.ConflictIgnore && !doNothing(stmt)
 }
 
 // ignoredPartitionMiss reports whether INSERT IGNORE skips a row that no
@@ -939,6 +993,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			}
 			// A key a BEFORE INSERT trigger set is built from the stored row.
 			key, skipRow, insertErr = c.validateInsertRowSnapshot(table, rowTree, stmt, rowValues, args, compositePK || triggerKeyed, key, ts, snap.indexes, snap.fkRefs)
+			captureProposedRow(ctx, table.Name, rowValues)
 			if insertErr != nil {
 				c.releaseAutoIncrementOnCheck(table, autoIncValue, insertErr)
 				if refusedBeforeWrite(insertErr) {
@@ -979,7 +1034,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 				continue
 			}
 			if c.keyInPendingWrites(rowTreeName, key, len(table.Columns)) {
-				if stmt.ConflictAction == query.ConflictIgnore {
+				if ignoresDuplicate(stmt, table.PrimaryKey) {
 					noteWarning(duplicatePrimaryKeyError(table.Name, key))
 					continue
 				}
@@ -1086,7 +1141,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 
 	c.invalidateQueryCache(stmt.Table)
 
-	c.storeReturning(ctx, returningRows, returningCols)
+	c.storeDMLReturning(ctx, table, stmt.Returning, returningRows, returningCols)
 
 	if rowsAffected > 0 {
 		c.ensureVacuumMaps()
@@ -1355,6 +1410,31 @@ func buildCompositePK(table *TableDef, rowValues []interface{}) (string, bool) {
 	return strings.Join(parts, compositeKeySep), true
 }
 
+type proposedRowKey struct{}
+
+type proposedRow struct {
+	table  string
+	values *[]interface{}
+}
+
+// WithProposedRow captures a single INSERT candidate for ON CONFLICT.
+// Unlike the REPLACE hook, EXCLUDED needs generated columns and converted
+// values, including when validation itself finds the duplicate.
+func WithProposedRow(ctx context.Context, table string, values *[]interface{}) context.Context {
+	return context.WithValue(ctx, proposedRowKey{}, proposedRow{table: table, values: values})
+}
+
+func captureProposedRow(ctx context.Context, table string, values []interface{}) {
+	if ctx == nil {
+		return
+	}
+	p, _ := ctx.Value(proposedRowKey{}).(proposedRow)
+	if p.values != nil && *p.values == nil && strings.EqualFold(p.table, table) {
+		// The transaction reuses the insertion buffer for subsequent writes.
+		*p.values = slices.Clone(values)
+	}
+}
+
 func (c *Catalog) Insert(ctx context.Context, stmt *query.InsertStmt, args []interface{}) (int64, int64, error) {
 	defer c.bindSubqueryCache()()
 	// A UNIQUE constraint is enforced by a check-then-insert, and the whole
@@ -1414,6 +1494,20 @@ func (c *Catalog) Insert(ctx context.Context, stmt *query.InsertStmt, args []int
 	if trig := c.findInsteadOfTrigger(stmt.Table, "INSERT"); trig != nil {
 		c.mu.RUnlock()
 		return c.executeInsteadOfTrigger(ctx, trig, stmt, args)
+	}
+
+	if err := validateReturningColumns(table, stmt.Returning); err != nil {
+		c.mu.RUnlock()
+		return 0, 0, err
+	}
+	if table != nil && doNothing(stmt) && len(stmt.OnConflict.Columns) > 0 {
+		target := stmt.OnConflict.Columns
+		if !slices.ContainsFunc(c.replaceKeySetsLocked(table), func(key replaceKeySet) bool {
+			return matchesConflictKey(target, key.cols)
+		}) {
+			c.mu.RUnlock()
+			return 0, 0, fmt.Errorf("ON CONFLICT target (%s) does not match a primary or unique key", strings.Join(target, ", "))
+		}
 	}
 
 	// REPLACE in a transaction becomes buffered DELETE + INSERT so its effect
@@ -1490,7 +1584,7 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 				if vrow, decErr := decodeVersionedRow(pw.Value, len(table.Columns)); decErr == nil && vrow.Version.DeletedAt > 0 {
 					continue
 				}
-				if stmt.ConflictAction == query.ConflictIgnore {
+				if ignoresDuplicate(stmt, table.PrimaryKey) {
 					noteWarning(duplicatePrimaryKeyError(table.Name, key))
 					return true, nil
 				}
@@ -1589,7 +1683,7 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 		}
 	}
 
-	if stmt.ConflictAction == query.ConflictIgnore {
+	if ignoresDuplicate(stmt, table.PrimaryKey) {
 		noteWarning(duplicatePrimaryKeyError(table.Name, key))
 		return true, nil // Skip this row
 	} else if stmt.ConflictAction == query.ConflictReplace {
@@ -2236,6 +2330,13 @@ func (c *Catalog) checkConstraintsForInsert(table *TableDef, tree btree.TreeStor
 		return c.firstAssignmentError(table, insertColumnList(stmt), rowValues, nil, nil, err), false
 	}
 
+	if doNothing(stmt) && len(stmt.OnConflict.Columns) > 0 {
+		for name, def := range c.indexes {
+			if def.TableName == table.Name && c.conflictsWithTargetIndex(table, stmt.OnConflict.Columns, rowValues, ts, indexSnapshot{name: name, def: def, tree: c.indexTrees[name]}) {
+				return nil, true
+			}
+		}
+	}
 	return nil, false
 }
 
@@ -2665,7 +2766,7 @@ func (c *Catalog) prepareInsertRow(
 			// The counter is past the type's range: a row holding the
 			// largest value is a duplicate even for REPLACE, as in MySQL.
 			if old, err := tree.Get([]byte(key)); err == nil && old != nil && storedRowIsLive(old, len(table.Columns)) {
-				if stmt.ConflictAction == query.ConflictIgnore {
+				if ignoresDuplicate(stmt, table.PrimaryKey) {
 					noteWarning(duplicatePrimaryKeyError(table.Name, key))
 					return nil, "", 0, true, nil
 				}
@@ -2730,6 +2831,7 @@ func (c *Catalog) prepareInsertRow(
 	}
 	// A key a BEFORE INSERT trigger set is built from the stored row.
 	key, skipRow, err = c.validateInsertRow(table, tree, stmt, rowValues, args, compositePK || triggerKeyed, key, ts)
+	captureProposedRow(ctx, table.Name, rowValues)
 	if err != nil {
 		c.releaseAutoIncrementOnCheck(table, autoIncValue, err)
 	} else if k, ok := c.defaultPrimaryKeyKey(table, rowValues, hasPrimaryKey, compositePK, autoIncValue); ok {
@@ -2787,7 +2889,7 @@ func (c *Catalog) finalizeInsert(
 	c.invalidateQueryCache(stmt.Table)
 
 	// Store returning rows for retrieval
-	c.storeReturning(ctx, returningRows, returningCols)
+	c.storeDMLReturning(ctx, table, stmt.Returning, returningRows, returningCols)
 
 	// Track live tuples for AutoVacuum
 	if rowsAffected > 0 {
@@ -2837,7 +2939,7 @@ func (c *Catalog) applyInsertRowBuffered(
 		return nil, true, nil
 	}
 	if c.keyInPendingWrites(treeName, key, len(table.Columns)) {
-		if stmt.ConflictAction == query.ConflictIgnore {
+		if ignoresDuplicate(stmt, table.PrimaryKey) {
 			noteWarning(duplicatePrimaryKeyError(table.Name, key))
 			return nil, true, nil
 		}
@@ -3432,7 +3534,7 @@ func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *
 		// Enforce UNIQUE constraint
 		if idxDef.Unique {
 			if oldPKData, err := idxTree.Get([]byte(indexKey)); err == nil {
-				if stmt.ConflictAction == query.ConflictIgnore {
+				if ignoresDuplicate(stmt, idxDef.Columns) {
 					// The skipped row is a 1062 warning, as on the buffered
 					// path (buildBufferedInsertIndexes).
 					noteWarning(duplicateIndexRowError(table, idxDef, idxName, indexKey, rowValues))
@@ -3549,7 +3651,7 @@ func (c *Catalog) buildBufferedInsertIndexes(table *TableDef, stmt *query.Insert
 			// in this txn; a pending insert always counts (read-your-writes).
 			netState := c.indexKeyPendingState(idxName, indexKey)
 			if (err == nil && netState != -1) || netState == 1 {
-				if stmt.ConflictAction == query.ConflictIgnore {
+				if ignoresDuplicate(stmt, idxDef.Columns) {
 					noteWarning(duplicateIndexRowError(table, idxDef, idxName, indexKey, rowValues))
 					return nil, true, nil
 				}
@@ -3613,7 +3715,7 @@ func (c *Catalog) checkUniqueConstraints(tree btree.TreeStore, table *TableDef, 
 							continue
 						}
 						if len(existingRow) > i && columnValuesEqual(&table.Columns[i], rowValues[i], existingRow[i]) {
-							if stmt.ConflictAction == query.ConflictIgnore {
+							if ignoresDuplicate(stmt, []string{col.Name}) {
 								return true, nil
 							}
 							return false, fmt.Errorf("UNIQUE constraint failed: %s", col.Name)
@@ -3648,7 +3750,7 @@ func (c *Catalog) checkUniqueConstraints(tree btree.TreeStore, table *TableDef, 
 		}
 
 		if duplicateKey != nil {
-			if stmt.ConflictAction == query.ConflictIgnore {
+			if ignoresDuplicate(stmt, []string{col.Name}) {
 				noteWarning(duplicateColumnError(table.Name, col.Name, rowValues[i]))
 				return true, nil
 			} else if stmt.ConflictAction == query.ConflictReplace {

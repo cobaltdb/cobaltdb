@@ -74,6 +74,13 @@ func OpenWriter(cfg Config) (*Writer, error) {
 	if cfg.MaxFileSize <= 0 {
 		cfg.MaxFileSize = DefaultMaxSize
 	}
+	if cfg.ServerUUID != "" {
+		raw, err := hex.DecodeString(strings.ReplaceAll(cfg.ServerUUID, "-", ""))
+		if err != nil || len(raw) != 16 {
+			return nil, fmt.Errorf("invalid server UUID %q", cfg.ServerUUID)
+		}
+		cfg.ServerUUID = fmt.Sprintf("%x-%x-%x-%x-%x", raw[:4], raw[4:6], raw[6:8], raw[8:10], raw[10:])
+	}
 	if err := os.MkdirAll(cfg.Dir, 0700); err != nil {
 		return nil, fmt.Errorf("create binlog dir: %w", err)
 	}
@@ -97,10 +104,10 @@ func OpenWriter(cfg Config) (*Writer, error) {
 			if res.LastGNO > lastGNO {
 				lastGNO = res.LastGNO
 			}
-			if cfg.ServerUUID != "" && res.ExecutedGTIDs != nil {
-				for g := uint64(1); g <= res.LastGNO; g++ {
-					if res.ExecutedGTIDs.Contains(cfg.ServerUUID, g) {
-						w.gtidSet.Add(cfg.ServerUUID, g)
+			if res.ExecutedGTIDs != nil {
+				for uuid, intervals := range res.ExecutedGTIDs.Snapshot() {
+					for _, interval := range intervals {
+						w.gtidSet.entries[uuid] = addInterval(w.gtidSet.entries[uuid], interval)
 					}
 				}
 			}
@@ -159,6 +166,12 @@ func (w *Writer) WriteQuery(schema, query string, ts time.Time) (uint64, error) 
 	if w.closed {
 		return 0, fmt.Errorf("binlog writer is closed")
 	}
+	if len(schema) > 255 {
+		return 0, fmt.Errorf("query schema name exceeds one-byte length capacity")
+	}
+	if err := validateBinlogTimestamp(ts); err != nil {
+		return 0, err
+	}
 	if err := w.maybeRotateLocked(); err != nil {
 		return 0, err
 	}
@@ -186,6 +199,9 @@ func (w *Writer) WriteXID(xid uint64, ts time.Time) (uint64, error) {
 	defer w.mu.Unlock()
 	if w.closed {
 		return 0, fmt.Errorf("binlog writer is closed")
+	}
+	if err := validateBinlogTimestamp(ts); err != nil {
+		return 0, err
 	}
 	if err := w.maybeRotateLocked(); err != nil {
 		return 0, err
@@ -266,7 +282,7 @@ func (w *Writer) openNextSegmentLocked() error {
 	w.seq++
 	name := fmt.Sprintf("%s.%06d", w.cfg.BaseName, w.seq)
 	fullPath := filepath.Join(w.cfg.Dir, name)
-	f, err := os.OpenFile(fullPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600) // #nosec G304 -- path built from validated Dir and sequential name.
+	f, err := os.OpenFile(fullPath, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0600) // #nosec G304 -- path built from validated Dir and sequential name.
 	if err != nil {
 		return fmt.Errorf("open binlog segment %s: %w", name, err)
 	}
@@ -435,4 +451,12 @@ func VerifySegment(path string) ([]uint8, error) {
 		offset = nextPos
 	}
 	return types, nil
+}
+
+func validateBinlogTimestamp(ts time.Time) error {
+	seconds := ts.Unix()
+	if seconds < 0 || seconds > 1<<32-1 {
+		return fmt.Errorf("binlog timestamp %d is out of uint32 range", seconds)
+	}
+	return nil
 }

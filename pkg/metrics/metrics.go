@@ -132,12 +132,20 @@ func NewHistogram(name, desc string, labels map[string]string, buckets []float64
 		// Default buckets for query latency in milliseconds
 		buckets = []float64{1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000}
 	}
+	uniqueBuckets := make([]float64, 0, len(buckets))
+	seen := make(map[float64]struct{}, len(buckets))
+	for _, bucket := range buckets {
+		if _, exists := seen[bucket]; !exists {
+			seen[bucket] = struct{}{}
+			uniqueBuckets = append(uniqueBuckets, bucket)
+		}
+	}
 	return &HistogramMetric{
 		name:    name,
 		desc:    desc,
 		labels:  cloneStringMap(labels),
 		values:  make([]float64, 0, 1000),
-		buckets: cloneFloat64Slice(buckets),
+		buckets: uniqueBuckets,
 	}
 }
 
@@ -328,15 +336,6 @@ func cloneStringMap(values map[string]string) map[string]string {
 	for key, value := range values {
 		cloned[key] = value
 	}
-	return cloned
-}
-
-func cloneFloat64Slice(values []float64) []float64 {
-	if values == nil {
-		return nil
-	}
-	cloned := make([]float64, len(values))
-	copy(cloned, values)
 	return cloned
 }
 

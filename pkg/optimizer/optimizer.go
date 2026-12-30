@@ -318,6 +318,12 @@ func (o *Optimizer) extractColumnReferences(expr query.Expression) []string {
 		switch v := e.(type) {
 		case *query.Identifier:
 			columns = append(columns, v.Name)
+		case *query.ColumnRef:
+			columns = append(columns, v.Column)
+		case *query.RowExpr:
+			for _, item := range v.Items {
+				traverse(item)
+			}
 		case *query.QualifiedIdentifier:
 			columns = append(columns, v.Column)
 		case *query.BinaryExpr:
@@ -391,7 +397,7 @@ func (o *Optimizer) scoreIndex(columns []string, indexStats *IndexStatistics) fl
 		}
 	}
 
-	if indexStats.IsUnique {
+	if indexStats.IsUnique && matchedColumns == len(indexStats.Columns) {
 		score *= 2.0
 	}
 

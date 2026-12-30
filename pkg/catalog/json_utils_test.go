@@ -558,3 +558,27 @@ func TestRegexExtractNoMatch(t *testing.T) {
 		t.Errorf("RegexExtract = %v, want nil", got)
 	}
 }
+
+func TestJSONSearchQuotedMembers(t *testing.T) {
+	for _, key := range []string{"first-name", "42", "a:b"} {
+		doc := map[string]interface{}{key: "x"}
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := jsonSearchHandler([]interface{}{string(data), "one", "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var path string
+		if err := json.Unmarshal([]byte(result.(string)), &path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mysqlJSONPath(path); err != nil {
+			t.Fatal(err)
+		}
+		if value, ok, err := jsonAt(doc, path); err != nil || !ok || value != "x" {
+			t.Fatalf("path %q returned %v, %v, %v", path, value, ok, err)
+		}
+	}
+}

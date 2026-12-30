@@ -3,7 +3,6 @@ package binlog
 import (
 	"context"
 	"fmt"
-	"strings"
 )
 
 // ApplyHandler receives decoded DDL/DML events from an Applier.
@@ -22,6 +21,7 @@ type Applier struct {
 	tables      map[uint64]*TableMapEvent
 	curUUID     string
 	curGNO      uint64
+	explicitTxn bool
 	skipCurrent bool
 }
 
@@ -60,6 +60,7 @@ func (a *Applier) ApplyEvent(ctx context.Context, ev Event) error {
 		if !ok {
 			return fmt.Errorf("malformed GTID_LOG_EVENT")
 		}
+		a.explicitTxn = false
 		a.curUUID = u
 		a.curGNO = gno
 		a.skipCurrent = a.executed.Contains(u, gno)
@@ -75,24 +76,32 @@ func (a *Applier) ApplyEvent(ctx context.Context, ev Event) error {
 		a.tables[tm.TableID] = tm
 		return nil
 	case EventQuery:
-		if a.skipCurrent {
-			a.finishTxn(false)
-			return nil
-		}
 		qe, err := DecodeQueryBody(body)
 		if err != nil {
 			return err
 		}
-		upper := strings.ToUpper(strings.TrimSpace(qe.Query))
-		if upper == "BEGIN" {
+		var finished bool
+		a.explicitTxn, finished = queryTransactionBoundary(qe.Query, a.explicitTxn)
+		if a.skipCurrent {
+			if finished {
+				a.finishTxn(false)
+			}
 			return nil
+		}
+		if a.explicitTxn && !finished {
+			_, begin := queryTransactionBoundary(qe.Query, false)
+			if !begin {
+				return nil
+			}
 		}
 		if a.handler != nil {
 			if err := a.handler.OnQuery(ctx, qe.Schema, qe.Query); err != nil {
 				return err
 			}
 		}
-		a.finishTxn(true)
+		if finished {
+			a.finishTxn(true)
+		}
 		return nil
 	case EventWriteRowsV2, EventUpdateRowsV2, EventDeleteRowsV2:
 		if a.skipCurrent {
@@ -146,6 +155,7 @@ func (a *Applier) finishTxn(recordGTID bool) {
 	a.curUUID = ""
 	a.curGNO = 0
 	a.skipCurrent = false
+	a.explicitTxn = false
 }
 
 // ApplySegment streams and applies verified events from a single binlog segment,

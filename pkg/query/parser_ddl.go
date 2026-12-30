@@ -363,7 +363,9 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			if constraintName == "" {
 				constraintName = name
 			}
-			if constraintName != "" {
+			// The columns-only form loses key options. Leave the name empty
+			// for the engine to allocate when an unnamed key has options.
+			if constraintName != "" || len(p.indexColumnOptions) != 0 || p.indexComment != "" || p.indexInvisible {
 				stmt.KeyOrder = append(stmt.KeyOrder, "n:"+strconv.Itoa(len(stmt.NamedUniqueConstraints)))
 				stmt.NamedUniqueConstraints = append(stmt.NamedUniqueConstraints, UniqueConstraintDef{Name: constraintName, Columns: cols, ColumnOptions: p.indexColumnOptions, Comment: p.indexComment, Invisible: p.indexInvisible})
 			} else {

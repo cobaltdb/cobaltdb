@@ -2039,3 +2039,28 @@ func TestRestoreRemovesReplacedDatabaseJournal(t *testing.T) {
 		t.Fatalf("journal of the replaced database survived the restore: %v", err)
 	}
 }
+
+type countingCheckpointDB struct {
+	MockDatabase
+	checkpoints int
+}
+
+func (db *countingCheckpointDB) Checkpoint() error {
+	db.checkpoints++
+	return nil
+}
+
+func TestCancelledBackupSkipsCheckpoint(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.BackupDir = filepath.Join(t.TempDir(), "backups")
+	db := &countingCheckpointDB{}
+	m := NewManager(cfg, db)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := m.CreateBackup(ctx, TypeFull); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	if db.checkpoints != 0 {
+		t.Fatalf("cancelled backup ran %d checkpoints", db.checkpoints)
+	}
+}

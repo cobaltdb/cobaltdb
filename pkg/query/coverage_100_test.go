@@ -201,8 +201,8 @@ func TestASTGraphHelpersCoverage(t *testing.T) {
 		OrderBy: []*OrderByExpr{nil, {Expr: complex, Desc: true, NullsSpecified: true, NullsFirst: true}, {Expr: &Identifier{Name: "z"}, NullsSpecified: true}},
 		Limit:   &NumberLiteral{Value: 10}, Offset: &NumberLiteral{Value: 2},
 	}
-	if ContainsSubquery(complex) {
-		t.Fatal("ContainsSubquery intentionally traverses only its supported wrappers")
+	if !ContainsSubquery(complex) {
+		t.Fatal("nested subquery missed inside CASE")
 	}
 	if !ContainsSubquery(&AliasExpr{Expr: &BinaryExpr{Left: &UnaryExpr{Expr: &SubqueryExpr{Query: sub}}, Right: &NumberLiteral{Value: 1}}}) {
 		t.Fatal("subquery should be found through alias/binary/unary wrappers")

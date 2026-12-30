@@ -3,6 +3,8 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -249,8 +251,24 @@ func (db *DB) replicationSyncWait(mgr *replication.Manager) error {
 
 // replTxnBuffer holds one transaction's replication statements until COMMIT.
 type replTxnBuffer struct {
-	pending    [][]byte
-	savepoints map[string]int
+	pending [][]byte
+	// Preserve creation order even when several marks share a pending offset.
+	savepoints []replSavepoint
+}
+
+type replSavepoint struct {
+	name string
+	pos  int
+}
+
+func (buf *replTxnBuffer) savepointIndex(name string) int {
+	return slices.IndexFunc(buf.savepoints, func(sp replSavepoint) bool { return strings.EqualFold(sp.name, name) })
+}
+
+func (buf *replTxnBuffer) releaseSavepoint(name string) {
+	if i := buf.savepointIndex(name); i >= 0 {
+		buf.savepoints = slices.Delete(buf.savepoints, i, i+1)
+	}
 }
 
 // replTxnBufLocked returns txnID's buffer, creating it when create is set.
@@ -277,10 +295,8 @@ func (db *DB) replTxnMarkSavepoint(name string) {
 	db.replMu.Lock()
 	defer db.replMu.Unlock()
 	buf := db.replTxnBufLocked(txnID, true)
-	if buf.savepoints == nil {
-		buf.savepoints = make(map[string]int)
-	}
-	buf.savepoints[name] = len(buf.pending)
+	buf.releaseSavepoint(name)
+	buf.savepoints = append(buf.savepoints, replSavepoint{name: name, pos: len(buf.pending)})
 }
 
 // replTxnReleaseSavepoint forgets a savepoint mark (its statements remain
@@ -293,7 +309,7 @@ func (db *DB) replTxnReleaseSavepoint(name string) {
 	db.replMu.Lock()
 	defer db.replMu.Unlock()
 	if buf := db.replTxnBufLocked(txnID, false); buf != nil {
-		delete(buf.savepoints, name)
+		buf.releaseSavepoint(name)
 	}
 }
 
@@ -310,19 +326,17 @@ func (db *DB) replTxnRollbackToSavepoint(name string) {
 	if buf == nil {
 		return
 	}
-	mark, ok := buf.savepoints[name]
-	if !ok || mark > len(buf.pending) {
+	i := buf.savepointIndex(name)
+	if i < 0 {
 		return
 	}
-	for i := mark; i < len(buf.pending); i++ {
-		buf.pending[i] = nil
+	mark := buf.savepoints[i].pos
+	if mark > len(buf.pending) {
+		return
 	}
+	clear(buf.pending[mark:])
 	buf.pending = buf.pending[:mark]
-	for other, pos := range buf.savepoints {
-		if pos > mark {
-			delete(buf.savepoints, other)
-		}
-	}
+	buf.savepoints = slices.Delete(buf.savepoints, i+1, len(buf.savepoints))
 }
 
 // replTxnDiscard drops transaction txnID's pending replication statements

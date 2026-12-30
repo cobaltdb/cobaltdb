@@ -121,6 +121,10 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 			return 0, 0, err
 		}
 	}
+	if err := validateReturningColumns(table, stmt.Returning); err != nil {
+		c.mu.RUnlock()
+		return 0, 0, err
+	}
 	if table.Type == "foreign" {
 		c.mu.RUnlock()
 		return 0, 0, fmt.Errorf("cannot delete from foreign table '%s'", stmt.Table)
@@ -218,7 +222,7 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 
 	c.invalidateQueryCache(stmt.Table)
 
-	c.storeReturning(ctx, returningRows, returningCols)
+	c.storeDMLReturning(ctx, table, stmt.Returning, returningRows, returningCols)
 
 	return 0, rowsAffected, nil
 }
@@ -561,7 +565,7 @@ func (c *Catalog) deleteLocked(ctx context.Context, stmt *query.DeleteStmt, args
 	c.invalidateQueryCache(stmt.Table)
 
 	// Store returning rows for retrieval
-	c.storeReturning(ctx, returningRows, returningCols)
+	c.storeDMLReturning(ctx, table, stmt.Returning, returningRows, returningCols)
 
 	return 0, rowsAffected, nil
 }

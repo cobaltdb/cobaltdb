@@ -117,7 +117,7 @@ func binaryStringFunction(funcName string, args []interface{}) (funcResult, bool
 		}
 		delim := rawBytes(args[1])
 		cf, _ := toFloat64(arithmeticOperand(args[2]))
-		count := int(math.Round(cf))
+		count := clampSigned(math.Round(cf), len(b))
 		if len(delim) == 0 || count == 0 {
 			return funcResult{[]byte{}, nil}, true
 		}

@@ -4965,3 +4965,31 @@ WHERE. The postings are not persisted; one index's are bounded by
 `SetFTSPostingsMaxBytes` (256 MiB by default, an estimate; past it MATCH
 scans, and no build is tried for a minute); counted by `FTSIndexPrunes`.
 
+## RAM and /tmp discipline while testing
+
+On some development machines `/tmp` is RAM-backed (tmpfs); tests that leave
+large files there use up RAM and swap. When running tests:
+
+- Do not write large output, fixtures, build caches or repro/benchmark data to
+  `/tmp` or the scratchpad. Use a gitignored directory in the project if needed.
+- Delete temporary files when a test ends (`t.TempDir()`, `afterAll` cleanup,
+  `trap ... EXIT`). Remove `/tmp/...` directories you created by hand.
+- Do not run tests with unbounded parallelism: limit it (`go test -p 2
+  -parallel 4`, `vitest --pool=forks --poolOptions.forks.maxForks=2`,
+  `pytest -n 2`, `cargo test -j 2`). Run the relevant package or file rather
+  than every package at once.
+- Bound memory-hungry work (fuzzing, benchmarks, load tests, large data
+  generation) with `ulimit -v` or `systemd-run --user --scope -p
+  MemoryMax=4G`, and keep its size small.
+- Check `free -h; df -h /tmp` before starting. If `/tmp` is over 50% full or
+  less than 4 GB of RAM is free, clean up first.
+- Stop background test, server and watch processes you started when done.
+
+<!-- selfdrive:docs:start -->
+<!-- Managed by SelfDrive (Docs panel). Edits inside this block are overwritten; write your own rules outside it. -->
+## Project documents for agents
+These documents are part of this project's rules. Read each one before the work it covers, and follow it.
+Subagents you start must be told about the ones relevant to their task.
+
+- `docs/agents/mysql-8.x-compatibility-roadmap.md` — MySQL 8.x compatibility roadmap
+<!-- selfdrive:docs:end -->

@@ -166,6 +166,10 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 			return 0, 0, err
 		}
 	}
+	if err := validateReturningColumns(table, stmt.Returning); err != nil {
+		c.mu.RUnlock()
+		return 0, 0, err
+	}
 	if table.Type == "foreign" {
 		c.mu.RUnlock()
 		return 0, 0, fmt.Errorf("cannot update foreign table '%s'", stmt.Table)
@@ -307,7 +311,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 
 	c.invalidateQueryCache(stmt.Table)
 
-	c.storeReturning(ctx, returningRows, returningCols)
+	c.storeDMLReturning(ctx, table, stmt.Returning, returningRows, returningCols)
 	addChangedRows(ctx, entries)
 
 	return 0, rowsAffected, nil
@@ -1376,7 +1380,7 @@ func (c *Catalog) applyUpdateIndexes(
 	c.invalidateQueryCache(stmt.Table)
 
 	// Store returning rows for retrieval
-	c.storeReturning(ctx, returningRows, returningCols)
+	c.storeDMLReturning(ctx, table, stmt.Returning, returningRows, returningCols)
 
 	return nil
 }

@@ -3,8 +3,44 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"strings"
+
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
+
+// Bind column names before writing, even when no rows reach evaluateReturning.
+// Walking references avoids evaluating functions or placeholders on a fake row.
+func validateReturningColumns(table *TableDef, exprs []query.Expression) error {
+	if table == nil {
+		return nil
+	}
+	for _, expr := range exprs {
+		var err error
+		check := func(name string) {
+			if err == nil && name != "*" && table.GetColumnIndex(name) < 0 {
+				err = fmt.Errorf("RETURNING clause failed: column '%s' not found", name)
+			}
+		}
+		if col, ok := expr.(*query.ColumnRef); ok {
+			check(col.Column)
+		} else {
+			walkColumnRefs(expr, func(ref query.Expression) {
+				switch col := ref.(type) {
+				case *query.Identifier:
+					if !strings.HasPrefix(col.Name, "@") {
+						check(col.Name)
+					}
+				case *query.QualifiedIdentifier:
+					check(col.Column)
+				}
+			})
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // evaluateReturning evaluates RETURNING clause expressions against a row
 // Returns expanded results (e.g., RETURNING * returns one value per column)
@@ -12,13 +48,17 @@ func (c *Catalog) evaluateReturning(returningExprs []query.Expression, row []int
 	var result []interface{}
 	var columns []string
 
-	for _, expr := range returningExprs {
+	for i, expr := range returningExprs {
 		vals, cols, err := c.evaluateReturningExpr(expr, row, table, args)
 		if err != nil {
 			return nil, nil, err
 		}
 		result = append(result, vals...)
-		columns = append(columns, cols...)
+		if cols == nil && len(vals) == 1 {
+			columns = append(columns, fmt.Sprintf("expr_%d", i))
+		} else {
+			columns = append(columns, cols...)
+		}
 	}
 
 	return result, columns, nil
@@ -68,33 +108,47 @@ func (c *Catalog) evaluateReturningExpr(expr query.Expression, row []interface{}
 		if err != nil {
 			return nil, nil, err
 		}
-		return []interface{}{val}, []string{fmt.Sprintf("expr_%p", expr)}, nil
+		// The caller assigns a computed expression's name by projection index.
+		return []interface{}{val}, nil, nil
 	}
 }
 
-// getReturningColumns extracts column names from RETURNING expressions.
+// storeDMLReturning derives the projection from the statement when there
+// is no first row. Never evaluate expressions against a synthetic row.
+func (c *Catalog) storeDMLReturning(ctx context.Context, table *TableDef, exprs []query.Expression, rows [][]interface{}, cols []string) {
+	if len(exprs) > 0 && len(cols) == 0 {
+		cols = returningColumns(exprs, table)
+	}
+	c.storeReturning(ctx, rows, cols)
+}
+
+// getReturningColumns extracts unexpanded names without a target table.
 //
 //lint:ignore U1000 retained for RETURNING compatibility tests and future planner hooks.
-func (c *Catalog) getReturningColumns(returningExprs []query.Expression) []string {
-	columns := make([]string, len(returningExprs))
+func (c *Catalog) getReturningColumns(exprs []query.Expression) []string {
+	return returningColumns(exprs, nil)
+}
 
-	for i, expr := range returningExprs {
+func returningColumns(exprs []query.Expression, table *TableDef) []string {
+	columns := make([]string, 0, len(exprs))
+	for i, expr := range exprs {
 		switch e := expr.(type) {
 		case *query.ColumnRef:
-			if e.Column == "*" {
-				columns[i] = "*"
+			if e.Column == "*" && table != nil {
+				for _, col := range table.Columns {
+					columns = append(columns, col.Name)
+				}
 			} else {
-				columns[i] = e.Column
+				columns = append(columns, e.Column)
 			}
 		case *query.QualifiedIdentifier:
-			columns[i] = e.Column
+			columns = append(columns, e.Column)
 		case *query.Identifier:
-			columns[i] = e.Name
+			columns = append(columns, e.Name)
 		default:
-			columns[i] = fmt.Sprintf("expr_%d", i)
+			columns = append(columns, fmt.Sprintf("expr_%d", i))
 		}
 	}
-
 	return columns
 }
 

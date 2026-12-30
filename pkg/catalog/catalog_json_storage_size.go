@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -33,7 +34,7 @@ func jsonStorageSizeHandler(args []interface{}) (interface{}, error) {
 	dec := json.NewDecoder(strings.NewReader(text))
 	dec.UseNumber()
 	var doc interface{}
-	if err := dec.Decode(&doc); err != nil || dec.More() {
+	if err := dec.Decode(&doc); err != nil || dec.Decode(new(interface{})) != io.EOF {
 		if err == nil {
 			err = fmt.Errorf("The document root must not be followed by other values.") //nolint:staticcheck // the parser's words
 		}

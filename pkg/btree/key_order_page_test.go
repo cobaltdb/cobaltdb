@@ -52,3 +52,15 @@ func TestKeyOrderPage(t *testing.T) {
 		t.Errorf("after the last key: %v", got)
 	}
 }
+
+func TestKeysPageNegativeLimit(t *testing.T) {
+	tree := NewTransientBTree(nil)
+	if err := tree.Put([]byte("a"), []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	for _, desc := range []bool{false, true} {
+		if keys, err := tree.KeysPage("", -1, desc); err != nil || len(keys) != 0 {
+			t.Fatalf("desc=%t: got %v, %v", desc, keys, err)
+		}
+	}
+}

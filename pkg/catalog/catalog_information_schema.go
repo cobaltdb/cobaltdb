@@ -1289,6 +1289,13 @@ func (c *Catalog) OrderTableIndexes(table string, order []string) {
 	if len(listed) < 2 {
 		return
 	}
+	if c.isCurrentTxnActive() {
+		old := make(map[string]int64, len(listed))
+		for _, idx := range listed {
+			old[idx.Name] = idx.Seq
+		}
+		c.appendUndoEntry(undoEntry{action: undoIndexOrder, tableName: table, oldIndexSeqs: old})
+	}
 	seqs := make([]int64, len(listed))
 	for i, idx := range listed {
 		seqs[i] = idx.Seq

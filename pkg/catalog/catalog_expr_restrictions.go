@@ -42,11 +42,13 @@ var disallowedDefaultFunctions = map[string]bool{
 	"BENCHMARK": true, "VERSION": true, "LOAD_FILE": true,
 }
 
+var errUnstorableExpr = errors.New("this expression cannot be stored in a table definition")
+
 var errInvalidGroupFunction = errors.New("Invalid use of group function") //nolint:staticcheck // MySQL's message (1111)
 
 // storedExprViolation names what MySQL refuses in expr: kind is
 // "function" (name the function as MySQL's message writes it),
-// "subquery", "variable", "aggregate" or "window" (name the function);
+// "unstorable", "subquery", "variable", "aggregate" or "window" (name the function);
 // kind is "" when expr is allowed.
 func (c *Catalog) storedExprViolation(expr query.Expression) (kind, name string) {
 	return c.exprViolation(expr, true)
@@ -66,6 +68,11 @@ func (c *Catalog) exprViolation(expr query.Expression, builtins bool) (kind, nam
 				return
 			}
 			switch x := v.Interface().(type) {
+			case *query.MatchExpr, *query.VectorLiteral, *query.PlaceholderExpr, *query.DefaultExpr:
+				// These have SQL spellings in views and routine statements,
+				// but are not supported as stored table expressions.
+				kind = "unstorable"
+				return
 			case *query.SubqueryExpr, *query.ExistsExpr, *query.SelectStmt:
 				kind = "subquery"
 				return
@@ -123,6 +130,8 @@ func (c *Catalog) exprViolation(expr query.Expression, builtins bool) (kind, nam
 // name whose expression it refuses (3814, 3815, 3816, 1111, 3593).
 func (c *Catalog) checkConstraintAllowed(name string, expr query.Expression) error {
 	switch kind, fn := c.storedExprViolation(expr); kind {
+	case "unstorable":
+		return errUnstorableExpr
 	case "function":
 		return fmt.Errorf("An expression of a check constraint '%s' contains disallowed function: %s.", name, fn) //nolint:staticcheck // MySQL's message (3814)
 	case "subquery":
@@ -141,6 +150,8 @@ func (c *Catalog) checkConstraintAllowed(name string, expr query.Expression) err
 // expression it refuses (3763, 3102, 3772, 1111, 3593).
 func (c *Catalog) generatedColumnAllowed(column string, expr query.Expression) error {
 	switch kind, fn := c.storedExprViolation(expr); kind {
+	case "unstorable":
+		return errUnstorableExpr
 	case "function":
 		return fmt.Errorf("Expression of generated column '%s' contains a disallowed function: %s.", column, fn) //nolint:staticcheck // MySQL's message (3763)
 	case "subquery":
@@ -164,6 +175,8 @@ func (c *Catalog) FunctionalKeyPartAllowed(index string, expr query.Expression) 
 	c.mu.RUnlock()
 	// A KeyDefinitionError: CREATE TABLE's key loop passes it on as is.
 	switch kind {
+	case "unstorable":
+		return &KeyDefinitionError{errUnstorableExpr.Error()}
 	case "function", "subquery":
 		return &KeyDefinitionError{fmt.Sprintf("Expression of functional index '%s' contains a disallowed function.", index)} // MySQL's message (3758)
 	case "variable":
@@ -261,6 +274,8 @@ func (c *Catalog) defaultExprAllowed(col *ColumnDef) error {
 
 func (c *Catalog) defaultExprKindAllowed(col *ColumnDef) error {
 	switch kind, fn := c.exprViolation(col.defaultExpr, false); kind {
+	case "unstorable":
+		return errUnstorableExpr
 	case "function":
 		return fmt.Errorf("Default value expression of column '%s' contains a disallowed function: %s.", col.Name, fn) //nolint:staticcheck // MySQL's message (3770)
 	case "subquery":
@@ -276,8 +291,7 @@ func (c *Catalog) defaultExprKindAllowed(col *ColumnDef) error {
 }
 
 // storableExprText refuses a CHECK or DEFAULT expression whose stored
-// text would not parse back: the next open would fail on it (MATCH ...
-// AGAINST and vector literals have no SQL text of their own).
+// text would not parse back: the next open would fail on it.
 func storableExprText(text string, cols []ColumnDef) error {
 	if text == "" {
 		return nil

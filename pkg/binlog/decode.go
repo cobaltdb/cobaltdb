@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"strings"
 )
 
 // TableMapEvent is the decoded payload of a MySQL v4 TABLE_MAP_EVENT.
@@ -352,5 +353,18 @@ func readLenEncInt(b []byte) (uint64, int, error) {
 		return binary.LittleEndian.Uint64(b[1:9]), 9, nil
 	default:
 		return uint64(b[0]), 1, nil
+	}
+}
+
+// queryTransactionBoundary distinguishes a standalone statement from a
+// statement inside an explicit transaction, whose commit marker follows.
+func queryTransactionBoundary(query string, explicit bool) (bool, bool) {
+	switch strings.ToUpper(strings.TrimSpace(query)) {
+	case "BEGIN":
+		return true, false
+	case "COMMIT", "ROLLBACK":
+		return false, true
+	default:
+		return explicit, !explicit
 	}
 }

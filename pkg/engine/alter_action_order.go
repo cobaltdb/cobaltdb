@@ -619,6 +619,21 @@ func (db *DB) keyOnTable(table, name string) bool {
 	return err == nil && strings.EqualFold(idx.TableName, table) && !idx.Hidden
 }
 
+// constraintIndex resolves a generic DROP CONSTRAINT during both ALTER
+// planning and execution. Foreign keys and checks take precedence over a
+// namesake UNIQUE key and are dropped by the catalog instead.
+func (db *DB) constraintIndex(def *catalog.TableDef, name string) (string, error) {
+	if db.foreignKeyOnTable(def, name) || db.catalog.HasTableCheck(def.Name, name) {
+		return "", nil
+	}
+	for _, idx := range db.catalog.GetTableIndexes(def.Name) {
+		if idx.Unique && strings.EqualFold(idx.DisplayName(), name) {
+			return idx.Name, nil
+		}
+	}
+	return "", fmt.Errorf("Constraint '%s' does not exist.", name) //nolint:staticcheck // MySQL's message (3940)
+}
+
 // checkAlterAddedNames gives MySQL's errors of an ALTER TABLE's new
 // definition before any row is copied (a MODIFY's 1366 comes after): a
 // column name the new column list repeats (1060), then, key by key in
@@ -688,6 +703,13 @@ func (db *DB) checkAlterAddedNames(table string, actions []*query.AlterTableStmt
 		switch a.Action {
 		case "DROP_INDEX":
 			gone[strings.ToLower(a.ConstraintName)] = true
+		case "DROP_CONSTRAINT":
+			if a.ConstraintType == "" {
+				// Execution reports a missing constraint in action order.
+				if idx, _ := db.constraintIndex(def, a.ConstraintName); idx != "" {
+					gone[strings.ToLower(a.ConstraintName)] = true
+				}
+			}
 		case "RENAME_INDEX":
 			if !strings.EqualFold(a.OldName, a.NewName) {
 				gone[strings.ToLower(a.OldName)] = true // a_2 TO a_2 keeps its name
@@ -747,7 +769,14 @@ func (db *DB) checkAlterAddedNames(table string, actions []*query.AlterTableStmt
 		}
 		if name := a.ConstraintName; name != "" {
 			lower := strings.ToLower(name)
-			if taken[lower] || !gone[lower] && db.keyOnTable(table, name) {
+			// A new key covering the generated FK index may reuse its
+			// name, as in a single-action ALTER.
+			conflict := !gone[lower] && db.keyOnTable(table, name)
+			if conflict && a.Action == "ADD_INDEX" && !a.Spatial {
+				existing := db.indexNameOnTable(table, name)
+				conflict = !db.catalog.ImplicitIndexCoveredBy(existing, a.ConstraintColumns, a.ConstraintColumnOptions)
+			}
+			if taken[lower] || conflict {
 				return fmt.Errorf("Duplicate key name '%s'", name) //nolint:staticcheck // MySQL's message (1061)
 			}
 			taken[lower] = true
@@ -1165,7 +1194,7 @@ func (check *alterForeignKeyCheck) finish(db *DB) error {
 	if len(check.dropped) == 0 {
 		return nil
 	}
-	if len(db.catalog.ForeignKeysWithoutIndex(check.table)) > 0 {
+	if db.catalog.MissingReferencedKey(check.table) || len(db.catalog.ForeignKeysWithoutIndex(check.table)) > 0 {
 		return foreignKeyIndexDropError(check.dropped[0])
 	}
 	dropped := map[string]bool{}

@@ -274,6 +274,10 @@ func (d *DiskBackend) WriteAt(buf []byte, offset int64) (int, error) {
 		return 0, d.failure
 	}
 
+	if len(buf) == 0 {
+		return 0, nil
+	}
+
 	if j := d.journal; j != nil {
 		if err := d.journalRange(offset, len(buf)); err != nil {
 			return 0, err

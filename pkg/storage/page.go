@@ -250,6 +250,7 @@ func (m *MetaPage) Deserialize(data []byte) error {
 	m.RootPageID = binary.LittleEndian.Uint32(data[20:24])
 	m.TxnCounter = binary.LittleEndian.Uint64(data[24:32])
 	m.Checksum = binary.LittleEndian.Uint32(data[32:36])
+	m.RegistryID = 0
 	if len(data) >= 40 {
 		m.RegistryID = binary.LittleEndian.Uint32(data[36:40])
 	}

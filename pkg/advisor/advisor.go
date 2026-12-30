@@ -140,15 +140,36 @@ func (a *IndexAdvisor) analyzeSelect(stmt *query.SelectStmt) {
 	}
 }
 
-func (a *IndexAdvisor) analyzeUpdate(stmt *query.UpdateStmt) {
-	if stmt.Where != nil {
-		cols := extractColumns(stmt.Where)
-		for _, colNames := range cols {
-			for _, col := range colNames {
-				a.recordAndInc(stmt.Table, col, func(cp *ColumnPattern) { atomic.AddInt64(&cp.WhereCount, 1) })
-			}
+func (a *IndexAdvisor) recordDMLWhere(table, alias string, sources []*query.TableRef, where query.Expression) {
+	aliases := map[string]string{}
+	if alias != "" {
+		aliases[strings.ToLower(alias)] = table
+	}
+	for _, source := range sources {
+		if source != nil && source.Alias != "" {
+			aliases[strings.ToLower(source.Alias)] = source.Name
 		}
 	}
+	for owner, columns := range extractColumns(where) {
+		if owner == "" {
+			owner = table
+		} else if name, ok := aliases[strings.ToLower(owner)]; ok {
+			owner = name
+		}
+		for _, column := range columns {
+			a.recordAndInc(owner, column, func(cp *ColumnPattern) { atomic.AddInt64(&cp.WhereCount, 1) })
+		}
+	}
+}
+
+func (a *IndexAdvisor) analyzeUpdate(stmt *query.UpdateStmt) {
+	sources := []*query.TableRef{stmt.From}
+	for _, join := range stmt.Joins {
+		if join != nil {
+			sources = append(sources, join.Table)
+		}
+	}
+	a.recordDMLWhere(stmt.Table, stmt.Alias, sources, stmt.Where)
 	for _, set := range stmt.Set {
 		if set != nil {
 			a.recordAndInc(stmt.Table, set.Column, func(cp *ColumnPattern) { atomic.AddInt64(&cp.SelectCount, 1) })
@@ -157,14 +178,7 @@ func (a *IndexAdvisor) analyzeUpdate(stmt *query.UpdateStmt) {
 }
 
 func (a *IndexAdvisor) analyzeDelete(stmt *query.DeleteStmt) {
-	if stmt.Where != nil {
-		cols := extractColumns(stmt.Where)
-		for _, colNames := range cols {
-			for _, col := range colNames {
-				a.recordAndInc(stmt.Table, col, func(cp *ColumnPattern) { atomic.AddInt64(&cp.WhereCount, 1) })
-			}
-		}
-	}
+	a.recordDMLWhere(stmt.Table, stmt.Alias, stmt.Using, stmt.Where)
 }
 
 func (a *IndexAdvisor) recordLocked(tableName, columnName string) *ColumnPattern {

@@ -382,7 +382,7 @@ func evalStringLocate(evalArgs []interface{}) funcResult {
 			// the start).
 			// A start past the string's end finds nothing, not even
 			// an empty substring (LOCATE('', 'abc', 5) is 0).
-			if f < 1 || f-1 > float64(len(runes)) {
+			if math.IsNaN(f) || f < 1 || f-1 > float64(len(runes)) {
 				return funcResult{int64(0), nil}
 			}
 			start = clampSigned(f, len(runes)) - 1
@@ -605,9 +605,9 @@ func formatPrintfInteger(spec printfSpec, verb byte, x int64) string {
 	switch {
 	case neg:
 		sign = "-"
-	case spec.plusSign:
+	case signed && spec.plusSign:
 		sign = "+"
-	case spec.spaceSign:
+	case signed && spec.spaceSign:
 		sign = " "
 	}
 	prefix := ""
@@ -753,6 +753,18 @@ func evalStringPrintf(evalArgs []interface{}) funcResult {
 		}
 		i = next
 		arg, haveArg := nextArg()
+		if haveArg && arg == nil {
+			switch verb {
+			case 's':
+				arg = ""
+			case 'q':
+				arg = "(NULL)"
+			case 'd', 'i', 'x', 'o':
+				arg = int64(0)
+			case 'f', 'e', 'g':
+				arg = float64(0)
+			}
+		}
 		switch verb {
 		case 's':
 			if haveArg {
@@ -773,8 +785,15 @@ func evalStringPrintf(evalArgs []interface{}) funcResult {
 			}
 		case 'd', 'i', 'x', 'o':
 			if haveArg {
-				if f, okF := toFloat64(arg); okF {
-					result.WriteString(formatPrintfInteger(spec, verb, int64(f)))
+				switch x := arg.(type) {
+				case int64:
+					result.WriteString(formatPrintfInteger(spec, verb, x))
+				case int:
+					result.WriteString(formatPrintfInteger(spec, verb, int64(x)))
+				default:
+					if f, okF := toFloat64(arg); okF {
+						result.WriteString(formatPrintfInteger(spec, verb, int64(f)))
+					}
 				}
 			}
 		case 'f', 'e', 'g':

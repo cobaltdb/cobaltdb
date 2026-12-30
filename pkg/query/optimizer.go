@@ -108,6 +108,20 @@ func (qo *QueryOptimizer) optimizeJoinOrder(stmt *SelectStmt) *SelectStmt {
 		return stmt
 	}
 
+	// Unexpanded stars expose the source order through the result columns.
+	for _, column := range stmt.Columns {
+		switch c := column.(type) {
+		case *StarExpr:
+			if c.Table == "" {
+				return stmt
+			}
+		case *ColumnRef:
+			if c.Table == "" && c.Column == "*" {
+				return stmt
+			}
+		}
+	}
+
 	// Only consecutive INNER joins with simple named tables are candidates.
 	for _, join := range stmt.Joins {
 		if join == nil || join.Table == nil {

@@ -278,6 +278,23 @@ func eachChild(e Expression, fn func(Expression) bool) {
 				return
 			}
 		}
+		if x.Frame != nil {
+			for _, b := range []*WindowFrameBound{x.Frame.Start, x.Frame.End} {
+				if b != nil && b.Param != nil && !visit(b.Param) {
+					return
+				}
+			}
+		}
+	case *IntervalExpr:
+		visit(x.Value)
+	case *UserVarAssign:
+		visit(x.Value)
+	case *JSONContainsExpr:
+		visit(x.Column, x.Value)
+	case *MatchExpr:
+		if visit(x.Columns...) {
+			visit(x.Pattern)
+		}
 	case *RowExpr:
 		visit(x.Items...)
 	case *InExpr:

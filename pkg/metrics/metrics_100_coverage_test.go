@@ -19,15 +19,6 @@ func TestCoverageCloneNilAndFloatSlices(t *testing.T) {
 	if src.Threshold == 50 {
 		t.Fatal("clone must be a deep copy")
 	}
-	if got := cloneFloat64Slice(nil); got != nil {
-		t.Fatal("nil slice should remain nil")
-	}
-	if got := cloneFloat64Slice([]float64{}); len(got) != 0 {
-		t.Fatal("empty slice clone")
-	}
-	if got := cloneFloat64Slice([]float64{1.5, 2.5}); len(got) != 2 || got[1] != 2.5 {
-		t.Fatal("float64 slice clone broke")
-	}
 }
 
 func TestCoverageClampUint64ToInt64(t *testing.T) {

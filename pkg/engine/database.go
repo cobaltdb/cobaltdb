@@ -503,6 +503,15 @@ const implicitTxnIDBase = 1 << 62
 // a database opened with CoreStorage.ReadOnly enabled.
 var ErrReadOnlyDatabase = errors.New("database is opened in read-only mode")
 
+// rollbackExplicitTransaction also clears the engine state for automatic
+// rollbacks. The catalog unregisters the transaction even on a WAL error.
+func (db *DB) rollbackExplicitTransaction() error {
+	txnID := db.catalog.CurrentTransactionID()
+	db.txnSchemaDDL.Delete(txnID)
+	db.replTxnDiscard(txnID)
+	return db.catalog.RollbackTransaction()
+}
+
 func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (Result, error) {
 	if db.wal != nil || !rowLockingStatement(stmt) || takesRowLocks(ctx) || db.catalog.IsTransactionActive() {
 		return db.executeStatement(ctx, sqlText, stmt, args)
@@ -873,12 +882,9 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		if err != nil {
 			return Result{}, err
 		}
-		if s == nil {
-			return Result{}, nil // the WITH query returned no rows
-		}
 		result, err := db.executeInsert(ctx, s, args)
 		if err != nil && s.ConflictAction == query.ConflictRollback && explicitTxnActive {
-			if rbErr := db.catalog.RollbackTransaction(); rbErr != nil {
+			if rbErr := db.rollbackExplicitTransaction(); rbErr != nil {
 				err = fmt.Errorf("%w; rollback failed: %v", err, rbErr)
 			}
 		}
@@ -1021,11 +1027,22 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 		// Capture the ID now: CommitTransaction unregisters the transaction.
 		txnID := db.catalog.CurrentTransactionID()
 		master := db.replicationMasterManager() != nil
-		if master {
-			db.replOrderMu.Lock()
-		}
 		var durable func() error // waited after replOrderMu is released
 		needWait, commitErr := func() (needWait bool, commitErr error) {
+			// A panic skips the commitErr path. Unwind the locks first, then
+			// abort only a still-active transaction and let Exec report the panic.
+			defer func() {
+				if p := recover(); p != nil {
+					if db.catalog.IsTransactionActive() && db.catalog.CurrentTransactionID() == txnID {
+						_ = db.rollbackExplicitTransaction()
+					}
+					panic(p)
+				}
+			}()
+			if master {
+				db.replOrderMu.Lock()
+				defer db.replOrderMu.Unlock()
+			}
 			// Hold locks in the global order replCaptureMu -> flushMu (matching
 			// createReplicationSnapshot, Tx.Commit, and autocommit execute) to
 			// prevent ABBA deadlocks between SQL COMMIT and replication snapshots.
@@ -1058,9 +1075,6 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 			}
 			return needWait, nil
 		}()
-		if master {
-			db.replOrderMu.Unlock()
-		}
 		if durable != nil {
 			if derr := durable(); derr != nil && commitErr == nil {
 				commitErr = derr
@@ -1114,13 +1128,7 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 			db.replTxnRollbackToSavepoint(s.ToSavepoint)
 			return Result{}, nil
 		}
-		txnID := db.catalog.CurrentTransactionID()
-		db.txnSchemaDDL.Delete(txnID)
-		if err := db.catalog.RollbackTransaction(); err != nil {
-			return Result{}, err
-		}
-		db.replTxnDiscard(txnID)
-		return Result{}, nil
+		return Result{}, db.rollbackExplicitTransaction()
 	case *query.SavepointStmt:
 		if !db.catalog.IsTransactionActive() {
 			return Result{}, errors.New("SAVEPOINT can only be used within a transaction")
@@ -1680,13 +1688,31 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 		return rows, err
 	case *query.InsertStmt:
 		if len(s.Returning) > 0 {
+			if s.OnConflict != nil && s.OnConflict.DoUpdate != nil {
+				// Run through the write dispatcher once, including replication.
+				// A multi-row upsert issues several catalog writes. Roll back
+				// the entire statement if a later row fails.
+				var result Result
+				var err error
+				if db.catalog.IsTransactionActive() {
+					mark := db.catalog.MarkStatement()
+					defer db.catalog.EndStatement()
+					result, err = db.executeInTransaction(ctx, sqlText, s, args)
+					if err != nil {
+						err = errors.Join(err, db.catalog.RollbackStatement(mark))
+					}
+				} else {
+					result, err = db.executeAutocommitWithRetry(ctx, sqlText, s, args)
+				}
+				if err != nil {
+					return nil, err
+				}
+				return result.returning, nil
+			}
 			return db.queryWriteWithReplication(sqlText, args, func() (*Rows, error) {
 				resolved, err := db.resolveInsertCTE(ctx, s, args)
 				if err != nil {
 					return nil, err
-				}
-				if resolved == nil {
-					return &Rows{}, nil // nothing inserted
 				}
 				return db.executeInsertReturning(ctx, resolved, args)
 			})

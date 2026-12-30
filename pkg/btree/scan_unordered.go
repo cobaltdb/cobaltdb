@@ -23,18 +23,27 @@ func (t *BTree) ForEachLocked(fn func(key string, value []byte) bool) (ok bool, 
 	}
 	for i := 0; i < numShards; i++ {
 		sh := &t.shards[i]
-		sh.mu.RLock()
-		if len(sh.evicted) > 0 {
-			sh.mu.RUnlock()
+		stopped, evicted := false, false
+		func() {
+			sh.mu.RLock()
+			defer sh.mu.RUnlock()
+			if len(sh.evicted) > 0 {
+				evicted = true
+				return
+			}
+			for k, v := range sh.data {
+				if !fn(k, v) {
+					stopped = true
+					return
+				}
+			}
+		}()
+		if evicted {
 			return false, nil
 		}
-		for k, v := range sh.data {
-			if !fn(k, v) {
-				sh.mu.RUnlock()
-				return true, nil
-			}
+		if stopped {
+			return true, nil
 		}
-		sh.mu.RUnlock()
 	}
 	return true, nil
 }

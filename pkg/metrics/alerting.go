@@ -82,6 +82,7 @@ type AlertHandler interface {
 }
 
 type alertRuleSnapshot struct {
+	source        *AlertRule
 	Name          string
 	Description   string
 	Severity      AlertSeverity
@@ -228,6 +229,7 @@ func (am *AlertManager) checkRules() {
 			continue
 		}
 		rules = append(rules, alertRuleSnapshot{
+			source:        rule,
 			Name:          rule.Name,
 			Description:   rule.Description,
 			Severity:      rule.Severity,
@@ -242,9 +244,6 @@ func (am *AlertManager) checkRules() {
 	copy(handlers, am.handlers)
 	am.mu.RUnlock()
 
-	// Updated wasFiring per rule; applied to live map after the loop.
-	updatedWasFiring := make(map[string]bool)
-
 	for _, rule := range rules {
 		if rule.Condition == nil {
 			continue
@@ -253,16 +252,13 @@ func (am *AlertManager) checkRules() {
 		fired, value := rule.Condition()
 
 		if !fired {
-			// Condition recovered: write lastRecovered and wasFiring to the live map
-			// directly (not via updatedWasFiring) so the value is correct for any
-			// subsequent checkRules() call that starts before the deferred update.
+			// Apply recovery only to the rule instance whose condition ran.
 			am.mu.Lock()
-			if r, ok := am.rules[rule.Name]; ok && r != nil {
+			if r, ok := am.rules[rule.Name]; ok && r == rule.source {
 				r.lastRecovered = time.Now()
 				r.wasFiring = false
 			}
 			am.mu.Unlock()
-			updatedWasFiring[rule.Name] = false
 			continue
 		}
 
@@ -272,7 +268,7 @@ func (am *AlertManager) checkRules() {
 		now := time.Now()
 		am.mu.Lock()
 		currentRule, ok := am.rules[rule.Name]
-		if !ok || currentRule == nil || currentRule.muted {
+		if !ok || currentRule != rule.source || currentRule.muted {
 			am.mu.Unlock()
 			continue
 		}
@@ -283,7 +279,6 @@ func (am *AlertManager) checkRules() {
 		if !currentRule.wasFiring && time.Since(currentRule.lastRecovered) < currentRule.Cooldown {
 			// Suppressed: transition OK→ALERT within cooldown window.
 			currentRule.wasFiring = true
-			updatedWasFiring[rule.Name] = true
 			am.mu.Unlock()
 			continue
 		}
@@ -294,8 +289,6 @@ func (am *AlertManager) checkRules() {
 			currentRule.lastFired = now
 		}
 		currentRule.wasFiring = true
-		updatedWasFiring[rule.Name] = true
-		am.mu.Unlock()
 
 		alert := Alert{
 			ID:        generateAlertID(),
@@ -307,8 +300,7 @@ func (am *AlertManager) checkRules() {
 			Threshold: rule.Threshold,
 		}
 
-		// Store alert
-		am.mu.Lock()
+		// Store while the rule identity is still protected by the lock.
 		am.alerts = append(am.alerts, alert)
 		if len(am.alerts) > 1000 {
 			am.alerts = am.alerts[len(am.alerts)-1000:]
@@ -318,14 +310,6 @@ func (am *AlertManager) checkRules() {
 		am.notifyHandlers(alert, handlers)
 	}
 
-	// Apply updated wasFiring to live map after all rules have been evaluated.
-	am.mu.Lock()
-	for name, wf := range updatedWasFiring {
-		if r, ok := am.rules[name]; ok && r != nil {
-			r.wasFiring = wf
-		}
-	}
-	am.mu.Unlock()
 }
 
 func (am *AlertManager) notifyHandlers(alert Alert, handlers []AlertHandler) {

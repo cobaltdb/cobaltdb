@@ -242,7 +242,7 @@ func TestOptimizerReordersSafeInnerJoins(t *testing.T) {
 
 	// Both joins reference only the FROM table — reordering is safe and the
 	// cheaper table should come first.
-	stmt, err := Parse("SELECT * FROM a_tbl JOIN b_tbl ON a_tbl.id = b_tbl.a_id JOIN c_tbl ON a_tbl.id = c_tbl.a_id")
+	stmt, err := Parse("SELECT a_tbl.id FROM a_tbl JOIN b_tbl ON a_tbl.id = b_tbl.a_id JOIN c_tbl ON a_tbl.id = c_tbl.a_id")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -418,7 +418,7 @@ func jsonTableDocRows(jt *query.JSONTable, doc interface{}) ([][]interface{}, er
 		return nil, nil
 	}
 	var v interface{}
-	if err := unmarshalJSONInput(text, &v); err != nil {
+	if err := unmarshalJSONLossless(text, &v); err != nil {
 		if reason, pos, ok := jsonSyntaxError(text); ok {
 			return nil, fmt.Errorf("Invalid JSON text in argument 1 to function json_table: \"%s\" at position %d.", reason, pos) //nolint:staticcheck // MySQL's message (3141)
 		}
@@ -539,7 +539,7 @@ func jsonPathMatches(v interface{}, path string) ([]interface{}, error) {
 			}
 		default:
 			if obj, ok := cur.(map[string]interface{}); ok {
-				if e, exists := obj[seg]; exists {
+				if e, exists := obj[jsonPathMemberKey(seg)]; exists {
 					walk(e, segs[1:])
 				}
 			}
@@ -567,7 +567,7 @@ func jsonTableColumnValue(col *query.JSONTableColumn, v interface{}, ordinal int
 			return nil, what
 		case "DEFAULT":
 			var d interface{}
-			if err := json.Unmarshal([]byte(cl.Default), &d); err != nil {
+			if err := unmarshalJSONLossless(cl.Default, &d); err != nil {
 				d = cl.Default
 			}
 			val, err := jsonTableConvert(d, col.Type)

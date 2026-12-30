@@ -98,6 +98,9 @@ func NewCompressedBackend(backend Backend, config *CompressionConfig) (*Compress
 	}
 	logicalSize := backend.Size()
 	if config.Enabled {
+		if logicalSize > math.MaxInt64-(PageSize-1) {
+			return nil, fmt.Errorf("%w: compressed backend size cannot round to a full page", ErrInvalidSize)
+		}
 		logicalSize = compressedLogicalSize(logicalSize)
 	}
 	cb := &CompressedBackend{
@@ -219,12 +222,18 @@ func (cb *CompressedBackend) ReadAt(buf []byte, offset int64) (int, error) {
 				return 0, fmt.Errorf("decompression failed at offset %d: %w", offset, err)
 			}
 			copied := copy(buf, decompressed)
+			if copied < len(buf) {
+				return copied, io.EOF
+			}
 			return copied, nil
 		}
 	}
 
 	// Raw page — copy directly.
 	copied := copy(buf, data)
+	if copied < len(buf) {
+		return copied, io.EOF
+	}
 	return copied, nil
 }
 
@@ -259,6 +268,14 @@ func (cb *CompressedBackend) WriteAt(buf []byte, offset int64) (int, error) {
 		n, err := cb.backend.WriteAt(buf, offset)
 		cb.updateLogicalSize(offset, n, err)
 		return n, err
+	}
+
+	// Each page slot is PageSize bytes logically: a larger write would spill
+	// its record (or raw tail) across the next page's slot, and the compressed
+	// path stores originalSize as uint16(len(buf)) — a length past PageSize can
+	// therefore wrap the header field and persist a wrong original size.
+	if len(buf) > PageSize {
+		return 0, fmt.Errorf("%w: compressed page write of %d bytes exceeds page slot size %d", ErrInvalidSize, len(buf), PageSize)
 	}
 
 	// Attempt compression.
@@ -342,13 +359,6 @@ func validateCompressedWriteRange(offset int64, length int) error {
 	}
 	if int64(length) > maxMemoryOffset-offset {
 		return ErrInvalidSize
-	}
-	// Each page slot is PageSize bytes logically: a larger write would spill
-	// its record (or raw tail) across the next page's slot, and the compressed
-	// path stores originalSize as uint16(len(buf)) — a length past PageSize can
-	// therefore wrap the header field and persist a wrong original size.
-	if length > PageSize {
-		return fmt.Errorf("%w: compressed page write of %d bytes exceeds page slot size %d", ErrInvalidSize, length, PageSize)
 	}
 	return nil
 }

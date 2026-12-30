@@ -57,6 +57,10 @@ func (db *DB) catalogIndexNameTaken(name string) bool {
 // the table already uses is MySQL's 1061, unless it is an implicit foreign
 // key index, which the new index replaces (its catalog name is returned).
 func (db *DB) newIndex(table, name string, cols []string) (catalogName, keyName string, err error) {
+	return db.newIndexWithOptions(table, name, cols, nil)
+}
+
+func (db *DB) newIndexWithOptions(table, name string, cols, options []string) (catalogName, keyName string, err error) {
 	names, implicit := db.tableKeyNames(table)
 	if name == "" {
 		base := db.unnamedKeyBase(table, cols)
@@ -67,7 +71,7 @@ func (db *DB) newIndex(table, name string, cols []string) (catalogName, keyName 
 			if !used {
 				break
 			}
-			if implicit[lower] && db.implicitIndexCoveredBy(existing, cols) {
+			if implicit[lower] && db.catalog.ImplicitIndexCoveredBy(existing, cols, options) {
 				// MySQL drops a generated foreign key index the new key
 				// serves before naming it: ADD KEY (b, c) over a
 				// generated b is b, which it replaces.
@@ -78,7 +82,8 @@ func (db *DB) newIndex(table, name string, cols []string) (catalogName, keyName 
 	} else {
 		keyName = name
 		if existing, used := names[strings.ToLower(name)]; used {
-			if !implicit[strings.ToLower(name)] {
+			if !implicit[strings.ToLower(name)] || (db.catalog.IndexNeededByForeignKey(existing) &&
+				!db.catalog.ImplicitIndexCoveredBy(existing, cols, options)) {
 				return "", "", fmt.Errorf("Duplicate key name '%s'", name) //nolint:staticcheck // MySQL's message (1061)
 			}
 			return existing, keyName, nil
@@ -334,21 +339,6 @@ func (db *DB) declaredColumnName(table, col string) string {
 		}
 	}
 	return col
-}
-
-// implicitIndexCoveredBy reports whether an index over cols serves what
-// the implicit index named catalogName serves: its columns lead cols.
-func (db *DB) implicitIndexCoveredBy(catalogName string, cols []string) bool {
-	def, err := db.catalog.GetIndex(catalogName)
-	if err != nil || len(def.Columns) > len(cols) {
-		return false
-	}
-	for i, col := range def.Columns {
-		if query.IsFunctionalKeyPart(cols[i]) || !strings.EqualFold(col, cols[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 // foreignKeyIndexNameClash is MySQL's 1061 for the index a CREATE TABLE

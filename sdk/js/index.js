@@ -20,7 +20,7 @@
 
 console.warn('WARNING: This is a community example, not a production SDK. Use at your own risk.');
 
-const VERSION = '0.6.1';
+const VERSION = require('./package.json').version;
 
 class CobaltDBError extends Error {
   constructor(message) {
@@ -42,18 +42,21 @@ class CobaltDBError extends Error {
  */
 async function connect(options = {}) {
   const config = {
-    host: options.host || '127.0.0.1',
-    port: options.port || 3307,
-    user: options.user || 'admin',
-    password: options.password || '',
-    database: options.database || '',
     ...options,
+    host: options.host === undefined ? '127.0.0.1' : options.host,
+    port: options.port === undefined ? 3307 : options.port,
+    user: options.user === undefined ? 'admin' : options.user,
+    password: options.password === undefined ? '' : options.password,
+    database: options.database === undefined ? '' : options.database,
   };
 
   let mysql2;
   try {
     mysql2 = require('mysql2/promise');
   } catch (e) {
+    if (e?.code !== 'MODULE_NOT_FOUND' || !String(e.message).includes("'mysql2/promise'")) {
+      throw e;
+    }
     throw new CobaltDBError(
       'mysql2 package not found. Install it with:\n  npm install mysql2'
     );
@@ -72,20 +75,23 @@ async function connect(options = {}) {
  */
 function createPool(options = {}) {
   const config = {
-    host: options.host || '127.0.0.1',
-    port: options.port || 3307,
-    user: options.user || 'admin',
-    password: options.password || '',
-    database: options.database || '',
-    connectionLimit: options.connectionLimit || 10,
-    waitForConnections: true,
     ...options,
+    host: options.host === undefined ? '127.0.0.1' : options.host,
+    port: options.port === undefined ? 3307 : options.port,
+    user: options.user === undefined ? 'admin' : options.user,
+    password: options.password === undefined ? '' : options.password,
+    database: options.database === undefined ? '' : options.database,
+    connectionLimit: options.connectionLimit === undefined ? 10 : options.connectionLimit,
+    waitForConnections: options.waitForConnections === undefined ? true : options.waitForConnections,
   };
 
   let mysql2;
   try {
     mysql2 = require('mysql2/promise');
   } catch (e) {
+    if (e?.code !== 'MODULE_NOT_FOUND' || !String(e.message).includes("'mysql2/promise'")) {
+      throw e;
+    }
     throw new CobaltDBError(
       'mysql2 package not found. Install it with:\n  npm install mysql2'
     );

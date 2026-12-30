@@ -58,6 +58,10 @@ func (l *namedLocks) acquire(ctx context.Context, s *Session, name string, timeo
 	}
 	for {
 		l.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			l.mu.Unlock()
+			return false, err
+		}
 		if l.held == nil {
 			l.held = make(map[string]*namedLock)
 		}

@@ -639,3 +639,12 @@ func TestCacheDelete(t *testing.T) {
 		t.Error("Deleted entry should not be found")
 	}
 }
+
+func TestCacheNilAndEmptyBytes(t *testing.T) {
+	c := New(nil)
+	defer c.Close()
+	c.Set("SELECT ?", []interface{}{[]byte(nil)}, []string{"v"}, [][]interface{}{{nil}}, nil)
+	if _, ok := c.Get("SELECT ?", []interface{}{[]byte{}}); ok {
+		t.Fatal("empty binary argument hit the nil argument entry")
+	}
+}

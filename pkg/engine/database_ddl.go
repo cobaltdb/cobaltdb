@@ -942,6 +942,28 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 	return res, err
 }
 
+// dropAlterIndex removes an index by its catalog name after checking
+// foreign keys, including replacements deferred to the end of ALTER.
+func (db *DB) dropAlterIndex(ctx context.Context, stmt *query.AlterTableStmt, name string) error {
+	var err error
+	if db.catalog.IndexNeededByForeignKey(name) {
+		if !deferredForeignKeyDrop(ctx, stmt.ConstraintName) {
+			return foreignKeyIndexDropError(stmt.ConstraintName)
+		}
+		err = db.catalog.DropIndexForReplacement(name, nil)
+	} else {
+		err = db.catalog.DropIndex(name)
+	}
+	if err != nil {
+		if errors.Is(err, catalog.ErrIndexNotFound) {
+			return fmt.Errorf("Can't DROP '%s'; check that column/key exists", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (1091)
+		}
+		return err
+	}
+	db.dropFunctionalColumns(stmt.Table, name)
+	return nil
+}
+
 func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTableStmt) (Result, error) {
 	// ALTER TABLE t a, b, ...: the actions in order, stopping at the first
 	// failure; the statement's implicit transaction (execute) then undoes
@@ -1101,7 +1123,7 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 	}
 	switch stmt.Action {
 	case "ADD_INDEX":
-		name, key, err := db.newIndex(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns)
+		name, key, err := db.newIndexWithOptions(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns, stmt.ConstraintColumnOptions)
 		if err != nil {
 			return Result{}, err
 		}
@@ -1139,19 +1161,7 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		if !ok {
 			return Result{}, fmt.Errorf("Can't DROP '%s'; check that column/key exists", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (1091)
 		}
-		if !db.catalog.IndexNeededByForeignKey(name) || !deferredForeignKeyDrop(ctx, stmt.ConstraintName) {
-			if err := db.refuseForeignKeyIndexDrop(name, stmt.ConstraintName); err != nil {
-				return Result{}, err
-			}
-		}
-		if err := db.catalog.DropIndex(name); err != nil {
-			if errors.Is(err, catalog.ErrIndexNotFound) {
-				return Result{}, fmt.Errorf("Can't DROP '%s'; check that column/key exists", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (1091)
-			}
-			return Result{}, err
-		}
-		db.dropFunctionalColumns(stmt.Table, name)
-		return Result{}, nil
+		return Result{}, db.dropAlterIndex(ctx, stmt, name)
 	case "ADD_PRIMARY_KEY":
 		return Result{}, db.addPrimaryKey(stmt.Table, stmt.ConstraintColumns, stmt.ConstraintColumnOptions)
 	case "DROP_PRIMARY_KEY":
@@ -1384,7 +1394,7 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 		if !strings.EqualFold(stmt.ConstraintType, "UNIQUE") {
 			return Result{}, fmt.Errorf("unsupported ALTER TABLE constraint type: %s", stmt.ConstraintType)
 		}
-		name, key, err := db.newIndex(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns)
+		name, key, err := db.newIndexWithOptions(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns, stmt.ConstraintColumnOptions)
 		if err != nil {
 			return Result{}, err
 		}
@@ -1406,23 +1416,25 @@ func (db *DB) executeAlterTableActions(ctx context.Context, stmt *query.AlterTab
 			return Result{}, err
 		}
 	case "DROP_CONSTRAINT":
+		if stmt.ConstraintType == "CHECK" {
+			return Result{}, db.catalog.DropCheckConstraint(stmt.Table, stmt.ConstraintName)
+		}
+		if stmt.ConstraintType == "" {
+			def, err := db.catalog.GetTable(stmt.Table)
+			if err != nil {
+				return Result{}, err
+			}
+			idx, err := db.constraintIndex(def, stmt.ConstraintName)
+			if err != nil {
+				return Result{}, err
+			}
+			if idx != "" {
+				return Result{}, db.dropAlterIndex(ctx, stmt, idx)
+			}
+		}
 		if err := db.catalog.DropTableConstraint(stmt.Table, stmt.ConstraintName); err != nil {
-			// DROP FOREIGN KEY / CHECK of a name that is only an index (the
-			// foreign key's own index once the key is gone) is a missing
-			// constraint too, not "not a UNIQUE constraint".
-			notUnique := strings.Contains(err.Error(), "is not a UNIQUE constraint") &&
-				(stmt.ConstraintType == "FOREIGN KEY" || stmt.ConstraintType == "CHECK")
-			if errors.Is(err, catalog.ErrIndexNotFound) || notUnique {
-				// MySQL's 3821 (DROP CHECK) and 3940 (DROP CONSTRAINT).
-				if stmt.ConstraintType == "CHECK" {
-					return Result{}, fmt.Errorf("Check constraint '%s' is not found in the table.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message
-				}
-				if stmt.ConstraintType == "FOREIGN KEY" {
-					// MySQL's 1091 for DROP FOREIGN KEY (Dolibarr's upgrade
-					// skips it as already applied).
-					return Result{}, fmt.Errorf("Can't DROP '%s'; check that column/key exists", stmt.ConstraintName) //nolint:staticcheck // MySQL's message
-				}
-				return Result{}, fmt.Errorf("Constraint '%s' does not exist.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message
+			if errors.Is(err, catalog.ErrIndexNotFound) && stmt.ConstraintType == "FOREIGN KEY" {
+				return Result{}, fmt.Errorf("Can't DROP '%s'; check that column/key exists", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (1091)
 			}
 			return Result{}, err
 		}
@@ -1642,7 +1654,7 @@ func (db *DB) executeCreateIndexOnly(ctx context.Context, stmt *query.CreateInde
 				return Result{}, nil
 			}
 		}
-		name, key, err := db.newIndex(stmt.Table, stmt.Index, stmt.Columns)
+		name, key, err := db.newIndexWithOptions(stmt.Table, stmt.Index, stmt.Columns, stmt.ColumnOptions)
 		if err != nil {
 			return Result{}, err
 		}

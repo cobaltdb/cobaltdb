@@ -191,3 +191,23 @@ func TestVersionStoreLen(t *testing.T) {
 		t.Fatalf("expected 3 keys, got %d", vs.Len())
 	}
 }
+
+func TestVersionStoreOutOfOrder(t *testing.T) {
+	vs := NewVersionStore()
+	key := WriteKey{Key: "a"}
+	vs.Commit(key, []byte("new"), 3)
+	vs.Commit(key, []byte("old"), 1)
+	vs.Delete(key, 2)
+	if got, err := vs.GetAtSnapshot(key, 1); err != nil || string(got) != "old" {
+		t.Fatalf("snapshot 1 = %q, %v", got, err)
+	}
+	if n := vs.Prune(2); n != 1 {
+		t.Fatalf("pruned %d versions, want 1", n)
+	}
+	if _, err := vs.GetAtSnapshot(key, 2); err != ErrKeyDeleted {
+		t.Fatalf("snapshot 2 error = %v, want deletion", err)
+	}
+	if got, err := vs.GetAtSnapshot(key, 3); err != nil || string(got) != "new" {
+		t.Fatalf("snapshot 3 = %q, %v", got, err)
+	}
+}

@@ -1327,24 +1327,6 @@ func TestWriteHelpersReturnWriteErrors(t *testing.T) {
 	}
 }
 
-func TestStripSQLComments(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{"SELECT 1", "SELECT 1\n"},
-		{"-- comment\nSELECT 1", "SELECT 1\n"},
-		{"SELECT 1\n-- comment\nSELECT 2", "SELECT 1\nSELECT 2\n"},
-		{"SELECT 1 -- inline", "SELECT 1 -- inline\n"},
-	}
-	for _, test := range tests {
-		result := stripSQLComments(test.input)
-		if result != test.expected {
-			t.Errorf("stripSQLComments(%q) = %q, expected %q", test.input, result, test.expected)
-		}
-	}
-}
-
 func TestSplitSQLStatements(t *testing.T) {
 	tests := []struct {
 		input    string
@@ -1379,17 +1361,6 @@ func TestSplitSQLStatements(t *testing.T) {
 				t.Errorf("splitSQLStatements(%q)[%d] = %q, expected %q", test.input, i, result[i], test.expected[i])
 			}
 		}
-	}
-}
-
-func TestStrToRunes(t *testing.T) {
-	input := []string{"SELECT", "FROM"}
-	result := strToRunes(input)
-	if len(result) != 2 {
-		t.Fatalf("expected 2, got %d", len(result))
-	}
-	if string(result[0]) != "SELECT" {
-		t.Errorf("expected SELECT, got %s", string(result[0]))
 	}
 }
 

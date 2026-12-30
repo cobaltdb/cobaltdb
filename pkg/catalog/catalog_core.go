@@ -536,7 +536,10 @@ type undoEntry struct {
 	oldValue     []byte // nil for INSERT undo (just delete the key)
 	newKey       []byte // for undoUpdate that moved the row to a new PK key; delete it on undo
 	indexChanges []indexUndoEntry
+	// A deferred drop needs an FK coverage check at commit.
+	deferredIndexCheck bool
 	// DDL undo fields
+	temporaryOwner *TableDef                  // Original temporary table, even across renames and name reuse
 	tableDef       *TableDef                  // For undoDropTable: original table definition
 	tableTree      btree.TreeStore            // For undoDropTable/direct DML: affected B-tree
 	newKeyTree     btree.TreeStore            // undoUpdate: the partition tree the row moved to (nil: tableTree)
@@ -555,6 +558,7 @@ type undoEntry struct {
 	oldCollation         string                      // For undoAlterTableOptions: original table collation
 	oldComment           string                      // For undoAlterTableOptions: original table comment
 	oldTableOptions      *savedTableOptions          // For undoAlterTableOptions: original display options (nil: unchanged)
+	oldHistogram         *savedColumnHistogram       // Dropped by RENAME, DROP or MODIFY COLUMN
 	oldPrimaryKeyColumns []string                    // For undoAlterRenameColumn: original PK name
 	oldName              string                      // For undoAlterRename/undoAlterRenameColumn: original name
 	newName              string                      // For undoAlterRename/undoAlterRenameColumn: new name
@@ -5042,11 +5046,38 @@ func exprToSQL(expr query.Expression) string {
 		return ""
 	}
 	switch e := expr.(type) {
+	case *query.DefaultExpr:
+		return "DEFAULT"
+	case *query.PlaceholderExpr:
+		return "?"
+	case *query.VectorLiteral:
+		values := make([]string, len(e.Values))
+		for i, v := range e.Values {
+			values[i] = strconv.FormatFloat(v, 'g', -1, 64)
+		}
+		return "[" + strings.Join(values, ", ") + "]"
+	case *query.SubqueryExpr:
+		return "(" + selectStmtToSQL(e.Query) + ")"
+	case *query.ExistsExpr:
+		prefix := "EXISTS "
+		if e.Not {
+			prefix = "NOT EXISTS "
+		}
+		return "(" + prefix + "(" + selectStmtToSQL(e.Subquery) + "))"
+	case *query.MatchExpr:
+		mode := ""
+		if e.Mode != "" {
+			mode = " IN " + e.Mode
+		}
+		return "MATCH(" + exprListSQL(e.Columns) + ") AGAINST (" + exprToSQL(e.Pattern) + mode + ")"
+	case *query.WindowExpr:
+		return windowSQL(e)
 	case *query.NumberLiteral:
 		return numberLiteralSQL(e)
 	case *query.StringLiteral:
 		if e.Hex {
-			return fmt.Sprintf("X'%X'", e.Value)
+			// Preserve the distinction between bit and hex literals.
+			return query.ExprToString(e)
 		}
 		if strings.EqualFold(e.Introducer, "_binary") {
 			// A binary string's bytes need not be UTF-8: written in hex,
@@ -5056,7 +5087,11 @@ func exprToSQL(expr query.Expression) string {
 		// Backslashes are escaped: the text is parsed again (stored
 		// DEFAULT, CHECK and generated expressions), and a DEFAULT
 		// 'OCA\\Work' (Nextcloud) read back as 'OCAWork' after a restart.
-		return "'" + sqlStringEscaper.Replace(e.Value) + "'"
+		prefix := ""
+		if e.Introducer != "" {
+			prefix = e.Introducer + " "
+		}
+		return prefix + "'" + sqlStringEscaper.Replace(e.Value) + "'"
 	case *query.BooleanLiteral:
 		if e.Value {
 			return "TRUE"
@@ -5082,11 +5117,11 @@ func exprToSQL(expr query.Expression) string {
 		return query.QuoteIdentifier(e.Column)
 	case *query.StarExpr:
 		if e.Table != "" {
-			return e.Table + ".*"
+			return query.QuoteIdentifier(e.Table) + ".*"
 		}
 		return "*"
 	case *query.AliasExpr:
-		return exprToSQL(e.Expr) + " AS " + e.Alias
+		return exprToSQL(e.Expr) + " AS " + query.QuoteIdentifier(e.Alias)
 	case *query.UserVariable:
 		return "@" + e.Name
 	case *query.UserVarAssign:
@@ -5171,17 +5206,7 @@ func exprToSQL(expr query.Expression) string {
 		if e.Extract && len(e.Args) == 1 {
 			return "EXTRACT(" + strings.ToUpper(e.Name) + " FROM " + exprToSQL(e.Args[0]) + ")"
 		}
-		var args []string
-		for _, arg := range e.Args {
-			args = append(args, exprToSQL(arg))
-		}
-		// DISTINCT must survive a persisted round trip: COUNT(DISTINCT x) and
-		// COUNT(x) are different results, and dropping it silently changed a
-		// CHECK/DEFAULT constraint's meaning.
-		if e.Distinct {
-			return fmt.Sprintf("%s(DISTINCT %s)", e.Name, strings.Join(args, ", "))
-		}
-		return fmt.Sprintf("%s(%s)", e.Name, strings.Join(args, ", "))
+		return functionSQL(e)
 	case *query.BetweenExpr:
 		op := "BETWEEN"
 		if e.Not {
@@ -5195,15 +5220,19 @@ func exprToSQL(expr query.Expression) string {
 		}
 		return "(" + strings.Join(items, ", ") + ")"
 	case *query.InExpr:
-		if e.Subquery != nil {
-			// Subquery-bearing IN cannot be rendered faithfully (this package
-			// has no statement renderer); keep the pre-fix %v fallback for it.
-			// List-form IN — the reachable CHECK/DEFAULT shape — renders below.
-			return fmt.Sprintf("%v", expr)
-		}
 		op := "IN"
 		if e.Not {
 			op = "NOT IN"
+		}
+		if e.Subquery != nil {
+			if e.Compare != 0 {
+				quantifier := "ANY"
+				if e.All {
+					quantifier = "ALL"
+				}
+				op = query.TokenTypeString(e.Compare) + " " + quantifier
+			}
+			return fmt.Sprintf("(%s %s (%s))", exprToSQL(e.Expr), op, selectStmtToSQL(e.Subquery))
 		}
 		items := make([]string, len(e.List))
 		for i, item := range e.List {
@@ -5239,7 +5268,7 @@ func exprToSQL(expr query.Expression) string {
 		if e.AsText {
 			op = "->>"
 		}
-		return exprToSQL(e.Column) + op + "'" + strings.ReplaceAll(e.Path, "'", "''") + "'"
+		return exprToSQL(e.Column) + op + "'" + sqlStringEscaper.Replace(e.Path) + "'"
 	case *query.IsNullExpr:
 		// Without this case an IS NULL / IS NOT NULL in a persisted CHECK or
 		// DEFAULT fell through to the %v default and was written as a Go

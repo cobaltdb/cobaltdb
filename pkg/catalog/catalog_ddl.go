@@ -523,6 +523,15 @@ func (c *Catalog) DropCollection(stmt *query.DropCollectionStmt) error {
 	return c.DropTable(&query.DropTableStmt{Table: stmt.Name, IfExists: stmt.IfExists})
 }
 
+// Temporary definitions never enter the catalog tree. Mirror storeTableDef
+// when dropping, renaming or unwinding a partially created table.
+func (c *Catalog) deleteTableDef(name string, table *TableDef) error {
+	if table.Temporary {
+		return nil
+	}
+	return c.deleteCatalogDef("tbl:" + name)
+}
+
 func (c *Catalog) storeTableDef(table *TableDef) error {
 	if table.Temporary {
 		return nil
@@ -645,22 +654,28 @@ func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.Foreign
 // UNIQUE constraint whose columns match refColumns in exact order (MySQL 8.4
 // restrict_fk_on_non_standard_key = ON, error 6125).
 func (c *Catalog) hasUniqueKeyForColumnsLocked(refTable *TableDef, refColumns []string) bool {
-	if sameColumnList(refTable.PrimaryKey, refColumns) {
-		return true
-	}
+	return primaryKeyCovers(refTable, refColumns) && len(refTable.PrimaryKey) == len(refColumns) ||
+		c.hasSecondaryUniqueKeyLocked(refTable, refColumns, nil)
+}
+
+// hasSecondaryUniqueKeyLocked ignores the index being dropped, if any.
+func (c *Catalog) hasSecondaryUniqueKeyLocked(refTable *TableDef, refColumns []string, dropping *IndexDef) bool {
 	if len(refColumns) == 1 {
 		if idx := refTable.GetColumnIndex(refColumns[0]); idx >= 0 {
 			col := refTable.Columns[idx]
-			if col.Unique || col.PrimaryKey {
+			// PrimaryKey is set on every member of a composite key.
+			if col.Unique {
 				return true
 			}
 		}
 	}
 	for _, idx := range c.indexes {
-		if idx == nil || !idx.Unique || !strings.EqualFold(idx.TableName, refTable.Name) {
+		if idx == nil || idx == dropping || !idx.Unique || !strings.EqualFold(idx.TableName, refTable.Name) {
 			continue
 		}
-		if sameColumnList(idx.Columns, refColumns) {
+		// Hidden collation indexes implement the primary key, not an
+		// independent unique constraint on the full column.
+		if !idx.Hidden && !idx.prefixKeyed() && sameColumnList(idx.Columns, refColumns) {
 			return true
 		}
 	}
@@ -916,7 +931,56 @@ func (c *Catalog) validateCheckConstraintsLocked(table *TableDef, copies bool) e
 	return nil
 }
 
+// DropCheckConstraint targets only CHECK constraints. A foreign key may
+// have the same name and must survive an explicit DROP CHECK.
+func (c *Catalog) DropCheckConstraint(tableName, name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.invalidateSchemaCache()
+
+	table, err := c.getTableLocked(tableName)
+	if err != nil {
+		return err
+	}
+	if err := c.dropCheckLocked(table, name); err != ErrIndexNotFound {
+		return err
+	}
+	return errCheckNotFound(name)
+}
+
+func (c *Catalog) dropCheckLocked(table *TableDef, constraintName string) error {
+	// CHECK constraints are known by the names SHOW CREATE TABLE and
+	// information_schema give them (t_chk_N for unnamed ones, tableChecks);
+	// DROP CHECK t_chk_1 found none of them. The remaining ones keep their
+	// names, as in MySQL, where the names are fixed when the constraint is
+	// created; a column-level check is detached from its column first.
+	oldChecks, oldColumns := cloneCheckDefs(table.Checks), columnChecksOf(table)
+	if target, ok, err := findTableCheck(table, constraintName); err != nil || ok {
+		if err == nil {
+			table.Checks = append(table.Checks[:target], table.Checks[target+1:]...)
+			err = c.storeTableDef(table)
+		}
+		if err != nil {
+			table.Checks = oldChecks
+			restoreColumnChecks(table, oldColumns)
+			return err
+		}
+		if c.isCurrentTxnActive() {
+			c.appendUndoEntry(undoEntry{
+				action:          undoAlterChecks,
+				tableName:       table.Name,
+				oldChecks:       oldChecks,
+				oldColumnChecks: oldColumns,
+			})
+		}
+		return nil
+	}
+	return ErrIndexNotFound
+}
+
 func (c *Catalog) DropTableConstraint(tableName, constraintName string) error {
+	c.forUpdateMu.Lock()
+	defer c.forUpdateMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -957,57 +1021,22 @@ func (c *Catalog) DropTableConstraint(tableName, constraintName string) error {
 			return nil
 		}
 	}
-	// CHECK constraints are known by the names SHOW CREATE TABLE and
-	// information_schema give them (t_chk_N for unnamed ones, tableChecks);
-	// DROP CHECK t_chk_1 found none of them. The remaining ones keep their
-	// names, as in MySQL, where the names are fixed when the constraint is
-	// created; a column-level check is detached from its column first.
-	oldChecks, oldColumns := cloneCheckDefs(table.Checks), columnChecksOf(table)
-	if target, ok, err := findTableCheck(table, constraintName); err != nil || ok {
-		if err == nil {
-			table.Checks = append(table.Checks[:target], table.Checks[target+1:]...)
-			err = c.storeTableDef(table)
-		}
-		if err != nil {
-			table.Checks = oldChecks
-			restoreColumnChecks(table, oldColumns)
-			return err
-		}
-		if c.isCurrentTxnActive() {
-			c.appendUndoEntry(undoEntry{
-				action:          undoAlterChecks,
-				tableName:       tableName,
-				oldChecks:       oldChecks,
-				oldColumnChecks: oldColumns,
-			})
-		}
-		return nil
+	if err := c.dropCheckLocked(table, constraintName); err != ErrIndexNotFound {
+		return err
 	}
 
-	idxDef, exists := c.indexes[constraintName]
-	if !exists {
-		return ErrIndexNotFound
+	// The catalog name can be prefixed when another table already
+	// uses the SQL name. Prefer the visible name on this table.
+	for name, idx := range c.indexes {
+		if idx.TableName == tableName && !idx.Hidden && strings.EqualFold(idx.DisplayName(), constraintName) {
+			return c.dropUniqueConstraintLocked(name)
+		}
 	}
-	if idxDef.TableName != tableName {
-		return fmt.Errorf("%w: constraint %s not found on table %s", ErrIndexNotFound, constraintName, tableName)
+	// Preserve direct callers that supply a catalog name.
+	if idx := c.indexes[constraintName]; idx != nil && idx.TableName == tableName && !idx.Hidden {
+		return c.dropUniqueConstraintLocked(constraintName)
 	}
-	if !idxDef.Unique {
-		return fmt.Errorf("constraint %s is not a UNIQUE constraint", constraintName)
-	}
-	if err := c.deleteCatalogDef("idx:" + constraintName); err != nil {
-		return fmt.Errorf("failed to delete constraint metadata %s: %w", constraintName, err)
-	}
-	if c.isCurrentTxnActive() {
-		c.appendUndoEntry(undoEntry{
-			action:    undoDropIndex,
-			indexName: constraintName,
-			indexDef:  idxDef,
-			indexTree: c.indexTrees[constraintName],
-		})
-	}
-	delete(c.indexes, constraintName)
-	delete(c.indexTrees, constraintName)
-	return nil
+	return ErrIndexNotFound
 }
 
 func (c *Catalog) DropTable(stmt *query.DropTableStmt) (err error) {
@@ -1110,7 +1139,7 @@ func (c *Catalog) DropTable(stmt *query.DropTableStmt) (err error) {
 				return fmt.Errorf("failed to delete RLS table metadata %s: %w", stmt.Table, err)
 			}
 		}
-		if err := c.deleteCatalogDef("tbl:" + stmt.Table); err != nil {
+		if err := c.deleteTableDef(stmt.Table, tableDef); err != nil {
 			for _, idxName := range deletedIndexes {
 				if restoreErr := c.storeIndexDef(tableIndexes[idxName]); restoreErr != nil {
 					return fmt.Errorf("failed to delete table metadata %s: %w; restoring index metadata %s failed: %v", stmt.Table, err, idxName, restoreErr)
@@ -1132,6 +1161,12 @@ func (c *Catalog) DropTable(stmt *query.DropTableStmt) (err error) {
 
 	if exists {
 		if err := c.dropTableSearchIndexesLocked(stmt.Table); err != nil {
+			return err
+		}
+	}
+
+	if exists && tableDef.Temporary {
+		if err := c.discardTemporaryWritesLocked(tableDef, tableIndexes); err != nil {
 			return err
 		}
 	}
@@ -1734,12 +1769,12 @@ func (c *Catalog) CleanupFailedCreateTable(tableName string) error {
 		}
 	}
 	for _, idxName := range indexNames {
-		if err := c.deleteCatalogDef("idx:" + idxName); err != nil {
+		if err := c.deleteIndexDef(idxName, c.indexes[idxName]); err != nil {
 			return fmt.Errorf("failed to delete index metadata %s during CREATE TABLE cleanup: %w", idxName, err)
 		}
 	}
-	if _, exists := c.tables[tableName]; exists {
-		if err := c.deleteCatalogDef("tbl:" + tableName); err != nil {
+	if table, exists := c.tables[tableName]; exists {
+		if err := c.deleteTableDef(tableName, table); err != nil {
 			return fmt.Errorf("failed to delete table metadata %s during CREATE TABLE cleanup: %w", tableName, err)
 		}
 	}
@@ -2213,6 +2248,7 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 		copy(oldCols, table.Columns)
 		entry := undoEntry{
 			action:          undoAlterDropColumn,
+			oldHistogram:    saveColumnHistogram(table, colName),
 			tableName:       stmt.Table,
 			oldColumns:      oldCols,
 			droppedValues:   dropped,
@@ -2293,6 +2329,59 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	return nil
 }
 
+// renamedForeignKeys prepares generated names on a copy so a collision
+// is rejected before deleting the original table metadata. Unnamed keys
+// without a stored name already derive it from the table name.
+func renamedForeignKeys(t *TableDef, newName string) ([]ForeignKeyDef, error) {
+	if len(t.ForeignKeys) == 0 {
+		return nil, nil
+	}
+	next := &TableDef{Name: newName, ForeignKeys: cloneForeignKeys(t.ForeignKeys)}
+	seen := make(map[string]bool, len(next.ForeignKeys))
+	for i := range next.ForeignKeys {
+		fk := &next.ForeignKeys[i]
+		if fk.NameGenerated {
+			if pos := strings.LastIndex(fk.Name, "_ibfk_"); pos >= 0 {
+				fk.Name = newName + fk.Name[pos:]
+			}
+		}
+		name := foreignKeyName(next, *fk, i)
+		lower := strings.ToLower(name)
+		if seen[lower] {
+			return nil, fmt.Errorf("Duplicate foreign key constraint name '%s'", name) //nolint:staticcheck // MySQL's message (1826)
+		}
+		seen[lower] = true
+	}
+	return next.ForeignKeys, nil
+}
+
+// moveRenameStateLocked follows the same table in both directions, including
+// rollback. Renaming does not change a definition's age or its ownership.
+func (c *Catalog) moveRenameStateLocked(from, to string) {
+	old, next := strings.ToLower(from), strings.ToLower(to)
+	if old != next {
+		if v, ok := c.tableDefinedAt.LoadAndDelete(old); ok {
+			c.tableDefinedAt.Store(next, v)
+		} else {
+			c.tableDefinedAt.Delete(next)
+		}
+		if ts := c.getCurrentTxn(); ts != nil && ts.ownDefs != nil {
+			if ts.ownDefs[old] {
+				ts.ownDefs[next] = true
+			} else {
+				delete(ts.ownDefs, next)
+			}
+			delete(ts.ownDefs, old)
+		}
+	}
+	if stats := c.stats[from]; stats != nil {
+		moved := cloneTableStats(stats)
+		moved.TableName = to
+		delete(c.stats, from)
+		c.stats[to] = moved
+	}
+}
+
 func (c *Catalog) AlterTableRename(stmt *query.AlterTableStmt) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2317,7 +2406,15 @@ func (c *Catalog) AlterTableRename(stmt *query.AlterTableStmt) error {
 		return fmt.Errorf("table '%s' already exists", stmt.NewName)
 	}
 
-	if err := c.deleteCatalogDef("tbl:" + stmt.Table); err != nil {
+	keys, err := renamedForeignKeys(table, stmt.NewName)
+	if err != nil {
+		return err
+	}
+
+	if err := c.renameTemporaryWritesLocked(table, stmt.NewName); err != nil {
+		return err
+	}
+	if err := c.deleteTableDef(stmt.Table, table); err != nil {
 		return fmt.Errorf("failed to delete renamed table metadata %s: %w", stmt.Table, err)
 	}
 
@@ -2328,22 +2425,18 @@ func (c *Catalog) AlterTableRename(stmt *query.AlterTableStmt) error {
 			tableName:       stmt.Table,
 			oldName:         stmt.Table,
 			newName:         stmt.NewName,
+			oldForeignKeys:  table.ForeignKeys,
 			oldChecks:       cloneCheckDefs(table.Checks),
 			oldColumnChecks: columnChecksOf(table),
 		})
 	}
+	table.ForeignKeys = keys
 	renameGeneratedCheckNames(table, stmt.Table, stmt.NewName)
 
 	// Update table name in all maps
 	delete(c.tables, stmt.Table)
 	c.tables[stmt.NewName] = table
-	// A rename keeps the definition: read snapshots still read the table
-	// under its new name.
-	if v, ok := c.tableDefinedAt.LoadAndDelete(strings.ToLower(stmt.Table)); ok {
-		c.tableDefinedAt.Store(strings.ToLower(stmt.NewName), v)
-	} else {
-		c.tableDefinedAt.Delete(strings.ToLower(stmt.NewName))
-	}
+	c.moveRenameStateLocked(stmt.Table, stmt.NewName)
 
 	if tree, exists := c.tableTrees[stmt.Table]; exists {
 		delete(c.tableTrees, stmt.Table)
@@ -2371,12 +2464,6 @@ func (c *Catalog) AlterTableRename(stmt *query.AlterTableStmt) error {
 				changedFKTables[tableName] = tbl
 			}
 		}
-	}
-
-	// Update stats
-	if stats, exists := c.stats[stmt.Table]; exists {
-		delete(c.stats, stmt.Table)
-		c.stats[stmt.NewName] = stats
 	}
 
 	table.Name = stmt.NewName
@@ -2545,14 +2632,6 @@ func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) (err error)
 		return err
 	}
 
-	if t, ok := c.tables[stmt.Table]; ok {
-		defer func() {
-			if err == nil {
-				dropColumnHistogram(t, stmt.OldName) // MySQL drops it
-			}
-		}()
-	}
-
 	// Validate new column name
 	if err := validateColumnName(stmt.NewName); err != nil {
 		return err
@@ -2593,7 +2672,8 @@ func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) (err error)
 				c.appendUndoEntry(undoEntry{
 					action:               undoAlterRenameColumn,
 					tableName:            stmt.Table,
-					oldName:              stmt.OldName,
+					oldName:              col.Name,
+					oldHistogram:         saveColumnHistogram(table, col.Name),
 					newName:              stmt.NewName,
 					oldPrimaryKeyColumns: append([]string{}, table.PrimaryKey...),
 				})
@@ -2643,7 +2723,7 @@ func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) (err error)
 		}
 	}
 
-	if err := c.storeTableDef(table); err != nil {
+	if err := c.storeWithoutColumnHistogram(table, stmt.OldName); err != nil {
 		return err
 	}
 	for _, idxDef := range changedIndexes {
@@ -4056,6 +4136,16 @@ func (c *Catalog) RenameIndexAs(table, oldName, newName, keyName string) error {
 	if !ok || !strings.EqualFold(def.TableName, table) || def.Hidden {
 		return fmt.Errorf("Key '%s' doesn't exist in table '%s'", oldName, table) //nolint:staticcheck // MySQL's message (1176)
 	}
+	// Distinct catalog names may still refer to the same SQL name.
+	display := keyName
+	if display == "" {
+		display = newName
+	}
+	for _, other := range c.indexes {
+		if other != def && !other.Hidden && strings.EqualFold(other.TableName, table) && strings.EqualFold(other.DisplayName(), display) {
+			return fmt.Errorf("Duplicate key name '%s'", display) //nolint:staticcheck // MySQL's message (1061)
+		}
+	}
 	if oldName == newName {
 		if c.isCurrentTxnActive() {
 			before := *def
@@ -4075,7 +4165,7 @@ func (c *Catalog) RenameIndexAs(table, oldName, newName, keyName string) error {
 	}
 	tree := c.indexTrees[oldName]
 	before := *def
-	if err := c.deleteCatalogDef("idx:" + oldName); err != nil {
+	if err := c.deleteIndexDef(oldName, def); err != nil {
 		return fmt.Errorf("failed to rename index %s: %w", oldName, err)
 	}
 	def.Name = newName
@@ -4097,7 +4187,7 @@ func (c *Catalog) RenameIndexAs(table, oldName, newName, keyName string) error {
 	if c.isCurrentTxnActive() {
 		// Undone in reverse: the new name goes, the old one comes back.
 		c.appendUndoEntry(undoEntry{action: undoDropIndex, indexName: oldName, indexDef: &before, indexTree: tree})
-		c.appendUndoEntry(undoEntry{action: undoCreateIndex, indexName: newName})
+		c.appendUndoEntry(undoEntry{action: undoCreateIndex, indexName: newName, tableName: def.TableName})
 	}
 	return nil
 }

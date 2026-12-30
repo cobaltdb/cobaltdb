@@ -279,27 +279,60 @@ func computeAuthResponse(plugin, password string, scramble []byte) []byte {
 	return out
 }
 
+const (
+	maxReplicaPhysicalPayload = 1<<24 - 1
+	maxReplicaMessageBytes    = 256 << 20
+)
+
 func writeMySQLPacket(w io.Writer, seq byte, payload []byte) error {
-	n := len(payload)
-	hdr := [4]byte{byte(n), byte(n >> 8), byte(n >> 16), seq}
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
+	if len(payload) > maxReplicaMessageBytes {
+		return fmt.Errorf("replica message exceeds %d bytes", maxReplicaMessageBytes)
 	}
-	_, err := w.Write(payload)
-	return err
+	for {
+		n := min(len(payload), maxReplicaPhysicalPayload)
+		hdr := [4]byte{byte(n), byte(n >> 8), byte(n >> 16), seq}
+		if _, err := w.Write(hdr[:]); err != nil {
+			return err
+		}
+		if n > 0 {
+			if _, err := w.Write(payload[:n]); err != nil {
+				return err
+			}
+		}
+		payload = payload[n:]
+		if n < maxReplicaPhysicalPayload {
+			return nil
+		}
+		seq++
+	}
 }
 
 func readMySQLPacket(r io.Reader) ([]byte, byte, error) {
-	var hdr [4]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return nil, 0, err
+	var payload []byte
+	var seq byte
+	first := true
+	for {
+		var hdr [4]byte
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return nil, seq, err
+		}
+		if !first && hdr[3] != seq+1 {
+			return nil, hdr[3], fmt.Errorf("replica continuation sequence mismatch")
+		}
+		seq, first = hdr[3], false
+		length := int(hdr[0]) | int(hdr[1])<<8 | int(hdr[2])<<16
+		if length > maxReplicaMessageBytes-len(payload) {
+			return nil, seq, fmt.Errorf("replica message exceeds %d bytes", maxReplicaMessageBytes)
+		}
+		offset := len(payload)
+		payload = append(payload, make([]byte, length)...)
+		if _, err := io.ReadFull(r, payload[offset:]); err != nil {
+			return nil, seq, err
+		}
+		if length < maxReplicaPhysicalPayload {
+			return payload, seq, nil
+		}
 	}
-	length := int(hdr[0]) | int(hdr[1])<<8 | int(hdr[2])<<16
-	payload := make([]byte, length)
-	if _, err := io.ReadFull(r, payload); err != nil {
-		return nil, hdr[3], err
-	}
-	return payload, hdr[3], nil
 }
 
 func parseMySQLError(pkt []byte) string {

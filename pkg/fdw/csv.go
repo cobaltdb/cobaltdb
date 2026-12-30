@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -46,6 +47,7 @@ type CSVWrapper struct {
 }
 
 type csvCursor struct {
+	closed        bool
 	file          *os.File
 	reader        *csv.Reader
 	maxRows       int
@@ -55,6 +57,32 @@ type csvCursor struct {
 	pending       []interface{}
 	projection    []int
 	predicates    []csvPredicate
+}
+
+type csvByteLimitReader struct {
+	reader    io.Reader
+	remaining int64
+	limit     int64
+}
+
+func (r *csvByteLimitReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.remaining == 0 {
+		var probe [1]byte
+		n, err := r.reader.Read(probe[:])
+		if n > 0 {
+			return 0, fmt.Errorf("csv FDW file exceeds max_bytes: max_bytes=%d", r.limit)
+		}
+		return 0, err
+	}
+	if int64(len(p)) > r.remaining {
+		p = p[:int(r.remaining)]
+	}
+	n, err := r.reader.Read(p)
+	r.remaining -= int64(n)
+	return n, err
 }
 
 type csvPredicate struct {
@@ -143,7 +171,7 @@ func (c *CSVWrapper) OpenScan(table string, options ScanOptions) (RowCursor, err
 
 	var src io.Reader = f
 	if c.maxBytes > 0 {
-		src = io.LimitReader(f, c.maxBytes)
+		src = &csvByteLimitReader{reader: f, remaining: c.maxBytes, limit: c.maxBytes}
 	}
 	reader := csv.NewReader(src)
 	first, err := reader.Read()
@@ -200,6 +228,9 @@ func (c *CSVWrapper) Scan(table string, columns []string) ([][]interface{}, erro
 }
 
 func (c *csvCursor) Next() ([]interface{}, error) {
+	if c.closed {
+		return nil, io.EOF
+	}
 	if c.pending != nil {
 		if c.maxRows > 0 && c.returned >= c.maxRows {
 			return nil, fmt.Errorf("csv FDW row limit exceeded: max_rows=%d", c.maxRows)
@@ -233,6 +264,7 @@ func (c *csvCursor) Next() ([]interface{}, error) {
 }
 
 func (c *csvCursor) Close() error {
+	c.closed = true
 	if c.file == nil {
 		return nil
 	}
@@ -366,17 +398,31 @@ func validateCSVRecord(record []string, maxColumns, maxFieldBytes int) error {
 	return nil
 }
 
+func csvHeaderIndexes(header []string) map[string]int {
+	indexes := make(map[string]int, len(header))
+	for i, name := range header {
+		indexes[name] = i
+	}
+	for i, name := range header {
+		folded := strings.ToLower(name)
+		if _, exists := indexes[folded]; !exists {
+			indexes[folded] = i
+		}
+	}
+	return indexes
+}
+
 func csvProjection(header []string, columns []string) []int {
 	if len(columns) == 0 {
 		return nil
 	}
-	indexByName := make(map[string]int, len(header))
-	for i, name := range header {
-		indexByName[name] = i
-	}
+	indexByName := csvHeaderIndexes(header)
 	projection := make([]int, 0, len(columns))
 	for _, col := range columns {
 		idx, ok := indexByName[col]
+		if !ok {
+			idx, ok = indexByName[strings.ToLower(col)]
+		}
 		if !ok {
 			// The column is absent from the header. Record -1 (projectCSVRow
 			// renders it as NULL) instead of abandoning the whole projection.
@@ -421,13 +467,13 @@ func csvPredicates(header []string, predicates []Predicate) []csvPredicate {
 	if len(predicates) == 0 {
 		return nil
 	}
-	indexByName := make(map[string]int, len(header))
-	for i, name := range header {
-		indexByName[name] = i
-	}
+	indexByName := csvHeaderIndexes(header)
 	result := make([]csvPredicate, 0, len(predicates))
 	for _, predicate := range predicates {
 		idx, ok := indexByName[predicate.Column]
+		if !ok {
+			idx, ok = indexByName[strings.ToLower(predicate.Column)]
+		}
 		if !ok {
 			continue
 		}
@@ -492,27 +538,17 @@ func matchesCSVPredicate(cell interface{}, predicate csvPredicate) bool {
 	// silently dropped rows the engine would have matched.
 	leftNum, leftErr := strconv.ParseFloat(strings.TrimSpace(left), 64)
 	rightNum, rightErr := strconv.ParseFloat(strings.TrimSpace(right), 64)
-	bothNumeric := leftErr == nil && rightErr == nil
+	if leftErr != nil || rightErr != nil || math.IsNaN(leftNum) || math.IsInf(leftNum, 0) || math.IsNaN(rightNum) || math.IsInf(rightNum, 0) {
+		// The engine may accept a numeric prefix or coerce nonnumeric text.
+		// Keep uncertain candidates for its complete predicate evaluation.
+		return true
+	}
 
 	switch predicate.operator {
 	case "=":
-		if bothNumeric {
-			return leftNum == rightNum
-		}
-		return left == right
+		return leftNum == rightNum
 	case "!=":
-		if bothNumeric {
-			return leftNum != rightNum
-		}
-		return left != right
-	}
-
-	if !bothNumeric {
-		// Ordering comparison on non-numeric data: don't drop — let the engine
-		// re-filter after materialization.
-		return true
-	}
-	switch predicate.operator {
+		return leftNum != rightNum
 	case "<":
 		return leftNum < rightNum
 	case ">":

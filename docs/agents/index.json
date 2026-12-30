@@ -1,0 +1,11 @@
+{
+  "$comment": "Documents for AI agents working in this repo. Managed by SelfDrive; listed in CLAUDE.md / AGENTS.md.",
+  "docs": [
+    {
+      "path": "docs/agents/mysql-8.x-compatibility-roadmap.md",
+      "title": "MySQL 8.x compatibility roadmap",
+      "when": "",
+      "mandatory": false
+    }
+  ]
+}

@@ -398,3 +398,150 @@ func (ts *catalogTxnState) eachLatestWrite(fn func(pw PendingWrite) bool) {
 		}
 	}
 }
+
+// DROP TEMPORARY TABLE survives rollback. Remove the current session's
+// references before a new table can reuse the same table and index names.
+// The caller holds c.mu and still has the dropped table's definitions.
+func (c *Catalog) discardTemporaryWritesLocked(table *TableDef, indexes map[string]*IndexDef) error {
+	ts := c.getCurrentTxn()
+	if ts == nil {
+		return nil
+	}
+	trees := table.getPartitionTreeNames()
+	for _, tree := range trees {
+		if ts.getPendingWriteMap()[tree] != nil {
+			if err := c.rewriteTemporaryWrites(ts, table.Name, ""); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	for _, tree := range trees {
+		delete(ts.treeCache, tree)
+	}
+	for name := range indexes {
+		delete(ts.treeCache, indexCacheKey(name))
+	}
+	// Read validation and the published list of written trees can survive
+	// a savepoint rollback even when the last write was truncated.
+	kept := ts.readOrder[:0]
+	sp := 0
+	for i, wk := range ts.readOrder {
+		for sp < len(ts.savepoints) && ts.savepoints[sp].readPos <= i {
+			ts.savepoints[sp].readPos = len(kept)
+			sp++
+		}
+		if logicalTreeName(wk.TreeName) == table.Name {
+			delete(ts.readValues, wk)
+		} else {
+			kept = append(kept, wk)
+		}
+	}
+	for ; sp < len(ts.savepoints); sp++ {
+		ts.savepoints[sp].readPos = len(kept)
+	}
+	clear(ts.readOrder[len(kept):])
+	ts.readOrder = kept
+	if written := ts.writtenTrees.Load(); written != nil {
+		remaining := slices.DeleteFunc(slices.Clone(*written), func(tree string) bool { return logicalTreeName(tree) == table.Name })
+		ts.writtenTrees.Store(&remaining)
+	}
+	return nil
+}
+
+// renameTemporaryWritesLocked runs before the table changes name, including
+// on savepoint rollback. Index trees keep their own names. Partition trees
+// keep the suffix after the table name.
+func (c *Catalog) renameTemporaryWritesLocked(table *TableDef, to string) error {
+	if !table.Temporary {
+		return nil
+	}
+	ts := c.getCurrentTxn()
+	if ts == nil {
+		return nil
+	}
+	from := table.Name
+	trees := table.getPartitionTreeNames()
+	for _, tree := range trees {
+		if ts.getPendingWriteMap()[tree] != nil {
+			if err := c.rewriteTemporaryWrites(ts, from, to); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	for _, tree := range trees {
+		if cached, ok := ts.treeCache[tree]; ok {
+			delete(ts.treeCache, tree)
+			ts.treeCache[to+tree[len(from):]] = cached
+		}
+	}
+	for i, key := range ts.readOrder {
+		if logicalTreeName(key.TreeName) != from {
+			continue
+		}
+		sig := ts.readValues[key]
+		delete(ts.readValues, key)
+		key.TreeName = to + key.TreeName[len(from):]
+		ts.readOrder[i] = key
+		ts.readValues[key] = sig
+	}
+	if written := ts.writtenTrees.Load(); written != nil {
+		moved := slices.Clone(*written)
+		for i, tree := range moved {
+			if logicalTreeName(tree) == from {
+				moved[i] = to + tree[len(from):]
+			}
+		}
+		ts.writtenTrees.Store(&moved)
+	}
+	return nil
+}
+
+// Rebuild the ordered log before publishing any change. An empty target
+// drops the table's writes. Otherwise the new name keeps their positions. An error reading
+// the old spill or writing its replacement must leave the original intact.
+// Savepoints are in log order, including ones at the same position.
+func (c *Catalog) rewriteTemporaryWrites(ts *catalogTxnState, name, to string) error {
+	var next catalogTxnState
+	defer next.dropSpill()
+	points := slices.Clone(ts.savepoints)
+	sp := 0
+	spilled := ts.spilledN()
+	for i, pw := range ts.pendingFrom(0) {
+		for sp < len(points) && points[sp].pendingWritePos <= i {
+			points[sp].pendingWritePos = next.pendingLen()
+			sp++
+		}
+		match := logicalTreeName(pw.TreeName) == name
+		if !match || to != "" {
+			if match {
+				pw.TreeName = to + pw.TreeName[len(name):]
+			}
+			next.pendingMem = append(next.pendingMem, pw)
+			next.pendingBytes += pendingWriteSize(pw)
+		}
+		// Copy the spilled prefix in bounded batches and flush its last
+		// partial batch before the in-memory tail (which may have long keys).
+		if i < spilled && len(next.pendingMem) > 0 && (i+1 == spilled || next.memPendingBytes() >= 1<<20) {
+			if err := c.spillPending(&next); err != nil {
+				return err
+			}
+		}
+	}
+	if ts.spill != nil && ts.spill.failed != nil {
+		return ts.spill.failed
+	}
+	for ; sp < len(points); sp++ {
+		points[sp].pendingWritePos = next.pendingLen()
+	}
+	ts.dropSpill()
+	ts.spill, next.spill = next.spill, nil
+	ts.pendingMem = next.pendingMem
+	ts.savepoints = points
+	rebuildPendingWriteMap(ts)
+	if ts.pendingLen() == 0 {
+		ts.hasWriteSchemaSeq = false
+	}
+	return nil
+}

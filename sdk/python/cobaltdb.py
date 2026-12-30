@@ -79,6 +79,9 @@ def connect(host="127.0.0.1", port=3307, user="admin", password="",
     """
     try:
         import mysql.connector
+    except ImportError:
+        pass
+    else:
         conn = mysql.connector.connect(
             host=host,
             port=port,
@@ -89,11 +92,12 @@ def connect(host="127.0.0.1", port=3307, user="admin", password="",
             **kwargs
         )
         return Connection(conn, _driver="mysql-connector")
-    except ImportError:
-        pass
 
     try:
         import pymysql
+    except ImportError:
+        pass
+    else:
         conn = pymysql.connect(
             host=host,
             port=port,
@@ -104,8 +108,6 @@ def connect(host="127.0.0.1", port=3307, user="admin", password="",
             **kwargs
         )
         return Connection(conn, _driver="pymysql")
-    except ImportError:
-        pass
 
     raise CobaltDBError(
         "No MySQL driver found. Install one of:\n"
@@ -140,7 +142,14 @@ class Connection:
     def execute(self, sql, params=None):
         """Shorthand: execute a query and return the cursor."""
         cursor = self.cursor()
-        cursor.execute(sql, params)
+        try:
+            cursor.execute(sql, params)
+        except BaseException:
+            try:
+                cursor.close()
+            except Exception:
+                pass  # Preserve the execution error if cleanup also fails.
+            raise
         return cursor
 
     @property
@@ -164,7 +173,7 @@ class Cursor:
 
     def execute(self, sql, params=None):
         """Execute a SQL statement."""
-        if params:
+        if params is not None:
             self._cursor.execute(sql, params)
         else:
             self._cursor.execute(sql)
@@ -185,7 +194,7 @@ class Cursor:
 
     def fetchmany(self, size=None):
         """Fetch many rows."""
-        if size:
+        if size is not None:
             return self._cursor.fetchmany(size)
         return self._cursor.fetchmany()
 

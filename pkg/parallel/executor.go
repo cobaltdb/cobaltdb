@@ -31,7 +31,10 @@ func chunkSize(n, workers int) int {
 	if workers <= 1 {
 		return n
 	}
-	sz := (n + workers - 1) / workers
+	sz := n / workers
+	if n%workers > 0 {
+		sz++
+	}
 	if sz < 1 {
 		sz = 1
 	}
@@ -72,6 +75,8 @@ func (pc *panicCapture) repanic() {
 
 // ParallelSelectRows splits values into chunks and processes them in parallel.
 // Results are merged in chunk order for deterministic output.
+// All worker slices end their capacity at the chunk boundary so append
+// cannot overwrite another worker's input.
 func ParallelSelectRows(values [][]byte, workers int, threshold int, processFn func([][]byte) [][]interface{}) [][]interface{} {
 	n := len(values)
 	workers = defaultWorkers(workers)
@@ -95,7 +100,7 @@ func ParallelSelectRows(values [][]byte, workers int, threshold int, processFn f
 		go func(idx, s, e int) {
 			defer wg.Done()
 			defer pc.recoverWorker()
-			results[idx] = processFn(values[s:e])
+			results[idx] = processFn(values[s:e:e])
 		}(i, start, end)
 	}
 	wg.Wait()
@@ -138,7 +143,7 @@ func ParallelGroupBy(values [][]byte, workers int, threshold int, groupFn func([
 		go func(idx, s, e int) {
 			defer wg.Done()
 			defer pc.recoverWorker()
-			localMaps[idx] = groupFn(values[s:e])
+			localMaps[idx] = groupFn(values[s:e:e])
 		}(i, start, end)
 	}
 	wg.Wait()
@@ -182,7 +187,7 @@ func ParallelGroupByOrdered(values [][]byte, workers int, threshold int, groupFn
 		go func(idx, s, e int) {
 			defer wg.Done()
 			defer pc.recoverWorker()
-			localMaps[idx], localOrders[idx] = groupFn(values[s:e])
+			localMaps[idx], localOrders[idx] = groupFn(values[s:e:e])
 		}(i, start, end)
 	}
 	wg.Wait()
@@ -234,7 +239,7 @@ func ParallelAggregate(values [][]byte, workers int, threshold int, partialFn fu
 		go func(idx, s, e int) {
 			defer wg.Done()
 			defer pc.recoverWorker()
-			partials[idx] = partialFn(values[s:e])
+			partials[idx] = partialFn(values[s:e:e])
 		}(i, start, end)
 	}
 	wg.Wait()

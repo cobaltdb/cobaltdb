@@ -36,6 +36,7 @@ func RepairSegmentTail(path string) (RecoveryResult, error) {
 	var pendingUUID string
 	var pendingGNO uint64
 	inTxn := false
+	explicitTxn := false
 
 	for offset < len(data) {
 		if offset+EventHeaderLen+ChecksumLen > len(data) {
@@ -62,10 +63,23 @@ func RepairSegmentTail(path string) (RecoveryResult, error) {
 			if !ok {
 				goto done
 			}
+			explicitTxn = false
 			pendingUUID = u
 			pendingGNO = gno
 			inTxn = true
 		case EventQuery, EventXID:
+			if evType == EventQuery {
+				query, err := DecodeQueryBody(body)
+				if err != nil {
+					goto done
+				}
+				var finished bool
+				explicitTxn, finished = queryTransactionBoundary(query.Query, explicitTxn)
+				if !finished {
+					break
+				}
+			}
+			explicitTxn = false
 			if inTxn {
 				gtids.Add(pendingUUID, pendingGNO)
 				if pendingGNO > lastGNO {

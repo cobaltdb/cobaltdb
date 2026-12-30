@@ -40,14 +40,11 @@ func (vs *VersionStore) Commit(key WriteKey, value []byte, commitTS uint64) {
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
 
-	prev := vs.versions[key]
 	vv := versionValuePool.Get().(*VersionedValue)
 	vv.Value = cloneBytes(value)
 	vv.Version = commitTS
 	vv.Deleted = false
-	vv.Prev = prev
-	vs.versions[key] = vv
-	vs.count++
+	vs.insertLocked(key, vv)
 }
 
 // Delete marks a key as deleted at the given commit timestamp.
@@ -55,13 +52,28 @@ func (vs *VersionStore) Delete(key WriteKey, commitTS uint64) {
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
 
-	prev := vs.versions[key]
 	vv := versionValuePool.Get().(*VersionedValue)
 	vv.Value = nil
 	vv.Version = commitTS
 	vv.Deleted = true
-	vv.Prev = prev
-	vs.versions[key] = vv
+	vs.insertLocked(key, vv)
+}
+
+// insertLocked keeps the newest timestamp first, even for late commits.
+// Equal timestamps retain last-write-wins ordering.
+func (vs *VersionStore) insertLocked(key WriteKey, vv *VersionedValue) {
+	head := vs.versions[key]
+	if head == nil || head.Version <= vv.Version {
+		vv.Prev = head
+		vs.versions[key] = vv
+	} else {
+		cur := head
+		for cur.Prev != nil && cur.Prev.Version > vv.Version {
+			cur = cur.Prev
+		}
+		vv.Prev = cur.Prev
+		cur.Prev = vv
+	}
 	vs.count++
 }
 

@@ -102,6 +102,7 @@ func walkChildren(expr interface{}, v ExpressionVisitor, ctx interface{}) {
 			}
 		}
 	case *WindowExpr:
+		walkFrame(e.Frame, v, ctx)
 		for _, arg := range e.Args {
 			Walk(arg, v, ctx)
 		}
@@ -115,6 +116,7 @@ func walkChildren(expr interface{}, v ExpressionVisitor, ctx interface{}) {
 			}
 		}
 	case *WindowSpec:
+		walkFrame(e.Frame, v, ctx)
 		for _, partitionExpr := range e.PartitionBy {
 			Walk(partitionExpr, v, ctx)
 		}
@@ -123,13 +125,19 @@ func walkChildren(expr interface{}, v ExpressionVisitor, ctx interface{}) {
 				Walk(ob.Expr, v, ctx)
 			}
 		}
+	case *IntervalExpr:
+		Walk(e.Value, v, ctx)
+	case *UserVarAssign:
+		Walk(e.Value, v, ctx)
 	case *RowExpr:
 		for _, item := range e.Items {
 			Walk(item, v, ctx)
 		}
 	case *InExpr:
 		Walk(e.Expr, v, ctx)
-		if e.Subquery == nil {
+		if e.Subquery != nil {
+			WalkSelectStmt(e.Subquery, v, ctx)
+		} else {
 			for _, item := range e.List {
 				Walk(item, v, ctx)
 			}
@@ -182,6 +190,57 @@ func walkChildren(expr interface{}, v ExpressionVisitor, ctx interface{}) {
 	}
 }
 
+func walkFrame(frame *WindowFrame, v ExpressionVisitor, ctx interface{}) {
+	if frame == nil {
+		return
+	}
+	for _, bound := range []*WindowFrameBound{frame.Start, frame.End} {
+		if bound != nil && bound.Param != nil {
+			Walk(bound.Param, v, ctx)
+		}
+	}
+}
+
+func walkDerivedStatement(stmt Statement, v ExpressionVisitor, ctx interface{}) {
+	switch q := stmt.(type) {
+	case *SelectStmt:
+		WalkSelectStmt(q, v, ctx)
+	case *SelectStmtWithCTE:
+		for _, cte := range q.CTEs {
+			if cte != nil {
+				walkDerivedStatement(cte.Query, v, ctx)
+			}
+		}
+		WalkSelectStmt(q.Select, v, ctx)
+	case *UnionStmt:
+		walkDerivedStatement(q.Left, v, ctx)
+		walkDerivedStatement(q.Right, v, ctx)
+		for _, ob := range q.OrderBy {
+			if ob != nil {
+				Walk(ob.Expr, v, ctx)
+			}
+		}
+		Walk(q.Limit, v, ctx)
+		Walk(q.Offset, v, ctx)
+	}
+}
+
+func walkTableSource(ref *TableRef, v ExpressionVisitor, ctx interface{}) {
+	if ref == nil {
+		return
+	}
+	switch {
+	case ref.JSONTable != nil:
+		Walk(ref.JSONTable.Expr, v, ctx)
+	case ref.JoinGroup != nil:
+		WalkSelectStmt(ref.JoinGroup, v, ctx)
+	case ref.Subquery != nil:
+		WalkSelectStmt(ref.Subquery, v, ctx)
+	case ref.SubqueryStmt != nil:
+		walkDerivedStatement(ref.SubqueryStmt, v, ctx)
+	}
+}
+
 // WalkSelectStmt walks all expressions in a SELECT statement.
 func WalkSelectStmt(stmt *SelectStmt, v ExpressionVisitor, ctx interface{}) {
 	if stmt == nil {
@@ -190,7 +249,15 @@ func WalkSelectStmt(stmt *SelectStmt, v ExpressionVisitor, ctx interface{}) {
 	for _, col := range stmt.Columns {
 		Walk(col, v, ctx)
 	}
+	walkTableSource(stmt.From, v, ctx)
+	if stmt.AsOf != nil {
+		Walk(stmt.AsOf.Timestamp, v, ctx)
+	}
 	for _, j := range stmt.Joins {
+		if j == nil {
+			continue
+		}
+		walkTableSource(j.Table, v, ctx)
 		Walk(j.Condition, v, ctx)
 	}
 	if stmt.Where != nil {
@@ -210,6 +277,9 @@ func WalkSelectStmt(stmt *SelectStmt, v ExpressionVisitor, ctx interface{}) {
 	}
 	if stmt.Offset != nil {
 		Walk(stmt.Offset, v, ctx)
+	}
+	if stmt.Locking != nil {
+		Walk(stmt.Locking.WaitValue, v, ctx)
 	}
 }
 
@@ -1420,8 +1490,7 @@ type IntervalExpr struct {
 func (e *IntervalExpr) nodeType() string { return "IntervalExpr" }
 func (e *IntervalExpr) expressionNode()  {}
 
-// AcceptVisitor is a no-op traversal terminator: an interval wraps a scalar
-// value plus a unit and no expression visitor needs to descend into it.
+// AcceptVisitor returns the interval so Walk can descend into its magnitude.
 func (e *IntervalExpr) AcceptVisitor(v ExpressionVisitor, ctx interface{}) interface{} {
 	return e
 }
@@ -5907,6 +5976,12 @@ func CollectWindowExprs(expr Expression, out *[]*WindowExpr) {
 			CollectWindowExprs(col, out)
 		}
 		CollectWindowExprs(e.Pattern, out)
+	case *RowExpr:
+		for _, item := range e.Items {
+			CollectWindowExprs(item, out)
+		}
+	case *UserVarAssign:
+		CollectWindowExprs(e.Value, out)
 	case *IntervalExpr:
 		CollectWindowExprs(e.Value, out)
 	}

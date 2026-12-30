@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An audit round fixed about a hundred defects, each pinned by a
+  regression test (`audit_f*_regression_test.go` and named tests next to
+  them). DDL is atomic in more cases: CREATE/DROP INDEX, histograms,
+  RENAME TABLE/COLUMN and temporary table create, rename and drop are
+  undone whole by ROLLBACK, savepoints and failed spills, and a catalog
+  reopened after a rollback matches the one before. ON CONFLICT / ON
+  DUPLICATE KEY targets, DO NOTHING, RETURNING over skipped, empty or
+  generated rows, DROP CONSTRAINT name resolution and the indexes foreign
+  keys need (whole parent keys, hidden prefix helpers, parent index drops)
+  follow their rules. Transaction completion cleans up after a commit
+  panic, a conflict or a deadlock, and a `Tx` bound by a busy caller. The
+  binlog reader, writer, applier and GTID sets, the query cache, the
+  storage backends (memory capacity, compression, disk pages), the wire
+  protocol, the metrics, parallel executor and CSV wrapper, the CLI dump,
+  and the Go, JavaScript and Python SDKs each had bounds, type or error
+  handling defects fixed.
 - Temporary tables leaked disk and memory, and each one made the server
   slower. A session creating a temporary table per request grew the data
   file and the buffer pool by about 16 KiB per table until a restart: DROP

@@ -16,40 +16,42 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
-func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
+func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) error {
+	return c.createIndex(stmt, false)
+}
+
+// ReplaceImplicitIndex builds a user index before replacing its generated
+// predecessor. A failed build leaves the original tree and metadata intact.
+func (c *Catalog) ReplaceImplicitIndex(stmt *query.CreateIndexStmt) error {
+	return c.createIndex(stmt, true)
+}
+
+func (c *Catalog) createIndex(stmt *query.CreateIndexStmt, replaceImplicit bool) (err error) {
 	// Exclusive against commits validating and applying (see schemaSeq);
 	// lock order forUpdateMu -> c.mu.
 	c.forUpdateMu.Lock()
 	defer c.forUpdateMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	defer func() {
-		if err == nil {
-			c.noteSchemaChange(stmt.Table)
+	old := c.indexes[stmt.Index]
+	if old != nil {
+		if !replaceImplicit && stmt.IfNotExists {
+			return nil
 		}
-	}()
-	defer c.invalidateSchemaCache()
-	if !stmt.IfNotExists {
-		if _, exists := c.indexes[stmt.Index]; exists {
-			return fmt.Errorf("%w: %s", ErrIndexExists, stmt.Index) // name for MySQL's 1061 message
+		if !replaceImplicit || !old.Implicit || old.TableName != stmt.Table ||
+			(c.indexNeededByForeignKeyLocked(stmt.Index) && !c.implicitIndexCoveredByLocked(stmt.Index, stmt.Columns, stmt.ColumnOptions)) {
+			return fmt.Errorf("%w: %s", ErrIndexExists, stmt.Index)
 		}
+	} else if replaceImplicit {
+		return ErrIndexNotFound
 	}
+	defer c.invalidateSchemaCache()
 
 	// Verify table exists
 	table, err := c.getTableLocked(stmt.Table)
 	if err != nil {
 		return err
 	}
-	if stmt.Unique && len(stmt.Columns) == 1 {
-		// A single-part unique index covers the column: MySQL drops its
-		// histogram.
-		defer func() {
-			if err == nil {
-				dropColumnHistogram(table, stmt.Columns[0])
-			}
-		}()
-	}
-
 	// Verify all index columns exist in the table; key parts take the
 	// column's declared spelling, as MySQL lists them.
 	keyColumns := make([]string, len(stmt.Columns)) // the statement may be cached and reused
@@ -125,14 +127,22 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 		indexDef.PrefixLengths = uniquePrefixLengths(table, keyColumns, columnOptions)
 	}
 
-	c.indexes[stmt.Index] = indexDef
-	c.indexTrees[stmt.Index] = indexTree
-
-	if err := c.storeIndexDef(indexDef); err != nil {
-		delete(c.indexes, stmt.Index)
-		delete(c.indexTrees, stmt.Index)
-		return err
-	}
+	// Until publication no other reader, transaction or catalog entry
+	// owns the new tree. Reclaim it even if population stops partway.
+	defer func() {
+		if err == nil {
+			return
+		}
+		var cleanup error
+		if indexTree.IsPaged() {
+			cleanup = btree.DiscardTree(indexTree)
+		} else {
+			cleanup = c.pool.FreePage(indexTree.RootPageID())
+		}
+		if cleanup != nil {
+			err = errors.Join(err, fmt.Errorf("discarding index %s: %w", stmt.Index, cleanup))
+		}
+	}()
 
 	// Build the index synchronously while holding the exclusive catalog lock.
 	// A prior "online" background build (for >1000-row tables) populated the
@@ -152,24 +162,42 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 		}
 		pendingWrites := c.pendingWritesForTable(treeName)
 		if err := c.populateIndexVisibleRowsLocked(indexTree, indexDef, table, tree, pendingWrites); err != nil {
-			delete(c.indexes, stmt.Index)
-			delete(c.indexTrees, stmt.Index)
-			if deleteErr := c.deleteCatalogDef("idx:" + stmt.Index); deleteErr != nil {
-				return fmt.Errorf("failed to populate index %s: %w; cleanup failed: %v", stmt.Index, err, deleteErr)
-			}
 			return fmt.Errorf("failed to populate index %s: %w", stmt.Index, err)
 		}
 	}
-	indexDef.Status = IndexActive
-
-	// Record DDL undo only after the index has been created successfully.
-	if c.isCurrentTxnActive() {
-		c.appendUndoEntry(undoEntry{
-			action:    undoCreateIndex,
-			indexName: stmt.Index,
-		})
+	// A single-part unique key excludes a histogram on its column. Wait
+	// until the build succeeds, then persist both changes before publication.
+	var histogram *savedColumnHistogram
+	if indexDef.Unique && len(keyColumns) == 1 {
+		histogram = saveColumnHistogram(table, keyColumns[0])
 	}
-
+	if histogram != nil {
+		if err := c.storeWithoutColumnHistogram(table, histogram.name); err != nil {
+			return err
+		}
+	}
+	indexDef.Status = IndexActive
+	if err := c.storeIndexDef(indexDef); err != nil {
+		if histogram != nil {
+			histogram.restore(table)
+			if restoreErr := c.storeTableDef(table); restoreErr != nil {
+				return errors.Join(err, fmt.Errorf("restoring histogram for %s: %w", table.Name, restoreErr))
+			}
+		}
+		return err
+	}
+	if c.isCurrentTxnActive() {
+		if old != nil {
+			c.appendUndoEntry(undoEntry{
+				action: undoDropIndex, indexName: stmt.Index,
+				indexDef: old, indexTree: c.indexTrees[stmt.Index],
+			})
+		}
+		c.appendUndoEntry(undoEntry{action: undoCreateIndex, indexName: stmt.Index, tableName: table.Name, oldHistogram: histogram})
+	}
+	c.indexes[stmt.Index] = indexDef
+	c.indexTrees[stmt.Index] = indexTree
+	c.noteSchemaChange(stmt.Table)
 	return nil
 }
 
@@ -277,6 +305,13 @@ func (c *Catalog) populateIndexLocked(indexTree btree.TreeStore, indexDef *Index
 		}
 	}
 	return nil
+}
+
+func (c *Catalog) deleteIndexDef(name string, index *IndexDef) error {
+	if index.Temporary {
+		return nil
+	}
+	return c.deleteCatalogDef("idx:" + name)
 }
 
 func (c *Catalog) storeIndexDef(index *IndexDef) error {
@@ -1340,63 +1375,75 @@ func (c *Catalog) ListIndexesByTable() map[string][][]string {
 }
 
 func (c *Catalog) DropIndex(name string) error {
-	// Exclusive against DML statements and commits (see schemaSeq); lock
-	// order forUpdateMu -> c.mu.
+	return c.dropIndex(name, false, nil)
+}
+
+// DropIndexForReplacement defers the FK check until commit during a
+// multi-action ALTER. Standalone replacements use ReplaceImplicitIndex.
+func (c *Catalog) DropIndexForReplacement(name string, replacement *query.CreateIndexStmt) error {
+	return c.dropIndex(name, true, replacement)
+}
+
+func (c *Catalog) dropIndex(name string, replacing bool, replacement *query.CreateIndexStmt) error {
 	c.forUpdateMu.Lock()
 	defer c.forUpdateMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
-	idxDef, exists := c.indexes[name]
-	if !exists {
+
+	idx := c.indexes[name]
+	if idx == nil {
 		return ErrIndexNotFound
 	}
-	if err := c.deleteCatalogDef("idx:" + name); err != nil {
-		return fmt.Errorf("failed to delete index metadata %s: %w", name, err)
+	deferCheck := replacing && c.isCurrentTxnActive()
+	if replacement != nil {
+		deferCheck = deferCheck && replacement.Index == name && strings.EqualFold(replacement.Table, idx.TableName) &&
+			c.implicitIndexCoveredByLocked(name, replacement.Columns, replacement.ColumnOptions)
 	}
-
-	// Record DDL undo entry for transaction rollback
-	if c.isCurrentTxnActive() {
-		c.appendUndoEntry(undoEntry{
-			action:    undoDropIndex,
-			indexName: name,
-			indexDef:  idxDef,
-			indexTree: c.indexTrees[name],
-		})
-	}
-
-	delete(c.indexes, name)
-	delete(c.indexTrees, name)
-
-	return nil
+	return c.dropIndexLocked(name, idx, deferCheck)
 }
 
 func (c *Catalog) DropUniqueConstraint(name string) error {
+	c.forUpdateMu.Lock()
+	defer c.forUpdateMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
-	idxDef, exists := c.indexes[name]
-	if !exists {
+	return c.dropUniqueConstraintLocked(name)
+}
+
+func (c *Catalog) dropUniqueConstraintLocked(name string) error {
+	idx := c.indexes[name]
+	if idx == nil {
 		return ErrIndexNotFound
 	}
-	if !idxDef.Unique {
+	if !idx.Unique {
 		return fmt.Errorf("constraint %s is not a UNIQUE constraint", name)
 	}
-	if err := c.deleteCatalogDef("idx:" + name); err != nil {
-		return fmt.Errorf("failed to delete constraint metadata %s: %w", name, err)
-	}
+	return c.dropIndexLocked(name, idx, false)
+}
 
+// Check dependencies under the same lock as deletion. A rejected drop
+// must leave the tree, undo log and transaction read views untouched.
+func (c *Catalog) dropIndexLocked(name string, idx *IndexDef, deferCheck bool) error {
+	if !deferCheck && !idx.Hidden && c.indexNeededByForeignKeyLocked(name) {
+		return fmt.Errorf("Cannot drop index '%s': needed in a foreign key constraint", idx.DisplayName()) //nolint:staticcheck // MySQL's message (1553)
+	}
+	if err := c.deleteIndexDef(name, idx); err != nil {
+		return fmt.Errorf("failed to delete index metadata %s: %w", name, err)
+	}
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
-			action:    undoDropIndex,
-			indexName: name,
-			indexDef:  idxDef,
-			indexTree: c.indexTrees[name],
+			action:             undoDropIndex,
+			indexName:          name,
+			indexDef:           idx,
+			indexTree:          c.indexTrees[name],
+			deferredIndexCheck: deferCheck,
 		})
 	}
-
 	delete(c.indexes, name)
 	delete(c.indexTrees, name)
+	c.noteTableDefinition(idx.TableName)
 	return nil
 }
 

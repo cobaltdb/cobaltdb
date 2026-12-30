@@ -38,12 +38,16 @@ func (c *Catalog) CreateForeignTable(stmt *query.CreateForeignTableStmt) error {
 	cols := make([]ColumnDef, len(stmt.Columns))
 	for i, col := range stmt.Columns {
 		cols[i] = ColumnDef{
-			Name:          col.Name,
-			Type:          query.TokenTypeString(col.Type),
-			NotNull:       col.NotNull,
-			Unique:        col.Unique,
-			PrimaryKey:    col.PrimaryKey,
-			AutoIncrement: col.AutoIncrement,
+			Name:              col.Name,
+			Type:              query.TokenTypeString(col.Type),
+			SQLType:           col.SQLType,
+			Collation:         col.Collation,
+			ExplicitCollation: col.Collation != "",
+			Comment:           col.Comment,
+			NotNull:           col.NotNull,
+			Unique:            col.Unique,
+			PrimaryKey:        col.PrimaryKey,
+			AutoIncrement:     col.AutoIncrement,
 		}
 	}
 

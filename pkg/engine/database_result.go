@@ -18,6 +18,8 @@ import (
 
 // Result holds the result of a DML statement execution
 type Result struct {
+	// returning belongs to one upsert attempt. A retry gets fresh rows.
+	returning    *Rows
 	LastInsertID int64
 	RowsAffected int64
 	// For an UPDATE, RowsAffected counts matched rows and rowsChanged the
@@ -499,6 +501,33 @@ func scanValue(src interface{}, dest interface{}) error {
 		}
 		return sc.Scan(cloneScannedValue(src))
 	}
+	switch dest.(type) {
+	case *int, *int32, *int64, *uint64, *float32, *float64, *bool:
+		switch value := src.(type) {
+		case []byte:
+			src = string(value)
+		case query.Decimal:
+			src = string(value)
+		case int8, int16, int32:
+			src = reflect.ValueOf(value).Int()
+		case uint, uint8, uint16, uint32, uint64:
+			u := reflect.ValueOf(value).Uint()
+			switch dest.(type) {
+			case *uint64:
+				src = u
+			case *float32, *float64:
+				src = float64(u)
+			case *bool:
+				src = u != 0
+			default:
+				if u <= math.MaxInt64 {
+					src = int64(u)
+				}
+			}
+		case float32:
+			src = float64(value)
+		}
+	}
 	// database/sql convertAssign: a NULL source scans into any pointer
 	// destination as its zero value (nil for *interface{}/ *[]byte), never
 	// an error — a silent no-op would leave the destination holding the
@@ -547,6 +576,8 @@ func scanValue(src interface{}, dest interface{}) error {
 		case *string:
 			if v != nil {
 				*d = *v
+			} else {
+				*d = ""
 			}
 		case catalog.StringBox:
 			*d = v.String()
@@ -701,6 +732,9 @@ func scanValue(src interface{}, dest interface{}) error {
 			}
 			// BOOLEAN columns hold 1/0 (MySQL's TINYINT(1)).
 			switch n := src.(type) {
+			case int:
+				*d = n != 0
+				return nil
 			case int64:
 				*d = n != 0
 				return nil
@@ -730,6 +764,12 @@ func scanValue(src interface{}, dest interface{}) error {
 				*d = []byte(*v)
 				return nil
 			}
+		case query.Decimal:
+			*d = []byte(v)
+			return nil
+		case int8, int16, int32, uint, uint8, uint16, uint32, uint64, float32:
+			*d = []byte(fmt.Sprint(v))
+			return nil
 		case int64:
 			*d = []byte(strconv.FormatInt(v, 10))
 			return nil
@@ -771,6 +811,11 @@ func scanValue(src interface{}, dest interface{}) error {
 				return fmt.Errorf("cannot scan negative int %d into uint64", v)
 			}
 			*d = uint64(v)
+		case *string:
+			if v == nil {
+				return fmt.Errorf("cannot scan nil *string into uint64")
+			}
+			return scanValue(*v, d)
 		case string:
 			u, err := strconv.ParseUint(strings.TrimSpace(v), 10, 64)
 			if err != nil {
@@ -785,7 +830,11 @@ func scanValue(src interface{}, dest interface{}) error {
 		if err := scanValue(src, &tmp); err != nil {
 			return fmt.Errorf("cannot scan %T into float32: %w", src, err)
 		}
-		*d = float32(tmp)
+		converted := float32(tmp)
+		if math.IsInf(float64(converted), 0) && !math.IsInf(tmp, 0) {
+			return fmt.Errorf("value %v overflows float32", tmp)
+		}
+		*d = converted
 	default:
 		return fmt.Errorf("unsupported scan destination: %T", dest)
 	}
@@ -801,6 +850,14 @@ func cloneScannedValue(value interface{}) interface{} {
 			return nil
 		}
 		return *typed
+	case []int, []int8, []int16, []int32, []int64, []uint, []uint16, []uint32, []uint64, []float32, []bool:
+		rv := reflect.ValueOf(value)
+		if rv.IsNil() {
+			return value
+		}
+		cloned := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		reflect.Copy(cloned, rv)
+		return cloned.Interface()
 	case []byte:
 		if typed == nil {
 			return []byte(nil)
@@ -862,8 +919,14 @@ func releaseTx(tx *Tx) {
 	if tx == nil {
 		return
 	}
-	tx.db = nil
-	tx.txn = nil
+	defer func() {
+		tx.db = nil
+		tx.txn = nil
+	}()
+	defer tx.db.releaseConnection()
+	if tx.txn != nil {
+		tx.txn.Recycle()
+	}
 }
 
 // Tx represents a database transaction
@@ -896,7 +959,17 @@ func (tx *Tx) Exec(ctx context.Context, sql string, args ...interface{}) (Result
 		return Result{}, err
 	}
 
-	// Execute within transaction context
+	// SQL transaction control runs through the normal statement path. Only
+	// retire the Go handle if the transaction actually ended: ROLLBACK TO
+	// and a canceled COMMIT can both leave it active.
+	switch stmt.(type) {
+	case *query.CommitStmt, *query.RollbackStmt:
+		defer func() {
+			if !tx.db.catalog.IsTransactionActive() && tx.done.CompareAndSwap(false, true) {
+				releaseTx(tx)
+			}
+		}()
+	}
 	return tx.db.executeInTransaction(ctx, sql, stmt, args)
 }
 
@@ -1010,27 +1083,48 @@ func (tx *Tx) Query(ctx context.Context, sql string, args ...interface{}) (*Rows
 	return tx.db.query(ctx, sql, stmt, args)
 }
 
-// Commit commits the transaction
+// bindForCompletion handles the terminal Commit and Rollback calls. If the
+// caller already owns another transaction, the handle still closes. Abort
+// its catalog state before recycling the manager, preserving the caller.
+func (tx *Tx) bindForCompletion() (err error) {
+	err = tx.bindToCurrentGoroutine()
+	if !errors.Is(err, catalog.ErrGoroutineHasTransaction) {
+		return err
+	}
+	c := tx.db.catalog
+	owner, parkErr := c.ParkTransaction()
+	if parkErr != nil {
+		return errors.Join(err, parkErr)
+	}
+	defer func() {
+		if found, restoreErr := c.UnparkTransaction(owner); restoreErr != nil {
+			err = errors.Join(err, restoreErr)
+		} else if !found {
+			err = errors.Join(err, fmt.Errorf("cannot restore transaction %d", owner))
+		}
+	}()
+	if bound, bindErr := c.BindTransactionToCurrentGoroutine(tx.txn.ID); bindErr != nil {
+		return errors.Join(err, bindErr)
+	} else if bound {
+		if rollbackErr := tx.db.rollbackExplicitTransaction(); rollbackErr != nil {
+			return errors.Join(err, rollbackErr)
+		}
+	}
+	return err
+}
 
+// Commit commits the transaction.
 func (tx *Tx) Commit() error {
 	if !tx.done.CompareAndSwap(false, true) {
 		return errors.New("transaction already completed")
 	}
-	defer func() {
-		releaseTx(tx)
-	}()
-	defer tx.db.releaseConnection()
-	defer func() {
-		if tx.txn != nil {
-			tx.txn.Recycle()
-		}
-	}()
+	defer releaseTx(tx)
 
 	// Hold the replication capture lock across commit+entry-append so a
 	// concurrent replication snapshot cannot observe the committed data
 	// without the corresponding replication entries. The sync-mode ACK wait
 	// runs after all locks are released. Lock order: replCaptureMu -> flushMu.
-	if err := tx.bindToCurrentGoroutine(); err != nil {
+	if err := tx.bindForCompletion(); err != nil {
 		return err
 	}
 	// Wait for other sessions' table locks on the tables it writes.
@@ -1120,17 +1214,9 @@ func (tx *Tx) Rollback() error {
 	if !tx.done.CompareAndSwap(false, true) {
 		return errors.New("transaction already completed")
 	}
-	defer func() {
-		releaseTx(tx)
-	}()
-	defer tx.db.releaseConnection()
-	defer func() {
-		if tx.txn != nil {
-			tx.txn.Recycle()
-		}
-	}()
+	defer releaseTx(tx)
 
-	if err := tx.bindToCurrentGoroutine(); err != nil {
+	if err := tx.bindForCompletion(); err != nil {
 		if errors.Is(err, ErrTxRolledBack) {
 			if tx.txn != nil {
 				tx.db.txnSchemaDDL.Delete(tx.txn.ID)

@@ -1065,6 +1065,31 @@ func computeStdevVar(values []interface{}, funcName string, approx bool) interfa
 	case "VARIANCE", "VAR_POP", "VAR_SAMP":
 		return variance
 	default: // STDDEV, STDDEV_POP, STDDEV_SAMP, STD
+		if math.IsInf(variance, 0) || math.IsNaN(variance) || variance < 0x1p-1022 {
+			var scale float64
+			for _, x := range nums {
+				if math.IsInf(x, 0) || math.IsNaN(x) {
+					return math.Sqrt(variance)
+				}
+				scale = math.Max(scale, math.Abs(x))
+			}
+			if scale == 0 {
+				return float64(0)
+			}
+			mean, scaledSS := nums[0]/scale, 0.0
+			for i, x := range nums[1:] {
+				x /= scale
+				delta := x - mean
+				next := mean + delta/float64(i+2)
+				scaledSS += delta * (x - next)
+				mean = next
+			}
+			denominator := float64(n)
+			if sample {
+				denominator--
+			}
+			return math.Sqrt(scaledSS/denominator) * scale
+		}
 		return math.Sqrt(variance)
 	}
 }
@@ -3100,7 +3125,7 @@ func branchFieldText(e query.Expression, v interface{}, ev *EvalContext) (string
 	}
 	switch n := v.(type) {
 	case int64:
-		return query.DecimalFloatText(float64(n), scale)
+		return query.FormatDecimalText(strconv.FormatInt(n, 10), scale)
 	case float64:
 		return query.DecimalFloatText(n, scale)
 	case query.Decimal:

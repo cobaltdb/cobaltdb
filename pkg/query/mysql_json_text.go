@@ -3,6 +3,7 @@ package query
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -138,7 +139,7 @@ func MySQLJSONLayout(v interface{}) interface{} {
 	dec := json.NewDecoder(strings.NewReader(text))
 	dec.UseNumber()
 	var doc interface{}
-	if err := dec.Decode(&doc); err != nil || dec.More() {
+	if err := dec.Decode(&doc); err != nil || dec.Decode(new(interface{})) != io.EOF {
 		return v
 	}
 	var buf bytes.Buffer

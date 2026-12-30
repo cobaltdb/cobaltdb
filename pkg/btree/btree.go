@@ -2002,6 +2002,9 @@ func (t *BTree) KeysPage(from string, n int, desc bool) ([]string, error) {
 	if t.loadErr != nil {
 		return nil, t.loadErr
 	}
+	if n < 0 {
+		n = 0
+	}
 	if t.paged != nil {
 		if s := t.boundSnapshot(); s != nil {
 			return s.pagedKeysPage(from, n, desc)
@@ -2248,6 +2251,7 @@ func (it *Iterator) First() bool {
 		return false
 	}
 	it.idx = 0
+	it.done = false
 	return true
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"strconv"
 	"strings"
@@ -61,7 +62,7 @@ func jsonDoc(name string, args []interface{}, i int) (interface{}, bool, error) 
 	if err := dec.Decode(&v); err != nil {
 		return nil, false, fmt.Errorf("%s: invalid JSON text in argument %d: %w", name, i+1, err)
 	}
-	if dec.More() {
+	if dec.Decode(new(interface{})) != io.EOF {
 		return nil, false, fmt.Errorf("%s: invalid JSON text in argument %d: invalid character after top-level value", name, i+1)
 	}
 	return jsonIntegersExact(v), true, nil
@@ -111,7 +112,7 @@ func jsonDocNumbers(name string, args []interface{}, i int) (interface{}, bool, 
 	if err := dec.Decode(&v); err != nil {
 		return nil, false, fmt.Errorf("%s: invalid JSON text in argument %d: %w", name, i+1, err)
 	}
-	if dec.More() {
+	if dec.Decode(new(interface{})) != io.EOF {
 		return nil, false, fmt.Errorf("%s: invalid JSON text in argument %d: invalid character after top-level value", name, i+1)
 	}
 	// Numbers as MySQL holds a parsed document: integers, and DOUBLEs
@@ -185,7 +186,7 @@ func jsonAt(doc interface{}, path string) (interface{}, bool, error) {
 			if !ok {
 				return nil, false, nil
 			}
-			v, exists := obj[seg]
+			v, exists := obj[jsonPathMemberKey(seg)]
 			if !exists {
 				return nil, false, nil
 			}
@@ -510,7 +511,7 @@ func jsonSearchPaths(v interface{}, path string, pattern []rune, escape rune, ou
 		sortMySQLJSONKeys(keys) // MySQL's member order: shorter keys first
 		for _, k := range keys {
 			seg := k
-			if strings.ContainsAny(k, " .[]\"*$") || k == "" {
+			if !ecmaScriptIdentifier(k) || strings.Contains(k, "$") {
 				b, _ := json.Marshal(k)
 				seg = string(b)
 			}
@@ -571,6 +572,15 @@ func jsonSearchHandler(args []interface{}) (interface{}, error) {
 	if len(found) == 0 {
 		return nil, nil
 	}
+	seen := make(map[string]struct{}, len(found))
+	unique := found[:0]
+	for _, path := range found {
+		if _, exists := seen[path]; !exists {
+			seen[path] = struct{}{}
+			unique = append(unique, path)
+		}
+	}
+	found = unique
 	if !all || len(found) == 1 {
 		b, _ := json.Marshal(found[0])
 		return string(b), nil
@@ -768,7 +778,7 @@ func jsonRemoveHandler(args []interface{}) (interface{}, error) {
 		switch p := parent.(type) {
 		case map[string]interface{}:
 			if !strings.HasPrefix(last, "[") {
-				delete(p, last)
+				delete(p, jsonPathMemberKey(last))
 			}
 		case []interface{}:
 			idx, isIdx := jsonArrayIndex(last, len(p))
@@ -877,7 +887,7 @@ func jsonModify(name string, doc interface{}, path string, value interface{}) (i
 				existing = index == 0 // an object is a one-element array
 				break
 			}
-			_, existing = p[last]
+			_, existing = p[jsonPathMemberKey(last)]
 		case []interface{}:
 			existing = index >= 0 && index < len(p)
 		default:
@@ -900,7 +910,7 @@ func jsonModify(name string, doc interface{}, path string, value interface{}) (i
 				}
 				break
 			}
-			p[last] = value
+			p[jsonPathMemberKey(last)] = value
 			return doc, nil
 		case []interface{}:
 			if index < 0 {
@@ -967,7 +977,7 @@ func jsonReplaceAt(doc interface{}, segments []string, v interface{}) interface{
 			// inside the object it wraps (a cycle).
 			return jsonReplaceAt(doc, segments[1:], v)
 		}
-		x[seg] = jsonReplaceAt(x[seg], segments[1:], v)
+		x[jsonPathMemberKey(seg)] = jsonReplaceAt(x[jsonPathMemberKey(seg)], segments[1:], v)
 		return x
 	case []interface{}:
 		if idx, ok := jsonArrayIndex(seg, len(x)); ok && idx >= 0 && idx < len(x) {
@@ -985,8 +995,9 @@ func segmentsPath(segments []string) string {
 			b.WriteString(s)
 			continue
 		}
+		s = jsonPathMemberKey(s)
 		b.WriteByte('.')
-		if strings.ContainsAny(s, " .[]\"*$") || s == "" {
+		if !ecmaScriptIdentifier(s) || strings.Contains(s, "$") {
 			q, _ := json.Marshal(s)
 			b.Write(q)
 		} else {

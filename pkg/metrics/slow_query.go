@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -57,6 +59,11 @@ func (e *SlowQueryEntry) UnmarshalJSON(data []byte) error {
 	var entry slowQueryEntryJSON
 	if err := json.Unmarshal(data, &entry); err != nil {
 		return err
+	}
+	const maxMillis = int64((1<<63 - 1) / time.Millisecond)
+	const minMillis = int64((-1 << 63) / time.Millisecond)
+	if entry.DurationMS > maxMillis || entry.DurationMS < minMillis {
+		return fmt.Errorf("duration_ms is out of duration range")
 	}
 	e.Timestamp = entry.Timestamp
 	e.SQL = entry.SQL
@@ -302,7 +309,11 @@ func truncateSlowQuerySQL(sql string) string {
 	if len(sql) <= maxSlowQuerySQLBytes {
 		return sql
 	}
-	return sql[:maxSlowQuerySQLBytes]
+	end := maxSlowQuerySQLBytes
+	for end > 0 && !utf8.RuneStart(sql[end]) {
+		end--
+	}
+	return sql[:end]
 }
 
 func openSlowQueryLogFile(path string) (*os.File, bool, error) {
@@ -457,12 +468,14 @@ func (s *SlowQueryLog) GetStats() (total int, avgDuration time.Duration) {
 		return 0, 0
 	}
 
-	var totalDuration time.Duration
+	var totalDuration, duration big.Int
 	for _, e := range s.entries {
-		totalDuration += e.Duration
+		duration.SetInt64(int64(e.Duration))
+		totalDuration.Add(&totalDuration, &duration)
 	}
-
-	return total, totalDuration / time.Duration(total)
+	duration.SetInt64(int64(total))
+	totalDuration.Quo(&totalDuration, &duration)
+	return total, time.Duration(totalDuration.Int64())
 }
 
 // Clear clears all entries

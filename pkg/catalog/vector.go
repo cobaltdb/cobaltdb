@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/big"
 	"sort"
 	"sync"
 )
@@ -261,12 +262,12 @@ func (h *HNSWIndex) SearchKNN(query []float64, k int) ([]string, []float64, erro
 		return nil, nil, fmt.Errorf("k must be non-negative, got %d", k)
 	}
 
-	if h.EntryPoint == nil || len(h.Nodes) == 0 {
-		return []string{}, []float64{}, nil
-	}
-
 	if len(query) != h.Dimensions {
 		return nil, nil, fmt.Errorf("query dimension mismatch: expected %d, got %d", h.Dimensions, len(query))
+	}
+
+	if h.EntryPoint == nil || len(h.Nodes) == 0 {
+		return []string{}, []float64{}, nil
 	}
 
 	// Search from top level down to level 1
@@ -324,12 +325,12 @@ func (h *HNSWIndex) SearchRangeWithEf(query []float64, radius float64, extraEf i
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
-	if h.EntryPoint == nil || len(h.Nodes) == 0 {
-		return []string{}, []float64{}, nil
-	}
-
 	if len(query) != h.Dimensions {
 		return nil, nil, fmt.Errorf("query dimension mismatch: expected %d, got %d", h.Dimensions, len(query))
+	}
+
+	if h.EntryPoint == nil || len(h.Nodes) == 0 {
+		return []string{}, []float64{}, nil
 	}
 
 	// Search from top level down to level 1
@@ -583,12 +584,11 @@ func l2Distance(a, b []float64) float64 {
 	if len(a) != len(b) {
 		return math.Inf(1)
 	}
-	var sum float64
+	var distance float64
 	for i := range a {
-		diff := a[i] - b[i]
-		sum += diff * diff
+		distance = math.Hypot(distance, a[i]-b[i])
 	}
-	return math.Sqrt(sum)
+	return distance
 }
 
 // cosineSimilarity calculates the cosine similarity between two vectors
@@ -596,14 +596,20 @@ func cosineSimilarity(a, b []float64) float64 {
 	if len(a) != len(b) {
 		return -1
 	}
+	var scaleA, scaleB float64
+	for i := range a {
+		scaleA = math.Max(scaleA, math.Abs(a[i]))
+		scaleB = math.Max(scaleB, math.Abs(b[i]))
+	}
+	if scaleA == 0 || scaleB == 0 {
+		return 0
+	}
 	var dot, normA, normB float64
 	for i := range a {
-		dot += a[i] * b[i]
-		normA += a[i] * a[i]
-		normB += b[i] * b[i]
-	}
-	if normA == 0 || normB == 0 {
-		return 0
+		x, y := a[i]/scaleA, b[i]/scaleB
+		dot += x * y
+		normA += x * x
+		normB += y * y
 	}
 	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
 }
@@ -616,6 +622,17 @@ func innerProduct(a, b []float64) float64 {
 	var sum float64
 	for i := range a {
 		sum += a[i] * b[i]
+	}
+	if math.IsInf(sum, 0) || math.IsNaN(sum) {
+		exact := new(big.Rat)
+		for i := range a {
+			if math.IsInf(a[i], 0) || math.IsNaN(a[i]) || math.IsInf(b[i], 0) || math.IsNaN(b[i]) {
+				return sum
+			}
+			x, y := new(big.Rat).SetFloat64(a[i]), new(big.Rat).SetFloat64(b[i])
+			exact.Add(exact, x.Mul(x, y))
+		}
+		sum, _ = exact.Float64()
 	}
 	return sum
 }

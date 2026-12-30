@@ -61,9 +61,6 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	}
 	c.freezeIndexOrderLocked(table)
 	old := table.Columns[idx]
-	if stmt.Column.Name != "" {
-		dropColumnHistogram(table, old.Name) // MODIFY/CHANGE drop it in MySQL, SET/DROP DEFAULT do not
-	}
 	if stmt.Action == "CHANGE" && !strings.EqualFold(stmt.Column.Name, old.Name) {
 		// SET/DROP DEFAULT leave stmt.Column.Name empty: they keep the
 		// name, and MySQL allows them on a column a generated one reads.
@@ -564,6 +561,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			tableName:  stmt.Table,
 			oldColumns: oldCols,
 		}
+		if stmt.Column.Name != "" {
+			entry.oldHistogram = saveColumnHistogram(table, old.Name)
+		}
 		if changedRows > 0 {
 			entry.savedValues = saved
 		}
@@ -582,6 +582,11 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 		if err := c.rebuildTableIndexesLocked(stmt.Table); err != nil {
 			return err
 		}
+	}
+	// MODIFY/CHANGE discard the statistic only after validation. SET/DROP
+	// DEFAULT leave the column name empty and retain the statistic.
+	if stmt.Column.Name != "" {
+		return c.storeWithoutColumnHistogram(table, old.Name)
 	}
 	return c.storeTableDef(table)
 }

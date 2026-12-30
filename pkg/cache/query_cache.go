@@ -315,32 +315,46 @@ func cacheValuesWithinResourceLimits(args []interface{}, rows [][]interface{}) b
 
 func cacheArgsWithinResourceLimits(args []interface{}) bool {
 	for _, arg := range args {
-		if !cacheValueWithinDepth(arg, 0) {
+		if !cacheKeyValueSupported(arg, 0) {
 			return false
 		}
 	}
 	return true
 }
 
-func cacheValueWithinDepth(value interface{}, depth int) bool {
+// cacheKeyValueSupported excludes values whose fallback formatting loses identity.
+func cacheKeyValueSupported(value interface{}, depth int) bool {
 	if depth > maxCacheValueDepth {
 		return false
 	}
 	switch typed := value.(type) {
+	case nil, bool, string, int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64, uintptr,
+		float32, float64, complex64, complex128, time.Time,
+		[]byte, []string, []float64, map[string]string:
+		return true
 	case []interface{}:
 		for _, nested := range typed {
-			if !cacheValueWithinDepth(nested, depth+1) {
+			if !cacheKeyValueSupported(nested, depth+1) {
 				return false
 			}
 		}
+		return true
 	case map[string]interface{}:
 		for _, nested := range typed {
-			if !cacheValueWithinDepth(nested, depth+1) {
+			if !cacheKeyValueSupported(nested, depth+1) {
 				return false
 			}
 		}
+		return true
+	default:
+		return false
 	}
-	return true
+}
+
+func cacheValueWithinDepth(value interface{}, depth int) bool {
+	// The same supported types have an unambiguous key and an isolated clone.
+	return cacheKeyValueSupported(value, depth)
 }
 
 // Delete removes an entry from the cache
@@ -654,6 +668,10 @@ func writeArgToHash(h hash.Hash, v interface{}) {
 	case string:
 		writeStringToHash(h, 's', val)
 	case []byte:
+		if val == nil {
+			writeBytesToHash(h, 'B', nil)
+			return
+		}
 		writeBytesToHash(h, 'b', val)
 	case int64:
 		var buf [32]byte
@@ -671,21 +689,37 @@ func writeArgToHash(h hash.Hash, v interface{}) {
 		}
 		writeBytesToHash(h, 'o', []byte{0})
 	case []string:
+		if val == nil {
+			writeHashHeader(h, 'N', 0)
+			return
+		}
 		writeHashHeader(h, 'S', len(val))
 		for _, nested := range val {
 			writeArgToHash(h, nested)
 		}
 	case []interface{}:
+		if val == nil {
+			writeHashHeader(h, 'N', 1)
+			return
+		}
 		writeHashHeader(h, 'A', len(val))
 		for _, nested := range val {
 			writeArgToHash(h, nested)
 		}
 	case []float64:
+		if val == nil {
+			writeHashHeader(h, 'N', 2)
+			return
+		}
 		writeHashHeader(h, 'F', len(val))
 		for _, nested := range val {
 			writeArgToHash(h, nested)
 		}
 	case map[string]interface{}:
+		if val == nil {
+			writeHashHeader(h, 'N', 3)
+			return
+		}
 		writeHashHeader(h, 'M', len(val))
 		keys := make([]string, 0, len(val))
 		for key := range val {
@@ -697,6 +731,10 @@ func writeArgToHash(h hash.Hash, v interface{}) {
 			writeArgToHash(h, val[key])
 		}
 	case map[string]string:
+		if val == nil {
+			writeHashHeader(h, 'N', 4)
+			return
+		}
 		writeHashHeader(h, 'm', len(val))
 		keys := make([]string, 0, len(val))
 		for key := range val {

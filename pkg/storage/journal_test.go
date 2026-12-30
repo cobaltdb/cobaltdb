@@ -205,3 +205,29 @@ func TestNewDatabaseDiscardsStaleJournal(t *testing.T) {
 		t.Fatalf("page 0 = %q, want n (stale journal applied?)", got[0])
 	}
 }
+
+func TestJournalEmptyWriteBeyondEnd(t *testing.T) {
+	d, err := OpenDisk(filepath.Join(t.TempDir(), "empty.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.WriteAt([]byte("ab"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CommitJournal(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.WriteAt([]byte("x"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.WriteAt(nil, 9); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CommitJournal(); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Size(); got != 2 {
+		t.Fatalf("size after empty write = %d, want 2", got)
+	}
+}

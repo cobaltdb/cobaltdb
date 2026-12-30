@@ -34,6 +34,9 @@ func (w *Writer) WriteInsertRow(tableID uint64, schema, table string, cols []Col
 	if len(cols) == 0 || len(cols) != len(row) {
 		return 0, fmt.Errorf("column spec count (%d) must match non-empty row length (%d)", len(cols), len(row))
 	}
+	if err := validateRowDescriptor(tableID, schema, table, cols); err != nil {
+		return 0, err
+	}
 	tableMapBody := encodeTableMapBody(tableID, schema, table, cols)
 	writeRowsBody, err := encodeWriteRowsV2Body(tableID, cols, row)
 	if err != nil {
@@ -47,6 +50,9 @@ func (w *Writer) WriteInsertRow(tableID uint64, schema, table string, cols []Col
 func (w *Writer) WriteDeleteRow(tableID uint64, schema, table string, cols []ColumnSpec, row []interface{}, xid uint64, ts time.Time) (uint64, error) {
 	if len(cols) == 0 || len(cols) != len(row) {
 		return 0, fmt.Errorf("column spec count (%d) must match non-empty row length (%d)", len(cols), len(row))
+	}
+	if err := validateRowDescriptor(tableID, schema, table, cols); err != nil {
+		return 0, err
 	}
 	tableMapBody := encodeTableMapBody(tableID, schema, table, cols)
 	deleteRowsBody, err := encodeWriteRowsV2Body(tableID, cols, row)
@@ -63,6 +69,9 @@ func (w *Writer) WriteUpdateRow(tableID uint64, schema, table string, cols []Col
 	if len(cols) == 0 || len(cols) != len(before) || len(cols) != len(after) {
 		return 0, fmt.Errorf("column spec count (%d) must match non-empty before (%d) and after (%d) row lengths", len(cols), len(before), len(after))
 	}
+	if err := validateRowDescriptor(tableID, schema, table, cols); err != nil {
+		return 0, err
+	}
 	tableMapBody := encodeTableMapBody(tableID, schema, table, cols)
 	updateRowsBody, err := encodeUpdateRowsV2Body(tableID, cols, before, after)
 	if err != nil {
@@ -71,11 +80,38 @@ func (w *Writer) WriteUpdateRow(tableID uint64, schema, table string, cols []Col
 	return w.writeRowTxn(EventUpdateRowsV2, tableMapBody, updateRowsBody, xid, ts)
 }
 
+// validateRowDescriptor checks field widths before any transaction bytes are written.
+func validateRowDescriptor(tableID uint64, schema, table string, cols []ColumnSpec) error {
+	if tableID >= uint64(1)<<48 {
+		return fmt.Errorf("table ID %d exceeds 48-bit field capacity", tableID)
+	}
+	if len(schema) > 255 || len(table) > 255 {
+		return fmt.Errorf("schema and table names must fit one-byte length fields")
+	}
+	for i, col := range cols {
+		switch col.Type {
+		case ColumnTypeLong, ColumnTypeLongLong, ColumnTypeDouble, ColumnTypeVarchar, ColumnTypeBlob:
+		default:
+			return fmt.Errorf("column %d: unsupported binlog column type %d", i, col.Type)
+		}
+		if len(col.Metadata) != columnMetadataLen(col.Type) {
+			return fmt.Errorf("column %d: invalid metadata length %d for type %d", i, len(col.Metadata), col.Type)
+		}
+		if col.Type == ColumnTypeBlob && (col.Metadata[0] < 1 || col.Metadata[0] > 4) {
+			return fmt.Errorf("column %d: BLOB length size must be between 1 and 4", i)
+		}
+	}
+	return nil
+}
+
 func (w *Writer) writeRowTxn(rowEventType uint8, tableMapBody, rowEventBody []byte, xid uint64, ts time.Time) (uint64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
 		return 0, fmt.Errorf("binlog writer is closed")
+	}
+	if err := validateBinlogTimestamp(ts); err != nil {
+		return 0, err
 	}
 	if err := w.maybeRotateLocked(); err != nil {
 		return 0, err
@@ -212,6 +248,9 @@ func encodeRowValue(b *bytes.Buffer, c ColumnSpec, v interface{}) error {
 		if !ok {
 			return fmt.Errorf("expected integer for LONG, got %T", v)
 		}
+		if n < math.MinInt32 || n > math.MaxInt32 {
+			return fmt.Errorf("LONG value %d is out of signed 32-bit range", n)
+		}
 		return binary.Write(b, binary.LittleEndian, int32(n))
 	case ColumnTypeLongLong:
 		n, ok := asInt64(v)
@@ -230,10 +269,14 @@ func encodeRowValue(b *bytes.Buffer, c ColumnSpec, v interface{}) error {
 		if !ok {
 			return fmt.Errorf("expected string for VARCHAR, got %T", v)
 		}
-		twoByteLen := len(s) >= 256
+		maxLen := uint16(255)
 		if len(c.Metadata) >= 2 {
-			twoByteLen = binary.LittleEndian.Uint16(c.Metadata[0:2]) >= 256
+			maxLen = binary.LittleEndian.Uint16(c.Metadata[0:2])
 		}
+		if len(s) > int(maxLen) {
+			return fmt.Errorf("VARCHAR length %d exceeds declared maximum %d", len(s), maxLen)
+		}
+		twoByteLen := maxLen >= 256
 		if !twoByteLen {
 			b.WriteByte(byte(len(s)))
 		} else {
@@ -251,9 +294,16 @@ func encodeRowValue(b *bytes.Buffer, c ColumnSpec, v interface{}) error {
 		default:
 			return fmt.Errorf("expected []byte or string for BLOB, got %T", v)
 		}
+		lenBytes := 4
+		if len(c.Metadata) >= 1 && c.Metadata[0] >= 1 && c.Metadata[0] <= 4 {
+			lenBytes = int(c.Metadata[0])
+		}
+		if uint64(len(raw)) >= uint64(1)<<uint(8*lenBytes) {
+			return fmt.Errorf("BLOB length %d exceeds %d-byte length capacity", len(raw), lenBytes)
+		}
 		var lenBuf [4]byte
 		binary.LittleEndian.PutUint32(lenBuf[:], uint32(len(raw)))
-		b.Write(lenBuf[:])
+		b.Write(lenBuf[:lenBytes])
 		b.Write(raw)
 		return nil
 	default:

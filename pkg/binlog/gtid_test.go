@@ -42,3 +42,16 @@ func TestGTIDSetAndAllocator(t *testing.T) {
 		t.Fatalf("allocator GTIDs = (%q, %q)", id1, id2)
 	}
 }
+
+func TestGTIDSetMaximumEndpoint(t *testing.T) {
+	const uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	const spec = uuid + ":1-18446744073709551615"
+	s, err := ParseGTIDSet(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Add(uuid, 3)
+	if got := s.String(); got != spec {
+		t.Fatalf("covered transaction changed set to %q", got)
+	}
+}

@@ -114,7 +114,7 @@ func (m *MemoryBackend) WriteAt(buf []byte, offset int64) (int, error) {
 			if newCap < endOffset {
 				newCap = endOffset
 			}
-			newData := make([]byte, endOffset, newCap)
+			newData := make([]byte, endOffset, min(newCap, maxSz))
 			copy(newData, m.data)
 			m.data = newData
 		}
@@ -179,7 +179,7 @@ func (m *MemoryBackend) Truncate(size int64) error {
 			if newCap < size {
 				newCap = size
 			}
-			newData := make([]byte, size, newCap)
+			newData := make([]byte, size, min(newCap, maxSz))
 			copy(newData, m.data)
 			m.data = newData
 		}
@@ -217,11 +217,19 @@ func (m *MemoryBackend) Data() []byte {
 }
 
 // LoadFromData loads data from a byte slice (for restoring snapshots)
-func (m *MemoryBackend) LoadFromData(data []byte) {
+func (m *MemoryBackend) LoadFromData(data []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	maxSize := m.maxSize
+	if maxSize <= 0 {
+		maxSize = defaultMaxMemorySize
+	}
+	if int64(len(data)) > maxSize {
+		return fmt.Errorf("memory backend: snapshot size %d would exceed max size %d", len(data), maxSize)
+	}
 	m.data = make([]byte, len(data))
 	copy(m.data, data)
 	m.closed = false
+	return nil
 }

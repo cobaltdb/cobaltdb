@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/cobaltdb/cobaltdb/pkg/icuregex"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
+	"io"
 	"math"
 	"sort"
 	"strconv"
@@ -29,6 +30,26 @@ func unmarshalJSONInput(input string, target interface{}) error {
 		return fmt.Errorf("%w: maximum allowed size is %d bytes", errJSONInputTooLarge, maxJSONDocumentBytes)
 	}
 	return json.Unmarshal([]byte(input), target)
+}
+
+// unmarshalJSONLossless retains numeric tokens while editing or formatting JSON.
+func unmarshalJSONLossless(input string, target interface{}) error {
+	if len(input) > maxJSONDocumentBytes {
+		return fmt.Errorf("%w: maximum allowed size is %d bytes", errJSONInputTooLarge, maxJSONDocumentBytes)
+	}
+	dec := json.NewDecoder(strings.NewReader(input))
+	dec.UseNumber()
+	if err := dec.Decode(target); err != nil {
+		return err
+	}
+	var extra interface{}
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err != nil {
+			return err
+		}
+		return errors.New("multiple JSON values")
+	}
+	return nil
 }
 
 // memberWildcard is the segment of $.* (every member of an object);
@@ -98,7 +119,7 @@ func ParseJSONPath(path string) (*JSONPath, error) {
 				if err := json.Unmarshal([]byte(remaining[:end+1]), &key); err != nil {
 					return nil, fmt.Errorf("invalid string in JSON path: %w", err)
 				}
-				if err := appendJSONPathSegment(&segments, key); err != nil {
+				if err := appendJSONPathSegment(&segments, jsonPathLiteralMember(key)); err != nil {
 					return nil, err
 				}
 				remaining = remaining[end+1:]
@@ -119,6 +140,8 @@ func ParseJSONPath(path string) (*JSONPath, error) {
 			seg := remaining[:end]
 			if seg == "*" {
 				seg = memberWildcard // $.* (a quoted $."*" is the key *)
+			} else if seg != "**" {
+				seg = jsonPathLiteralMember(seg)
 			}
 			if err := appendJSONPathSegment(&segments, seg); err != nil {
 				return nil, err
@@ -155,7 +178,7 @@ func ParseJSONPath(path string) (*JSONPath, error) {
 						return nil, fmt.Errorf("invalid string in JSON path: %w", err)
 					}
 				}
-				if err := appendJSONPathSegment(&segments, key); err != nil {
+				if err := appendJSONPathSegment(&segments, jsonPathLiteralMember(key)); err != nil {
 					return nil, err
 				}
 				remaining = remaining[end+1:]
@@ -198,6 +221,18 @@ func ParseJSONPath(path string) (*JSONPath, error) {
 	}
 
 	return &JSONPath{Segments: segments}, nil
+}
+
+// A NUL prefix keeps literal members distinct from path operator segments.
+func jsonPathLiteralMember(key string) string {
+	if strings.HasPrefix(key, "\x00") || strings.HasPrefix(key, "[") || key == "*" || key == "**" || key == memberWildcard || key == "$" {
+		return "\x00" + key
+	}
+	return key
+}
+
+func jsonPathMemberKey(segment string) string {
+	return strings.TrimPrefix(segment, "\x00")
 }
 
 // normalizeJSONIndex parses the inside of a path's brackets: an index
@@ -358,7 +393,7 @@ func (jp *JSONPath) getFound(data interface{}) (interface{}, bool) {
 		if !ok {
 			return nil, false
 		}
-		val, exists := obj[segment]
+		val, exists := obj[jsonPathMemberKey(segment)]
 		if !exists {
 			return nil, false
 		}
@@ -541,7 +576,7 @@ func (jp *JSONPath) Get(data interface{}) (interface{}, error) {
 			if !ok {
 				return nil, fmt.Errorf("cannot access property %q on non-object", segment)
 			}
-			val, exists := obj[segment]
+			val, exists := obj[jsonPathMemberKey(segment)]
 			if !exists {
 				return nil, fmt.Errorf("property %q not found", segment)
 			}
@@ -705,7 +740,7 @@ func (jp *JSONPath) holdsNull(data interface{}) bool {
 		if !ok {
 			return false
 		}
-		val, exists := obj[segment]
+		val, exists := obj[jsonPathMemberKey(segment)]
 		if !exists {
 			return false
 		}
@@ -720,7 +755,7 @@ func JSONSet(jsonData, path, value string) (string, error) {
 	if jsonData == "" {
 		data = make(map[string]interface{})
 	} else {
-		if err := unmarshalJSONInput(jsonData, &data); err != nil {
+		if err := unmarshalJSONLossless(jsonData, &data); err != nil {
 			return "", fmt.Errorf("invalid JSON: %w", err)
 		}
 	}
@@ -732,7 +767,7 @@ func JSONSet(jsonData, path, value string) (string, error) {
 
 	// Parse the value
 	var newValue interface{}
-	if err := unmarshalJSONInput(value, &newValue); err != nil {
+	if err := unmarshalJSONLossless(value, &newValue); err != nil {
 		if errors.Is(err, errJSONInputTooLarge) {
 			return "", fmt.Errorf("invalid JSON value: %w", err)
 		}
@@ -793,7 +828,7 @@ func (jp *JSONPath) Set(data interface{}, value interface{}) error {
 			if !ok {
 				return fmt.Errorf("not an object at segment %s", segment)
 			}
-			current = obj[segment]
+			current = obj[jsonPathMemberKey(segment)]
 		}
 	}
 
@@ -820,7 +855,7 @@ func (jp *JSONPath) Set(data interface{}, value interface{}) error {
 		if !ok {
 			return fmt.Errorf("not an object at segment %s", lastSegment)
 		}
-		obj[lastSegment] = value
+		obj[jsonPathMemberKey(lastSegment)] = value
 	}
 
 	return nil
@@ -833,7 +868,7 @@ func JSONRemove(jsonData, path string) (string, error) {
 		return "", nil
 	}
 
-	if err := unmarshalJSONInput(jsonData, &data); err != nil {
+	if err := unmarshalJSONLossless(jsonData, &data); err != nil {
 		return "", fmt.Errorf("invalid JSON: %w", err)
 	}
 
@@ -890,15 +925,13 @@ func (jp *JSONPath) Remove(dataPtr *interface{}) error {
 		}
 
 		if strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]") {
-			idxStr := segment[1 : len(segment)-1]
-			idx, err := strconv.Atoi(idxStr)
-			if err != nil {
-				return fmt.Errorf("invalid array index: %s", idxStr)
-			}
-
 			arr, ok := current.([]interface{})
 			if !ok {
 				return fmt.Errorf("not an array at segment %s", segment)
+			}
+			idx, isIdx := jsonArrayIndex(segment, len(arr))
+			if !isIdx {
+				return fmt.Errorf("invalid array index: %s", segment)
 			}
 			if idx < 0 || idx >= len(arr) {
 				return fmt.Errorf("array index out of bounds: %d", idx)
@@ -913,12 +946,12 @@ func (jp *JSONPath) Remove(dataPtr *interface{}) error {
 			}
 
 			// Check if key exists
-			if _, exists := obj[segment]; !exists {
+			if _, exists := obj[jsonPathMemberKey(segment)]; !exists {
 				return fmt.Errorf("key not found: %s", segment)
 			}
 
-			parents = append(parents, parentInfo{obj: obj, key: segment, isArr: false})
-			current = obj[segment]
+			parents = append(parents, parentInfo{obj: obj, key: jsonPathMemberKey(segment), isArr: false})
+			current = obj[jsonPathMemberKey(segment)]
 		}
 
 		_ = i
@@ -1007,7 +1040,7 @@ func JSONPretty(jsonData string) (string, error) {
 	}
 
 	var data interface{}
-	if err := unmarshalJSONInput(jsonData, &data); err != nil {
+	if err := unmarshalJSONLossless(jsonData, &data); err != nil {
 		return "", fmt.Errorf("invalid JSON: %w", err)
 	}
 
@@ -1025,7 +1058,7 @@ func JSONMinify(jsonData string) (string, error) {
 	}
 
 	var data interface{}
-	if err := unmarshalJSONInput(jsonData, &data); err != nil {
+	if err := unmarshalJSONLossless(jsonData, &data); err != nil {
 		return "", fmt.Errorf("invalid JSON: %w", err)
 	}
 
@@ -1041,13 +1074,13 @@ func JSONMerge(json1, json2 string) (string, error) {
 	var data1, data2 interface{}
 
 	if json1 != "" {
-		if err := unmarshalJSONInput(json1, &data1); err != nil {
+		if err := unmarshalJSONLossless(json1, &data1); err != nil {
 			return "", fmt.Errorf("invalid JSON: %w", err)
 		}
 	}
 
 	if json2 != "" {
-		if err := unmarshalJSONInput(json2, &data2); err != nil {
+		if err := unmarshalJSONLossless(json2, &data2); err != nil {
 			return "", fmt.Errorf("invalid JSON: %w", err)
 		}
 	}
@@ -1287,7 +1320,7 @@ func unmarshalJSONExact(input string) (interface{}, error) {
 	if err := dec.Decode(&v); err != nil {
 		return nil, err
 	}
-	if dec.More() {
+	if dec.Decode(new(interface{})) != io.EOF {
 		return nil, fmt.Errorf("invalid character after top-level value")
 	}
 	return exactJSONNumbers(v, true), nil

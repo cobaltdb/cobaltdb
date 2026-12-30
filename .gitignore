@@ -85,10 +85,14 @@ website/dist/
 website/build.log
 pkg/server/certs/
 dist/
-!/.wrongstack/
 /.wrongstack/*
-!/.wrongstack/project.json
 .temp_files/
 
 # Prometheus bearer token for the bundled monitoring stack (see DOCKER.md)
 monitoring/cobaltdb-admin-token
+
+.dfmt/
+acp-sessions/
+!/.wrongstack/
+!/.wrongstack/project.json
+__pycache__/

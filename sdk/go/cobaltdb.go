@@ -2,6 +2,7 @@
 package cobaltdb
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -67,9 +68,15 @@ type connector struct {
 }
 
 func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if c.closed {
 		return nil, ErrConnClosed
 	}
@@ -85,7 +92,7 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 	return &conn{db: c.shared, cfg: c.cfg, connector: c, session: engine.NewSession()}, nil
 }
 
-// Close closes the connector's underlying shared database (called by sql.DB.Close).
+// Close rejects new connections and closes the shared database after its last connection returns.
 func (c *connector) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -93,7 +100,7 @@ func (c *connector) Close() error {
 		return nil
 	}
 	c.closed = true
-	if c.shared != nil {
+	if c.shared != nil && c.refs == 0 {
 		err := c.shared.Close()
 		c.shared = nil
 		return err
@@ -296,9 +303,10 @@ func ParseDSN(dsn string) (*Config, error) {
 
 	// Handle key=value format
 	if strings.Contains(dsn, "=") {
-		pairs := strings.FieldsFunc(dsn, func(r rune) bool {
-			return r == ' ' || r == ';'
-		})
+		pairs, err := splitDSNPairs(dsn)
+		if err != nil {
+			return nil, err
+		}
 		for _, pair := range pairs {
 			parts := strings.SplitN(pair, "=", 2)
 			if len(parts) != 2 {
@@ -306,6 +314,13 @@ func ParseDSN(dsn string) (*Config, error) {
 			}
 			key := strings.TrimSpace(parts[0])
 			value := strings.TrimSpace(parts[1])
+			if strings.HasPrefix(value, "\"") {
+				decoded, err := strconv.Unquote(value)
+				if err != nil {
+					return nil, fmt.Errorf("invalid quoted DSN value: %w", err)
+				}
+				value = decoded
+			}
 
 			switch toLowerFast(key) {
 			case "host", "hostname":
@@ -348,6 +363,28 @@ func ParseDSN(dsn string) (*Config, error) {
 					return nil, fmt.Errorf("invalid max_conns: %w", err)
 				}
 				cfg.MaxConnections = n
+			case "cache":
+				n, err := strconv.Atoi(value)
+				if err != nil || n <= 0 {
+					return nil, fmt.Errorf("invalid DSN: cache must be a positive page count")
+				}
+				cfg.CacheSize = n
+			case "wal", "readonly":
+				b, err := strconv.ParseBool(value)
+				if err != nil {
+					return nil, fmt.Errorf("invalid DSN: %s must be true or false", key)
+				}
+				if toLowerFast(key) == "wal" {
+					cfg.WALEnabled = engine.BoolPtr(b)
+				} else {
+					cfg.ReadOnly = b
+				}
+			case "sync":
+				v := strings.ToLower(value)
+				if v != "full" && v != "normal" && v != "off" {
+					return nil, fmt.Errorf("invalid DSN: sync must be full, normal, or off")
+				}
+				cfg.SyncMode = v
 			case "application_name":
 				cfg.ApplicationName = value
 			}
@@ -412,21 +449,80 @@ func hasInvalidURLPort(host string) bool {
 	return strings.Count(host, ":") == 1
 }
 
+// splitDSNPairs keeps quoted values intact, including escaped quotes and separators.
+func splitDSNPairs(dsn string) ([]string, error) {
+	separator := func(c byte) bool { return c == ' ' || c == ';' || c == '\t' || c == '\n' || c == '\r' }
+	var pairs []string
+	for i := 0; i < len(dsn); {
+		for i < len(dsn) && separator(dsn[i]) {
+			i++
+		}
+		start := i
+		for i < len(dsn) && !separator(dsn[i]) {
+			if dsn[i] == '=' && i+1 < len(dsn) && dsn[i+1] == '"' {
+				i += 2
+				closed := false
+				for i < len(dsn) {
+					if dsn[i] == '\\' {
+						i += 2
+						continue
+					}
+					if dsn[i] == '"' {
+						i++
+						closed = true
+						break
+					}
+					i++
+				}
+				if !closed {
+					return nil, fmt.Errorf("invalid DSN: unterminated quoted value")
+				}
+				if i < len(dsn) && !separator(dsn[i]) {
+					return nil, fmt.Errorf("invalid DSN: characters after quoted value")
+				}
+				break
+			}
+			i++
+		}
+		if i > start {
+			pairs = append(pairs, dsn[start:i])
+		}
+	}
+	return pairs, nil
+}
+
+func quoteDSNValue(value string) string {
+	if strings.ContainsAny(value, " \t\n\r;\"") {
+		return strconv.Quote(value)
+	}
+	return value
+}
+
 // FormatDSN formats a Config into a DSN string
 func (cfg *Config) FormatDSN() string {
 	parts := []string{
-		fmt.Sprintf("host=%s", cfg.Host),
+		fmt.Sprintf("host=%s", quoteDSNValue(cfg.Host)),
 		fmt.Sprintf("port=%d", cfg.Port),
-		fmt.Sprintf("database=%s", cfg.Database),
+		fmt.Sprintf("database=%s", quoteDSNValue(cfg.Database)),
 	}
 	if cfg.Username != "" {
-		parts = append(parts, fmt.Sprintf("user=%s", cfg.Username))
+		parts = append(parts, fmt.Sprintf("user=%s", quoteDSNValue(cfg.Username)))
 	}
 	if cfg.Password != "" {
-		parts = append(parts, fmt.Sprintf("password=%s", cfg.Password))
+		parts = append(parts, fmt.Sprintf("password=%s", quoteDSNValue(cfg.Password)))
 	}
 	if cfg.SSLMode != "" {
-		parts = append(parts, fmt.Sprintf("sslmode=%s", cfg.SSLMode))
+		parts = append(parts, fmt.Sprintf("sslmode=%s", quoteDSNValue(cfg.SSLMode)))
+	}
+	if cfg.CacheSize > 0 {
+		parts = append(parts, fmt.Sprintf("cache=%d", cfg.CacheSize))
+	}
+	if cfg.WALEnabled != nil {
+		parts = append(parts, fmt.Sprintf("wal=%t", *cfg.WALEnabled))
+	}
+	parts = append(parts, fmt.Sprintf("readonly=%t", cfg.ReadOnly))
+	if cfg.SyncMode != "" {
+		parts = append(parts, "sync="+quoteDSNValue(cfg.SyncMode))
 	}
 	return strings.Join(parts, " ")
 }
@@ -618,6 +714,9 @@ func (c *conn) Prepare(query string) (driver.Stmt, error) {
 }
 
 func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := c.ensureOpen(); err != nil {
 		return nil, err
 	}
@@ -1050,6 +1149,10 @@ func normalizeDriverValue(v interface{}) driver.Value {
 		return strconv.FormatUint(x, 10)
 	case uint32:
 		return int64(x)
+	case uint16:
+		return int64(x)
+	case uint8:
+		return int64(x)
 	case float32:
 		return float64(x)
 	case fmt.Stringer:
@@ -1236,7 +1339,7 @@ func (nt NullTime) Value() (driver.Value, error) {
 	return nt.Time, nil
 }
 
-// JSON represents a JSON value
+// JSON represents a JSON value. Scan preserves numeric tokens as json.Number.
 type JSON struct {
 	Data  interface{}
 	Valid bool
@@ -1249,6 +1352,7 @@ func (j *JSON) Scan(value interface{}) error {
 		return nil
 	}
 
+	*j = JSON{}
 	var data []byte
 	switch v := value.(type) {
 	case string:
@@ -1259,8 +1363,17 @@ func (j *JSON) Scan(value interface{}) error {
 		return fmt.Errorf("cannot scan %T into JSON", value)
 	}
 
-	j.Valid = true
-	return json.Unmarshal(data, &j.Data)
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var decoded any
+	if err := dec.Decode(&decoded); err != nil {
+		return err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("unexpected trailing data after JSON value")
+	}
+	j.Data, j.Valid = decoded, true
+	return nil
 }
 
 // Value implements the driver Valuer interface

@@ -206,15 +206,18 @@ func cloneValuesWithState(values []interface{}, depth int, seen map[wireCloneVis
 }
 
 type wireCloneVisit struct {
-	kind reflect.Kind
-	ptr  uintptr
+	kind   reflect.Kind
+	ptr    uintptr
+	length int
 }
 
 func wireCloneVisitFor(value interface{}) wireCloneVisit {
 	rv := reflect.ValueOf(value)
 	switch rv.Kind() {
-	case reflect.Map, reflect.Slice:
+	case reflect.Map:
 		return wireCloneVisit{kind: rv.Kind(), ptr: rv.Pointer()}
+	case reflect.Slice:
+		return wireCloneVisit{kind: rv.Kind(), ptr: rv.Pointer(), length: rv.Len()}
 	default:
 		return wireCloneVisit{}
 	}
@@ -225,6 +228,14 @@ func cloneValue(value interface{}, depth int, seen map[wireCloneVisit]struct{}) 
 		return nil
 	}
 	switch typed := value.(type) {
+	case []int, []int8, []int16, []int32, []int64, []uint, []uint16, []uint32, []uint64, []float32, []bool:
+		rv := reflect.ValueOf(value)
+		if rv.IsNil() {
+			return value
+		}
+		cloned := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		reflect.Copy(cloned, rv)
+		return cloned.Interface()
 	case []float64:
 		if typed == nil {
 			return []float64(nil)

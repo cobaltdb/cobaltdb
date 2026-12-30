@@ -3,6 +3,7 @@
 package binlog
 
 import (
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strconv"
@@ -50,6 +51,14 @@ func ParseGTIDSet(spec string) (*GTIDSet, error) {
 		if uuid == "" {
 			return nil, fmt.Errorf("empty UUID in GTID set entry %q", entry)
 		}
+		if len(uuid) != 36 || uuid[8] != '-' || uuid[13] != '-' || uuid[18] != '-' || uuid[23] != '-' {
+			return nil, fmt.Errorf("invalid UUID in GTID set entry %q", entry)
+		}
+		decoded, err := hex.DecodeString(strings.ReplaceAll(uuid, "-", ""))
+		if err != nil || len(decoded) != 16 {
+			return nil, fmt.Errorf("invalid UUID in GTID set entry %q", entry)
+		}
+
 		for _, rng := range parts[1:] {
 			rng = strings.TrimSpace(rng)
 			if startStr, endStr, hasDash := strings.Cut(rng, "-"); hasDash {
@@ -191,7 +200,7 @@ func addInterval(ivs []GTIDInterval, iv GTIDInterval) []GTIDInterval {
 	out := ivs[:0]
 	cur := ivs[0]
 	for _, next := range ivs[1:] {
-		if next.Start <= cur.End+1 {
+		if next.Start <= cur.End || next.Start == cur.End+1 {
 			if next.End > cur.End {
 				cur.End = next.End
 			}

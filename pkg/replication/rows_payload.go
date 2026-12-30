@@ -147,6 +147,9 @@ func DecodeRowsPayload(data []byte) (*RowsPayload, error) {
 		return nil, fmt.Errorf("replication: unsupported row payload version %d", p[0])
 	}
 	flags := p[1]
+	if flags & ^byte(rowsFlagMore|rowsFlagContinued) != 0 {
+		return nil, fmt.Errorf("replication: invalid row flags %d", flags)
+	}
 	p = p[2:]
 	readUvarint := func() (uint64, error) {
 		v, n := binary.Uvarint(p)
@@ -185,6 +188,9 @@ func DecodeRowsPayload(data []byte) (*RowsPayload, error) {
 			return nil, errRowsPayloadTruncated
 		}
 		kind := p[0]
+		if kind & ^byte(3) != 0 {
+			return nil, fmt.Errorf("replication: invalid row kind %d", kind)
+		}
 		p = p[1:]
 		tree, err := readStr()
 		if err != nil {
@@ -208,6 +214,9 @@ func DecodeRowsPayload(data []byte) (*RowsPayload, error) {
 	if err != nil {
 		return nil, err
 	}
+	if out.More && n != 0 {
+		return nil, errors.New("replication: counters before final row chunk")
+	}
 	for i := uint64(0); i < n; i++ {
 		name, err := readStr()
 		if err != nil {
@@ -221,7 +230,13 @@ func DecodeRowsPayload(data []byte) (*RowsPayload, error) {
 		if out.AutoInc == nil {
 			out.AutoInc = map[string]int64{}
 		}
+		if _, exists := out.AutoInc[string(name)]; exists {
+			return nil, errors.New("replication: duplicate row counter")
+		}
 		out.AutoInc[string(name)] = v
+	}
+	if len(p) != 0 {
+		return nil, errors.New("replication: trailing row payload data")
 	}
 	return out, nil
 }

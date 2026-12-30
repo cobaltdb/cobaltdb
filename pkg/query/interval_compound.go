@@ -2,6 +2,7 @@ package query
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -87,9 +88,30 @@ func compoundInterval(v interface{}, unit string) (months, micros int64, ok bool
 		vals[f] = n
 	}
 	months = vals["YEAR"]*12 + vals["MONTH"]
-	micros = ((vals["DAY"]*24+vals["HOUR"])*60+vals["MINUTE"])*60*1_000_000 + vals["SECOND"]*1_000_000 + vals["MICROSECOND"]
+	limit := uint64(math.MaxInt64)
 	if neg {
-		months, micros = -months, -micros
+		limit++
+	}
+	var total uint64
+	for _, field := range []struct {
+		name   string
+		factor uint64
+	}{
+		{"DAY", 86400000000}, {"HOUR", 3600000000}, {"MINUTE", 60000000}, {"SECOND", 1000000}, {"MICROSECOND", 1},
+	} {
+		n := uint64(vals[field.name])
+		if n > (limit-total)/field.factor {
+			return 0, 0, false
+		}
+		total += n * field.factor
+	}
+	if neg {
+		months = -months
+		if total > 0 {
+			micros = -int64(total-1) - 1
+		}
+	} else {
+		micros = int64(total)
 	}
 	return months, micros, true
 }

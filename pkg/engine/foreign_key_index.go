@@ -105,11 +105,7 @@ func (db *DB) createUserIndex(idx *query.CreateIndexStmt) error {
 
 func (db *DB) createBoundUserIndex(idx *query.CreateIndexStmt) error {
 	if db.catalog.IsImplicitIndexOf(idx.Index, idx.Table) {
-		if err := db.catalog.DropIndex(idx.Index); err != nil {
-			return err
-		}
-		if err := db.catalog.CreateIndex(idx); err != nil {
-			_, _ = db.indexForeignKeys(idx.Table) // put the key's index back
+		if err := db.catalog.ReplaceImplicitIndex(idx); err != nil {
 			return err
 		}
 	} else if err := db.catalog.CreateIndex(idx); err != nil {

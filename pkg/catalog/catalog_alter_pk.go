@@ -248,6 +248,10 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 		}
 	}
 
+	var histogram *savedColumnHistogram
+	if len(newTable.PrimaryKey) == 1 {
+		histogram = saveColumnHistogram(table, newTable.PrimaryKey[0])
+	}
 	if c.isCurrentTxnActive() {
 		oldData := make([]struct{ key, val []byte }, len(oldRows))
 		for i, r := range oldRows {
@@ -259,6 +263,7 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 		}
 		c.appendUndoEntry(undoEntry{
 			action:               undoAlterPrimaryKey,
+			oldHistogram:         histogram,
 			tableName:            tableName,
 			oldColumns:           append([]ColumnDef(nil), table.Columns...),
 			oldPrimaryKeyColumns: append([]string(nil), table.PrimaryKey...),
@@ -279,6 +284,9 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 		if err := c.rekeyTreeLocked(tableName, oldRows, newRows); err != nil {
 			return err
 		}
+	}
+	if histogram != nil {
+		return c.storeWithoutColumnHistogram(table, histogram.name)
 	}
 	return c.storeTableDef(table)
 }
@@ -307,6 +315,7 @@ func (c *Catalog) undoAlterPrimaryKeyEntry(entry undoEntry, errorPrefix string) 
 	if !exists {
 		return nil
 	}
+	entry.oldHistogram.restore(tbl)
 	tbl.Columns = entry.oldColumns
 	tbl.PrimaryKey = entry.oldPrimaryKeyColumns
 	tbl.PrimaryKeyOptions = nil
@@ -385,54 +394,15 @@ func (c *Catalog) pendingWritesToTableLocked(tableName string) bool {
 	return false
 }
 
-// primaryKeyServesForeignKeyLocked reports whether a foreign key needs the
-// table's primary key as its index, which MySQL requires to exist on both
-// sides: one referencing the table (or declared on it) whose columns lead
-// the primary key, with no other index starting with them.
+// Child keys need full leading parts. Incoming references need an exact
+// unique replacement for the primary key.
 func (c *Catalog) primaryKeyServesForeignKeyLocked(table *TableDef) bool {
-	leads := func(key, cols []string) bool {
-		if len(cols) == 0 || len(cols) > len(key) {
-			return false
-		}
-		for i, col := range cols {
-			if !strings.EqualFold(key[i], col) {
-				return false
-			}
-		}
-		return true
-	}
-	needs := func(cols []string) bool {
-		if !leads(table.PrimaryKey, cols) {
-			return false
-		}
-		for _, idx := range c.indexes {
-			if !idx.Hidden && strings.EqualFold(idx.TableName, table.Name) && leads(idx.Columns, cols) {
-				return false
-			}
-		}
-		// A UNIQUE column is an index of its own.
-		for _, col := range table.Columns {
-			if col.Unique && strings.EqualFold(col.Name, cols[0]) && len(cols) == 1 {
-				return false
-			}
-		}
-		return true
-	}
+	withoutPK := *table
+	withoutPK.PrimaryKey = nil
 	for _, fk := range table.ForeignKeys {
-		if needs(fk.Columns) {
+		if primaryKeyCovers(table, fk.Columns) && !c.keyLeadsWithLocked(&withoutPK, fk.Columns) {
 			return true
 		}
 	}
-	for _, other := range c.tables {
-		for _, fk := range other.ForeignKeys {
-			ref := fk.ReferencedColumns
-			if len(ref) == 0 { // REFERENCES t: its primary key
-				ref = table.PrimaryKey
-			}
-			if strings.EqualFold(fk.ReferencedTable, table.Name) && needs(ref) {
-				return true
-			}
-		}
-	}
-	return false
+	return c.referencedKeyNeededLocked(table, table.PrimaryKey, nil)
 }

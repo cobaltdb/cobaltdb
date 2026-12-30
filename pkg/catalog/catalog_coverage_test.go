@@ -1833,8 +1833,8 @@ func TestCov_ContainsSubquery(t *testing.T) {
 	if !query.ContainsSubquery(binop(&query.SubqueryExpr{}, query.TokenEq, nr(1))) {
 		t.Fatal()
 	}
-	if query.ContainsSubquery(&query.InExpr{Subquery: &query.SelectStmt{}}) {
-		t.Fatal()
+	if !query.ContainsSubquery(&query.InExpr{Subquery: &query.SelectStmt{}}) {
+		t.Fatal("IN subquery missed")
 	}
 	if query.ContainsSubquery(&query.InExpr{List: []query.Expression{nr(1)}}) {
 		t.Fatal()

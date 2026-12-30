@@ -13,7 +13,14 @@ import (
 // executeInsert executes INSERT
 func (db *DB) executeInsert(ctx context.Context, stmt *query.InsertStmt, args []interface{}) (Result, error) {
 	if stmt.OnConflict != nil && stmt.OnConflict.DoUpdate != nil {
-		result, err := db.executeUpsert(ctx, stmt, args)
+		var returning *Rows
+		if len(stmt.Returning) > 0 {
+			returning = &Rows{}
+		}
+		result, err := db.executeUpsert(ctx, stmt, args, returning)
+		if err == nil {
+			result.returning = returning
+		}
 		if err == nil && result.records > 0 && (stmt.Select != nil || result.records > 1) {
 			// MySQL's duplicates of ON DUPLICATE KEY UPDATE: the updated
 			// rows, counted 2 each in the affected rows.
@@ -68,15 +75,46 @@ func (r *Result) setInsertInfo(stmt *query.InsertStmt, counted int64) {
 // attempting a per-row insert and, on a unique/primary-key conflict, applying
 // the UPDATE assignments to the conflicting row. Safe under the catalog's
 // single-writer model (the conflict check-then-act holds while we run).
-func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []interface{}) (Result, error) {
+func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []interface{}, returning *Rows) (Result, error) {
+	// Each successful INSERT or UPDATE replaces the statement capture.
+	// Collect it immediately, including the column names of an empty result.
+	var capture *catalog.ReturningCapture
+	if returning != nil {
+		capture = &catalog.ReturningCapture{}
+		ctx = catalog.WithReturningCapture(ctx, capture)
+	}
+	collect := func() {
+		if capture == nil {
+			return
+		}
+		rows, cols := capture.Results()
+		if returning.columns == nil {
+			returning.columns = cols
+		}
+		returning.rows = append(returning.rows, rows...)
+	}
+
 	table, err := db.catalog.GetTable(stmt.Table)
 	if err != nil {
 		return Result{}, err
 	}
-	if stmt.OnConflict.DuplicateKey {
-		if err := upsertUnknownTarget(stmt, table); err != nil {
-			return Result{}, err
+	if err := upsertUnknownTarget(stmt, table); err != nil {
+		return Result{}, err
+	}
+
+	// An explicit target must identify a unique row. Otherwise a duplicate
+	// on another key could turn the update into a multi-row write.
+	conflictTargets, targetIndexes := db.upsertConflictTargets(stmt.Table, table)
+	if cols := stmt.OnConflict.Columns; len(cols) > 0 {
+		i := conflictKeyIndex(cols, conflictTargets)
+		if i < 0 {
+			return Result{}, fmt.Errorf("ON CONFLICT target (%s) does not match a primary or unique key", strings.Join(cols, ", "))
 		}
+		conflictTargets = conflictTargets[i : i+1]
+		targetIndexes = targetIndexes[i : i+1]
+	}
+	if len(conflictTargets) == 0 && !stmt.OnConflict.DuplicateKey {
+		return Result{}, fmt.Errorf("ON CONFLICT DO UPDATE requires a conflict target, primary key, or unique key")
 	}
 
 	// Source rows come from VALUES, or from a materialized INSERT ... SELECT
@@ -125,28 +163,34 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		if cerr := rows.Close(); cerr != nil {
 			return Result{}, cerr
 		}
-	}
-
-	// Resolve conflict target columns. Explicit ON CONFLICT targets use that
-	// one target; MySQL-style ON DUPLICATE KEY UPDATE has no target, so try the
-	// primary key followed by known UNIQUE constraints/indexes.
-	conflictTargets := [][]string{stmt.OnConflict.Columns}
-	var targetIndexes []string // per target: a prefix-keyed unique index, else ""
-	if len(stmt.OnConflict.Columns) == 0 {
-		conflictTargets, targetIndexes = db.upsertConflictTargets(stmt.Table, table)
-	}
-	if len(conflictTargets) == 0 {
-		if stmt.OnConflict.DuplicateKey {
-			// A table without a PRIMARY KEY or UNIQUE key has no duplicate
-			// to update: MySQL inserts the rows.
-			plain := &query.InsertStmt{Table: stmt.Table, Columns: stmt.Columns, Values: valueRows}
-			lastID, n, err := db.catalog.Insert(ctx, plain, args)
-			if err != nil {
+		if len(valueRows) == 0 {
+			// No per-row Insert will validate the target. Preserve the source
+			// width without rerunning the SELECT or counting assignment-only
+			// columns appended by upsertSourcePlan.
+			plain := &query.InsertStmt{
+				Table:     stmt.Table,
+				Columns:   stmt.Columns,
+				Select:    emptyLiteralSelect(cols[:len(cols)-hidden]),
+				Returning: stmt.Returning,
+			}
+			if _, _, err := db.catalog.Insert(ctx, plain, args); err != nil {
 				return Result{}, err
 			}
-			return Result{RowsAffected: n, LastInsertID: lastID, upsert: true, rowsChanged: n, records: int64(len(valueRows))}, nil
+			collect()
+			return Result{upsert: true}, nil
 		}
-		return Result{}, fmt.Errorf("ON CONFLICT DO UPDATE requires a conflict target, primary key, or unique key")
+	}
+
+	if len(conflictTargets) == 0 {
+		// A table without a PRIMARY KEY or UNIQUE key has no duplicate
+		// to update: MySQL inserts the rows.
+		plain := &query.InsertStmt{Table: stmt.Table, Columns: stmt.Columns, Values: valueRows, Returning: stmt.Returning}
+		lastID, n, err := db.catalog.Insert(ctx, plain, args)
+		if err != nil {
+			return Result{}, err
+		}
+		collect()
+		return Result{RowsAffected: n, LastInsertID: lastID, upsert: true, rowsChanged: n, records: int64(len(valueRows))}, nil
 	}
 
 	// Map column name -> position within each inserted value row.
@@ -168,7 +212,13 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		// INSERT leaves out) fails the statement before any row is written,
 		// as in MySQL.
 		probe := valueRows[0]
-		if _, err := substituteUpsertValuesInSetClauses(stmt.OnConflict.DoUpdate, colPos, probe, upsertRowAlias); err != nil {
+		probePos, probeAlias := colPos, upsertRowAlias
+		if !stmt.OnConflict.DuplicateKey {
+			// EXCLUDED names the complete proposed row, even when the
+			// INSERT column list omits a generated column.
+			probePos, probe, probeAlias = db.upsertProposedRow(stmt, table, nil)
+		}
+		if _, err := substituteUpsertValuesInSetClauses(stmt.OnConflict.DoUpdate, probePos, probe, probeAlias); err != nil {
 			return Result{}, err
 		}
 	}
@@ -176,8 +226,8 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 	defer reserve.finish()
 	// With BEFORE INSERT triggers, the conflicting row is the one the row
 	// the triggers leave conflicts with, and VALUES(c) / new.c read that
-	// row, as in MySQL (upsertTriggeredRow).
-	triggered := len(stmt.OnConflict.RowColumns) == 0 && db.hasBeforeInsertTrigger(stmt.Table)
+	// row, as in MySQL (upsertProposedRow).
+	triggered := stmt.OnConflict.DuplicateKey && len(stmt.OnConflict.RowColumns) == 0 && db.hasBeforeInsertTrigger(stmt.Table)
 	for rowIdx, row := range valueRows {
 		doUpdate, onWhere := stmt.OnConflict.DoUpdate, stmt.OnConflict.Where
 		if sourceValues != nil {
@@ -190,20 +240,23 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			onWhere = substituteUpsertSource(onWhere, sourceValues[rowIdx])
 		}
 		row = db.upsertRowValues(ctx, table, colPos, row, args)
-		single := &query.InsertStmt{Table: stmt.Table, Columns: stmt.Columns, Values: [][]query.Expression{row}}
+		single := &query.InsertStmt{Table: stmt.Table, Columns: stmt.Columns, Values: [][]query.Expression{row}, Returning: stmt.Returning}
 		var explicit int64
 		reserve.before()
 		insCtx := catalog.WithExplicitInsertID(ctx, &explicit)
-		var triggeredValues []interface{}
-		if triggered {
+		var proposedValues []interface{}
+		if !stmt.OnConflict.DuplicateKey {
+			insCtx = catalog.WithProposedRow(insCtx, stmt.Table, &proposedValues)
+		} else if triggered {
 			insCtx = catalog.WithTriggeredRow(insCtx, stmt.Table, func(_ context.Context, values []interface{}) error {
-				triggeredValues = append([]interface{}(nil), values...)
+				proposedValues = append([]interface{}(nil), values...)
 				return nil
 			})
 		}
 		lastID, n, insErr := db.catalog.Insert(insCtx, single, args)
 		reserve.after(insErr == nil, explicit)
 		if insErr == nil {
+			collect()
 			result.RowsAffected += n
 			result.rowsChanged += n
 			if explicit > 0 {
@@ -223,8 +276,8 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		}
 
 		colPos, row, upsertRowAlias := colPos, row, upsertRowAlias
-		if triggeredValues != nil {
-			colPos, row, upsertRowAlias = db.upsertTriggeredRow(stmt, table, triggeredValues)
+		if proposedValues != nil {
+			colPos, row, upsertRowAlias = db.upsertProposedRow(stmt, table, proposedValues)
 		}
 		updated := false
 		for ti, conflictCols := range conflictTargets {
@@ -279,7 +332,7 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 				}
 				updWhere = &query.BinaryExpr{Left: where, Operator: query.TokenAnd, Right: cond}
 			}
-			upd := &query.UpdateStmt{Table: stmt.Table, Set: updateSet, Where: updWhere}
+			upd := &query.UpdateStmt{Table: stmt.Table, Set: updateSet, Where: updWhere, Returning: stmt.Returning}
 			var changed int64
 			_, n, updErr := db.catalog.Update(catalog.WithChangedRowsCounter(ctx, &changed), upd, args)
 			if updErr != nil {
@@ -293,6 +346,7 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 				}
 				return Result{}, updErr
 			}
+			collect()
 			if n > 0 {
 				if stmt.OnConflict.DuplicateKey {
 					// MySQL reports an updated row as 2 affected rows, so
@@ -465,6 +519,30 @@ func (db *DB) rowExists(ctx context.Context, table string, where query.Expressio
 	}
 	defer rows.Close()
 	return rows.Next(), nil
+}
+
+// conflictKeyIndex matches a complete key regardless of column order.
+func conflictKeyIndex(cols []string, keys [][]string) int {
+	wanted := make(map[string]bool, len(cols))
+	for _, col := range cols {
+		wanted[strings.ToLower(col)] = true
+	}
+	if len(wanted) != len(cols) {
+		return -1
+	}
+nextKey:
+	for i, key := range keys {
+		if len(key) != len(cols) {
+			continue
+		}
+		for _, col := range key {
+			if !wanted[strings.ToLower(col)] {
+				continue nextKey
+			}
+		}
+		return i
+	}
+	return -1
 }
 
 // upsertConflictTargets lists the keys an ON DUPLICATE KEY UPDATE row can
@@ -1046,6 +1124,12 @@ func (db *DB) executeInsertReturning(ctx context.Context, stmt *query.InsertStmt
 	capture := &catalog.ReturningCapture{}
 	ctx = catalog.WithReturningCapture(ctx, capture)
 	if _, _, err := db.catalog.Insert(ctx, stmt, args); err != nil {
+		// RETURNING changes the result shape, not the conflict policy.
+		if stmt.ConflictAction == query.ConflictRollback && db.catalog.IsTransactionActive() {
+			if rbErr := db.rollbackExplicitTransaction(); rbErr != nil {
+				err = fmt.Errorf("%w; rollback failed: %v", err, rbErr)
+			}
+		}
 		return nil, err
 	}
 	returningRows, returningCols := capture.Results()
@@ -1298,8 +1382,8 @@ func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, ar
 
 // resolveInsertCTE runs the WITH ... SELECT source of an INSERT (MySQL's
 // INSERT ... WITH and WITH ... INSERT) and returns the INSERT with its
-// rows as VALUES; nil when the query returned no rows. Other INSERTs are
-// returned unchanged.
+// rows as VALUES. Keep the projection of an empty source so INSERT SELECT
+// still validates the destination and produces RETURNING metadata.
 func (db *DB) resolveInsertCTE(ctx context.Context, stmt *query.InsertStmt, args []interface{}) (*query.InsertStmt, error) {
 	if stmt.WithSelect == nil {
 		return stmt, nil
@@ -1326,12 +1410,12 @@ func (db *DB) resolveInsertCTE(ctx context.Context, stmt *query.InsertStmt, args
 		}
 		values = append(values, exprs)
 	}
-	if len(values) == 0 {
-		return nil, nil
-	}
 	cp := *stmt
 	cp.WithSelect = nil
 	cp.Values = values
+	if len(values) == 0 {
+		cp.Select = emptyLiteralSelect(cols)
+	}
 	return &cp, nil
 }
 
@@ -1382,28 +1466,33 @@ func (db *DB) materializeWith(ctx context.Context, stmt query.Statement, args []
 	return cp, nil
 }
 
+func literalRowSelect(cols []string, values []interface{}) *query.SelectStmt {
+	sel := &query.SelectStmt{Columns: make([]query.Expression, len(cols))}
+	for i, name := range cols {
+		var v interface{}
+		if i < len(values) {
+			v = values[i]
+		}
+		sel.Columns[i] = &query.AliasExpr{Expr: valueToLiteralExpr(v), Alias: name}
+	}
+	return sel
+}
+
+func emptyLiteralSelect(cols []string) *query.SelectStmt {
+	empty := literalRowSelect(cols, nil)
+	empty.Where = &query.BooleanLiteral{Value: false}
+	return empty
+}
+
 // literalRowsQuery returns a query producing rows under cols: no rows is
 // a SELECT of NULLs with a false WHERE.
 func literalRowsQuery(cols []string, rows [][]interface{}) query.Statement {
-	row := func(values []interface{}) *query.SelectStmt {
-		sel := &query.SelectStmt{Columns: make([]query.Expression, len(cols))}
-		for i, name := range cols {
-			var v interface{}
-			if i < len(values) {
-				v = values[i]
-			}
-			sel.Columns[i] = &query.AliasExpr{Expr: valueToLiteralExpr(v), Alias: name}
-		}
-		return sel
-	}
 	if len(rows) == 0 {
-		empty := row(nil)
-		empty.Where = &query.BooleanLiteral{Value: false}
-		return empty
+		return emptyLiteralSelect(cols)
 	}
 	selects := make([]query.Statement, len(rows))
 	for i, r := range rows {
-		selects[i] = row(r)
+		selects[i] = literalRowSelect(cols, r)
 	}
 	return balancedUnionAll(selects)
 }
@@ -1428,10 +1517,9 @@ func (db *DB) hasBeforeInsertTrigger(table string) bool {
 	return false
 }
 
-// upsertTriggeredRow is an ON DUPLICATE KEY UPDATE row as its BEFORE INSERT
-// triggers left it (values, one per table column): the positions of every
-// column, the values as literals and the row alias over them.
-func (db *DB) upsertTriggeredRow(stmt *query.InsertStmt, table *catalog.TableDef, values []interface{}) (map[string]int, []query.Expression, upsertAlias) {
+// upsertProposedRow maps the catalog's full candidate to literals for
+// conflict lookup and update expressions. A nil row probes names only.
+func (db *DB) upsertProposedRow(stmt *query.InsertStmt, table *catalog.TableDef, values []interface{}) (map[string]int, []query.Expression, upsertAlias) {
 	pos := make(map[string]int, len(table.Columns))
 	row := make([]query.Expression, len(table.Columns))
 	for i, col := range table.Columns {

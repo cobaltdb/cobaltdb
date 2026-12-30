@@ -86,7 +86,8 @@ func toInt(v interface{}) (int, bool) {
 		}
 		return int(val), true
 	case float64:
-		if val > float64(math.MaxInt) || val < float64(math.MinInt) {
+		// MaxInt rounds up to 2^63 on 64-bit platforms.
+		if math.IsNaN(val) || val >= -float64(math.MinInt) || val < float64(math.MinInt) {
 			return 0, false // Overflow
 		}
 		return int(val), true
@@ -182,6 +183,8 @@ func valueToLiteral(v interface{}) query.Expression {
 	switch val := v.(type) {
 	case string:
 		return &query.StringLiteral{Value: val}
+	case StringBox:
+		return &query.StringLiteral{Value: val.String()}
 	case bool:
 		return &query.BooleanLiteral{Value: val}
 	case int64:
@@ -217,6 +220,8 @@ func valueToExpr(val interface{}) query.Expression {
 		return &query.NumberLiteral{Value: float64(v), Raw: strconv.Itoa(v)}
 	case int64:
 		return &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatInt(v, 10)}
+	case uint64:
+		return &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatUint(v, 10)}
 	case query.Decimal:
 		return &query.NumberLiteral{Value: v.Float64(), Raw: string(v)}
 	case bool:

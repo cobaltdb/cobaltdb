@@ -30,6 +30,9 @@ func IsCacheableQuery(stmt *SelectStmt) bool {
 	if stmt.AsOf != nil || stmt.Locking != nil {
 		return false
 	}
+	if stmt.CalcFoundRows || len(stmt.Into) > 0 || stmt.Outfile != nil {
+		return false
+	}
 	for _, col := range stmt.Columns {
 		if ContainsSubquery(col) {
 			return false
@@ -41,53 +44,15 @@ func IsCacheableQuery(stmt *SelectStmt) bool {
 // ContainsSubquery reports whether expr contains a subquery expression.
 // Exported for backward compatibility with pkg/catalog tests.
 func ContainsSubquery(expr Expression) bool {
-	if expr == nil {
-		return false
-	}
-	switch e := expr.(type) {
-	case *SubqueryExpr, *ExistsExpr:
+	return !eachBlockNode(expr, func(node Expression) bool {
+		switch x := node.(type) {
+		case *SubqueryExpr, *ExistsExpr:
+			return false
+		case *InExpr:
+			return x.Subquery == nil
+		}
 		return true
-	case *AliasExpr:
-		return ContainsSubquery(e.Expr)
-	case *BinaryExpr:
-		return ContainsSubquery(e.Left) || ContainsSubquery(e.Right)
-	case *UnaryExpr:
-		return ContainsSubquery(e.Expr)
-	case *FunctionCall:
-		for _, arg := range e.Args {
-			if ContainsSubquery(arg) {
-				return true
-			}
-		}
-		if ContainsSubquery(e.Filter) {
-			return true
-		}
-		for _, ob := range e.OrderBy {
-			if ob != nil && ContainsSubquery(ob.Expr) {
-				return true
-			}
-		}
-	case *WindowExpr:
-		for _, arg := range e.Args {
-			if ContainsSubquery(arg) {
-				return true
-			}
-		}
-		if ContainsSubquery(e.Filter) {
-			return true
-		}
-		for _, partitionExpr := range e.PartitionBy {
-			if ContainsSubquery(partitionExpr) {
-				return true
-			}
-		}
-		for _, ob := range e.OrderBy {
-			if ob != nil && ContainsSubquery(ob.Expr) {
-				return true
-			}
-		}
-	}
-	return false
+	})
 }
 
 // ContainsNonDeterministicFunctions reports whether stmt contains non-deterministic
@@ -103,6 +68,9 @@ func ContainsNonDeterministicFunctions(stmt *SelectStmt) bool {
 		if HasNonDeterministicFunction(col) {
 			return true
 		}
+	}
+	if stmt.AsOf != nil && HasNonDeterministicFunction(stmt.AsOf.Timestamp) {
+		return true
 	}
 	if HasNonDeterministicFunction(stmt.Where) {
 		return true
@@ -144,6 +112,12 @@ func tableRefHasNonDeterministic(ref *TableRef) bool {
 	if ref == nil {
 		return false
 	}
+	if ref.JSONTable != nil && HasNonDeterministicFunction(ref.JSONTable.Expr) {
+		return true
+	}
+	if ref.JoinGroup != nil && ContainsNonDeterministicFunctions(ref.JoinGroup) {
+		return true
+	}
 	if ref.Subquery != nil && ContainsNonDeterministicFunctions(ref.Subquery) {
 		return true
 	}
@@ -164,6 +138,11 @@ func tableRefHasNonDeterministic(ref *TableRef) bool {
 func unionHasNonDeterministic(u *UnionStmt) bool {
 	if u == nil {
 		return false
+	}
+	for _, ob := range u.OrderBy {
+		if ob != nil && HasNonDeterministicFunction(ob.Expr) {
+			return true
+		}
 	}
 	switch l := u.Left.(type) {
 	case *SelectStmt:
@@ -195,7 +174,19 @@ func HasNonDeterministicFunction(expr Expression) bool {
 	}
 	switch e := expr.(type) {
 	case *FunctionCall:
-		nonDetFuncs := []string{"RANDOM", "RAND", "NOW", "CURRENT_TIMESTAMP", "UUID", "NEWID"}
+		if strings.EqualFold(e.Name, "UNIX_TIMESTAMP") && len(e.Args) == 0 {
+			return true
+		}
+		nonDetFuncs := []string{
+			"RANDOM", "RAND", "NOW", "CURRENT_TIMESTAMP", "UUID", "NEWID",
+			"CURRENT_DATE", "CURRENT_TIME", "CURDATE", "CURTIME",
+			"UTC_TIMESTAMP", "UTC_DATE", "UTC_TIME", "SYSDATE",
+			"LOCALTIME", "LOCALTIMESTAMP", "UUID_SHORT",
+			"RANDOM_BYTES",
+			// Cache hits must not skip side effects or reuse session state.
+			"SLEEP", "LAST_INSERT_ID", "ROW_COUNT", "FOUND_ROWS", "CONNECTION_ID",
+			"GET_LOCK", "IS_FREE_LOCK", "DATABASE",
+		}
 		for _, ndf := range nonDetFuncs {
 			if strings.EqualFold(e.Name, ndf) {
 				return true
@@ -214,6 +205,21 @@ func HasNonDeterministicFunction(expr Expression) bool {
 				return true
 			}
 		}
+	case *UserVarAssign:
+		return true
+	case *IntervalExpr:
+		return HasNonDeterministicFunction(e.Value)
+	case *JSONPathExpr:
+		return HasNonDeterministicFunction(e.Column)
+	case *JSONContainsExpr:
+		return HasNonDeterministicFunction(e.Column) || HasNonDeterministicFunction(e.Value)
+	case *MatchExpr:
+		for _, col := range e.Columns {
+			if HasNonDeterministicFunction(col) {
+				return true
+			}
+		}
+		return HasNonDeterministicFunction(e.Pattern)
 	case *WindowExpr:
 		for _, arg := range e.Args {
 			if HasNonDeterministicFunction(arg) {
@@ -584,6 +590,12 @@ func QueryToSQL(stmt *SelectStmt) string {
 	if stmt == nil {
 		return ""
 	}
+	if stmt.AsOf != nil || stmt.Locking != nil {
+		return UncacheableMarker
+	}
+	if stmt.CalcFoundRows || len(stmt.Into) > 0 || stmt.Outfile != nil {
+		return UncacheableMarker
+	}
 	var b strings.Builder
 	b.WriteString("SELECT")
 	if stmt.Distinct {
@@ -609,6 +621,9 @@ func QueryToSQL(stmt *SelectStmt) string {
 			continue
 		}
 		b.WriteString(fmt.Sprintf(" JOIN%d", int(j.Type)))
+		if j.Comma {
+			b.WriteString(" COMMA")
+		}
 		if j.Natural {
 			b.WriteString(" NATURAL")
 		}
@@ -622,7 +637,11 @@ func QueryToSQL(stmt *SelectStmt) string {
 		}
 		if len(j.Using) > 0 {
 			b.WriteString(" USING(")
-			b.WriteString(strings.Join(j.Using, ","))
+			names := make([]string, len(j.Using))
+			for i, name := range j.Using {
+				names[i] = QuoteIdentifier(name)
+			}
+			b.WriteString(strings.Join(names, ","))
 			b.WriteByte(')')
 		}
 	}
@@ -637,6 +656,9 @@ func QueryToSQL(stmt *SelectStmt) string {
 				b.WriteByte(',')
 			}
 			b.WriteString(ExprToString(g))
+		}
+		if stmt.Rollup {
+			b.WriteString(" WITH ROLLUP")
 		}
 	}
 	if stmt.Having != nil {
@@ -673,6 +695,9 @@ func QueryToSQL(stmt *SelectStmt) string {
 		b.WriteString(" OFFSET ")
 		b.WriteString(ExprToString(stmt.Offset))
 	}
+	if len(stmt.ColumnText) > 0 {
+		fmt.Fprintf(&b, " COLUMN_TEXT%q", stmt.ColumnText)
+	}
 	return b.String()
 }
 
@@ -680,7 +705,23 @@ func tableRefToString(t *TableRef) string {
 	if t == nil {
 		return ""
 	}
-	s := t.Name
+	if t.JSONTable != nil {
+		return UncacheableMarker
+	}
+	if t.Lateral || len(t.IndexHints) > 0 {
+		return UncacheableMarker
+	}
+	s := QuoteIdentifier(t.Name)
+	if len(t.Partitions) > 0 {
+		names := make([]string, len(t.Partitions))
+		for i, name := range t.Partitions {
+			names[i] = QuoteIdentifier(name)
+		}
+		s += " PARTITION(" + strings.Join(names, ",") + ")"
+	}
+	if t.JoinGroup != nil {
+		s = "(" + QueryToSQL(t.JoinGroup) + ")"
+	}
 	if t.Subquery != nil {
 		s = "(" + QueryToSQL(t.Subquery) + ")"
 	}
@@ -691,7 +732,7 @@ func tableRefToString(t *TableRef) string {
 		s = "(" + statementToCacheKey(t.SubqueryStmt) + ")"
 	}
 	if t.Alias != "" {
-		s += " " + t.Alias
+		s += " " + QuoteIdentifier(t.Alias)
 	}
 	return s
 }
@@ -705,11 +746,11 @@ func statementToCacheKey(stmt Statement) string {
 	case *SelectStmt:
 		return QueryToSQL(s)
 	case *UnionStmt:
-		key := statementToCacheKey(s.Left) + fmt.Sprintf(" SETOP%d", int(s.Op))
+		key := "(" + statementToCacheKey(s.Left) + fmt.Sprintf(") SETOP%d", int(s.Op))
 		if s.All {
 			key += " ALL"
 		}
-		key += " " + statementToCacheKey(s.Right)
+		key += " (" + statementToCacheKey(s.Right) + ")"
 		if len(s.OrderBy) > 0 {
 			key += " ORDER BY "
 			for i, ob := range s.OrderBy {
@@ -722,6 +763,13 @@ func statementToCacheKey(stmt Statement) string {
 				key += ExprToString(ob.Expr)
 				if ob.Desc {
 					key += " DESC"
+				}
+				if ob.NullsSpecified {
+					if ob.NullsFirst {
+						key += " NULLSFIRST"
+					} else {
+						key += " NULLSLAST"
+					}
 				}
 			}
 		}
@@ -752,26 +800,50 @@ func exprToStringImpl(expr Expression, exported bool) string {
 	}
 	switch e := expr.(type) {
 	case *Identifier:
-		return e.Name
+		return QuoteIdentifier(e.Name)
 	case *StarExpr:
+		if e.Table != "" {
+			return QuoteIdentifier(e.Table) + ".*"
+		}
 		return "*"
 	case *StringLiteral:
-		if e.Hex {
-			return fmt.Sprintf("X'%X'", e.Value)
+		prefix := e.Introducer
+		if prefix != "" {
+			prefix += " "
 		}
-		return "'" + strings.ReplaceAll(e.Value, "'", "''") + "'"
+		if e.Hex {
+			if e.Bit {
+				var bits strings.Builder
+				bits.WriteString(prefix)
+				bits.WriteString("b'")
+				for i := 0; i < len(e.Value); i++ {
+					fmt.Fprintf(&bits, "%08b", e.Value[i])
+				}
+				bits.WriteByte(39)
+				return bits.String()
+			}
+			return prefix + fmt.Sprintf("X'%X'", e.Value)
+		}
+		return prefix + "'" + strings.ReplaceAll(e.Value, "'", "''") + "'"
 	case *NumberLiteral:
+		if e.Raw != "" {
+			return e.Raw
+		}
 		value, _ := e.Evaluate(nil)
 		return fmt.Sprintf("%v", value)
 	case *AliasExpr:
-		return exprToStringImpl(e.Expr, exported) + " AS " + e.Alias
+		return exprToStringImpl(e.Expr, exported) + " AS " + QuoteIdentifier(e.Alias)
 	case *ColumnRef:
-		if e.Table != "" {
-			return e.Table + "." + e.Column
+		column := e.Column
+		if column != "*" {
+			column = QuoteIdentifier(column)
 		}
-		return e.Column
+		if e.Table != "" {
+			return QuoteIdentifier(e.Table) + "." + column
+		}
+		return column
 	case *QualifiedIdentifier:
-		return e.Table + "." + e.Column
+		return QuoteIdentifier(e.Table) + "." + QuoteIdentifier(e.Column)
 	case *BooleanLiteral:
 		if e.Value {
 			return "TRUE"
@@ -805,7 +877,9 @@ func exprToStringImpl(expr Expression, exported bool) string {
 		}
 		return s
 	case *CastExpr:
-		return "CAST(" + exprToStringImpl(e.Expr, exported) + " AS " + fmt.Sprintf("%d", int(e.DataType)) + ")"
+		target := fmt.Sprintf("%d:%q:%d:%d:%t:%q:%t:%t",
+			int(e.DataType), e.TypeName, e.Length, e.Scale, e.Array, e.Charset, e.Using, e.KeepJSON)
+		return "CAST(" + exprToStringImpl(e.Expr, exported) + " AS " + target + ")"
 	case *RowExpr:
 		items := make([]string, len(e.Items))
 		for i, item := range e.Items {
@@ -815,6 +889,9 @@ func exprToStringImpl(expr Expression, exported bool) string {
 	case *InExpr:
 		var sb strings.Builder
 		sb.WriteString(exprToStringImpl(e.Expr, exported))
+		if e.Compare != 0 || e.All {
+			fmt.Fprintf(&sb, " COMPARE%d ALL%t", int(e.Compare), e.All)
+		}
 		sb.WriteString(" IN(")
 		for i, item := range e.List {
 			if i > 0 {
@@ -848,6 +925,13 @@ func exprToStringImpl(expr Expression, exported bool) string {
 				} else {
 					part += " ASC"
 				}
+				if ob.NullsSpecified {
+					if ob.NullsFirst {
+						part += " NULLSFIRST"
+					} else {
+						part += " NULLSLAST"
+					}
+				}
 				orderParts = append(orderParts, part)
 			}
 			args = append(args, "ORDER BY "+strings.Join(orderParts, ", "))
@@ -857,6 +941,9 @@ func exprToStringImpl(expr Expression, exported bool) string {
 			distinct = "DISTINCT "
 		}
 		result := fmt.Sprintf("%s(%s%s)", e.Name, distinct, strings.Join(args, ", "))
+		if e.Extract {
+			result += " EXTRACT"
+		}
 		if e.Filter != nil {
 			result += " FILTER (WHERE " + exprToStringImpl(e.Filter, exported) + ")"
 		}
@@ -911,16 +998,29 @@ func exprToStringImpl(expr Expression, exported bool) string {
 				if ob.Desc {
 					sb.WriteString(" DESC")
 				}
+				if ob.NullsSpecified {
+					if ob.NullsFirst {
+						sb.WriteString(" NULLSFIRST")
+					} else {
+						sb.WriteString(" NULLSLAST")
+					}
+				}
 			}
 		}
 		if e.Frame != nil {
 			sb.WriteString(" FRAME:")
 			sb.WriteString(e.Frame.Mode)
 			if e.Frame.Start != nil {
-				fmt.Fprintf(&sb, " S%s:%d:%g", e.Frame.Start.Type, e.Frame.Start.Offset, e.Frame.Start.Fraction)
+				fmt.Fprintf(&sb, " S%s:%d:%g:%q", e.Frame.Start.Type, e.Frame.Start.Offset, e.Frame.Start.Fraction, e.Frame.Start.Unit)
+				if e.Frame.Start.Param != nil {
+					fmt.Fprintf(&sb, " P%d", e.Frame.Start.Param.Index)
+				}
 			}
 			if e.Frame.End != nil {
-				fmt.Fprintf(&sb, " E%s:%d:%g", e.Frame.End.Type, e.Frame.End.Offset, e.Frame.End.Fraction)
+				fmt.Fprintf(&sb, " E%s:%d:%g:%q", e.Frame.End.Type, e.Frame.End.Offset, e.Frame.End.Fraction, e.Frame.End.Unit)
+				if e.Frame.End.Param != nil {
+					fmt.Fprintf(&sb, " P%d", e.Frame.End.Param.Index)
+				}
 			}
 		}
 		sb.WriteByte(')')

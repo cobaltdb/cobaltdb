@@ -2080,18 +2080,16 @@ func (p *Parser) parseOnConflict() (*OnConflictClause, error) {
 func (p *Parser) parseReturningClause() ([]Expression, error) {
 	var expressions []Expression
 
-	// Check for * (all columns)
-	if p.current().Type == TokenStar {
-		p.advance()
-		return []Expression{&ColumnRef{Column: "*"}}, nil
-	}
-
 	for {
-		expr, err := p.parseExpression()
-		if err != nil {
-			return nil, err
+		if p.match(TokenStar) {
+			expressions = append(expressions, &ColumnRef{Column: "*"})
+		} else {
+			expr, err := p.parseExpression()
+			if err != nil {
+				return nil, err
+			}
+			expressions = append(expressions, expr)
 		}
-		expressions = append(expressions, expr)
 
 		if !p.match(TokenComma) {
 			break

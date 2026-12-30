@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/chzyer/readline"
@@ -256,26 +257,17 @@ func executeSQL(db *engine.DB, sql string) bool {
 	return executeSQLInteractive(db, sql, newSessionState())
 }
 
+func firstSQLToken(sql string) query.Token {
+	return query.NewLexer(query.StripExecutableComments(sql)).NextToken()
+}
+
 func isQuery(sql string) bool {
-	if len(sql) < 4 {
+	switch firstSQLToken(sql).Type {
+	case query.TokenSelect, query.TokenWith, query.TokenShow, query.TokenDescribe, query.TokenDesc, query.TokenExplain:
+		return true
+	default:
 		return false
 	}
-	// Allocation-free case-insensitive prefix check
-	switch {
-	case len(sql) >= 6 && (sql[0] == 'S' || sql[0] == 's') && strings.EqualFold(sql[:6], "SELECT"):
-		return true
-	case len(sql) >= 4 && (sql[0] == 'W' || sql[0] == 'w') && strings.EqualFold(sql[:4], "WITH"):
-		return true
-	case len(sql) >= 4 && (sql[0] == 'S' || sql[0] == 's') && strings.EqualFold(sql[:4], "SHOW"):
-		return true
-	case len(sql) >= 8 && (sql[0] == 'D' || sql[0] == 'd') && strings.EqualFold(sql[:8], "DESCRIBE"):
-		return true
-	case len(sql) >= 5 && (sql[0] == 'D' || sql[0] == 'd') && strings.EqualFold(sql[:5], "DESC "):
-		return true
-	case len(sql) >= 7 && (sql[0] == 'E' || sql[0] == 'e') && strings.EqualFold(sql[:7], "EXPLAIN"):
-		return true
-	}
-	return false
 }
 
 // executeSQLInteractive runs each ';'-separated statement and reports whether
@@ -605,20 +597,22 @@ func (c *cliCompleter) Do(line []rune, pos int) ([][]rune, int) {
 	if len(words) == 0 {
 		return nil, 0
 	}
+	if pos > 0 && unicode.IsSpace(line[pos-1]) {
+		words = append(words, "")
+	}
 	lastWord := strings.ToUpper(words[len(words)-1])
 
 	var suggestions []string
 
 	// Meta command completion
 	if strings.HasPrefix(prefix, ".") {
-		words := strings.Fields(prefix)
 		if len(words) == 1 {
 			for _, cmd := range metaCommands {
 				if strings.HasPrefix(cmd, prefix) {
 					suggestions = append(suggestions, cmd)
 				}
 			}
-			return strToRunes(suggestions), len([]rune(prefix))
+			return completionSuffixes(suggestions, len([]rune(prefix))), len([]rune(prefix))
 		}
 		// Argument completion for meta-commands
 		cmd := strings.ToLower(words[0])
@@ -636,12 +630,16 @@ func (c *cliCompleter) Do(line []rune, pos int) ([][]rune, int) {
 				}
 			}
 		}
-		return strToRunes(suggestions), len([]rune(words[len(words)-1]))
+		return completionSuffixes(suggestions, len([]rune(words[len(words)-1]))), len([]rune(words[len(words)-1]))
 	}
 
 	// Table name completion after FROM, INTO, JOIN, UPDATE, TABLE
-	if c.db != nil {
-		switch lastWord {
+	if c.db != nil && lastWord == "" {
+		sourceWord := lastWord
+		if lastWord == "" && len(words) > 1 {
+			sourceWord = strings.ToUpper(words[len(words)-2])
+		}
+		switch sourceWord {
 		case "FROM", "INTO", "JOIN", "UPDATE", "TABLE", "DROP", "ALTER":
 			suggestions = append(suggestions, c.db.Tables()...)
 		}
@@ -654,13 +652,13 @@ func (c *cliCompleter) Do(line []rune, pos int) ([][]rune, int) {
 		}
 	}
 
-	return strToRunes(suggestions), len([]rune(lastWord))
+	return completionSuffixes(suggestions, len([]rune(lastWord))), len([]rune(lastWord))
 }
 
-func strToRunes(strs []string) [][]rune {
+func completionSuffixes(strs []string, prefixLen int) [][]rune {
 	out := make([][]rune, len(strs))
 	for i, s := range strs {
-		out[i] = []rune(s)
+		out[i] = []rune(s)[prefixLen:]
 	}
 	return out
 }
@@ -1228,6 +1226,9 @@ func runExportCommand(args []string, path string, inMemory bool) {
 }
 
 func exportTable(db *engine.DB, table, filePath, format string) (err error) {
+	if format != "csv" && format != "json" {
+		return fmt.Errorf("unsupported export format %q: use csv or json", format)
+	}
 	ctx := context.Background()
 	quotedTable, err := quoteSQLIdentifier(table)
 	if err != nil {
@@ -1810,7 +1811,9 @@ func dumpTupleKey(values []interface{}, indexes []int) (string, bool) {
 		if idx < 0 || idx >= len(values) || values[idx] == nil {
 			return "", false
 		}
-		parts[i] = fmt.Sprintf("%T:%v", values[idx], values[idx])
+		// Prefix the byte length because text can contain NUL and a type tag.
+		part := fmt.Sprintf("%T:%v", values[idx], values[idx])
+		parts[i] = fmt.Sprintf("%d:%s", len(part), part)
 	}
 	return strings.Join(parts, "\x00"), true
 }
@@ -1970,11 +1973,12 @@ func restoreDatabase(db *engine.DB, filePath string) error {
 		if stmt == "" {
 			continue
 		}
-		stmt = stripSQLComments(stmt)
-		stmt = strings.TrimSpace(stmt)
 		stmt = strings.TrimSuffix(stmt, ";")
 		stmt = strings.TrimSpace(stmt)
 		if stmt == "" {
+			continue
+		}
+		if firstSQLToken(stmt).Type == query.TokenEOF {
 			continue
 		}
 		if isRestoreTransactionControl(stmt) {
@@ -2060,29 +2064,12 @@ func readCLIRestoreInputFile(path string) ([]byte, error) {
 }
 
 func isRestoreTransactionControl(stmt string) bool {
-	fields := strings.Fields(strings.ToUpper(strings.TrimSpace(stmt)))
-	if len(fields) == 0 {
+	switch firstSQLToken(stmt).Type {
+	case query.TokenBegin, query.TokenCommit, query.TokenRollback, query.TokenSavepoint, query.TokenRelease, query.TokenEnd:
+		return true
+	default:
 		return false
 	}
-	switch fields[0] {
-	case "BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE":
-		return true
-	case "END":
-		return true
-	}
-	return false
-}
-
-func stripSQLComments(sql string) string {
-	var result strings.Builder
-	for _, line := range strings.Split(sql, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if !strings.HasPrefix(trimmed, "--") {
-			result.WriteString(line)
-			result.WriteByte('\n')
-		}
-	}
-	return result.String()
 }
 
 // splitSQLStatements splits a script into ';'-terminated statements

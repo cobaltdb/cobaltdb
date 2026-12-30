@@ -312,6 +312,12 @@ func (m *Manager) CreateBackup(ctx context.Context, backupType Type) (backup *Ba
 	default:
 		return nil, fmt.Errorf("invalid backup type: %v", backupType)
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var encKey []byte
 	if m.config.Encrypt {
 		encKey, err = loadBackupKey(m.config.KeyFile)
