@@ -52,7 +52,7 @@ func (c *Catalog) preparedSelectProbeSafeLocked(stmt *query.SelectStmt) bool {
 			ref.JSONTable != nil || ref.Lateral || ref.Name == "" || strings.Contains(ref.Name, ".") {
 			return false
 		}
-		if _, isView := c.views[ref.Name]; isView {
+		if _, isView := c.viewNamed(ref.Name); isView {
 			return false
 		}
 		if _, isForeign := c.foreignTables[ref.Name]; isForeign {

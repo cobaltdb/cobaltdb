@@ -3043,7 +3043,8 @@ func (c *Catalog) ListViewSQL() map[string]string {
 
 // getViewLocked is the lock-free internal version. Must be called with mu held.
 func (c *Catalog) getViewLocked(name string) (*query.SelectStmt, error) {
-	view, exists := c.views[name]
+	view, exists := c.viewNamed(name) // a statement's CTE views too
+
 	if !exists {
 		return nil, ErrTableNotFound
 	}

@@ -197,7 +197,7 @@ func (c *Catalog) ListMaterializedViews() []string {
 // of one base table (the engine's updatable views): it reads one table or
 // such a view, without joins, grouping, aggregates, DISTINCT or LIMIT.
 func (c *Catalog) viewUpdatableLocked(name string, depth int) bool {
-	v, ok := c.views[name]
+	v, ok := c.viewNamed(name)
 	if !ok || v == nil || depth > 32 || c.viewTemptableLocked(name) {
 		return false
 	}

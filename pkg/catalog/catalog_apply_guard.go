@@ -93,7 +93,7 @@ func (c *Catalog) ReadTables(stmt query.Statement) []string {
 			return
 		}
 		seen[key] = true
-		if view, ok := c.views[name]; ok {
+		if view, ok := c.viewNamed(name); ok {
 			for _, t := range query.ExtractTablesFromQuery(view) {
 				add(t, depth+1)
 			}

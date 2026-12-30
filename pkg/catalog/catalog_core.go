@@ -845,8 +845,9 @@ type Catalog struct {
 	jsonIndexes          map[string]*JSONIndexDef                              // JSON indexes for fast JSON queries
 	vectorIndexes        map[string]*VectorIndexDef                            // Vector (HNSW) indexes for similarity search
 	stats                map[string]*StatsTableStats                           // Table statistics for ANALYZE
-	cteResults           map[string]*cteResultSet                              // Shared CTE results; written only under the exclusive lock (ExecuteCTE)
+	cteResults           map[string]*cteResultSet                              // Legacy shared CTE results: nothing writes them now (WITH queries use localCTE); read as lookupCTEResult's fallback
 	localCTE             cteOverlayStore                                       // Per-query (per-goroutine) CTE/derived-table result overlay
+	localViews           viewOverlayStore                                      // Per-statement (per-goroutine) CTE views (catalog_query_local.go)
 	maxPendingWriteBytes int64                                                 // per-transaction pending-write limit; <= 0 = unlimited (SetMaxTransactionWriteBytes)
 	maxIntermediateRows  int64                                                 // atomic; rows one join step may materialize (0 = unlimited)
 	selectScans          atomic.Int64                                          // Select_scan: SELECTs that read their first table in full
@@ -3752,7 +3753,7 @@ func (c *Catalog) queryScopeColumns(q *query.SelectStmt) (map[string]bool, bool)
 			return true
 		}
 		if ref.Subquery == nil && ref.SubqueryStmt == nil {
-			if view, ok := c.views[ref.Name]; ok {
+			if view, ok := c.viewNamed(ref.Name); ok {
 				names, ok := derivedSelectColumnNames(view)
 				if !ok {
 					return false

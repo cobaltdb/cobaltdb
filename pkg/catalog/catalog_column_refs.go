@@ -279,7 +279,7 @@ func (c *Catalog) joinRefColumns(ref *query.TableRef) map[string]bool {
 		if _, ok := c.lookupCTEResult(ref.Name); ok {
 			return nil // a CTE or registered result set shadows a table
 		}
-		if v, ok := c.views[ref.Name]; ok {
+		if v, ok := c.viewNamed(ref.Name); ok {
 			return namedSelectColumns(v) // a view: its named columns
 		}
 		t, ok := c.tables[ref.Name]

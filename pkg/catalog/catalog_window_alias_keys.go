@@ -171,7 +171,7 @@ func (c *Catalog) baseTableRef(stmt *query.SelectStmt, name string) bool {
 	if _, ok := c.lookupCTEResult(ref.Name); ok {
 		return false
 	}
-	if _, ok := c.views[ref.Name]; ok {
+	if _, ok := c.viewNamed(ref.Name); ok {
 		return false
 	}
 	_, ok := c.tables[ref.Name]

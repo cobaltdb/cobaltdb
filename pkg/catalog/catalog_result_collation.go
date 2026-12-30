@@ -228,7 +228,7 @@ func (c *Catalog) refColumnCollations(ref *query.TableRef, depth int) []namedCol
 		}
 		return out
 	}
-	if v, ok := c.views[ref.Name]; ok {
+	if v, ok := c.viewNamed(ref.Name); ok {
 		return c.resultColumnCollations(v, depth+1)
 	}
 	return nil

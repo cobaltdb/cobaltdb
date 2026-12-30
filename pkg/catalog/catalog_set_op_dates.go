@@ -145,7 +145,7 @@ func (c *Catalog) refTemporalTypes(ref *query.TableRef, depth int) ([]string, []
 			}
 			return names, types
 		}
-		if v, ok := c.views[ref.Name]; ok {
+		if v, ok := c.viewNamed(ref.Name); ok {
 			sub = v
 		}
 	}

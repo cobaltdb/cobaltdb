@@ -197,7 +197,7 @@ func (w *viewWriter) scopeTable(ref *query.TableRef) (viewScopeTable, bool) {
 			st.columns[strings.ToLower(col.Name)] = true
 			st.order = append(st.order, col.Name)
 		}
-	} else if v := w.c.views[ref.Name]; v != nil && !strings.EqualFold(ref.Name, w.viewName) {
+	} else if v := w.c.viewOf(ref.Name); v != nil && !strings.EqualFold(ref.Name, w.viewName) {
 		names, ok := viewOutputNames(v)
 		if !ok {
 			return viewScopeTable{}, false

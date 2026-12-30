@@ -740,8 +740,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   proceed. Measured concurrent point-SELECT scaling on a 16-core machine is ~260K ops/sec at
   1 worker rising to ~3.3x at 8 workers (`test/concurrency_scaling_bench_test.go`,
   `TestReadScaling`) — contention-limited, but not the ~1.2x lock-bound figure quoted in
-  older reports. The remaining serialization points are DDL, RLS-enabled reads (see below),
-  and the single-writer commit path.
+  older reports. WITH queries run under the shared lock too: their CTE views and
+  results live on the statement's goroutine (`setLocalView`/`viewNamed`,
+  `putLocalCTEResult`, `catalog_query_local.go`; name lookups go through
+  `viewNamed` or `getViewLocked`, listings read `c.views`), where they used
+  to be registered in the shared maps under the exclusive lock, so a slow
+  report stalled every statement (`TestWithQueryDoesNotBlockOtherStatements`).
+  The remaining serialization points are DDL and the single-writer commit path.
 - **HA / clustering** — No built-in sharding, Raft/Paxos, or automatic failover.
 - **Outer queries over derived results** — a SELECT over a derived
   table, a view evaluated as one, or a materialized CTE runs in
@@ -3257,14 +3262,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   instead (`streamSink.declined`). Streamed binary rows are checked
   against their types (`binaryValueFits`; a misfit ends the result with
   `errResultValueMisfit`).
-- **RLS locks the catalog exclusively** — Row-level security policies filter rows by the
-  per-query user (the query context is propagated to the catalog via
-  `Catalog.SelectWithContext`, which holds the *exclusive* lock so the shared `rlsCtx`
-  field cannot be read by a concurrent query running as a different user). The cost is
-  that **RLS-enabled reads serialize**: unlike the normal `Catalog.Select` path (which
-  takes a read lock and releases it during the scan), concurrent SELECTs against an
-  RLS-enabled catalog cannot overlap. Moving the RLS identity from shared state into a
-  per-query parameter would remove this serialization; it is scoped follow-up work.
+- **RLS identity is per goroutine** — Row-level security policies filter rows by the
+  per-query user: `Catalog.SelectWithContext` and `ExecuteCTEWithContext` bind the
+  query context to the executing goroutine (`bindRLSCtx`, read by `currentRLSCtx`) and
+  run under the shared lock, so RLS-enabled reads by different users overlap (older
+  notes said they took the exclusive lock).
   - **Not a limitation (previously mis-documented):** policies are evaluated against
     *full* rows before projection, so a policy column does **not** need to appear in the
     `SELECT` list. `SELECT title FROM docs` with a policy on `owner` filters correctly,

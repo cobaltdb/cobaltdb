@@ -1926,9 +1926,8 @@ func (db *DB) executeSelectOnce(ctx context.Context, stmt *query.SelectStmt, arg
 	// Let catalog scan and join loops observe cancellation and timeouts.
 	defer db.catalog.BindQueryContext(ctx)()
 	// Propagate the query context to the catalog only when row-level security is
-	// enabled, so policies see the caller's user/roles. SelectWithContext holds
-	// the exclusive lock to keep the shared RLS context per-query-safe; non-RLS
-	// reads stay on the concurrent Select path.
+	// enabled, so policies see the caller's user/roles. SelectWithContext binds
+	// it to this goroutine and runs under the shared lock like Select.
 	// Route through SelectWithContext when a privileged RLS bypass is
 	// requested, even when RLS is disabled at the engine level. Catalog.Select
 	// takes NO context, so cat.rlsCtx - the only channel by which identity

@@ -131,25 +131,41 @@ func applyCTEColumnAliases(cols, cteColumns []string) ([]string, error) {
 // row-level security identity. ExecuteCTE took no context, so every CTE body
 // and the outer query ran with whatever rlsCtx was left on the catalog
 // (usually nil): an aggregate over a CTE then skipped RLS and summed other
-// users' rows. The context is installed for the whole statement under the
-// exclusive lock, exactly like SelectWithContext.
+// users' rows. The context is bound to this goroutine for the whole
+// statement, like SelectWithContext.
 func (c *Catalog) ExecuteCTEWithContext(ctx context.Context, stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
 	defer c.bindSubqueryCache()()
 	defer c.bindRLSCtx(ctx)()
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.lockForCTE(stmt)()
 	return c.executeCTELocked(stmt, args)
 }
 
 // ExecuteCTE executes a query with CTEs.
 func (c *Catalog) ExecuteCTE(stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
 	defer c.bindSubqueryCache()()
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.lockForCTE(stmt)()
 	return c.executeCTELocked(stmt, args)
 }
 
-// executeCTELocked is ExecuteCTE's body. Must be called with c.mu held.
+// lockForCTE takes the locks a WITH query runs under: c.mu shared, since
+// its CTEs live on its goroutine (executeCTELocked), and, for a locking
+// read, forUpdateMu exclusively as SelectWithContext takes it (writes
+// between its read-set and result passes are kept out). It held c.mu
+// exclusively before, which stalled every other statement for its run.
+func (c *Catalog) lockForCTE(stmt *query.SelectStmtWithCTE) func() {
+	locking := stmt != nil && isForUpdate(stmt.Select)
+	if locking {
+		c.forUpdateMu.Lock()
+	}
+	c.mu.RLock()
+	return func() {
+		c.mu.RUnlock()
+		if locking {
+			c.forUpdateMu.Unlock()
+		}
+	}
+}
+
 func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
 	// A HAVING column outside the SELECT and GROUP BY lists is 1054
 	// (catalog_having_names.go): the CTE bodies and the main query.
@@ -159,29 +175,16 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 	if err := c.checkCTEGroupBlocks(stmt); err != nil {
 		return nil, nil, err
 	}
-	// Store original views temporarily
-	originalViews := make(map[string]*query.SelectStmt)
 	seenCTENames := make(map[string]bool)
 
-	// Initialize CTE results map if needed
-	if c.cteResults == nil {
-		c.cteResults = make(map[string]*cteResultSet)
-	}
-	// Track which CTE results we create so we can clean up
-	var createdCTEResults []string
-	var createdCTEViews []string
-	// CTE views and materialized results belong to this statement, including
-	// when a later CTE fails before the main SELECT can run.
+	// CTE views and materialized results belong to this statement: they are
+	// kept on this goroutine (catalog_query_local.go), so the statement
+	// runs under the shared lock, and put back as they were when it ends,
+	// including when a later CTE fails before the main SELECT can run.
+	var restores []func()
 	defer func() {
-		for _, name := range createdCTEViews {
-			if orig, exists := originalViews[name]; exists {
-				c.views[name] = orig
-			} else {
-				delete(c.views, name)
-			}
-		}
-		for _, name := range createdCTEResults {
-			delete(c.cteResults, name)
+		for i := len(restores) - 1; i >= 0; i-- {
+			restores[i]()
 		}
 	}()
 
@@ -198,22 +201,15 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 			return nil, nil, err
 		}
 
-		// Save original view if exists
-		if orig, exists := c.views[cte.Name]; exists {
-			originalViews[cte.Name] = orig
-		}
+		restores = append(restores, c.saveLocalCTEResult(cteName))
 
 		// Check if this is a recursive CTE with UNION ALL
 		if stmt.IsRecursive {
 			if unionStmt, ok := cte.Query.(*query.UnionStmt); ok {
 				// Execute recursive CTE
-				err := c.executeRecursiveCTE(cte.Name, cteName, cte.Columns, unionStmt, args)
-				if err != nil {
-					// Clean up on error
-					delete(c.cteResults, cteName)
+				if err := c.executeRecursiveCTE(cte.Name, cteName, cte.Columns, unionStmt, args); err != nil {
 					return nil, nil, err
 				}
-				createdCTEResults = append(createdCTEResults, cteName)
 				continue
 			}
 		}
@@ -234,10 +230,8 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 			if cols, err = applyCTEColumnAliases(derivedColumnNames(selectQuery, cols), cte.Columns); err != nil {
 				return nil, nil, err
 			}
-			c.cteResults[cteName] = &cteResultSet{columns: cols, rows: rows, collations: c.resultCollations(selectQuery)}
-			createdCTEResults = append(createdCTEResults, cteName)
+			c.putLocalCTEResult(cteName, &cteResultSet{columns: cols, rows: rows, collations: c.resultCollations(selectQuery)})
 		} else if selectQuery, ok := cte.Query.(*query.SelectStmt); ok {
-			createdCTEViews = append(createdCTEViews, cte.Name)
 			// Register the view with the DECLARED column names applied. The view
 			// is inlined by tryViewSelect (catalog_core.go) whenever the main
 			// query references it as a FROM - including a JOIN - and that inline
@@ -264,7 +258,7 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 				}
 				viewQuery = &aliased
 			}
-			c.views[cte.Name] = viewQuery
+			restores = append(restores, c.setLocalView(cte.Name, viewQuery))
 			// Materialize CTE results so subsequent CTEs can reference them.
 			//
 			// An explicit CTE column list must be applied here too: the plain-SELECT
@@ -283,8 +277,7 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 				if cols, err = applyCTEColumnAliases(derivedColumnNames(selectQuery, cols), cte.Columns); err != nil {
 					return nil, nil, err
 				}
-				c.cteResults[cteName] = &cteResultSet{columns: cols, rows: rows, collations: c.resultCollations(selectQuery)}
-				createdCTEResults = append(createdCTEResults, cteName)
+				c.putLocalCTEResult(cteName, &cteResultSet{columns: cols, rows: rows, collations: c.resultCollations(selectQuery)})
 			}
 		} else if unionQuery, ok := cte.Query.(*query.UnionStmt); ok {
 			// Execute UNION query and store results in cteResults
@@ -295,12 +288,11 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 			if cols, err = applyCTEColumnAliases(derivedColumnNames(unionQuery, cols), cte.Columns); err != nil {
 				return nil, nil, err
 			}
-			c.cteResults[cteName] = &cteResultSet{
+			c.putLocalCTEResult(cteName, &cteResultSet{
 				columns:    cols,
 				rows:       rows,
 				collations: c.resultCollations(unionQuery),
-			}
-			createdCTEResults = append(createdCTEResults, cteName)
+			})
 		}
 	}
 
@@ -766,11 +758,11 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 		}
 
 		// Store current working set as CTE result so recursive member can reference it
-		c.cteResults[nameLower] = &cteResultSet{
+		c.putLocalCTEResult(nameLower, &cteResultSet{
 			columns:    cteCols,
 			rows:       workingRows,
 			collations: collations,
-		}
+		})
 
 		// Execute the recursive members over the previous iteration's rows
 		var newRows [][]interface{}
@@ -820,11 +812,11 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 	}
 
 	// Store final accumulated results
-	c.cteResults[nameLower] = &cteResultSet{
+	c.putLocalCTEResult(nameLower, &cteResultSet{
 		columns:    cteCols,
 		rows:       allRows,
 		collations: collations,
-	}
+	})
 
 	return nil
 }
@@ -955,29 +947,13 @@ var ErrSetOpColumnCount = errors.New("The used SELECT statements have a differen
 // shadow the enclosing statement's CTEs and views of those names (kept as
 // views, CTE results or per-query result sets), restored after.
 func (c *Catalog) executeNestedCTE(s *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
-	saved := map[string]*cteResultSet{}
-	hidden := map[string]*query.SelectStmt{}
-	var restoreLocal []func()
+	var restores []func()
 	for _, cte := range s.CTEs {
-		name := toLowerFast(cte.Name)
-		if r, ok := c.cteResults[name]; ok {
-			saved[name] = r
-		}
-		if v, ok := c.views[cte.Name]; ok {
-			hidden[cte.Name] = v
-			delete(c.views, cte.Name)
-		}
-		restoreLocal = append(restoreLocal, c.hideLocalCTEResult(name))
+		restores = append(restores, c.hideLocalCTEResult(toLowerFast(cte.Name)), c.setLocalView(cte.Name, nil))
 	}
 	defer func() {
-		for name, r := range saved {
-			c.cteResults[name] = r
-		}
-		for name, v := range hidden {
-			c.views[name] = v
-		}
-		for _, restore := range restoreLocal {
-			restore()
+		for i := len(restores) - 1; i >= 0; i-- {
+			restores[i]()
 		}
 	}()
 	return c.executeCTELocked(s, args)

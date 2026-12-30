@@ -669,7 +669,7 @@ func (cat *Catalog) isCheckableJoinRef(ref *query.TableRef) bool {
 		if _, isCTE := cat.lookupCTEResult(ref.Name); isCTE {
 			return true
 		}
-		if _, isView := cat.views[ref.Name]; isView {
+		if _, isView := cat.viewNamed(ref.Name); isView {
 			return true
 		}
 	}
@@ -683,7 +683,7 @@ func (cat *Catalog) isBaseTableRef(ref *query.TableRef) bool {
 	if _, isCTE := cat.lookupCTEResult(ref.Name); isCTE {
 		return false
 	}
-	if _, isView := cat.views[ref.Name]; isView {
+	if _, isView := cat.viewNamed(ref.Name); isView {
 		return false
 	}
 	_, ok := cat.tables[ref.Name]

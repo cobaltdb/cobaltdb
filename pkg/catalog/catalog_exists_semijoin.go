@@ -129,7 +129,7 @@ func (c *Catalog) planExistsSemiJoin(q *query.SelectStmt, outerColumns []ColumnD
 	if from.Subquery != nil || from.SubqueryStmt != nil || from.JoinGroup != nil || from.JSONTable != nil || from.Lateral {
 		return nil
 	}
-	if _, isView := c.views[from.Name]; isView {
+	if _, isView := c.viewNamed(from.Name); isView {
 		return nil
 	}
 	if _, isCTE := c.lookupCTEResult(from.Name); isCTE {

@@ -153,7 +153,7 @@ func (c *Catalog) resolveCacheTableDeps(tables []string) ([]string, bool) {
 			return true
 		}
 		seen[key] = true
-		if view, ok := c.views[name]; ok {
+		if view, ok := c.viewNamed(name); ok {
 			for _, t := range query.ExtractTablesFromQuery(view) {
 				if !expand(t, depth+1) {
 					return false
