@@ -85,17 +85,9 @@ func runBinlogSyncCommand(args []string, path string, inMemory bool) (*binlog.GT
 		executed = parsed
 	}
 
-	var openOpts *engine.Options
-	encKeyPath := strings.TrimSpace(flagEncryptionKeyFile)
-	if encKeyPath == "" {
-		encKeyPath = strings.TrimSpace(os.Getenv("COBALTDB_ENCRYPTION_KEY_FILE"))
-	}
-	if encKeyPath != "" {
-		key, err := loadEncryptionKeyFile(encKeyPath)
-		if err != nil {
-			return nil, fmt.Errorf("load encryption key file: %w", err)
-		}
-		openOpts = &engine.Options{Security: engine.Security{EncryptionKey: key}}
+	openOpts, err := openOptionsWithEncryptionKey()
+	if err != nil {
+		return nil, fmt.Errorf("load encryption key file: %w", err)
 	}
 
 	db, err := engine.Open(path, openOpts)

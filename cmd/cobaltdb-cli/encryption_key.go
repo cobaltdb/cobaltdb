@@ -6,7 +6,27 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
+
+// openOptionsWithEncryptionKey returns *engine.Options with Security.EncryptionKey
+// populated if -encryption-key-file or COBALTDB_ENCRYPTION_KEY_FILE is set,
+// or (nil, nil) when no encryption key file is configured.
+func openOptionsWithEncryptionKey() (*engine.Options, error) {
+	encKeyPath := strings.TrimSpace(flagEncryptionKeyFile)
+	if encKeyPath == "" {
+		encKeyPath = strings.TrimSpace(os.Getenv("COBALTDB_ENCRYPTION_KEY_FILE"))
+	}
+	if encKeyPath == "" {
+		return nil, nil
+	}
+	key, err := loadEncryptionKeyFile(encKeyPath)
+	if err != nil {
+		return nil, err
+	}
+	return &engine.Options{Security: engine.Security{EncryptionKey: key}}, nil
+}
 
 // loadEncryptionKeyFile reads a 256-bit (32-byte) database encryption key from
 // path, accepting either raw 32 bytes or 64 hexadecimal characters (with

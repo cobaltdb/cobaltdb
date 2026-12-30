@@ -51,7 +51,12 @@ func runBinlogApplyCommand(args []string, path string, inMemory bool) (*binlog.G
 		executed = parsed
 	}
 
-	db, err := engine.Open(path, nil)
+	openOpts, err := openOptionsWithEncryptionKey()
+	if err != nil {
+		return nil, fmt.Errorf("load encryption key file: %w", err)
+	}
+
+	db, err := engine.Open(path, openOpts)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
