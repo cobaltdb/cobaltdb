@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cobaltdb"
+version = "0.22.0"
+description = "CobaltDB Python SDK (community MySQL-protocol wrapper)"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+
+[project.optional-dependencies]
+mysql-connector = ["mysql-connector-python>=8.0"]
+pymysql = ["PyMySQL>=1.0"]
+
+[tool.setuptools]
+py-modules = ["cobaltdb"]

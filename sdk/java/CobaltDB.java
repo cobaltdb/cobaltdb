@@ -46,7 +46,7 @@ public class CobaltDB {
         System.err.println("WARNING: This is a community example, not a production SDK. Use at your own risk.");
     }
 
-    public static final String VERSION = "0.20.0";
+    public static final String VERSION = "0.22.0";
     public static final int DEFAULT_PORT = 3307;
     public static final String DEFAULT_HOST = "127.0.0.1";
     public static final String DEFAULT_USER = "admin";
