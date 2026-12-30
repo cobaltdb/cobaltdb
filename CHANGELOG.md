@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-30
+
+### Added
+
+- **Native TLS for Inbound MySQL v4 GTID Replication (`pkg/binlog`, `pkg/protocol`, `cmd/cobaltdb-cli`):**
+  - Added `ReplicaClientConfig.TLSConfig` with MySQL `SSLRequest` (`CLIENT_SSL`)
+    upgrade to TLS 1.2+ before authentication (refusing to downgrade if the
+    source does not advertise `CLIENT_SSL`).
+  - Enabled `SOURCE_SSL=1`, `SOURCE_SSL_CA='...'`, and
+    `SOURCE_SSL_VERIFY_SERVER_CERT=0|1` in `CHANGE REPLICATION SOURCE TO`
+    (persisted in `replica.json`).
+  - Added `-ssl`, `-ssl-ca`, and `-ssl-verify-server-cert` flags to
+    `cobaltdb-cli binlog-sync`.
+- **`cmd/cobaltdb-cli` Encryption Support:**
+  - Added `-encryption-key-file` (`COBALTDB_ENCRYPTION_KEY_FILE`) across
+    interactive/command mode, `binlog-sync`, and `binlog-apply` (accepting raw
+    32-byte or 64-hex AES-256 keys).
+
+### Fixed & Performance
+
+- **`pkg/catalog`:** Freed dropped tables', indexes', and partitioned tables'
+  pages once no active reader holds them; ran read-only `WITH` (CTE) queries
+  under the shared catalog lock for improved read concurrency.
+- **`cmd/cobaltdb-server`:** Logged startup failures at `ERROR` level and
+  stdlib warnings at `WARN`.
+
 ## [0.21.3] - 2026-12-30
 
 ### Fixed
