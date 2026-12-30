@@ -436,8 +436,11 @@ func safeJSONFields(fields map[string]interface{}) map[string]json.RawMessage {
 	return safe
 }
 
-// Writer returns an io.Writer that records each write as an informational log
-// entry. It is intended for adapting the standard library log package.
+// Writer returns an io.Writer that records each write as a log entry. It is
+// intended for adapting the standard library log package: a line starting
+// with WARNING (or [SECURITY WARNING], [WARNING], WARN:) is a warning, one
+// starting with ERROR (or [ERROR], FATAL) an error, and the rest are
+// informational, so operators alerting on WARN and ERROR see them.
 func (l *Logger) Writer() io.Writer {
 	return loggerWriter{logger: l}
 }
@@ -448,9 +451,34 @@ type loggerWriter struct {
 
 func (w loggerWriter) Write(p []byte) (int, error) {
 	if w.logger != nil {
-		w.logger.Info(strings.TrimSuffix(string(p), "\n"))
+		msg := strings.TrimSuffix(string(p), "\n")
+		switch stdlibLineLevel(msg) {
+		case WarnLevel:
+			w.logger.Warn(msg)
+		case ErrorLevel:
+			w.logger.Error(msg)
+		default:
+			w.logger.Info(msg)
+		}
 	}
 	return len(p), nil
+}
+
+// stdlibLineLevel reads a standard library log line's level from its
+// leading word.
+func stdlibLineLevel(msg string) Level {
+	m := strings.TrimLeft(msg, " \t")
+	for _, prefix := range []string{"WARNING", "WARN:", "[WARNING]", "[WARN]", "[SECURITY WARNING]"} {
+		if strings.HasPrefix(m, prefix) {
+			return WarnLevel
+		}
+	}
+	for _, prefix := range []string{"ERROR", "[ERROR]", "FATAL", "[FATAL]"} {
+		if strings.HasPrefix(m, prefix) {
+			return ErrorLevel
+		}
+	}
+	return InfoLevel
 }
 
 func copyFields(src map[string]interface{}) map[string]interface{} {

@@ -34,7 +34,7 @@ func startManagedPprofServer(addr string) (*http.Server, error) {
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			log.Printf("pprof server: %v", err)
+			errorf("pprof server: %v", err)
 		}
 	}()
 	log.Printf("pprof listening on: %s", ln.Addr())

@@ -4325,6 +4325,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`MySQLServer.SetWaitTimeout`, `-mysql-wait-timeout`, default 8 hours like
   MySQL; reported as `@@wait_timeout`). Pools keep idle connections, so do
   not shorten the default.
+- Server logging: the standard library log goes through the "stdlib"
+  component (`configureServerLogging`), whose writer logs a line starting
+  with WARNING/[SECURITY WARNING] at WARN and ERROR/FATAL at ERROR
+  (`stdlibLineLevel`, `pkg/logger`); startup failures use `fatalf`
+  (`cmd/cobaltdb-server/fatal_log.go`: ERROR, exit 1), never log.Fatalf,
+  which logged them at INFO.
 - `-pprof-addr` (`cmd/cobaltdb-server/pprof.go`) serves runtime profiles
   on a loopback address only; use it for heap profiles under load.
 - `-memory-limit` / `[server] memory_limit` (`memory_limit.go`,

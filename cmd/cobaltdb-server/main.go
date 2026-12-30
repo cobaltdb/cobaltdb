@@ -81,7 +81,7 @@ func main() {
 	// even early startup and configuration failures follow the requested format.
 	logFormat, err := resolveLogFormat("", os.Getenv("COBALTDB_LOG_FORMAT"))
 	if err != nil {
-		log.Fatalf("Invalid environment configuration: %v", err)
+		fatalf("Invalid environment configuration: %v", err)
 	}
 	serverLogger := configureServerLogging(logFormat, os.Stderr)
 
@@ -155,12 +155,12 @@ func main() {
 	if *configFile != "" {
 		cv, err := loadConfigFile(*configFile)
 		if err != nil {
-			log.Fatalf("Failed to load config file: %v", err)
+			fatalf("Failed to load config file: %v", err)
 		}
 		fileCfg = cv
 		logFormat, err = resolveLogFormat(cv.LogFormat, os.Getenv("COBALTDB_LOG_FORMAT"))
 		if err != nil {
-			log.Fatalf("Invalid logging configuration: %v", err)
+			fatalf("Invalid logging configuration: %v", err)
 		}
 		serverLogger = configureServerLogging(logFormat, os.Stderr)
 		applyConfigDefaults(cv, explicitFlags, serverFlagValues{
@@ -203,16 +203,16 @@ func main() {
 		shutdownTimeout,
 		drainTimeout,
 	); err != nil {
-		log.Fatalf("Invalid environment configuration: %v", err)
+		fatalf("Invalid environment configuration: %v", err)
 	}
 	if err := applyBackupEnv(backupDir, backupInterval, backupKeep); err != nil {
-		log.Fatalf("Invalid environment configuration: %v", err)
+		fatalf("Invalid environment configuration: %v", err)
 	}
 	if err := applyBackupEncryptionEnv(backupEncrypt, backupKeyFile); err != nil {
-		log.Fatalf("Invalid environment configuration: %v", err)
+		fatalf("Invalid environment configuration: %v", err)
 	}
 	if err := applyHardeningEnv(localInfile, maxLocalInfileBytes, indexAdvisor, healthTLS); err != nil {
-		log.Fatalf("Invalid environment configuration: %v", err)
+		fatalf("Invalid environment configuration: %v", err)
 	}
 
 	// Override admin credentials from environment variables if set.
@@ -228,7 +228,7 @@ func main() {
 		if *adminPass == "" {
 			generated, err := generateRandomPassword(20)
 			if err != nil {
-				log.Fatalf("Failed to generate random admin password: %v", err)
+				fatalf("Failed to generate random admin password: %v", err)
 			}
 			*adminPass = generated
 			log.Printf("[SECURITY] Auth enabled. Admin user: %s (password generated securely, not displayed)", *adminUser)
@@ -239,10 +239,10 @@ func main() {
 	}
 
 	if err := validateAdminCredentials(*authEnabled, *adminUser, *adminPass); err != nil {
-		log.Fatalf("Invalid security configuration: %v", err)
+		fatalf("Invalid security configuration: %v", err)
 	}
 	if err := validateAuthTransport(*address, *mysqlAddr, *authEnabled, *tlsEnabled, *enableMySQL, *allowCleartextAuth); err != nil {
-		log.Fatalf("Invalid security configuration: %v", err)
+		fatalf("Invalid security configuration: %v", err)
 	}
 	if *authEnabled && *allowCleartextAuth {
 		log.Printf("[SECURITY WARNING] Cleartext authentication was explicitly allowed. Use this only for local development or trusted private networks.")
@@ -251,18 +251,18 @@ func main() {
 	opts := serverEngineOptions(*cacheSize, *inMemory, *maxConnections, *connectionTimeout, *queryTimeout, fdwAllowedDirs)
 	opts.CoreStorage.Logger = serverLogger.WithComponent("engine")
 	if err := applyBackupOptions(*backupDir, *backupInterval, *backupKeep, *inMemory, opts); err != nil {
-		log.Fatalf("Invalid backup configuration: %v", err)
+		fatalf("Invalid backup configuration: %v", err)
 	}
 	if err := applyBackupEncryptionOptions(*backupEncrypt, *backupKeyFile, opts); err != nil {
-		log.Fatalf("Invalid backup encryption configuration: %v", err)
+		fatalf("Invalid backup encryption configuration: %v", err)
 	}
 	if err := applyConfigEngineOptions(fileCfg, opts); err != nil {
-		log.Fatalf("Invalid configuration: %v", err)
+		fatalf("Invalid configuration: %v", err)
 	}
 	if explicitFlags["memory-limit"] {
 		n, err := parseMemoryLimit(*memoryLimit)
 		if err != nil {
-			log.Fatalf("Invalid -memory-limit: %v", err)
+			fatalf("Invalid -memory-limit: %v", err)
 		}
 		applyMemoryLimit(n)
 	} else if fileCfg != nil && fileCfg.MemoryLimitSet {
@@ -284,7 +284,7 @@ func main() {
 	}
 	if explicitFlags["checkpoint-interval"] {
 		if *checkpointInterval <= 0 {
-			log.Fatalf("Invalid -checkpoint-interval: must be positive")
+			fatalf("Invalid -checkpoint-interval: must be positive")
 		}
 		opts.Maintenance.CheckpointInterval = *checkpointInterval
 	}
@@ -296,7 +296,7 @@ func main() {
 	}
 	if explicitFlags["default-time-zone"] {
 		if _, err := engine.ParseTimeZone(*defaultTimeZone, nil); err != nil {
-			log.Fatalf("Invalid -default-time-zone: %v", err)
+			fatalf("Invalid -default-time-zone: %v", err)
 		}
 		opts.DefaultTimeZone = *defaultTimeZone
 	}
@@ -305,7 +305,7 @@ func main() {
 			mode = *fileCfg.SQLMode
 		}
 		if err := engine.SetServerSQLMode(mode); err != nil {
-			log.Fatalf("Invalid sql_mode %q: %v", mode, err)
+			fatalf("Invalid sql_mode %q: %v", mode, err)
 		}
 	}
 	if level, set := *transactionIsolation, explicitFlags["transaction-isolation"]; set || (fileCfg != nil && fileCfg.TransactionIsolation != nil) {
@@ -313,12 +313,12 @@ func main() {
 			level = *fileCfg.TransactionIsolation
 		}
 		if err := engine.SetServerTransactionIsolation(level); err != nil {
-			log.Fatalf("Invalid transaction_isolation: %v", err)
+			fatalf("Invalid transaction_isolation: %v", err)
 		}
 	}
 	if explicitFlags["default-collation"] {
 		if err := validateCollationName(*defaultCollation); err != nil {
-			log.Fatalf("Invalid -default-collation: %v", err)
+			fatalf("Invalid -default-collation: %v", err)
 		}
 		opts.DefaultCollation = *defaultCollation
 	}
@@ -329,18 +329,18 @@ func main() {
 	} else {
 		cleanDataDir, err := prepareDataDir(*dataDir)
 		if err != nil {
-			log.Fatalf("Failed to create data directory: %v", err)
+			fatalf("Failed to create data directory: %v", err)
 		}
 		*dataDir = cleanDataDir
 		dbPath = filepath.Join(cleanDataDir, "cobalt.cb")
 	}
 	if err := applyReplicationOptions(replFlags, explicitFlags, fileCfg, *inMemory, *dataDir, opts); err != nil {
-		log.Fatalf("Invalid replication configuration: %v", err)
+		fatalf("Invalid replication configuration: %v", err)
 	}
 
 	db, err := engine.Open(dbPath, opts)
 	if err != nil {
-		log.Fatalf("Failed to open database: %v", err)
+		fatalf("Failed to open database: %v", err)
 	}
 	db.SetIndexAdvisorEnabled(*indexAdvisor)
 
@@ -369,12 +369,12 @@ func main() {
 	var healthTLSConfig *tls.Config
 	if *healthTLS {
 		if !*tlsEnabled || tlsConfig == nil {
-			log.Fatalf("-health-tls requires -tls to be enabled")
+			fatalf("-health-tls requires -tls to be enabled")
 		}
 		var err error
 		healthTLSConfig, err = server.LoadTLSConfig(tlsConfig)
 		if err != nil {
-			log.Fatalf("Failed to load TLS config for health server: %v", err)
+			fatalf("Failed to load TLS config for health server: %v", err)
 		}
 	}
 
@@ -426,7 +426,7 @@ func main() {
 		Logger:             serverLogger,
 	})
 	if err != nil {
-		log.Fatalf("Failed to create server: %v", err)
+		fatalf("Failed to create server: %v", err)
 	}
 	// Every login attempt on either protocol goes to the audit log (when
 	// one is configured); failed ones were not recorded anywhere before.
@@ -463,7 +463,7 @@ func main() {
 				ServerVersion: catalog.MySQLServerVersion,
 			})
 			if err != nil {
-				log.Fatalf("Invalid -binlog-dir %q: %v", dir, err) // #nosec G706 -- operator-supplied flag, quoted
+				fatalf("Invalid -binlog-dir %q: %v", dir, err) // #nosec G706 -- operator-supplied flag, quoted
 			}
 			defer func() { _ = bw.Close() }()
 			mysqlSrv.SetBinlogDir(dir)
@@ -471,21 +471,21 @@ func main() {
 		}
 		if !*inMemory {
 			if err := mysqlSrv.SetReplicaStatePath(filepath.Join(*dataDir, "replica.json")); err != nil {
-				log.Fatalf("Failed to load replica state: %v", err)
+				fatalf("Failed to load replica state: %v", err)
 			}
 		}
 		if err := mysqlSrv.SetAuthPlugin(*mysqlAuthPlugin); err != nil {
-			log.Fatalf("Invalid -mysql-auth-plugin: %v", err)
+			fatalf("Invalid -mysql-auth-plugin: %v", err)
 		}
 		if err := mysqlSrv.SetMaxAllowedPacket(*mysqlMaxPacket); err != nil {
-			log.Fatalf("Invalid -mysql-max-allowed-packet: %v", err)
+			fatalf("Invalid -mysql-max-allowed-packet: %v", err)
 		}
 		if err := mysqlSrv.SetWaitTimeout(time.Duration(*mysqlWaitTimeout) * time.Second); err != nil {
-			log.Fatalf("Invalid -mysql-wait-timeout: %v", err)
+			fatalf("Invalid -mysql-wait-timeout: %v", err)
 		}
 		mysqlSrv.SetLocalInfileEnabled(*localInfile)
 		if *maxLocalInfileBytes < 0 {
-			log.Fatalf("Invalid -max-local-infile-bytes: must be >= 0 (got %d)", *maxLocalInfileBytes)
+			fatalf("Invalid -max-local-infile-bytes: must be >= 0 (got %d)", *maxLocalInfileBytes)
 		}
 		mysqlSrv.SetMaxLocalInfileBytes(*maxLocalInfileBytes)
 		// Share the wire server's authenticator so both protocols use the same user store
@@ -496,13 +496,13 @@ func main() {
 		var databases *protocol.Databases
 		if *multiDatabase {
 			if *inMemory {
-				log.Fatalf("-multi-database needs a data directory (not -in-memory)")
+				fatalf("-multi-database needs a data directory (not -in-memory)")
 			}
 			databases, err = protocol.NewDatabases(db, filepath.Join(*dataDir, "databases"), func(path string) (*engine.DB, error) {
 				return engine.Open(path, opts)
 			})
 			if err != nil {
-				log.Fatalf("Failed to set up databases: %v", err)
+				fatalf("Failed to set up databases: %v", err)
 			}
 			mysqlSrv.SetDatabases(databases)
 			log.Printf("Multi-database mode: databases in %s", filepath.Join(*dataDir, "databases"))
@@ -529,7 +529,7 @@ func main() {
 	if *pprofAddr != "" {
 		pprofSrv, err := startManagedPprofServer(*pprofAddr)
 		if err != nil {
-			log.Fatalf("Failed to start pprof server: %v", err)
+			fatalf("Failed to start pprof server: %v", err)
 		}
 		defer func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -540,7 +540,7 @@ func main() {
 
 	// Start production server
 	if err := prodServer.Start(); err != nil {
-		log.Fatalf("Failed to start production server: %v", err)
+		fatalf("Failed to start production server: %v", err)
 	}
 
 	// Print startup information
@@ -569,7 +569,7 @@ func main() {
 	// operators notice instead of treating it as a clean shutdown.
 	if err := db.Close(); err != nil {
 		log.Printf("ERROR: database close error: %v", err)
-		log.Println("Server stopped with errors.")
+		errorf("Server stopped with errors.")
 		os.Exit(1)
 	}
 
@@ -599,7 +599,9 @@ func configureServerLogging(format cblogger.Format, output io.Writer) *cblogger.
 	cblogger.SetGlobalLogger(base.WithComponent("global"))
 	log.SetFlags(0)
 	log.SetPrefix("")
-	log.SetOutput(base.WithComponent("stdlib").Writer())
+	stdlib := base.WithComponent("stdlib")
+	log.SetOutput(stdlib.Writer())
+	stdlibLogger.Store(stdlib)
 	return base.WithComponent("server")
 }
 
@@ -1088,7 +1090,7 @@ func (w *WireServerComponent) Start(ctx context.Context) error {
 
 	go func() {
 		if err := w.server.ListenOnListener(listener); err != nil {
-			log.Printf("Wire server error: %v", err)
+			errorf("Wire server error: %v", err)
 		}
 	}()
 	return nil
