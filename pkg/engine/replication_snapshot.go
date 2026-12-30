@@ -437,6 +437,11 @@ func (db *DB) reloadSnapshotStateLocked() error {
 		db.txnMgr.Stop()
 	}
 
+	if db.catalog != nil {
+		// The old catalog's transactions may still end: their trees'
+		// pages belong to the discarded pool (catalog_dropped_tree_pages.go).
+		db.catalog.StopTreeReclaim()
+	}
 	db.catalog = catalog.New(db.rootTree, db.pool, db.wal)
 	if prefix := db.path + ".spill-"; db.path != "" && db.path != ":memory:" {
 		db.catalog.SetScratchPrefix(prefix)

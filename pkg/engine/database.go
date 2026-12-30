@@ -513,6 +513,7 @@ func (db *DB) rollbackExplicitTransaction() error {
 }
 
 func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (Result, error) {
+	defer db.enterTreeReader().leave() // dropped trees keep their pages meanwhile (tree_readers.go)
 	if db.wal != nil || !rowLockingStatement(stmt) || takesRowLocks(ctx) || db.catalog.IsTransactionActive() {
 		return db.executeStatement(ctx, sqlText, stmt, args)
 	}
@@ -1495,6 +1496,7 @@ func (db *DB) executeStatement(ctx context.Context, sqlText string, stmt query.S
 // executions pass "".
 
 func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (rows *Rows, err error) {
+	defer db.enterTreeReader().leave() // dropped trees keep their pages meanwhile (tree_readers.go)
 	defer func(n int64) {
 		if db.failOnStorageFault(n, &err); err != nil {
 			rows = nil

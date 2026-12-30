@@ -538,6 +538,9 @@ type undoEntry struct {
 	indexChanges []indexUndoEntry
 	// A deferred drop needs an FK coverage check at commit.
 	deferredIndexCheck bool
+	// freesTrees: a DROP TABLE/INDEX entry whose trees are freed once the
+	// transaction commits (catalog_dropped_tree_pages.go).
+	freesTrees bool
 	// DDL undo fields
 	temporaryOwner *TableDef                  // Original temporary table, even across renames and name reuse
 	tableDef       *TableDef                  // For undoDropTable: original table definition
@@ -603,9 +606,15 @@ type catalogTxnState struct {
 	replOps       []replOp
 	// directWAL: a write applied to a tree before COMMIT logged a WAL record
 	// under txnID (appendDirectWAL), which then needs its own commit record.
-	directWAL       bool
-	txnID           uint64
-	txnActive       bool
+	directWAL bool
+	txnID     uint64
+	txnActive bool
+	// treeReader: the transaction counts as a reader of the catalog's
+	// trees in phase treePhase from BEGIN until putTxnState
+	// (catalog_dropped_tree_pages.go).
+	treeReader      bool
+	treePhase       uint32
+	dropsTrees      bool // undoLog may hold an entry with freesTrees
 	undoLog         []undoEntry
 	savepoints      []savepointEntry
 	managerTxn      interface{}                   // *txn.Transaction when txnManager bridge is active
@@ -767,6 +776,9 @@ type PendingIndexUpdate struct {
 
 // Catalog manages database schema metadata
 type Catalog struct {
+	// treeReclaim frees dropped tables' and indexes' pages once no reader
+	// may hold their trees (catalog_dropped_tree_pages.go).
+	treeReclaim treeReclaimer
 	// replCapture makes transactions record their tree writes for
 	// row-based replication (SetReplicationCapture); committedRepl holds
 	// each goroutine's last committed record until the engine takes it.

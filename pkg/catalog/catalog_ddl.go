@@ -1184,6 +1184,7 @@ func (c *Catalog) DropTable(stmt *query.DropTableStmt) (err error) {
 			rlsPolicies:        tableRLSPolicies,
 			rlsTableName:       stmt.Table,
 			rlsTableWasEnabled: tableRLSWasEnabled,
+			freesTrees:         true,
 		}
 		for idxName, idxDef := range tableIndexes {
 			entry.tableIndexes[idxName] = idxDef
@@ -1195,10 +1196,18 @@ func (c *Catalog) DropTable(stmt *query.DropTableStmt) (err error) {
 	}
 
 	// A temporary table's pages go back to the free list at once
-	// (discardTemporaryTreesLocked); other dropped trees are reclaimed
-	// at the next open.
+	// (discardTemporaryTreesLocked); other dropped trees once no reader
+	// may hold them: at COMMIT of the DROP's transaction (its undo entry
+	// keeps them until then), or now outside one
+	// (catalog_dropped_tree_pages.go).
 	if tableDef != nil && tableDef.Temporary {
 		defer c.discardTemporaryTreesLocked(tableDef, c.tableTrees[stmt.Table], tableIdxTrees)
+	} else if exists && !c.isCurrentTxnActive() {
+		dropped := []btree.TreeStore{c.tableTrees[stmt.Table]}
+		for _, t := range tableIdxTrees {
+			dropped = append(dropped, t)
+		}
+		defer c.reclaimDroppedTrees(dropped...)
 	}
 
 	// Clean up table data B-tree

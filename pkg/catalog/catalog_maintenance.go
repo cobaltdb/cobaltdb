@@ -1289,6 +1289,7 @@ func (c *Catalog) LoadData(dir string) error {
 // VacuumTable it reads the trees under the catalog lock and vacuums them
 // without it: rows are deleted in place, each under its commit lock.
 func (c *Catalog) Vacuum(retentionHorizon time.Duration) error {
+	defer c.ExitTreeReader(c.EnterTreeReader()) // trees read without c.mu (catalog_dropped_tree_pages.go)
 	c.mu.RLock()
 	trees := make(map[string]btree.TreeStore, len(c.tableTrees))
 	for name, tree := range c.tableTrees {
@@ -1321,6 +1322,7 @@ func (c *Catalog) Vacuum(retentionHorizon time.Duration) error {
 // a commit holds its commit locks and waits for forUpdateMu, which column
 // DDL holds while it waits for c.mu.
 func (c *Catalog) VacuumTable(tableName string, retentionHorizon time.Duration) error {
+	defer c.ExitTreeReader(c.EnterTreeReader()) // trees read without c.mu (catalog_dropped_tree_pages.go)
 	c.mu.RLock()
 	table, err := c.getTableLocked(tableName)
 	if err != nil {
@@ -1527,6 +1529,7 @@ func (c *Catalog) CountDeadTuples() { c.CountDeadTuplesUntil(nil) }
 // CountDeadTuplesUntil is CountDeadTuples stopping early once stop reports
 // true (the database is closing).
 func (c *Catalog) CountDeadTuplesUntil(stop func() bool) {
+	defer c.ExitTreeReader(c.EnterTreeReader()) // trees read without c.mu (catalog_dropped_tree_pages.go)
 	// The trees are read without the catalog lock (a long read lock froze
 	// every statement behind a queued DDL) and a batch at a time
 	// (ScanUnordered: a full Scan copied each table into memory).
@@ -1657,6 +1660,7 @@ func (c *Catalog) ListTablesNeedingVacuum(threshold float64) []string {
 // stats write is silently skipped — this is safe because a dropped table's stats
 // are irrelevant.
 func (c *Catalog) Analyze(tableName string) error {
+	defer c.ExitTreeReader(c.EnterTreeReader()) // trees read without c.mu (catalog_dropped_tree_pages.go)
 	// Phase 1: acquire catalog lock to read table/tree reference.
 	c.mu.Lock()
 	table, err := c.getTableLocked(tableName)

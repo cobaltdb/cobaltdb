@@ -4033,9 +4033,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   before growing the file: a tree releases the overflow/directory pages a
   successful flush stopped referencing (`releaseUnusedPagesLocked`), and on
   open `DB.reclaimUnreferencedPages` frees every page no loaded tree
-  references (`Catalog.ReferencedPages`). Pages of tables/indexes dropped in
-  a running database (temporary tables aside) are only reclaimed on the next open: the DROP may still
-  be rolled back and other transactions may hold the tree. The file never
+  references (`Catalog.ReferencedPages`). A committed DROP TABLE/INDEX
+  frees its paged trees once every statement and transaction that may
+  still hold them has ended (`catalog_dropped_tree_pages.go`: readers
+  counted in two phases, `EnterTreeReader`/`ExitTreeReader`; the engine
+  counts every `Exec`/`Query`/`execute`/`query` (`tree_readers.go`),
+  catalog transactions count from BEGIN to `putTxnState`, and catalog
+  code that reads trees without c.mu outside a statement (VACUUM,
+  ANALYZE, the tombstone count) counts itself: a new such path must too).
+  A DROP in a transaction queues them at COMMIT from its undo entry
+  (`undoEntry.freesTrees`; a rename's undoDropIndex keeps a live tree);
+  temporary tables are freed at DROP. The file never
   shrinks. Reusing a page before the next checkpoint is crash-safe because
   the rollback journal restores the last consistent image.
 - **VACUUM deletes in place** — it removes expired tombstones from the

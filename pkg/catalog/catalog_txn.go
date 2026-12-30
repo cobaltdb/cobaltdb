@@ -385,6 +385,11 @@ func (c *Catalog) getTxnState() *catalogTxnState {
 func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	c.releaseRowLocks(ts)
 	c.leaveLockHolders(ts)
+	if ts.treeReader {
+		ts.treeReader = false
+		c.treeReclaim.leave(ts.treePhase)
+	}
+	ts.dropsTrees = false
 	ts.stmt = statementMark{}
 	ts.shareLocking = false
 	ts.gapTxn = false
@@ -517,6 +522,7 @@ func (c *Catalog) appendUndoEntry(entry undoEntry) {
 	}
 
 	if ts := c.getCurrentTxn(); ts != nil {
+		ts.dropsTrees = ts.dropsTrees || entry.freesTrees
 		ts.undoLog = append(ts.undoLog, entry)
 		return
 	}
@@ -572,6 +578,7 @@ func (c *Catalog) beginTransactionLocked(txnID uint64, managerTxn interface{}) {
 	cs := c.getTxnState()
 	cs.txnID = txnID
 	cs.txnActive = true
+	cs.treePhase, cs.treeReader = c.treeReclaim.enter(), true
 	cs.managerTxn = managerTxn
 	cs.replCapturing = c.replCapture.Load() && !c.replicationCaptureSuspended()
 	// Register goroutine-local txn state so concurrent writers (including autocommit)
@@ -968,11 +975,17 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 		}
 	}
 
+	// The commit is applied: the trees its DROPs removed are freed once
+	// no reader may hold them (catalog_dropped_tree_pages.go).
 	if ts == nil {
+		c.reclaimDroppedTreesOf(c.undoLog)
 		c.undoLog = nil
 		c.savepoints = nil
 	}
 	if ts != nil {
+		if ts.dropsTrees { // a scan of a large DML undo log otherwise
+			c.reclaimDroppedTreesOf(ts.undoLog)
+		}
 		ts.txnActive = false
 		if ts.replCapturing {
 			c.stashCommittedReplication(ts)

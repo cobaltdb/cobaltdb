@@ -556,6 +556,9 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 			db.recordRecoveredPanic("Exec", r, stack)
 		}
 	}()
+	// Trees dropped while the statement runs keep their pages until it
+	// ends (tree_readers.go).
+	defer db.enterTreeReader().leave()
 
 	runCtx, stmt, start, release, execErr := db.runStatement(ctx, "Exec", sql, args...)
 	if execErr != nil {
@@ -684,6 +687,9 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 			db.recordRecoveredPanic("Query", r, stack)
 		}
 	}()
+	// Trees dropped while the statement runs keep their pages until it
+	// ends (tree_readers.go).
+	defer db.enterTreeReader().leave()
 
 	runCtx, stmt, start, release, execErr := db.runStatement(ctx, "Query", sql, args...)
 	if execErr != nil {

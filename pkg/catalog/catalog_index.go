@@ -1439,7 +1439,10 @@ func (c *Catalog) dropIndexLocked(name string, idx *IndexDef, deferCheck bool) e
 			indexDef:           idx,
 			indexTree:          c.indexTrees[name],
 			deferredIndexCheck: deferCheck,
+			freesTrees:         true,
 		})
+	} else {
+		c.reclaimDroppedTrees(c.indexTrees[name])
 	}
 	delete(c.indexes, name)
 	delete(c.indexTrees, name)

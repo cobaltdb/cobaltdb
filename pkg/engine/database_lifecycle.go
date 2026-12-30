@@ -1546,6 +1546,11 @@ func (db *DB) Close() error {
 	}
 
 	db.closed.Store(true)
+	if db.catalog != nil {
+		// Transactions left open end after the pool closes; their
+		// dropped trees are freed by the next open.
+		db.catalog.StopTreeReclaim()
+	}
 
 	// Signal shutdown — must share shutdownOnce with Shutdown so that
 	// Close→Shutdown (either order, or concurrent) closes the channel exactly once.
