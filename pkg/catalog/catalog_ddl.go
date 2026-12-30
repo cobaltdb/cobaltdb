@@ -1083,6 +1083,19 @@ func (c *Catalog) DropTable(stmt *query.DropTableStmt) (err error) {
 	tableDef, exists := c.tables[stmt.Table]
 	tableIndexes := make(map[string]*IndexDef)
 	tableIdxTrees := make(map[string]btree.TreeStore)
+	// A partitioned table's rows live in its partitions' trees, which
+	// leave the catalog with it (they stayed in tableTrees until a
+	// restart: flushed by every checkpoint, scanned by VACUUM, their
+	// pages never freed).
+	var partTrees map[string]btree.TreeStore
+	if exists && tableDef.Partition != nil {
+		partTrees = make(map[string]btree.TreeStore)
+		for _, name := range tableDef.getPartitionTreeNames() {
+			if tree := c.tableTrees[name]; tree != nil && name != stmt.Table {
+				partTrees[name] = tree
+			}
+		}
+	}
 	var tableRLSPolicies []*security.Policy
 	tableRLSWasEnabled := false
 	if exists {
@@ -1185,6 +1198,7 @@ func (c *Catalog) DropTable(stmt *query.DropTableStmt) (err error) {
 			rlsTableName:       stmt.Table,
 			rlsTableWasEnabled: tableRLSWasEnabled,
 			freesTrees:         true,
+			partTrees:          partTrees,
 		}
 		for idxName, idxDef := range tableIndexes {
 			entry.tableIndexes[idxName] = idxDef
@@ -1207,11 +1221,17 @@ func (c *Catalog) DropTable(stmt *query.DropTableStmt) (err error) {
 		for _, t := range tableIdxTrees {
 			dropped = append(dropped, t)
 		}
+		for _, t := range partTrees {
+			dropped = append(dropped, t)
+		}
 		defer c.reclaimDroppedTrees(dropped...)
 	}
 
 	// Clean up table data B-tree
 	delete(c.tableTrees, stmt.Table)
+	for name := range partTrees {
+		delete(c.tableTrees, name)
+	}
 
 	// Clean up indexes associated with this table
 	if tableDef != nil {

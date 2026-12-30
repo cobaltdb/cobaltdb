@@ -140,6 +140,40 @@ func TestDroppedTablesFreeTheirPages(t *testing.T) {
 	if got := catalog.DroppedTreesReclaimed() - before; got != 1 {
 		t.Fatalf("a committed DROP of a table without indexes freed %d trees", got)
 	}
+
+	// A partitioned table's partition trees leave the catalog with it:
+	// restored by a rollback, freed by a committed DROP.
+	exec("CREATE TABLE pt (id INT PRIMARY KEY, v INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (100), PARTITION p1 VALUES LESS THAN MAXVALUE)")
+	exec("INSERT INTO pt SELECT id, id FROM src")
+	if tx, err = db.Begin(bg); err != nil {
+		t.Fatal(err)
+	}
+	txExec(tx, "DROP TABLE pt")
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var n, sum int64
+	rows, err := db.Query(ctx, "SELECT COUNT(*), SUM(v) FROM pt WHERE id >= 100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		if err := rows.Scan(&n, &sum); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows.Close()
+	if n != 200 || sum != (100+299)*200/2 {
+		t.Fatalf("pt after a rolled-back DROP: %d rows summing to %d", n, sum)
+	}
+	before = catalog.DroppedTreesReclaimed()
+	exec("DROP TABLE pt")
+	if got := catalog.DroppedTreesReclaimed() - before; got != 3 {
+		t.Fatalf("DROP of a table with two partitions freed %d trees, want its own and both partitions'", got)
+	}
+	if names := db.catalog.TableTreeNamesWithPrefix("pt:"); len(names) != 0 {
+		t.Fatalf("partition trees still in the catalog after DROP: %v", names)
+	}
 }
 
 // A streamed SELECT reads the table's pages while it sends its rows; a

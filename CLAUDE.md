@@ -4042,7 +4042,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   code that reads trees without c.mu outside a statement (VACUUM,
   ANALYZE, the tombstone count) counts itself: a new such path must too).
   A DROP in a transaction queues them at COMMIT from its undo entry
-  (`undoEntry.freesTrees`; a rename's undoDropIndex keeps a live tree);
+  (`undoEntry.freesTrees`; a rename's undoDropIndex keeps a live tree;
+  a partitioned table's partition trees leave `tableTrees` with it,
+  `undoEntry.partTrees`, as they do when its CREATE is rolled back);
   temporary tables are freed at DROP. The file never
   shrinks. Reusing a page before the next checkpoint is crash-safe because
   the rollback journal restores the last consistent image.

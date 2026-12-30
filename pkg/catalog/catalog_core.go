@@ -548,6 +548,7 @@ type undoEntry struct {
 	newKeyTree     btree.TreeStore            // undoUpdate: the partition tree the row moved to (nil: tableTree)
 	tableIndexes   map[string]*IndexDef       // For undoDropTable: indexes
 	tableIdxTrees  map[string]btree.TreeStore // For undoDropTable: index B-trees
+	partTrees      map[string]btree.TreeStore // For undoDropTable: a partitioned table's partition trees
 	indexDef       *IndexDef                  // For undoDropIndex: original index definition
 	indexTree      btree.TreeStore            // For undoDropIndex: original index B-tree
 	indexName      string                     // For undoCreateIndex: index name to drop

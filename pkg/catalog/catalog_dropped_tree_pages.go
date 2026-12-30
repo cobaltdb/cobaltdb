@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -198,6 +199,11 @@ func droppedTreesOf(log []undoEntry) []*btree.BTree {
 					trees = append(trees, t)
 				}
 			}
+			for _, pt := range e.partTrees {
+				if t := reclaimableTree(pt); t != nil {
+					trees = append(trees, t)
+				}
+			}
 		case undoDropIndex:
 			if t := reclaimableTree(e.indexTree); t != nil {
 				trees = append(trees, t)
@@ -223,4 +229,18 @@ func (c *Catalog) reclaimDroppedTrees(trees ...btree.TreeStore) {
 		}
 	}
 	c.treeReclaim.queue(list)
+}
+
+// TableTreeNamesWithPrefix lists the catalog's table trees whose names
+// start with prefix, such as a table's partition trees "t:" (tests).
+func (c *Catalog) TableTreeNamesWithPrefix(prefix string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	var names []string
+	for name := range c.tableTrees {
+		if strings.HasPrefix(name, prefix) {
+			names = append(names, name)
+		}
+	}
+	return names
 }

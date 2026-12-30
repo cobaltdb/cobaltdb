@@ -1801,6 +1801,11 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 }
 
 func (c *Catalog) undoCreateTableEntry(entry undoEntry, errorPrefix string) error {
+	if td := c.tables[entry.tableName]; td != nil && td.Partition != nil {
+		for _, name := range td.getPartitionTreeNames() {
+			delete(c.tableTrees, name)
+		}
+	}
 	delete(c.tables, entry.tableName)
 	delete(c.tableTrees, entry.tableName)
 	delete(c.stats, entry.tableName)
@@ -1825,6 +1830,9 @@ func (c *Catalog) undoDropTableEntry(entry undoEntry, errorPrefix string) error 
 	}
 	if entry.tableTree != nil {
 		c.tableTrees[entry.tableName] = entry.tableTree
+	}
+	for name, tree := range entry.partTrees {
+		c.tableTrees[name] = tree
 	}
 	for idxName, idxDef := range entry.tableIndexes {
 		c.indexes[idxName] = idxDef
