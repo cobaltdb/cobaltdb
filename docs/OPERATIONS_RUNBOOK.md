@@ -293,11 +293,13 @@ SHOW REPLICA STATUS;
 
 - Configuration and applied GTID progress persist atomically to `replica.json`
   (`0600`) in the data directory and auto-resume on server restart.
-- `SOURCE_SSL=1` is rejected explicitly (`1210`) rather than silently
-  downgrading to cleartext; tunnel over a private network or TLS proxy until
-  native inbound TLS is enabled.
+- `SOURCE_SSL=1` upgrades the inbound replication connection to TLS 1.2+ via
+  MySQL `SSLRequest` (`CLIENT_SSL`), with optional `SOURCE_SSL_CA='...'` and
+  `SOURCE_SSL_VERIFY_SERVER_CERT=1`; if the primary does not advertise
+  `CLIENT_SSL`, replication fails rather than downgrading to cleartext.
 - For offline/one-shot replay or CLI sync, use `cobaltdb-cli binlog-apply` or
-  `cobaltdb-cli binlog-sync`.
+  `cobaltdb-cli binlog-sync` (and `-encryption-key-file` /
+  `COBALTDB_ENCRYPTION_KEY_FILE` when opening encrypted databases).
 
 ## Known Operational Constraints
 

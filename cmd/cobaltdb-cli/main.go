@@ -34,6 +34,7 @@ var (
 	flagBackupDir            string
 	flagBackupEncrypt        bool
 	flagBackupKeyFile        string
+	flagEncryptionKeyFile    string
 	flagVersion              bool
 )
 
@@ -69,6 +70,7 @@ func init() {
 	flag.StringVar(&flagBackupDir, "backup-dir", "", "Backup directory for backup subcommands")
 	flag.BoolVar(&flagBackupEncrypt, "backup-encrypt", false, "Encrypt backups with AES-256-GCM (requires -backup-key-file)")
 	flag.StringVar(&flagBackupKeyFile, "backup-key-file", "", "Path to 256-bit backup encryption key file")
+	flag.StringVar(&flagEncryptionKeyFile, "encryption-key-file", "", "Path to 256-bit database encryption-at-rest key file (raw 32 bytes or 64 hex chars; env: COBALTDB_ENCRYPTION_KEY_FILE)")
 	flag.BoolVar(&flagVersion, "version", false, "Print version and exit")
 }
 
@@ -221,6 +223,18 @@ func openDB(path string, inMemory bool) *engine.DB {
 		opts.Backup.KeyFile = flagBackupKeyFile
 	} else if flagBackupKeyFile != "" {
 		opts.Backup.KeyFile = flagBackupKeyFile
+	}
+	encKeyPath := strings.TrimSpace(flagEncryptionKeyFile)
+	if encKeyPath == "" {
+		encKeyPath = strings.TrimSpace(os.Getenv("COBALTDB_ENCRYPTION_KEY_FILE"))
+	}
+	if encKeyPath != "" {
+		key, err := loadEncryptionKeyFile(encKeyPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error loading encryption key file: %v\n", err)
+			os.Exit(1)
+		}
+		opts.Security.EncryptionKey = key
 	}
 	db, err := engine.Open(path, opts)
 	if err != nil {

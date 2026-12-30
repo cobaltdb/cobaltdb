@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha1" // #nosec G505 -- MySQL mysql_native_password protocol requires SHA-1.
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
@@ -22,6 +23,11 @@ type ReplicaClientConfig struct {
 	Hostname      string
 	ExecutedGTIDs *GTIDSet
 	DialTimeout   time.Duration
+	// TLSConfig, when non-nil, upgrades the MySQL wire connection via
+	// SSLRequest (CLIENT_SSL) before authentication. If the source server
+	// does not advertise CLIENT_SSL, PullBinlogGTID fails rather than
+	// downgrading to cleartext.
+	TLSConfig *tls.Config
 }
 
 // PullBinlogGTID connects to a MySQL/CobaltDB primary over TCP, authenticates,
@@ -50,7 +56,8 @@ func PullBinlogGTID(ctx context.Context, cfg ReplicaClientConfig, onEvent func(E
 		_ = conn.SetDeadline(deadline)
 	}
 
-	if err := mysqlReplicaHandshake(conn, cfg.Username, cfg.Password); err != nil {
+	conn, err = mysqlReplicaHandshake(ctx, conn, cfg.Username, cfg.Password, cfg.TLSConfig)
+	if err != nil {
 		return fmt.Errorf("handshake with %s: %w", cfg.Address, err)
 	}
 
@@ -140,30 +147,31 @@ func SyncFromSource(ctx context.Context, cfg ReplicaClientConfig, applier *Appli
 	})
 }
 
-func mysqlReplicaHandshake(conn net.Conn, username, password string) error {
+func mysqlReplicaHandshake(ctx context.Context, conn net.Conn, username, password string, tlsCfg *tls.Config) (net.Conn, error) {
 	pkt, seq, err := readMySQLPacket(conn)
 	if err != nil {
-		return err
+		return conn, err
 	}
 	if len(pkt) < 15 || pkt[0] == 0xff {
-		return fmt.Errorf("invalid server greeting: %s", parseMySQLError(pkt))
+		return conn, fmt.Errorf("invalid server greeting: %s", parseMySQLError(pkt))
 	}
 	// Skip protocol version (1) + NUL-terminated server version.
 	pos := 1
 	nul := bytes.IndexByte(pkt[pos:], 0)
 	if nul < 0 {
-		return fmt.Errorf("malformed greeting: missing version NUL")
+		return conn, fmt.Errorf("malformed greeting: missing version NUL")
 	}
 	pos += nul + 1 + 4 // connection_id (4)
 	if pos+8+1+2+1+2+2+1+10 > len(pkt) {
-		return fmt.Errorf("truncated greeting")
+		return conn, fmt.Errorf("truncated greeting")
 	}
 	scramble := append([]byte(nil), pkt[pos:pos+8]...)
 	pos += 8 + 1 // filler
-	pos += 2     // cap low
-	pos += 1     // charset
-	pos += 2     // status
-	pos += 2     // cap high
+	serverCapLow := binary.LittleEndian.Uint16(pkt[pos : pos+2])
+	pos += 2 // cap low
+	pos += 1 // charset
+	pos += 2 // status
+	pos += 2 // cap high
 	authLen := int(pkt[pos])
 	pos++
 	pos += 10 // reserved
@@ -188,9 +196,34 @@ func mysqlReplicaHandshake(conn net.Conn, username, password string) error {
 		}
 	}
 
-	authResp := computeAuthResponse(plugin, password, scramble)
 	// Client capabilities: CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH
-	const clientCaps uint32 = 0x00000200 | 0x00008000 | 0x00080000
+	const (
+		mysqlClientSSL uint32 = 0x00000800
+		baseClientCaps uint32 = 0x00000200 | 0x00008000 | 0x00080000
+	)
+	clientCaps := baseClientCaps
+	if tlsCfg != nil {
+		if serverCapLow&uint16(mysqlClientSSL) == 0 {
+			return conn, fmt.Errorf("source server does not support TLS (CLIENT_SSL not advertised)")
+		}
+		clientCaps |= mysqlClientSSL
+		var sslReq bytes.Buffer
+		_ = binary.Write(&sslReq, binary.LittleEndian, clientCaps)
+		_ = binary.Write(&sslReq, binary.LittleEndian, uint32(16<<20)) // max packet size
+		sslReq.WriteByte(45)                                           // utf8mb4
+		sslReq.Write(make([]byte, 23))                                 // reserved
+		seq++
+		if err := writeMySQLPacket(conn, seq, sslReq.Bytes()); err != nil {
+			return conn, fmt.Errorf("send SSLRequest: %w", err)
+		}
+		tlsConn := tls.Client(conn, tlsCfg.Clone())
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			return conn, fmt.Errorf("TLS handshake: %w", err)
+		}
+		conn = tlsConn
+	}
+
+	authResp := computeAuthResponse(plugin, password, scramble)
 	var resp bytes.Buffer
 	_ = binary.Write(&resp, binary.LittleEndian, clientCaps)
 	_ = binary.Write(&resp, binary.LittleEndian, uint32(16<<20)) // max packet size
@@ -204,22 +237,22 @@ func mysqlReplicaHandshake(conn net.Conn, username, password string) error {
 	resp.WriteByte(0)
 
 	if err := writeMySQLPacket(conn, seq+1, resp.Bytes()); err != nil {
-		return err
+		return conn, err
 	}
 
 	for {
 		reply, rseq, err := readMySQLPacket(conn)
 		if err != nil {
-			return err
+			return conn, err
 		}
 		if len(reply) == 0 {
-			return fmt.Errorf("empty auth reply")
+			return conn, fmt.Errorf("empty auth reply")
 		}
 		switch reply[0] {
 		case 0x00:
-			return nil
+			return conn, nil
 		case 0xff:
-			return fmt.Errorf("auth failed: %s", parseMySQLError(reply))
+			return conn, fmt.Errorf("auth failed: %s", parseMySQLError(reply))
 		case 0x01: // caching_sha2_password auth more data
 			if len(reply) >= 2 && reply[1] == 0x03 {
 				// Fast auth succeeded; next packet is OK.
@@ -228,21 +261,21 @@ func mysqlReplicaHandshake(conn net.Conn, username, password string) error {
 			// Full auth requested (0x04): send cleartext password + NUL (loopback/TLS).
 			pw := append([]byte(password), 0)
 			if err := writeMySQLPacket(conn, rseq+1, pw); err != nil {
-				return err
+				return conn, err
 			}
 		case 0xfe: // AuthSwitchRequest
 			end := bytes.IndexByte(reply[1:], 0)
 			if end < 0 {
-				return fmt.Errorf("malformed AuthSwitchRequest")
+				return conn, fmt.Errorf("malformed AuthSwitchRequest")
 			}
 			newPlugin := string(reply[1 : 1+end])
 			newScramble := bytes.TrimRight(reply[1+end+1:], "\x00")
 			switched := computeAuthResponse(newPlugin, password, newScramble)
 			if err := writeMySQLPacket(conn, rseq+1, switched); err != nil {
-				return err
+				return conn, err
 			}
 		default:
-			return fmt.Errorf("unexpected auth packet header 0x%02x", reply[0])
+			return conn, fmt.Errorf("unexpected auth packet header 0x%02x", reply[0])
 		}
 	}
 }

@@ -216,15 +216,27 @@ func TestChangeReplicationSourceRejectsSilentSSLDowngrade(t *testing.T) {
 		return <-respCh
 	}
 
-	// SOURCE_SSL = 1 must be refused explicitly (no silent cleartext downgrade).
+	// SOURCE_SSL = 1 is now accepted as a valid TLS replication configuration,
+	// while invalid boolean values are rejected with 1210.
 	pkt := runSQL("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=3306, SOURCE_SSL=1")
-	if !strings.Contains(string(pkt), "SOURCE_SSL=1 is not yet supported") {
-		t.Fatalf("expected explicit refusal for SOURCE_SSL=1, got %q", pkt)
+	if len(pkt) == 0 || pkt[0] != 0x00 {
+		t.Fatalf("expected OK packet for SOURCE_SSL=1, got %q", pkt)
+	}
+	if !srv.getReplicaState().sourceSSL {
+		t.Fatal("expected replica state sourceSSL=true after SOURCE_SSL=1")
 	}
 
-	// SOURCE_SSL = 0 remains accepted.
+	pkt = runSQL("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=3306, SOURCE_SSL=maybe")
+	if !strings.Contains(string(pkt), "Invalid SOURCE_SSL value") {
+		t.Fatalf("expected 1210 invalid value for SOURCE_SSL=maybe, got %q", pkt)
+	}
+
+	// SOURCE_SSL = 0 disables TLS.
 	pkt = runSQL("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=3306, SOURCE_SSL=0")
 	if len(pkt) == 0 || pkt[0] != 0x00 {
 		t.Fatalf("expected OK packet for SOURCE_SSL=0, got %q", pkt)
+	}
+	if srv.getReplicaState().sourceSSL {
+		t.Fatal("expected replica state sourceSSL=false after SOURCE_SSL=0")
 	}
 }

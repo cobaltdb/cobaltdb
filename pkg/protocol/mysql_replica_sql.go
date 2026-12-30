@@ -2,6 +2,8 @@ package protocol
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,35 +20,41 @@ import (
 )
 
 type persistedReplicaState struct {
-	Configured   bool   `json:"configured"`
-	Host         string `json:"host"`
-	Port         int    `json:"port"`
-	User         string `json:"user"`
-	Password     string `json:"password,omitempty"`
-	AutoPosition bool   `json:"auto_position"`
-	ServerID     uint32 `json:"server_id"`
-	ConnectRetry int    `json:"connect_retry_sec,omitempty"`
-	ExecutedGTID string `json:"executed_gtid_set"`
-	Running      bool   `json:"running"`
+	Configured      bool   `json:"configured"`
+	Host            string `json:"host"`
+	Port            int    `json:"port"`
+	User            string `json:"user"`
+	Password        string `json:"password,omitempty"`
+	AutoPosition    bool   `json:"auto_position"`
+	ServerID        uint32 `json:"server_id"`
+	ConnectRetry    int    `json:"connect_retry_sec,omitempty"`
+	SourceSSL       bool   `json:"source_ssl,omitempty"`
+	SourceSSLCA     string `json:"source_ssl_ca,omitempty"`
+	SourceSSLVerify bool   `json:"source_ssl_verify,omitempty"`
+	ExecutedGTID    string `json:"executed_gtid_set"`
+	Running         bool   `json:"running"`
 }
 
 type replicaSQLState struct {
-	mu           sync.Mutex
-	statePath    string
-	configured   bool
-	host         string
-	port         int
-	user         string
-	password     string
-	autoPosition bool
-	serverID     uint32
-	connectRetry int // max backoff in seconds (default 5)
-	executed     *binlog.GTIDSet
-	running      bool
-	connected    bool
-	lastError    string
-	cancel       context.CancelFunc
-	done         chan struct{}
+	mu              sync.Mutex
+	statePath       string
+	configured      bool
+	host            string
+	port            int
+	user            string
+	password        string
+	autoPosition    bool
+	serverID        uint32
+	connectRetry    int // max backoff in seconds (default 5)
+	sourceSSL       bool
+	sourceSSLCA     string
+	sourceSSLVerify bool
+	executed        *binlog.GTIDSet
+	running         bool
+	connected       bool
+	lastError       string
+	cancel          context.CancelFunc
+	done            chan struct{}
 }
 
 func (s *MySQLServer) getReplicaState() *replicaSQLState {
@@ -110,6 +118,9 @@ func (s *MySQLServer) SetReplicaStatePath(path string) error {
 	r.autoPosition = ps.AutoPosition
 	r.serverID = ps.ServerID
 	r.connectRetry = ps.ConnectRetry
+	r.sourceSSL = ps.SourceSSL
+	r.sourceSSLCA = ps.SourceSSLCA
+	r.sourceSSLVerify = ps.SourceSSLVerify
 	r.executed = execSet
 	shouldResume := ps.Running && ps.Configured && ps.Host != "" && s.db != nil
 	r.mu.Unlock()
@@ -157,16 +168,19 @@ func (r *replicaSQLState) saveLocked() error {
 		return nil
 	}
 	ps := persistedReplicaState{
-		Configured:   r.configured,
-		Host:         r.host,
-		Port:         r.port,
-		User:         r.user,
-		Password:     r.password,
-		AutoPosition: r.autoPosition,
-		ServerID:     r.serverID,
-		ConnectRetry: r.connectRetry,
-		ExecutedGTID: r.executed.String(),
-		Running:      r.running,
+		Configured:      r.configured,
+		Host:            r.host,
+		Port:            r.port,
+		User:            r.user,
+		Password:        r.password,
+		AutoPosition:    r.autoPosition,
+		ServerID:        r.serverID,
+		ConnectRetry:    r.connectRetry,
+		SourceSSL:       r.sourceSSL,
+		SourceSSLCA:     r.sourceSSLCA,
+		SourceSSLVerify: r.sourceSSLVerify,
+		ExecutedGTID:    r.executed.String(),
+		Running:         r.running,
 	}
 	raw, err := json.MarshalIndent(ps, "", "  ") // #nosec G117 -- the replica state file keeps the source password, as MySQL's connection metadata repository does
 	if err != nil {
@@ -215,6 +229,39 @@ func (r *replicaSQLState) removeStateFileLocked() {
 	}
 }
 
+func (r *replicaSQLState) clientConfigLocked() (binlog.ReplicaClientConfig, error) {
+	cfg := binlog.ReplicaClientConfig{
+		Address:       net.JoinHostPort(r.host, strconv.Itoa(r.port)),
+		Username:      r.user,
+		Password:      r.password,
+		ServerID:      r.serverID,
+		ExecutedGTIDs: r.executed,
+	}
+	if r.sourceSSL {
+		tlsCfg := &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			ServerName: r.host,
+		}
+		if r.sourceSSLCA != "" {
+			pemBytes, err := os.ReadFile(r.sourceSSLCA) // #nosec G304 -- operator-configured CA path.
+			if err != nil {
+				return cfg, fmt.Errorf("read SOURCE_SSL_CA %q: %w", r.sourceSSLCA, err)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(pemBytes) {
+				return cfg, fmt.Errorf("parse SOURCE_SSL_CA %q: no valid PEM certificates", r.sourceSSLCA)
+			}
+			tlsCfg.RootCAs = pool
+		} else if !r.sourceSSLVerify {
+			// MySQL SOURCE_SSL=1 without SOURCE_SSL_VERIFY_SERVER_CERT=1 or CA
+			// encrypts transport without verifying the server certificate.
+			tlsCfg.InsecureSkipVerify = true // #nosec G402 -- explicit MySQL SOURCE_SSL=1 without SOURCE_SSL_VERIFY_SERVER_CERT=1.
+		}
+		cfg.TLSConfig = tlsCfg
+	}
+	return cfg, nil
+}
+
 func (r *replicaSQLState) startBackgroundLoop(db *engine.DB) {
 	r.mu.Lock()
 	if r.running {
@@ -237,14 +284,15 @@ func (r *replicaSQLState) startBackgroundLoop(db *engine.DB) {
 		syncOnce := func() bool {
 			r.mu.Lock()
 			prevGTID := r.executed.String()
-			pollCfg := binlog.ReplicaClientConfig{
-				Address:       net.JoinHostPort(r.host, strconv.Itoa(r.port)),
-				Username:      r.user,
-				Password:      r.password,
-				ServerID:      r.serverID,
-				ExecutedGTIDs: r.executed,
-			}
+			pollCfg, cfgErr := r.clientConfigLocked()
 			r.mu.Unlock()
+			if cfgErr != nil {
+				r.mu.Lock()
+				r.connected = false
+				r.lastError = cfgErr.Error()
+				r.mu.Unlock()
+				return false
+			}
 
 			stepCtx, stepCancel := context.WithTimeout(loopCtx, 5*time.Second)
 			nextSet, err := db.SyncFromMySQLSource(stepCtx, pollCfg)
@@ -399,9 +447,20 @@ func (c *MySQLClient) handleChangeReplicationSource(sql string) error {
 		case "SOURCE_SSL", "MASTER_SSL":
 			switch strings.ToLower(strings.TrimSpace(v)) {
 			case "0", "false", "off":
-				// Cleartext explicitly requested; allowed.
+				r.sourceSSL = false
 			case "1", "true", "on":
-				return c.sendErrorPacket(1210, "SOURCE_SSL=1 is not yet supported by CobaltDB inbound replication; refusing to downgrade to cleartext")
+				r.sourceSSL = true
+			default:
+				return c.sendErrorPacket(1210, fmt.Sprintf("Invalid %s value: %q", k, v))
+			}
+		case "SOURCE_SSL_CA", "MASTER_SSL_CA":
+			r.sourceSSLCA = v
+		case "SOURCE_SSL_VERIFY_SERVER_CERT", "MASTER_SSL_VERIFY_SERVER_CERT":
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "0", "false", "off":
+				r.sourceSSLVerify = false
+			case "1", "true", "on":
+				r.sourceSSLVerify = true
 			default:
 				return c.sendErrorPacket(1210, fmt.Sprintf("Invalid %s value: %q", k, v))
 			}
@@ -432,14 +491,11 @@ func (c *MySQLClient) handleStartReplica() error {
 		r.mu.Unlock()
 		return c.sendOKPacket(0, 0)
 	}
-	cfg := binlog.ReplicaClientConfig{
-		Address:       net.JoinHostPort(r.host, strconv.Itoa(r.port)),
-		Username:      r.user,
-		Password:      r.password,
-		ServerID:      r.serverID,
-		ExecutedGTIDs: r.executed,
-	}
+	cfg, err := r.clientConfigLocked()
 	r.mu.Unlock()
+	if err != nil {
+		return c.sendErrorPacket(1236, fmt.Sprintf("replica TLS config: %v", err))
+	}
 
 	db := c.engineDB()
 	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -151,18 +151,26 @@ func TestHardeningE2EOverMySQLWire(t *testing.T) {
 		}
 	})
 
-	// 4. CHANGE REPLICATION SOURCE TO ... SOURCE_SSL=1 explicit refusal (1210).
-	t.Run("ChangeReplicationSourceRejectsSSL1", func(t *testing.T) {
+	// 4. CHANGE REPLICATION SOURCE TO ... SOURCE_SSL=1 refuses cleartext downgrade when primary lacks TLS.
+	t.Run("ChangeReplicationSourceSSL1RefusesNonTLSPrimary", func(t *testing.T) {
 		adminDB, err := sql.Open("mysql", fmt.Sprintf("admin:Admin-Pass-123!@tcp(%s)/?allowNativePasswords=true&timeout=3s", srv.Addr()))
 		if err != nil {
 			t.Fatalf("sql.Open admin: %v", err)
 		}
 		defer adminDB.Close()
 
-		_, err = adminDB.ExecContext(ctx, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=3306, SOURCE_SSL=1")
-		var me *mysql.MySQLError
-		if !errors.As(err, &me) || me.Number != 1210 {
-			t.Fatalf("expected MySQL 1210 for SOURCE_SSL=1, got %v", err)
+		// Configure SOURCE_SSL=1 pointing at this non-TLS server.
+		host, portStr, _ := strings.Cut(srv.Addr().String(), ":")
+		if _, err := adminDB.ExecContext(ctx, fmt.Sprintf(
+			"CHANGE REPLICATION SOURCE TO SOURCE_HOST='%s', SOURCE_PORT=%s, SOURCE_USER='admin', SOURCE_PASSWORD='Admin-Pass-123!', SOURCE_SSL=1",
+			host, portStr,
+		)); err != nil {
+			t.Fatalf("CHANGE REPLICATION SOURCE TO SOURCE_SSL=1: %v", err)
+		}
+		// START REPLICA must fail because the target server does not advertise CLIENT_SSL.
+		_, err = adminDB.ExecContext(ctx, "START REPLICA")
+		if err == nil || !strings.Contains(err.Error(), "CLIENT_SSL") {
+			t.Fatalf("expected CLIENT_SSL refusal on START REPLICA against non-TLS primary, got %v", err)
 		}
 	})
 }
