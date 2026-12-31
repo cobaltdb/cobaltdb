@@ -1552,7 +1552,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   their undo keeps DROP COLUMN's dropped values
   (`droppedColumnValues`, `catalog_alter_drop_rows.go`, restoring only
   rows with one value fewer, so it is idempotent), MODIFY's old values at
-  the changed positions (`savedColumnValues`) and, for a moved column,
+  the changed positions (`savedColumnValues`; both by row key in a
+  `rowValueLog`, `catalog_row_value_log.go`: a packed buffer up to
+  `indexEntryMemBytes`, then a scratch tree, closed with the undo entry
+  like `pkRows`, `TestAlterUndoValuesSpill`) and, for a moved column,
   only the inverse permutation (`undoEntry.columnOrder`,
   `permuteRowColumns`, `catalog_alter_row_undo.go`); a failure before
   the definition changes puts the written rows back

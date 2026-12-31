@@ -220,13 +220,16 @@ func (c *Catalog) alterTableModifyColumnPhased(stmt *query.AlterTableStmt, p *co
 	// goes on, and their old values at the positions MODIFY changes are
 	// kept for the undo (savedColumnValues); until the definition
 	// changes, a failure puts them back.
-	saved := &savedColumnValues{n: len(table.Columns)}
+	saved := &savedColumnValues{n: len(table.Columns), log: c.newRowValueLog()}
 	var keys, vals [][]byte
 	changedRows := 0
-	rowsHandedOff := false
+	rowsHandedOff, valuesHandedOff := false, false
 	indexesRebuilt := false
 	defer func() {
-		if err != nil && !rowsHandedOff && len(saved.buf) > 0 {
+		if !valuesHandedOff {
+			defer saved.close()
+		}
+		if err != nil && !rowsHandedOff && !saved.empty() {
 			tree, _ := c.rowStoreLocked(table)
 			if rerr := saved.restore(tree); rerr != nil {
 				err = fmt.Errorf("%w; restoring rows failed: %v", err, rerr)
@@ -490,8 +493,8 @@ func (c *Catalog) alterTableModifyColumnPhased(stmt *query.AlterTableStmt, p *co
 					v = row[idx]
 				}
 			}
-			savedBefore := len(saved.buf)
-			if err := saved.add(key, values); err != nil {
+			packed, err := saved.pack(values)
+			if err != nil {
 				return fmt.Errorf("failed to keep row values during ALTER TABLE MODIFY: %w", err)
 			}
 			changed := !valuesIdentical(v, values[idx])
@@ -536,8 +539,10 @@ func (c *Catalog) alterTableModifyColumnPhased(stmt *query.AlterTableStmt, p *co
 				}
 			}
 			if !changed {
-				saved.buf = saved.buf[:savedBefore]
 				continue
+			}
+			if err := saved.keep(key, packed); err != nil {
+				return fmt.Errorf("failed to keep row values during ALTER TABLE MODIFY: %w", err)
 			}
 			newData, err := encodeVersionedRowFull(values, vrow.Version)
 			if err != nil {
@@ -595,6 +600,7 @@ func (c *Catalog) alterTableModifyColumnPhased(stmt *query.AlterTableStmt, p *co
 		}
 		if changedRows > 0 {
 			entry.savedValues = saved
+			valuesHandedOff = true
 		}
 		c.appendUndoEntry(entry)
 	}

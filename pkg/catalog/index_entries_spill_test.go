@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -218,6 +219,71 @@ func TestPrimaryKeyRowsSpill(t *testing.T) {
 	}
 	if got := treeContents(t, c, "dup"); got != dupBefore {
 		t.Fatalf("a failed ADD PRIMARY KEY changed the rows:\n%s", got)
+	}
+	if files, _ := os.ReadDir(dir); len(files) != 0 {
+		t.Fatalf("scratch files left: %v", files)
+	}
+}
+
+// TestAlterUndoValuesSpill pins the undo values of MODIFY and DROP COLUMN
+// in scratch trees (rowValueLog): a rollback puts every row back, a
+// MODIFY failing after its values spilled restores the rows it wrote, and
+// no scratch file is left.
+func TestAlterUndoValuesSpill(t *testing.T) {
+	// No GC: the runtime cleanup closing dropped logs must not hide a
+	// missing close.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	defer SetIndexEntryMemBytes(1)()
+	dir := t.TempDir()
+	c := newColumnDDLCatalog(t)
+	c.SetScratchPrefix(filepath.Join(dir, "x-"))
+	mustExec(t, c, "CREATE TABLE u (id INTEGER PRIMARY KEY, a INTEGER, s VARCHAR(10))")
+	for i := 0; i < 30; i++ {
+		var vals []string
+		for j := 1; j <= 100; j++ {
+			id := i*100 + j
+			vals = append(vals, fmt.Sprintf("(%d, %d, 's%d')", id, id%100, id))
+		}
+		mustExec(t, c, "INSERT INTO u VALUES "+strings.Join(vals, ", "))
+	}
+	mustExec(t, c, "DELETE FROM u WHERE id = 7") // a tombstone
+	mustExec(t, c, "INSERT INTO u VALUES (5000, 300, 'last')")
+	before := treeContents(t, c, "u")
+
+	c.BeginTransaction(1)
+	for _, step := range []string{
+		"ALTER TABLE u MODIFY COLUMN a VARCHAR(10)",
+		"ALTER TABLE u DROP COLUMN s",
+	} {
+		n := IndexEntrySpillCount()
+		if err := runColumnDDLStep(c, step); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if IndexEntrySpillCount() == n {
+			t.Fatalf("%s did not spill its undo values", step)
+		}
+	}
+	if err := c.RollbackTransaction(); err != nil {
+		t.Fatal(err)
+	}
+	if after := treeContents(t, c, "u"); after != before {
+		t.Fatal("ROLLBACK did not put the rows back as they were")
+	}
+	if files, _ := os.ReadDir(dir); len(files) != 0 {
+		t.Fatalf("scratch files left after ROLLBACK: %v", files)
+	}
+
+	// '300' does not fit VARCHAR(2): the last row fails after the others
+	// were rewritten (as text) and their old values spilled.
+	spills := IndexEntrySpillCount()
+	if err := runColumnDDLStep(c, "ALTER TABLE u MODIFY COLUMN a VARCHAR(2)"); err == nil {
+		t.Fatal("MODIFY to VARCHAR(2) of 300 succeeded")
+	}
+	if IndexEntrySpillCount() == spills {
+		t.Fatal("the failed MODIFY did not spill its undo values")
+	}
+	if after := treeContents(t, c, "u"); after != before {
+		t.Fatal("a failed MODIFY left rewritten rows")
 	}
 	if files, _ := os.ReadDir(dir); len(files) != 0 {
 		t.Fatalf("scratch files left: %v", files)

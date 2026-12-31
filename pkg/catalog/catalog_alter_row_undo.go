@@ -69,25 +69,33 @@ func readPackedValues(buf []byte, off, n int) ([]interface{}, int, error) {
 	return vrow.Data, off, nil
 }
 
-// savedColumnValues holds the key and old values at positions of the rows
-// a MODIFY rewrote, in scan order: uvarint key length, key, the values
-// (appendPackedValues).
+// savedColumnValues holds the old values at positions of the rows a
+// MODIFY rewrote (appendPackedValues), by row key in a rowValueLog.
 type savedColumnValues struct {
-	positions []int  // the positions saved
-	n         int    // the table's column count
-	buf       []byte // the entries
+	positions []int // the positions saved
+	n         int   // the table's column count
+	log       *rowValueLog
 }
 
-func (s *savedColumnValues) add(key []byte, row []interface{}) error {
+// pack encodes row's values at the saved positions, to keep with keep
+// once the row is known to change.
+func (s *savedColumnValues) pack(row []interface{}) ([]byte, error) {
 	vals := make([]interface{}, len(s.positions))
 	for i, p := range s.positions {
 		vals[i] = row[p]
 	}
-	s.buf = binary.AppendUvarint(s.buf, uint64(len(key)))
-	s.buf = append(s.buf, key...)
-	var err error
-	s.buf, err = appendPackedValues(s.buf, vals)
-	return err
+	return appendPackedValues(nil, vals)
+}
+
+func (s *savedColumnValues) keep(key, packed []byte) error { return s.log.add(key, packed) }
+
+// empty reports whether no row was kept.
+func (s *savedColumnValues) empty() bool { return s == nil || s.log.empty() }
+
+func (s *savedColumnValues) close() {
+	if s != nil {
+		s.log.close()
+	}
 }
 
 var errSavedValuesCorrupt = errors.New("saved column values are corrupt")
@@ -97,23 +105,15 @@ var errSavedValuesCorrupt = errors.New("saved column values are corrupt")
 // not reach yet is rewritten unchanged.
 func (s *savedColumnValues) restore(tree btree.TreeStore) error {
 	var keys, vals [][]byte
-	for off := 0; off < len(s.buf); {
-		kl, w := binary.Uvarint(s.buf[off:])
-		if w <= 0 || off+w+int(kl) > len(s.buf) {
-			return errSavedValuesCorrupt
-		}
-		off += w
-		key := s.buf[off : off+int(kl)]
-		off += int(kl)
-		saved, end, err := readPackedValues(s.buf, off, len(s.positions))
+	err := s.log.each(func(key, packed []byte) error {
+		saved, _, err := readPackedValues(packed, 0, len(s.positions))
 		if err != nil {
 			return err
 		}
-		off = end
 		cur, err := tree.Get(key)
 		if err != nil {
 			if errors.Is(err, btree.ErrKeyNotFound) {
-				continue
+				return nil
 			}
 			return fmt.Errorf("failed to read row to restore column values: %w", err)
 		}
@@ -128,7 +128,7 @@ func (s *savedColumnValues) restore(tree btree.TreeStore) error {
 		if err != nil {
 			return fmt.Errorf("failed to encode row to restore column values: %w", err)
 		}
-		keys = append(keys, key)
+		keys = append(keys, append([]byte(nil), key...))
 		vals = append(vals, data)
 		if len(keys) == addColumnChunk {
 			if err := putRows(tree, keys, vals); err != nil {
@@ -136,6 +136,10 @@ func (s *savedColumnValues) restore(tree btree.TreeStore) error {
 			}
 			keys, vals = nil, nil
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	return putRows(tree, keys, vals)
 }

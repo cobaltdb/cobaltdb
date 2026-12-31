@@ -2253,13 +2253,16 @@ func (c *Catalog) alterTableDropColumnPhased(stmt *query.AlterTableStmt, p *colu
 	// for the undo entry. Until the table definition changes, a failure
 	// puts the values back.
 	tree, exists := c.rowStoreLocked(table)
-	dropped := &droppedColumnValues{col: colIdx, n: originalColCount}
-	rowsHandedOff := false
+	dropped := &droppedColumnValues{col: colIdx, n: originalColCount, log: c.newRowValueLog()}
+	rowsHandedOff, valuesHandedOff := false, false
 	defer func() {
 		if err != nil && !rowsHandedOff && exists {
 			if rerr := dropped.restore(tree); rerr != nil {
 				err = fmt.Errorf("%w; restoring rows failed: %v", err, rerr)
 			}
+		}
+		if !valuesHandedOff {
+			dropped.close()
 		}
 	}()
 	if exists {
@@ -2314,6 +2317,7 @@ func (c *Catalog) alterTableDropColumnPhased(stmt *query.AlterTableStmt, p *colu
 	}
 	if undo != nil {
 		c.appendUndoEntry(*undo)
+		valuesHandedOff = true // the undo entry keeps the dropped values
 	}
 	// From here the undo entry (or, outside a transaction, the new
 	// definition) owns the rewritten rows.

@@ -18,65 +18,51 @@ import (
 // puts the value back into the row (the rewrite decodes and re-encodes
 // each row, so the restored row has the same values and version).
 
-// droppedColumnValues holds the keys and dropped values of the rows a
-// DROP COLUMN rewrote, in scan order: uvarint count of the row's values
-// before the drop, uvarint key length, key, the value
-// (appendPackedValues). The count tells a rewritten row (one value
-// fewer) from one the rewrite never wrote, so restoring is safe for any
-// prefix of the entries and idempotent.
+// droppedColumnValues holds the dropped values of the rows a DROP COLUMN
+// rewrote, by row key in a rowValueLog: uvarint count of the row's values
+// before the drop, the value (appendPackedValues). The count tells a
+// rewritten row (one value fewer) from one the rewrite never wrote, so
+// restoring is safe for any subset of the entries and idempotent.
 type droppedColumnValues struct {
-	col int    // the dropped column's position
-	n   int    // the table's column count before the drop
-	buf []byte // the entries
+	col int // the dropped column's position
+	n   int // the table's column count before the drop
+	log *rowValueLog
 }
 
 func (d *droppedColumnValues) add(key []byte, count int, v interface{}) error {
-	d.buf = binary.AppendUvarint(d.buf, uint64(count))
-	d.buf = binary.AppendUvarint(d.buf, uint64(len(key)))
-	d.buf = append(d.buf, key...)
-	var err error
-	d.buf, err = appendPackedValues(d.buf, []interface{}{v})
-	return err
+	val := binary.AppendUvarint(nil, uint64(count))
+	val, err := appendPackedValues(val, []interface{}{v})
+	if err != nil {
+		return err
+	}
+	return d.log.add(key, val)
+}
+
+func (d *droppedColumnValues) close() {
+	if d != nil {
+		d.log.close()
+	}
 }
 
 var errDroppedValuesCorrupt = errors.New("dropped column values are corrupt")
-
-// next reads the entry at off: the row's value count, its key, the
-// dropped value and the next offset.
-func (d *droppedColumnValues) next(off int) (count int, key []byte, v interface{}, end int, err error) {
-	cnt, w := binary.Uvarint(d.buf[off:])
-	if w <= 0 {
-		return 0, nil, nil, 0, errDroppedValuesCorrupt
-	}
-	off += w
-	kl, w := binary.Uvarint(d.buf[off:])
-	if w <= 0 || off+w+int(kl) > len(d.buf) {
-		return 0, nil, nil, 0, errDroppedValuesCorrupt
-	}
-	off += w
-	key = d.buf[off : off+int(kl)]
-	off += int(kl)
-	vals, end, err := readPackedValues(d.buf, off, 1)
-	if err != nil {
-		return 0, nil, nil, 0, errDroppedValuesCorrupt
-	}
-	return int(cnt), key, vals[0], end, nil
-}
 
 // restore puts the dropped value back into every row the rewrite wrote,
 // addColumnChunk rows at a time.
 func (d *droppedColumnValues) restore(tree btree.TreeStore) error {
 	var keys, vals [][]byte
-	for off := 0; off < len(d.buf); {
-		count, key, v, end, err := d.next(off)
-		if err != nil {
-			return err
+	err := d.log.each(func(key, val []byte) error {
+		cnt, w := binary.Uvarint(val)
+		if w <= 0 {
+			return errDroppedValuesCorrupt
 		}
-		off = end
+		vs, _, err := readPackedValues(val, w, 1)
+		if err != nil {
+			return errDroppedValuesCorrupt
+		}
 		cur, err := tree.Get(key)
 		if err != nil {
 			if errors.Is(err, btree.ErrKeyNotFound) {
-				continue
+				return nil
 			}
 			return fmt.Errorf("failed to read row to restore dropped column: %w", err)
 		}
@@ -84,18 +70,18 @@ func (d *droppedColumnValues) restore(tree btree.TreeStore) error {
 		if err != nil {
 			return fmt.Errorf("failed to decode row to restore dropped column: %w", err)
 		}
-		if len(vrow.Data) != count-1 {
-			continue // not rewritten (or restored already)
+		if len(vrow.Data) != int(cnt)-1 {
+			return nil // not rewritten (or restored already)
 		}
 		row := make([]interface{}, 0, len(vrow.Data)+1)
 		row = append(row, vrow.Data[:d.col]...)
-		row = append(row, v)
+		row = append(row, vs[0])
 		row = append(row, vrow.Data[d.col:]...)
 		data, err := encodeVersionedRowFull(row, vrow.Version)
 		if err != nil {
 			return fmt.Errorf("failed to encode row to restore dropped column: %w", err)
 		}
-		keys = append(keys, key)
+		keys = append(keys, append([]byte(nil), key...))
 		vals = append(vals, data)
 		if len(keys) == addColumnChunk {
 			if err := putRows(tree, keys, vals); err != nil {
@@ -103,6 +89,10 @@ func (d *droppedColumnValues) restore(tree btree.TreeStore) error {
 			}
 			keys, vals = nil, nil
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	return putRows(tree, keys, vals)
 }
