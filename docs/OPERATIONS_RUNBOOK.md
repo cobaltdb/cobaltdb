@@ -307,7 +307,9 @@ SHOW REPLICA STATUS;
   establishes a snapshot view, matching MySQL 8.4) with InnoDB-style row locks
   for writes; `READ-COMMITTED` is also supported via `SET TRANSACTION` or
   `[mysql] transaction_isolation`.
-- Catalog-level locking means DDL can block DML.
+- Long-running DDL (index builds, column and primary-key rewrites) runs under
+  the shared catalog lock and holds back writes only on the altered table,
+  allowing concurrent DML on unrelated tables.
 - Replication (native WAL and MySQL v4 ROW binlog/GTID) does not provide
   automated failover consensus.
 - Native replication's `-replication-mode` decides what a master crash can

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-31
+
+### Performance
+
+- **`pkg/catalog` Online-Friendly DDL Concurrency:**
+  - Long-running DDL operations (`CREATE INDEX`, `CHECK TABLE`, schema flush,
+    column DDL row rewrites, and `ADD`/`DROP PRIMARY KEY` row and index
+    rewrites) now execute under the shared catalog lock and hold back only
+    writes targeting their own table instead of blocking concurrent DML on
+    unrelated tables.
+
+### Added & Fixed
+
+- **`sdk/go`:** Added `Config.EncryptionKey` support for opening AES-256-GCM
+  encrypted databases directly through the Go SDK; fixed `DB.Stats()` to report
+  zero connections after `Close()`.
+- **`sdk/python`, `sdk/js`, `sdk/java`:** Added PEP 621
+  `sdk/python/pyproject.toml` so `pip install -e sdk/python/` works as
+  documented, and aligned SDK versions.
+
 ## [0.22.0] - 2026-12-30
 
 ### Added
