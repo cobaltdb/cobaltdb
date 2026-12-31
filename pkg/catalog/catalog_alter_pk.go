@@ -3,6 +3,8 @@ package catalog
 import (
 	"errors"
 	"fmt"
+	"hash/maphash"
+	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -163,89 +165,21 @@ func (c *Catalog) alterTablePrimaryKeyPhased(tableName string, columns, options 
 		}
 	}
 
-	type row = struct{ key, data []byte }
-	var oldRows []row
-	// A partitioned table's rows are in its partition trees, read as one
-	// store whose keys lead with the partition's position (prefix): a row
-	// keeps its partition, as the new key holds every partitioning column.
+	// The rows under their old and new keys (pkRows: in memory, then in
+	// scratch trees), new keys taken in old key order.
 	tree, hasTree := c.rowStoreLocked(table)
-	prefix := 0
-	if table.Partition != nil {
-		prefix = 2
-	}
-	if hasTree {
-		iter, err := tree.Scan(nil, nil)
-		if err != nil {
-			return fmt.Errorf("failed to scan table for ALTER TABLE: %w", err)
-		}
-		for iter.HasNext() {
-			key, data, err := iter.Next()
-			if err != nil {
-				iter.Close()
-				return fmt.Errorf("failed to read row during ALTER TABLE: %w", err)
-			}
-			oldRows = append(oldRows, row{append([]byte(nil), key...), append([]byte(nil), data...)})
-		}
-		iter.Close()
-	}
-
-	// New keys: live rows must be distinct; a tombstone (kept for AS OF
-	// queries) whose key a live row takes, or another tombstone took, is
-	// dropped.
 	oldSeq := atomic.LoadInt64(&table.AutoIncSeq)
 	seq := oldSeq
-	newRows := make([]row, 0, len(oldRows))
-	live := make(map[string]bool, len(oldRows)) // row keys taken by a live row
-	used := make(map[string]bool, len(oldRows)) // store keys written
-	type tomb struct {
-		key  string
-		data []byte
-	}
-	var tombs []tomb
-	for _, r := range oldRows {
-		vrow, err := decodeVersionedRow(r.data, len(table.Columns))
-		if err != nil {
-			return fmt.Errorf("failed to decode row in table %s during ALTER TABLE: %w", tableName, err)
+	moved := c.newPKRows()
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			moved.close()
 		}
-		deleted := vrow.Version.DeletedAt > 0
-		var key string
-		if len(newTable.PrimaryKey) == 0 {
-			seq++
-			key = formatKey(seq)
-		} else {
-			k, ok := buildCompositePK(&newTable, vrow.Data)
-			if !ok {
-				if deleted {
-					continue
-				}
-				return fmt.Errorf("Invalid use of NULL value") //nolint:staticcheck // MySQL's message (1138): a row holds NULL in a new primary key column
-			}
-			key = k
-		}
-		stored := string(r.key[:prefix]) + key
-		if deleted {
-			tombs = append(tombs, tomb{stored, r.data})
-			continue
-		}
-		if live[key] {
-			shown := make([]string, len(newTable.PrimaryKey))
-			for i, name := range newTable.PrimaryKey {
-				if idx := newTable.GetColumnIndex(name); idx >= 0 && idx < len(vrow.Data) {
-					shown[i] = fmt.Sprint(vrow.Data[idx])
-				}
-			}
-			v := strings.Join(shown, "-")
-			return &DuplicateKeyError{Table: tableName, Key: "PRIMARY", Value: v,
-				msg: fmt.Sprintf("duplicate entry '%s' for key 'PRIMARY'", v)}
-		}
-		live[key] = true
-		used[stored] = true
-		newRows = append(newRows, row{[]byte(stored), r.data})
-	}
-	for _, t := range tombs {
-		if !used[t.key] && !live[t.key[prefix:]] {
-			used[t.key] = true
-			newRows = append(newRows, row{[]byte(t.key), t.data})
+	}()
+	if hasTree {
+		if err := c.collectPrimaryKeyRows(table, &newTable, tree, &seq, moved); err != nil {
+			return err
 		}
 	}
 
@@ -257,7 +191,7 @@ func (c *Catalog) alterTablePrimaryKeyPhased(tableName string, columns, options 
 		if !hasTree {
 			return nil
 		}
-		if err := rewriteRowKeys(tree, newRows, oldRows); err != nil {
+		if err := moveRows(tree, moved.new, moved.old); err != nil {
 			return err
 		}
 		if !indexesRebuilt || c.tables[table.Name] != table {
@@ -273,7 +207,7 @@ func (c *Catalog) alterTablePrimaryKeyPhased(tableName string, columns, options 
 		return err
 	}
 	if hasTree {
-		if err := rewriteRowKeys(tree, oldRows, newRows); err != nil {
+		if err := moveRows(tree, moved.old, moved.new); err != nil {
 			return fail(err)
 		}
 		indexesRebuilt = true
@@ -298,14 +232,7 @@ func (c *Catalog) alterTablePrimaryKeyPhased(tableName string, columns, options 
 		histogram = saveColumnHistogram(table, newTable.PrimaryKey[0])
 	}
 	if c.isCurrentTxnActive() {
-		oldData := make([]struct{ key, val []byte }, len(oldRows))
-		for i, r := range oldRows {
-			oldData[i] = struct{ key, val []byte }{r.key, r.data}
-		}
-		newKeys := make([][]byte, len(newRows))
-		for i, r := range newRows {
-			newKeys[i] = r.key
-		}
+		handedOff = true // the undo entry holds the rows (pkRows)
 		c.appendUndoEntry(undoEntry{
 			action:               undoAlterPrimaryKey,
 			oldHistogram:         histogram,
@@ -315,8 +242,7 @@ func (c *Catalog) alterTablePrimaryKeyPhased(tableName string, columns, options 
 			// The old key's part options ride on tableDef, which this
 			// action does not otherwise use (no field per undo entry).
 			tableDef:      &TableDef{PrimaryKeyOptions: append([]string(nil), table.PrimaryKeyOptions...)},
-			oldRowData:    oldData,
-			newRowKeys:    newKeys,
+			movedRows:     moved,
 			oldAutoIncSeq: oldSeq,
 		})
 	}
@@ -336,31 +262,209 @@ func (c *Catalog) alterTablePrimaryKeyPhased(tableName string, columns, options 
 	return c.storeTableDef(table)
 }
 
-// rekeyTreeLocked replaces a table tree's rows (from) by to and rebuilds
-// the table's indexes.
-func (c *Catalog) rekeyTreeLocked(tableName string, from, to []struct{ key, data []byte }) error {
-	tree, _ := c.rowStoreByNameLocked(tableName)
-	if err := rewriteRowKeys(tree, from, to); err != nil {
-		return err
-	}
-	return c.rebuildTableIndexesLocked(tableName)
+// pkRows holds the rows an ALTER TABLE ADD/DROP PRIMARY KEY moves, each
+// set keyed by store key: old under their old keys, new under their new
+// ones (tombstones whose new key a live row or an earlier tombstone takes
+// are left out). Both are indexEntries: in memory up to
+// indexEntryMemBytes, then in a scratch tree, so a 1M-row table no longer
+// needs 400 MB of heap. An undo entry keeps them until its transaction
+// ends (putTxnState closes them; a runtime cleanup closes those of
+// entries dropped otherwise, by a savepoint rollback).
+type pkRows struct {
+	old, new *indexEntries
 }
 
-// rewriteRowKeys replaces a row store's rows from by to. A key missing
-// from the store (vacuum may delete a tombstone meanwhile) is skipped, so
-// a rewrite can be undone by swapping the arguments.
-func rewriteRowKeys(tree btree.TreeStore, from, to []struct{ key, data []byte }) error {
-	for _, r := range from {
-		if err := tree.Delete(r.key); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
-			return fmt.Errorf("failed to remove row during ALTER TABLE: %w", err)
+func (c *Catalog) newPKRows() *pkRows {
+	r := &pkRows{old: c.newIndexEntries(), new: c.newIndexEntries()}
+	runtime.AddCleanup(r, func(sets [2]*indexEntries) {
+		sets[0].close()
+		sets[1].close()
+	}, [2]*indexEntries{r.old, r.new})
+	return r
+}
+
+func (r *pkRows) close() {
+	if r != nil {
+		r.old.close()
+		r.new.close()
+	}
+}
+
+// collectPrimaryKeyRows reads table's rows into moved, keyed by
+// newTable's primary key (a keyless table by row ids from *seq). Live rows
+// must have distinct new keys (1062 for the first repeat in key order);
+// keys are told apart by a keyDedupe, which holds a hash per key in
+// memory and the keys in a scratch file past keyLogMemBytes. A
+// partitioned table's rows are read as one store whose keys lead with
+// the partition's position: a row keeps its partition, as the new key
+// holds every partitioning column.
+func (c *Catalog) collectPrimaryKeyRows(table, newTable *TableDef, tree btree.TreeStore, seq *int64, moved *pkRows) error {
+	prefix := 0
+	if table.Partition != nil {
+		prefix = 2
+	}
+	seen := newKeyDedupe(c, nil)
+	defer seen.close()
+	// mark remembers k, reporting whether it was met before.
+	mark := func(k string) (bool, error) {
+		h := maphash.String(unionHashSeed, k)
+		i, err := seen.find(k, h)
+		if err != nil || i >= 0 {
+			return true, err
+		}
+		_, err = seen.insert(k, h)
+		return false, err
+	}
+	tombs := c.newIndexEntries()
+	defer tombs.close()
+	iter, err := tree.Scan(nil, nil)
+	if err != nil {
+		return fmt.Errorf("failed to scan table for ALTER TABLE: %w", err)
+	}
+	defer iter.Close()
+	for iter.HasNext() {
+		key, data, err := iter.Next()
+		if err != nil {
+			return fmt.Errorf("failed to read row during ALTER TABLE: %w", err)
+		}
+		if key == nil {
+			break
+		}
+		vrow, err := decodeVersionedRow(data, len(table.Columns))
+		if err != nil {
+			return fmt.Errorf("failed to decode row in table %s during ALTER TABLE: %w", table.Name, err)
+		}
+		deleted := vrow.Version.DeletedAt > 0
+		var k string
+		if len(newTable.PrimaryKey) == 0 {
+			*seq++
+			k = formatKey(*seq)
+		} else {
+			pk, ok := buildCompositePK(newTable, vrow.Data)
+			if !ok {
+				if deleted {
+					continue
+				}
+				return fmt.Errorf("Invalid use of NULL value") //nolint:staticcheck // MySQL's message (1138): a row holds NULL in a new primary key column
+			}
+			k = pk
+		}
+		stored := string(key[:prefix]) + k
+		rowData := append([]byte(nil), data...)
+		if err := moved.old.add(append([]byte(nil), key...), rowData); err != nil {
+			return err
+		}
+		if deleted {
+			// A tombstone (kept for AS OF queries) whose key an earlier
+			// one took is dropped; one whose key a live row takes too,
+			// below.
+			if taken, err := mark("T" + stored); err != nil || taken {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if err := tombs.add([]byte(stored), rowData); err != nil {
+				return err
+			}
+			continue
+		}
+		taken, err := mark("L" + k)
+		if err != nil {
+			return err
+		}
+		if taken {
+			shown := make([]string, len(newTable.PrimaryKey))
+			for i, name := range newTable.PrimaryKey {
+				if idx := newTable.GetColumnIndex(name); idx >= 0 && idx < len(vrow.Data) {
+					shown[i] = fmt.Sprint(vrow.Data[idx])
+				}
+			}
+			v := strings.Join(shown, "-")
+			return &DuplicateKeyError{Table: table.Name, Key: "PRIMARY", Value: v,
+				msg: fmt.Sprintf("duplicate entry '%s' for key 'PRIMARY'", v)}
+		}
+		if err := moved.new.add([]byte(stored), rowData); err != nil {
+			return err
 		}
 	}
-	for _, r := range to {
-		if err := tree.Put(r.key, r.data); err != nil {
-			return fmt.Errorf("failed to write row during ALTER TABLE: %w", err)
+	r, err := tombs.reader()
+	if err != nil {
+		return err
+	}
+	defer r.close()
+	for {
+		t, ok, err := r.next()
+		if err != nil || !ok {
+			return err
+		}
+		k := "L" + string(t[0][prefix:])
+		if i, err := seen.find(k, maphash.String(unionHashSeed, k)); err != nil || i >= 0 {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if err := moved.new.add(t[0], t[1]); err != nil {
+			return err
 		}
 	}
-	return nil
+}
+
+// moveRows deletes the keys of from from a row store and writes the rows
+// of to, both in key order a batch at a time. A key missing from the
+// store (vacuum may delete a tombstone meanwhile) is skipped, so a move
+// can be undone by swapping the arguments.
+func moveRows(tree btree.TreeStore, from, to *indexEntries) error {
+	r, err := from.reader()
+	if err != nil {
+		return err
+	}
+	var keys, vals [][]byte
+	for {
+		e, ok, err := r.next()
+		if err != nil {
+			r.close()
+			return err
+		}
+		if ok {
+			keys = append(keys, e[0])
+		}
+		if len(keys) == addColumnChunk || (!ok && len(keys) > 0) {
+			if err := tree.DeleteBatch(keys); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
+				r.close()
+				return fmt.Errorf("failed to remove row during ALTER TABLE: %w", err)
+			}
+			keys = keys[:0]
+		}
+		if !ok {
+			break
+		}
+	}
+	r.close()
+	if r, err = to.reader(); err != nil {
+		return err
+	}
+	defer r.close()
+	for {
+		e, ok, err := r.next()
+		if err != nil {
+			return err
+		}
+		if ok {
+			keys = append(keys, e[0])
+			vals = append(vals, e[1])
+		}
+		if len(keys) == addColumnChunk || (!ok && len(keys) > 0) {
+			if err := tree.PutBatch(keys, vals); err != nil {
+				return fmt.Errorf("failed to write row during ALTER TABLE: %w", err)
+			}
+			keys, vals = keys[:0], vals[:0]
+		}
+		if !ok {
+			return nil
+		}
+	}
 }
 
 // rebuildIndexesSharedLocked rebuilds a table's indexes from its rows
@@ -393,13 +497,13 @@ func (c *Catalog) rebuildIndexesSharedLocked(table *TableDef, keepDefs bool) ([]
 			continue
 		}
 		idxDef := c.indexes[name]
-		var entries [][2][]byte
+		var entries *indexEntries
 		var err error
 		if keepDefs {
-			entries, err = expectedIndexEntries(table, idxDef, trees)
+			entries, err = c.collectIndexEntries(table, idxDef, trees)
 		} else {
 			var rebuilt IndexDef
-			rebuilt, entries, err = rebuiltIndexDef(table, idxDef, trees)
+			rebuilt, entries, err = c.rebuiltIndexDef(table, idxDef, trees)
 			if err == nil && indexDefFlagsDiffer(idxDef, &rebuilt) {
 				changes = append(changes, indexDefChange{def: idxDef, rebuilt: rebuilt})
 			}
@@ -407,7 +511,9 @@ func (c *Catalog) rebuildIndexesSharedLocked(table *TableDef, keepDefs bool) ([]
 		if err != nil {
 			return changes, err
 		}
-		if err := c.replaceTreeContentsMarkedLocked(idxTree, entries); err != nil {
+		err = c.replaceTreeEntriesMarkedLocked(idxTree, entries)
+		entries.close()
+		if err != nil {
 			return changes, fmt.Errorf("failed to rewrite index %s during rebuild: %w", name, err)
 		}
 	}
@@ -458,16 +564,11 @@ func (c *Catalog) undoAlterPrimaryKeyEntry(entry undoEntry, errorPrefix string) 
 	}
 	tbl.buildColumnIndexCache()
 	atomic.StoreInt64(&tbl.AutoIncSeq, entry.oldAutoIncSeq)
-	if _, ok := c.rowStoreByNameLocked(entry.tableName); ok {
-		from := make([]struct{ key, data []byte }, len(entry.newRowKeys))
-		for i, k := range entry.newRowKeys {
-			from[i].key = k
+	if tree, ok := c.rowStoreByNameLocked(entry.tableName); ok && entry.movedRows != nil {
+		if err := moveRows(tree, entry.movedRows.new, entry.movedRows.old); err != nil {
+			return fmt.Errorf("%s restoring rows of %s after primary key undo: %w", errorPrefix, entry.tableName, err)
 		}
-		to := make([]struct{ key, data []byte }, len(entry.oldRowData))
-		for i, r := range entry.oldRowData {
-			to[i] = struct{ key, data []byte }{r.key, r.val}
-		}
-		if err := c.rekeyTreeLocked(entry.tableName, from, to); err != nil {
+		if err := c.rebuildTableIndexesLocked(entry.tableName); err != nil {
 			return fmt.Errorf("%s restoring rows of %s after primary key undo: %w", errorPrefix, entry.tableName, err)
 		}
 	}

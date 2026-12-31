@@ -1564,9 +1564,12 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 		}
 		idxTree, ok := c.indexTrees[idxName]
 		if !ok || idxTree == nil {
+			entries.close()
 			continue
 		}
-		if err := c.replaceTreeContentsLocked(idxTree, entries); err != nil {
+		err = c.replaceTreeEntriesLocked(idxTree, entries)
+		entries.close()
+		if err != nil {
 			return fmt.Errorf("failed to rewrite index %s during rebuild: %w", idxName, err)
 		}
 	}
@@ -1574,9 +1577,10 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 }
 
 // rebuiltIndexEntriesLocked computes the entries of a rebuilt index and
-// gives idxDef the definition they were built for (rebuiltIndexDef).
-func (c *Catalog) rebuiltIndexEntriesLocked(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore) ([][2][]byte, error) {
-	rebuilt, entries, err := rebuiltIndexDef(table, idxDef, trees)
+// gives idxDef the definition they were built for (rebuiltIndexDef). The
+// caller closes the entries.
+func (c *Catalog) rebuiltIndexEntriesLocked(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore) (*indexEntries, error) {
+	rebuilt, entries, err := c.rebuiltIndexDef(table, idxDef, trees)
 	if err != nil || !indexDefFlagsDiffer(idxDef, &rebuilt) {
 		return entries, err
 	}
@@ -1584,6 +1588,7 @@ func (c *Catalog) rebuiltIndexEntriesLocked(table *TableDef, idxDef *IndexDef, t
 	idxDef.NullEntries, idxDef.Folded, idxDef.FoldVersion = rebuilt.NullEntries, rebuilt.Folded, rebuilt.FoldVersion
 	if err := c.storeIndexDef(idxDef); err != nil {
 		idxDef.NullEntries, idxDef.Folded, idxDef.FoldVersion = was.NullEntries, was.Folded, was.FoldVersion
+		entries.close()
 		return nil, err
 	}
 	return entries, nil
@@ -1595,40 +1600,36 @@ func (c *Catalog) rebuiltIndexEntriesLocked(table *TableDef, idxDef *IndexDef, t
 // use it), folds the keys of case-insensitive columns (or stops folding
 // them after a collation change); a unique index whose values collide
 // once folded keeps its binary keys, and stays unused for lookups on the
-// folding column.
-func rebuiltIndexDef(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore) (IndexDef, [][2][]byte, error) {
+// folding column. The caller closes the entries.
+func (c *Catalog) rebuiltIndexDef(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore) (IndexDef, *indexEntries, error) {
 	rebuilt := *idxDef
 	if !rebuilt.Unique && len(rebuilt.Columns) > 1 && !rebuilt.NullEntries {
 		rebuilt.NullEntries = true
 	}
 	want := indexFolds(table, rebuilt.Columns)
 	if want == rebuilt.Folded && (!want || rebuilt.FoldVersion == CurrentFoldVersion) {
-		entries, err := expectedIndexEntries(table, &rebuilt, trees)
+		entries, err := c.collectIndexEntries(table, &rebuilt, trees)
 		return rebuilt, entries, err
 	}
 	rebuilt.Folded, rebuilt.FoldVersion = want, 0
 	if want {
 		rebuilt.FoldVersion = CurrentFoldVersion
 	}
-	entries, err := expectedIndexEntries(table, &rebuilt, trees)
-	if err == nil && want && rebuilt.Unique && hasDuplicateIndexKeys(entries) {
-		// Values that collide once folded: the index keeps binary keys
-		// and is not used for lookups on the folding column.
-		rebuilt.Folded, rebuilt.FoldVersion = false, 0
-		entries, err = expectedIndexEntries(table, &rebuilt, trees)
-	}
-	return rebuilt, entries, err
-}
-
-func hasDuplicateIndexKeys(entries [][2][]byte) bool {
-	seen := make(map[string]struct{}, len(entries))
-	for _, e := range entries {
-		if _, dup := seen[string(e[0])]; dup {
-			return true
+	entries, err := c.collectIndexEntries(table, &rebuilt, trees)
+	if err == nil && want && rebuilt.Unique {
+		if err = entries.finish(); err == nil && entries.hasDuplicates() {
+			// Values that collide once folded: the index keeps binary
+			// keys and is not used for lookups on the folding column.
+			entries.close()
+			rebuilt.Folded, rebuilt.FoldVersion = false, 0
+			entries, err = c.collectIndexEntries(table, &rebuilt, trees)
 		}
-		seen[string(e[0])] = struct{}{}
 	}
-	return false
+	if err != nil {
+		entries.close()
+		return rebuilt, nil, err
+	}
+	return rebuilt, entries, nil
 }
 
 // tableDataTreesLocked returns the trees holding a table's rows: its
@@ -1651,21 +1652,43 @@ func (c *Catalog) tableDataTreesLocked(table *TableDef) []btree.TreeStore {
 // live rows of the table's trees.
 func expectedIndexEntries(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore) ([][2][]byte, error) {
 	var entries [][2][]byte
+	err := eachExpectedIndexEntry(table, idxDef, trees, func(key, rowKey []byte) error {
+		entries = append(entries, [2][]byte{key, rowKey})
+		return nil
+	})
+	return entries, err
+}
+
+// collectIndexEntries is expectedIndexEntries into an indexEntries set,
+// which moves them to a scratch tree past indexEntryMemBytes. The caller
+// closes it.
+func (c *Catalog) collectIndexEntries(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore) (*indexEntries, error) {
+	entries := c.newIndexEntries()
+	if err := eachExpectedIndexEntry(table, idxDef, trees, entries.add); err != nil {
+		entries.close()
+		return nil, err
+	}
+	return entries, nil
+}
+
+// eachExpectedIndexEntry passes fn each (key, row key) entry of the index
+// from the live rows of the table's trees (fresh slices fn may keep).
+func eachExpectedIndexEntry(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore, fn func(key, rowKey []byte) error) error {
 	for _, tree := range trees {
 		iter, err := tree.Scan(nil, nil)
 		if err != nil {
-			return nil, fmt.Errorf("failed to scan table %s for index rebuild: %w", table.Name, err)
+			return fmt.Errorf("failed to scan table %s for index rebuild: %w", table.Name, err)
 		}
 		for iter.HasNext() {
 			key, valueData, iterErr := iter.Next()
 			if iterErr != nil {
 				iter.Close()
-				return nil, fmt.Errorf("failed to read row during index rebuild: %w", iterErr)
+				return fmt.Errorf("failed to read row during index rebuild: %w", iterErr)
 			}
 			row, live, err := decodeLiveRow(valueData, len(table.Columns))
 			if err != nil {
 				iter.Close()
-				return nil, fmt.Errorf("failed to decode row in table %s during index rebuild: %w", table.Name, err)
+				return fmt.Errorf("failed to decode row in table %s during index rebuild: %w", table.Name, err)
 			}
 			if !live {
 				// Skip MVCC tombstones: live indexes never carry entries for
@@ -1673,18 +1696,24 @@ func expectedIndexEntries(table *TableDef, idxDef *IndexDef, trees []btree.TreeS
 				continue
 			}
 			indexKey, ok := buildCompositeIndexKey(table, idxDef, row)
-			if ok {
-				rowKey := append([]byte(nil), key...)
-				if idxDef.Unique {
-					entries = append(entries, [2][]byte{[]byte(indexKey), rowKey})
-				} else {
-					entries = append(entries, [2][]byte{[]byte(indexKey + "\x00" + string(key)), rowKey})
-				}
+			if !ok {
+				continue
+			}
+			rowKey := append([]byte(nil), key...)
+			var ferr error
+			if idxDef.Unique {
+				ferr = fn([]byte(indexKey), rowKey)
+			} else {
+				ferr = fn([]byte(indexKey+"\x00"+string(key)), rowKey)
+			}
+			if ferr != nil {
+				iter.Close()
+				return ferr
 			}
 		}
 		iter.Close()
 	}
-	return entries, nil
+	return nil
 }
 
 // Reindex rebuilds secondary indexes from the table rows: every index of
@@ -1761,38 +1790,61 @@ func (c *Catalog) replaceTreeContentsLocked(tree btree.TreeStore, entries [][2][
 	return replaceTreeContents(tree, entries)
 }
 
-// replaceTreeContentsMarkedLocked is replaceTreeContentsLocked for a tree
+// replaceTreeEntriesLocked is replaceTreeContentsLocked for entries held
+// by an indexEntries set.
+func (c *Catalog) replaceTreeEntriesLocked(tree btree.TreeStore, entries *indexEntries) error {
+	for i := range c.commitMu {
+		c.commitMu[i].Lock()
+	}
+	defer func() {
+		for i := len(c.commitMu) - 1; i >= 0; i-- {
+			c.commitMu[i].Unlock()
+		}
+	}()
+	return replaceTreeFrom(tree, entries)
+}
+
+// replaceTreeEntriesMarkedLocked is replaceTreeEntriesLocked for a tree
 // of a table the caller's DDL marks (beginTableDDL): no commit, statement
 // or replicated write reaches the table's trees while it is marked, so
 // the commit locks, which held back every commit of the server for the
 // whole rebuild, are not taken.
-func (c *Catalog) replaceTreeContentsMarkedLocked(tree btree.TreeStore, entries [][2][]byte) error {
-	return replaceTreeContents(tree, entries)
+func (c *Catalog) replaceTreeEntriesMarkedLocked(tree btree.TreeStore, entries *indexEntries) error {
+	return replaceTreeFrom(tree, entries)
 }
 
 // replaceTreeHook, set by tests only, runs as replaceTreeContents starts.
 var replaceTreeHook func()
 
 func replaceTreeContents(tree btree.TreeStore, entries [][2][]byte) error {
+	return replaceTreeFrom(tree, memIndexEntries(entries))
+}
+
+// replaceTreeFrom makes tree hold the entries (indexEntries: in key order,
+// the last of equal keys kept), merged with the tree's keys: only keys the
+// entries lack are deleted and only missing or different entries written,
+// in sorted batches applied while the scan goes on (both behind its
+// position, which a paged tree's scan re-seeks past). Deleting every key
+// and putting the unsorted entries one by one made a 1M-row MODIFY spend
+// 11 s here.
+func replaceTreeFrom(tree btree.TreeStore, entries *indexEntries) error {
 	if replaceTreeHook != nil {
 		replaceTreeHook()
 	}
-	// The entries in key order, the last of equal keys kept (sequential
-	// Puts left it), merged with the tree's keys: only keys the entries
-	// lack are deleted and only missing or different entries written, in
-	// sorted batches applied while the scan goes on (both behind its
-	// position, which a paged tree's scan re-seeks past). Deleting every
-	// key and putting the unsorted entries one by one made a 1M-row
-	// MODIFY spend 11 s here.
-	sort.SliceStable(entries, func(i, j int) bool { return bytes.Compare(entries[i][0], entries[j][0]) < 0 })
-	uniq := entries[:0]
-	for i, e := range entries {
-		if i+1 < len(entries) && bytes.Equal(entries[i+1][0], e[0]) {
-			continue
-		}
-		uniq = append(uniq, e)
+	src, err := entries.reader()
+	if err != nil {
+		return err
 	}
-	entries = uniq
+	defer src.close()
+	cur, have, err := src.next()
+	if err != nil {
+		return err
+	}
+	advance := func() error {
+		var err error
+		cur, have, err = src.next()
+		return err
+	}
 	var delKeys, putKeys, putVals [][]byte
 	flushDeletes := func() error {
 		if err := tree.DeleteBatch(delKeys); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
@@ -1815,7 +1867,6 @@ func replaceTreeContents(tree btree.TreeStore, entries [][2][]byte) error {
 	}
 	var prev []byte
 	sorted := true
-	j := 0
 	for sorted && iter.HasNext() {
 		key, val, err := iter.Next()
 		if err != nil {
@@ -1830,20 +1881,27 @@ func replaceTreeContents(tree btree.TreeStore, entries [][2][]byte) error {
 			break
 		}
 		prev = append(prev[:0], key...)
-		for ; j < len(entries) && bytes.Compare(entries[j][0], key) < 0; j++ {
-			if err := put(entries[j]); err != nil {
+		for have && bytes.Compare(cur[0], key) < 0 {
+			if err := put(cur); err != nil {
+				iter.Close()
+				return err
+			}
+			if err := advance(); err != nil {
 				iter.Close()
 				return err
 			}
 		}
-		if j < len(entries) && bytes.Equal(entries[j][0], key) {
-			if !bytes.Equal(entries[j][1], val) {
-				if err := put(entries[j]); err != nil {
+		if have && bytes.Equal(cur[0], key) {
+			if !bytes.Equal(cur[1], val) {
+				if err := put(cur); err != nil {
 					iter.Close()
 					return err
 				}
 			}
-			j++
+			if err := advance(); err != nil {
+				iter.Close()
+				return err
+			}
 			continue
 		}
 		delKeys = append(delKeys, append([]byte(nil), key...))
@@ -1882,10 +1940,18 @@ func replaceTreeContents(tree btree.TreeStore, entries [][2][]byte) error {
 		if err := flushDeletes(); err != nil {
 			return err
 		}
-		j = 0
+		if err := src.rewind(); err != nil {
+			return err
+		}
+		if err := advance(); err != nil {
+			return err
+		}
 	}
-	for ; j < len(entries); j++ {
-		if err := put(entries[j]); err != nil {
+	for have {
+		if err := put(cur); err != nil {
+			return err
+		}
+		if err := advance(); err != nil {
 			return err
 		}
 	}

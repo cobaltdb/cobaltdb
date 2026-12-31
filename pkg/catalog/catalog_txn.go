@@ -401,6 +401,11 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	// The pooled state keeps its slices and maps for the next transaction,
 	// but not a large transaction's (a map keeps its buckets when
 	// emptied), and not references to the rows they held.
+	// Scratch trees of ALTER TABLE ... PRIMARY KEY, also of entries a
+	// savepoint rollback cut off (past the length).
+	for i, full := 0, ts.undoLog[:cap(ts.undoLog)]; i < len(full); i++ {
+		full[i].movedRows.close()
+	}
 	ts.undoLog = reuseTxnSlice(ts.undoLog)
 	ts.savepoints = ts.savepoints[:0]
 	ts.managerTxn = nil

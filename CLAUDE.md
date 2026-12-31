@@ -188,7 +188,7 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   (`appendPendingWriteTs`). So writes to other tables go on during the
   DDL (`TestDDLLetsWritesToOtherTablesRun`,
   `TestDDLHoldsWritesTouchingItsTable`); code holding a mark rewrites its
-  table's trees without commit locks (`replaceTreeContentsMarkedLocked`,
+  table's trees without commit locks (`replaceTreeEntriesMarkedLocked`,
   CHECK TABLE; `TestMarkedRebuildsLetCommitsRun`). Schema changes are
   recorded with `noteSchemaChange`, and a commit whose
   first buffered write predates a schema change of its table fails with
@@ -781,7 +781,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `TestColumnDDLKeepsReadsOfTableWhole`). A body must change catalog
   state only after `columnDDLPhase.publish`. ADD/DROP PRIMARY KEY
   (`alterTablePrimaryKey`) runs the same way: rows move to their new keys
-  (`rewriteRowKeys`) and the indexes are rebuilt
+  (`moveRows`) and the indexes are rebuilt
   (`rebuildIndexesSharedLocked`: an index whose rebuild changes its
   definition, a fold change or an older composite index gaining NULL
   entries, gets the entries of its new definition, `rebuiltIndexDef`,
@@ -1508,7 +1508,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   which the undo entry carries on its `tableDef`): rows are keyed by
   the primary key (a keyless table by a row id from `AutoIncSeq`), so it
   rewrites every row under its new key (tombstones too; one that collides
-  is dropped), rebuilds indexes and records `undoAlterPrimaryKey` (listed
+  is dropped; the rows under their old and new keys are two
+  `indexEntries` sets, `pkRows`, spilled like an index rebuild's
+  entries, and live keys are told apart by a `keyDedupe`, so a 1M-row
+  table needs about 100 MB, not 460; the undo entry keeps the sets,
+  closed by `putTxnState` or a runtime cleanup; `TestPrimaryKeyRowsSpill`),
+  rebuilds indexes and records `undoAlterPrimaryKey` (listed
   in `isDDLUndo`, like every DDL undo action, or ROLLBACK skips it). It is
   refused while any transaction has buffered writes to the table and for
   partitioned tables; the engine adds/drops the hidden `<table>__pk_ci`
@@ -1554,10 +1559,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`TestDropColumnRewritesInChunks`,
   `TestModifyAndMoveColumnRewriteInChunks`).
   Undo buffers keep values as rows without the zero version object
-  (`appendPackedValues`). Index rebuilds (`replaceTreeContentsLocked`)
-  sort the entries and merge them with the index while scanning it,
+  (`appendPackedValues`). Index rebuilds (`replaceTreeFrom`) take the
+  entries in key order and merge them with the index while scanning it,
   deleting and writing only what differs in sorted batches
-  (`TestReplaceTreeContentsMerges`).
+  (`TestReplaceTreeContentsMerges`); the entries are held in memory up
+  to `indexEntryMemBytes` (32 MiB, `COBALTDB_INDEX_ENTRY_BYTES`, 0 =
+  never spill) and past it in a private paged tree in a scratch file
+  (`indexEntries`, `catalog_index_entries.go`; in-memory databases keep
+  them in memory; `TestIndexEntriesSpillMatchesMemory`,
+  `TestIndexRebuildsSpillEntries`), so a rebuild no longer holds about
+  100 bytes per row.
   DROP COLUMN of a column the statement also adds keeps its indexes
   whole over the new column (`readdedColumns`, `IndexesOverColumn`).
   A multi-action ALTER's generated column errors come first: 1221
