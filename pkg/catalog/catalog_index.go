@@ -39,8 +39,8 @@ func (c *Catalog) ReplaceImplicitIndex(stmt *query.CreateIndexStmt) error {
 func (c *Catalog) createIndex(stmt *query.CreateIndexStmt, replaceImplicit bool) error {
 	// Exclusive against commits validating and applying (see schemaSeq);
 	// lock order forUpdateMu -> c.mu.
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
+	endDDL := c.beginTableDDL(stmt.Table)
+	defer endDDL(false) // publishIndexLocked records the schema change
 	b, err := func() (*indexBuild, error) {
 		c.mu.RLock()
 		defer c.mu.RUnlock()
@@ -1470,8 +1470,7 @@ func (c *Catalog) DropIndexForReplacement(name string, replacement *query.Create
 }
 
 func (c *Catalog) dropIndex(name string, replacing bool, replacement *query.CreateIndexStmt) error {
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
+	defer c.lockDDLExclusive()()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -1489,8 +1488,7 @@ func (c *Catalog) dropIndex(name string, replacing bool, replacement *query.Crea
 }
 
 func (c *Catalog) DropUniqueConstraint(name string) error {
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
+	defer c.lockDDLExclusive()()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -1753,6 +1751,25 @@ func (c *Catalog) replaceTreeContentsLocked(tree btree.TreeStore, entries [][2][
 			c.commitMu[i].Unlock()
 		}
 	}()
+	return replaceTreeContents(tree, entries)
+}
+
+// replaceTreeContentsMarkedLocked is replaceTreeContentsLocked for a tree
+// of a table the caller's DDL marks (beginTableDDL): no commit, statement
+// or replicated write reaches the table's trees while it is marked, so
+// the commit locks, which held back every commit of the server for the
+// whole rebuild, are not taken.
+func (c *Catalog) replaceTreeContentsMarkedLocked(tree btree.TreeStore, entries [][2][]byte) error {
+	return replaceTreeContents(tree, entries)
+}
+
+// replaceTreeHook, set by tests only, runs as replaceTreeContents starts.
+var replaceTreeHook func()
+
+func replaceTreeContents(tree btree.TreeStore, entries [][2][]byte) error {
+	if replaceTreeHook != nil {
+		replaceTreeHook()
+	}
 	// The entries in key order, the last of equal keys kept (sequential
 	// Puts left it), merged with the tree's keys: only keys the entries
 	// lack are deleted and only missing or different entries written, in

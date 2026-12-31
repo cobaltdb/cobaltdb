@@ -229,8 +229,7 @@ func (c *Catalog) ApplyReplicatedCommit(commit *ReplicatedCommit) error {
 	if commit == nil || len(commit.Ops) == 0 {
 		return nil
 	}
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
+	defer c.lockForUpdateExclusive(anyTable)()
 
 	c.mu.RLock()
 	trees := make([]btree.TreeStore, len(commit.Ops))

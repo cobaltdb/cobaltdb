@@ -1436,7 +1436,12 @@ func captureProposedRow(ctx context.Context, table string, values []interface{})
 }
 
 func (c *Catalog) Insert(ctx context.Context, stmt *query.InsertStmt, args []interface{}) (int64, int64, error) {
+	return retryAfterDDL(func() (int64, int64, error) { return c.insertOnce(ctx, stmt, args) })
+}
+
+func (c *Catalog) insertOnce(ctx context.Context, stmt *query.InsertStmt, args []interface{}) (int64, int64, error) {
 	defer c.bindSubqueryCache()()
+	nested := ctx != nil && ctx.Value(stmtLockKey{}) != nil
 	// A UNIQUE constraint is enforced by a check-then-insert, and the whole
 	// statement runs under only c.mu.RLock(). Without serialization two
 	// concurrent autocommit inserts of the same value both observe "no
@@ -1480,6 +1485,10 @@ func (c *Catalog) Insert(ctx context.Context, stmt *query.InsertStmt, args []int
 	}
 
 	c.mu.RLock()
+	if err := c.statementDDLWaitLocked(nested, stmt); err != nil {
+		c.mu.RUnlock()
+		return 0, 0, err
+	}
 	// Schema may have changed while we were lock-free; re-resolve if stale.
 	if table != nil && c.schemaVersion.Load() != ver {
 		var err error

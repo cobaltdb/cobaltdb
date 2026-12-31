@@ -32,12 +32,7 @@ func (cat *Catalog) Select(stmt *query.SelectStmt, args []interface{}) ([]string
 
 func (cat *Catalog) selectHoldingLock(stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
 	defer cat.bindSelectSubqueryCache(stmt)()
-	if isForUpdate(stmt) {
-		cat.forUpdateMu.Lock()
-		defer cat.forUpdateMu.Unlock()
-	}
-	cat.mu.RLock()
-	defer cat.mu.RUnlock()
+	defer cat.lockForSelect(stmt, isForUpdate(stmt))()
 	if cat.prepareProbeRefused(stmt) { // catalog_prepare_bind.go
 		return nil, nil, ErrPrepareProbeSourceChanged
 	}
@@ -131,12 +126,7 @@ func (cat *Catalog) SetRLSContext(ctx context.Context) {
 func (cat *Catalog) SelectWithContext(ctx context.Context, stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
 	defer cat.bindSelectSubqueryCache(stmt)()
 	defer cat.bindRLSCtx(ctx)()
-	if isForUpdate(stmt) {
-		cat.forUpdateMu.Lock()
-		defer cat.forUpdateMu.Unlock()
-	}
-	cat.mu.RLock()
-	defer cat.mu.RUnlock()
+	defer cat.lockForSelect(stmt, isForUpdate(stmt))()
 	if cat.prepareProbeRefused(stmt) { // catalog_prepare_bind.go
 		return nil, nil, ErrPrepareProbeSourceChanged
 	}

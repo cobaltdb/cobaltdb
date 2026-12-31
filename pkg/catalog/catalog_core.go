@@ -920,6 +920,12 @@ type Catalog struct {
 	// *Locked helpers, never Select, so a writer never re-enters it.
 	forUpdateMu sync.RWMutex
 
+	// ddlMu serializes DDL statements that exclude writes, and ddlMarks
+	// names the tables a long DDL is changing (catalog_ddl_marks.go):
+	// such a DDL no longer holds forUpdateMu for its whole run.
+	ddlMu    sync.Mutex
+	ddlMarks ddlMarkSet
+
 	// schemaSeq numbers schema changes that buffered writes depend on
 	// (CREATE INDEX, column layout changes); schemaChangedAt maps a
 	// lower-case table name to the number of its latest one. A

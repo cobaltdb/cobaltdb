@@ -160,11 +160,11 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
 - The mutex is NOT reentrant - never call locked methods from locked methods
   (Go's RWMutex blocks a second RLock once a writer waits, so a recursive
   read lock is a deadlock as soon as DDL runs concurrently; this froze the
-  server via the auto-vacuum job). Lock order: `autocommitWriteMu`,
+  server via the auto-vacuum job). Lock order: `ddlMu`, `autocommitWriteMu`,
   `forUpdateMu`, `c.mu`, commit locks (`commitMu`), `vacuumMu`; a
   commit takes `forUpdateMu` shared before its commit locks and never
-  holds `c.mu` with them (VACUUM, CHECK TABLE and REINDEX take commit
-  locks under `c.mu`; the opposite order froze the server).
+  holds `c.mu` with them (VACUUM and REINDEX take commit locks under
+  `c.mu`; the opposite order froze the server).
 - Lock-free paths (buffered scans, buffered INSERT) must not read
   `c.tableTrees`/`c.indexTrees`: use the snapshot or pass the tree
   (`recordManagerRead(..., tree)`), and code they call that runs
@@ -172,8 +172,25 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   must take `c.mu` shared first; other goroutines see a transaction's
   written trees only through `writtenTrees`. DML statements hold
   `forUpdateMu` shared (`holdStatementLock`; nested public DML passes the
-  context marker instead of locking again); CREATE/DROP INDEX and column
-  DDL hold it exclusively and record `noteSchemaChange`, and a commit whose
+  context marker instead of locking again). Long DDL (column DDL, ADD/DROP
+  PRIMARY KEY, CREATE INDEX, CHECK TABLE) marks its table instead of
+  holding it exclusively (`beginTableDDL`, `catalog_ddl_marks.go`: taken
+  exclusively only to mark and unmark, under `ddlMu`, which also
+  serializes short DDL, `lockDDLExclusive`, RENAME TABLE and partition
+  DDL); a DML statement checks the marks of every table it touches under
+  its `c.mu` (`statementDDLWaitLocked`: named tables, views expanded,
+  foreign key parents and children, trigger bodies; RLS or stored
+  functions make it every table) and waits for the DDL and runs again
+  (`ddlWait`, `retryAfterDDL`), commits check their written and read
+  tables (`lockForCommit`, `commitTouchedLocked`), locking reads and
+  `WithWritesExcluded` theirs, replication any mark; a buffered write
+  reaching a marked table anyway fails as a conflict
+  (`appendPendingWriteTs`). So writes to other tables go on during the
+  DDL (`TestDDLLetsWritesToOtherTablesRun`,
+  `TestDDLHoldsWritesTouchingItsTable`); code holding a mark rewrites its
+  table's trees without commit locks (`replaceTreeContentsMarkedLocked`,
+  CHECK TABLE; `TestMarkedRebuildsLetCommitsRun`). Schema changes are
+  recorded with `noteSchemaChange`, and a commit whose
   first buffered write predates a schema change of its table fails with
   ErrConflict (`schemaChangedSince`): its rows and index updates were built
   for the old schema.
@@ -769,8 +786,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   would change its definition: that one is rebuilt after publication)
   before the key is published, and both are put back on a redo
   (`TestPrimaryKeyDDLDoesNotBlockReads`,
-  `TestPrimaryKeyDDLOfTableRenamedMeanwhile`). Writes still wait for
-  these; index rebuilds after MODIFY still run under the exclusive lock.
+  `TestPrimaryKeyDDLOfTableRenamedMeanwhile`). Writes of the table wait
+  for these (writes of other tables do not, see Thread Safety); index
+  rebuilds after MODIFY still run under the exclusive lock.
+  `persistSchema` writes the trees and dirty pages once before taking
+  `flushMu` (`preflushForSchema`), so the flush under it, which holds
+  every commit back, writes only what changed meanwhile.
   The remaining serialization points are DDL and the single-writer
   commit path.
 - **HA / clustering** — No built-in sharding, Raft/Paxos, or automatic failover.

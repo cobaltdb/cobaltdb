@@ -145,7 +145,8 @@ func TestPrimaryKeyDDLOfTableRenamedMeanwhile(t *testing.T) {
 		columnDDLPublishHook = func() {
 			parsed, err := query.Parse("ALTER TABLE big RENAME TO big2")
 			if err == nil {
-				err = c.AlterTableRename(parsed.(*query.AlterTableStmt))
+				// The body: AlterTableRename itself waits for the DDL.
+				err = c.alterTableRename(parsed.(*query.AlterTableStmt))
 			}
 			renameErr = err
 		}

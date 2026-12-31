@@ -736,8 +736,7 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 	// locks under c.mu and column DDL takes c.mu under forUpdateMu, and the
 	// three deadlocked (lock order: autocommitWriteMu, forUpdateMu, c.mu,
 	// commit locks).
-	c.forUpdateMu.RLock()
-	defer c.forUpdateMu.RUnlock()
+	defer c.lockForCommit(ts)()
 
 	if ts != nil {
 		if err := c.validateIndexReplacements(ts); err != nil {
@@ -2805,6 +2804,14 @@ func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) err
 	if ts == nil {
 		return nil
 	}
+	// A statement waits for the DDL of the tables it touches before it
+	// writes (statementDDLWaitLocked); one that reaches a marked table
+	// anyway (a trigger created after its touched set was taken) fails
+	// as a conflict, which autocommit statements run again, instead of
+	// writing rows built for the definition being changed.
+	if c.ddlMarks.n.Load() > 0 && c.ddlMarks.marked(logicalTreeName(pw.TreeName)) {
+		return fmt.Errorf("%w: table %s is being altered", txn.ErrConflict, logicalTreeName(pw.TreeName))
+	}
 	if err := c.lockRowForWrite(ts, &pw); err != nil {
 		return err
 	}
@@ -3185,9 +3192,12 @@ func (c *Catalog) holdStatementLock(ctx context.Context) (context.Context, func(
 	if ctx.Value(stmtLockKey{}) != nil {
 		return ctx, func() {}
 	}
+	// The DDL marks of the tables the statement touches are checked under
+	// its catalog lock (statementDDLWaitLocked).
 	c.forUpdateMu.RLock()
+	unlock := c.forUpdateMu.RUnlock
 	if c.isBufferedMode() {
-		return context.WithValue(ctx, stmtLockKey{}, true), c.forUpdateMu.RUnlock
+		return context.WithValue(ctx, stmtLockKey{}, true), unlock
 	}
 	// Not buffered: the statement writes straight to the trees, possibly to
 	// several tables (cascades, triggers), so readers see it whole through
@@ -3195,7 +3205,7 @@ func (c *Catalog) holdStatementLock(ctx context.Context) (context.Context, func(
 	endApply := c.beginApply([]string{""})
 	return context.WithValue(ctx, stmtLockKey{}, true), func() {
 		endApply()
-		c.forUpdateMu.RUnlock()
+		unlock()
 	}
 }
 

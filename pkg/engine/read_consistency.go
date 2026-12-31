@@ -75,7 +75,7 @@ func (db *DB) consistentRead(ctx context.Context, stmt query.Statement, read fun
 		}
 	}
 	readsWithWritesExcluded.Add(1)
-	return db.catalog.WithWritesExcluded(func() error { return read(ctx) })
+	return db.catalog.WithWritesExcluded(tables, func() error { return read(ctx) })
 }
 
 // consistentReadTryHook, set by tests only, runs after each try's read.

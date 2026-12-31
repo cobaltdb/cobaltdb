@@ -74,13 +74,8 @@ func (c *Catalog) RemovePrimaryKeyColumn(tableName, column string) error {
 func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []string, dropping string, replace bool) (err error) {
 	// Exclusive against DML statements and commits (see schemaSeq); lock
 	// order forUpdateMu -> c.mu.
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
-	defer func() {
-		if err == nil {
-			c.noteSchemaChange(tableName)
-		}
-	}()
+	endDDL := c.beginTableDDL(tableName)
+	defer func() { endDDL(err == nil) }()
 	// The rows are rewritten: readers see it whole.
 	defer c.beginApply([]string{tableName})()
 	// Rows and indexes are rewritten under the shared catalog lock, the
@@ -406,7 +401,7 @@ func (c *Catalog) rebuildIndexesSharedLocked(table *TableDef) (bool, error) {
 		if err != nil {
 			return true, err
 		}
-		if err := c.replaceTreeContentsLocked(idxTree, entries); err != nil {
+		if err := c.replaceTreeContentsMarkedLocked(idxTree, entries); err != nil {
 			return true, fmt.Errorf("failed to rewrite index %s during rebuild: %w", name, err)
 		}
 	}

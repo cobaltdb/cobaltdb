@@ -154,16 +154,7 @@ func (c *Catalog) ExecuteCTE(stmt *query.SelectStmtWithCTE, args []interface{}) 
 // exclusively before, which stalled every other statement for its run.
 func (c *Catalog) lockForCTE(stmt *query.SelectStmtWithCTE) func() {
 	locking := stmt != nil && isForUpdate(stmt.Select)
-	if locking {
-		c.forUpdateMu.Lock()
-	}
-	c.mu.RLock()
-	return func() {
-		c.mu.RUnlock()
-		if locking {
-			c.forUpdateMu.Unlock()
-		}
-	}
+	return c.lockForSelect(stmt, locking)
 }
 
 func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {

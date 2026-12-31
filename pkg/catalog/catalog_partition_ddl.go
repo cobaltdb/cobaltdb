@@ -223,6 +223,8 @@ func (c *Catalog) partitionedTableLocked(tableName string) (*TableDef, error) {
 
 // AddPartitions adds RANGE or LIST partitions after the existing ones.
 func (c *Catalog) AddPartitions(tableName string, def *query.PartitionDef) error {
+	c.ddlMu.Lock() // changes table trees: not between a long DDL's phases
+	defer c.ddlMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -330,6 +332,8 @@ func (c *Catalog) PartitionsUnknown(tableName string, names []string) (bool, err
 // CoalescePartitions drops the last n partitions of a HASH or KEY table,
 // moving every row into the partitions kept (COALESCE PARTITION n).
 func (c *Catalog) CoalescePartitions(tableName string, n int) error {
+	c.ddlMu.Lock() // changes table trees: not between a long DDL's phases
+	defer c.ddlMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -359,6 +363,8 @@ func (c *Catalog) CoalescePartitions(tableName string, n int) error {
 // PARTITION PARTITIONS n), named p<position> as MySQL names them, and
 // moves every row.
 func (c *Catalog) AddPartitionCount(tableName string, n int) error {
+	c.ddlMu.Lock() // changes table trees: not between a long DDL's phases
+	defer c.ddlMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -395,6 +401,8 @@ func (c *Catalog) AddPartitionCount(tableName string, n int) error {
 
 // DropPartitions drops RANGE or LIST partitions and their rows.
 func (c *Catalog) DropPartitions(tableName string, names []string) error {
+	c.ddlMu.Lock() // changes table trees: not between a long DDL's phases
+	defer c.ddlMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -442,6 +450,8 @@ func (c *Catalog) DropPartitions(tableName string, names []string) error {
 // TruncatePartitions removes the rows of the named partitions (every
 // partition when names is nil).
 func (c *Catalog) TruncatePartitions(tableName string, names []string) error {
+	c.ddlMu.Lock() // changes table trees: not between a long DDL's phases
+	defer c.ddlMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -480,6 +490,8 @@ func (c *Catalog) TruncatePartitions(tableName string, names []string) error {
 // a MAXVALUE partition is how RANGE tables with one gain partitions). A
 // row no new partition takes fails the statement before anything changes.
 func (c *Catalog) ReorganizePartitions(tableName string, names []string, def *query.PartitionDef) error {
+	c.ddlMu.Lock() // changes table trees: not between a long DDL's phases
+	defer c.ddlMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -699,6 +711,8 @@ func (c *Catalog) partitionInfoFor(def *query.PartitionDef) (*PartitionInfo, err
 // new layout routes it to (the table's own tree without partitioning).
 // Index entries name rows by key and stay valid.
 func (c *Catalog) RepartitionTable(tableName string, def *query.PartitionDef) error {
+	c.ddlMu.Lock() // changes table trees: not between a long DDL's phases
+	defer c.ddlMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -864,6 +878,8 @@ func (c *Catalog) repartitionLocked(table *TableDef, info *PartitionInfo) error 
 // partition (1737). Like the other partition DDL it is not undone by a
 // ROLLBACK.
 func (c *Catalog) ExchangePartition(tableName, partition, otherName string, withoutValidation bool) error {
+	c.ddlMu.Lock() // changes table trees: not between a long DDL's phases
+	defer c.ddlMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()

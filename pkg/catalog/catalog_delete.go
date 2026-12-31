@@ -45,7 +45,12 @@ type deleteSnapshot struct {
 }
 
 func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []interface{}) (int64, int64, error) {
+	return retryAfterDDL(func() (int64, int64, error) { return c.deleteOnce(ctx, stmt, args) })
+}
+
+func (c *Catalog) deleteOnce(ctx context.Context, stmt *query.DeleteStmt, args []interface{}) (int64, int64, error) {
 	defer c.bindSubqueryCache()()
+	nested := ctx != nil && ctx.Value(stmtLockKey{}) != nil
 	if stmt.Truncate {
 		c.mu.RLock()
 		err := c.ensureTruncatableLocked(stmt.Table)
@@ -98,6 +103,10 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 	}
 
 	c.mu.RLock()
+	if err := c.statementDDLWaitLocked(nested, stmt); err != nil {
+		c.mu.RUnlock()
+		return 0, 0, err
+	}
 	if table != nil && c.schemaVersion.Load() != ver {
 		var err error
 		table, err = c.getTableLocked(stmt.Table)

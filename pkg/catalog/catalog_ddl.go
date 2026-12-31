@@ -979,8 +979,7 @@ func (c *Catalog) dropCheckLocked(table *TableDef, constraintName string) error 
 }
 
 func (c *Catalog) DropTableConstraint(tableName, constraintName string) error {
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
+	defer c.lockDDLExclusive()()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -1885,13 +1884,8 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 	}
 	// Exclusive against DML statements and commits (see schemaSeq); lock
 	// order forUpdateMu -> c.mu.
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
-	defer func() {
-		if err == nil {
-			c.noteSchemaChange(stmt.Table)
-		}
-	}()
+	endDDL := c.beginTableDDL(stmt.Table)
+	defer func() { endDDL(err == nil) }()
 	// The rows are rewritten: readers see it whole.
 	defer c.beginApply([]string{stmt.Table})()
 	return c.runColumnDDL(func(p *columnDDLPhase) error { return c.alterTableAddColumnPhased(stmt, p) })
@@ -2173,13 +2167,8 @@ func (c *Catalog) alterTableAddColumnPhased(stmt *query.AlterTableStmt, p *colum
 func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	// Exclusive against DML statements and commits (see schemaSeq); lock
 	// order forUpdateMu -> c.mu.
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
-	defer func() {
-		if err == nil {
-			c.noteSchemaChange(stmt.Table)
-		}
-	}()
+	endDDL := c.beginTableDDL(stmt.Table)
+	defer func() { endDDL(err == nil) }()
 	// The rows are rewritten: readers see it whole.
 	defer c.beginApply([]string{stmt.Table})()
 	return c.runColumnDDL(func(p *columnDDLPhase) error { return c.alterTableDropColumnPhased(stmt, p) })
@@ -2424,6 +2413,14 @@ func (c *Catalog) moveRenameStateLocked(from, to string) {
 }
 
 func (c *Catalog) AlterTableRename(stmt *query.AlterTableStmt) error {
+	// Not between a long DDL's phases: a renamed table's rows would be
+	// reachable under a name its DDL did not mark (catalog_ddl_marks.go).
+	c.ddlMu.Lock()
+	defer c.ddlMu.Unlock()
+	return c.alterTableRename(stmt)
+}
+
+func (c *Catalog) alterTableRename(stmt *query.AlterTableStmt) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -2657,8 +2654,7 @@ func renameTriggerTableSQL(sql, newName string) string {
 func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) (err error) {
 	// Exclusive against DML statements and commits (see schemaSeq); lock
 	// order forUpdateMu -> c.mu.
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
+	defer c.lockDDLExclusive()()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()

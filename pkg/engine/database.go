@@ -433,6 +433,7 @@ func (db *DB) persistSchemaAt(pos uint64) error {
 	// rewritten against the old schema.
 	db.backupMu.Lock()
 	defer db.backupMu.Unlock()
+	db.preflushForSchema()
 	db.flushMu.Lock()
 	defer db.flushMu.Unlock()
 	if pos != 0 {
@@ -454,6 +455,24 @@ func (db *DB) persistSchemaAt(pos uint64) error {
 		return db.wal.Checkpoint(db.pool)
 	}
 	return storage.FlushConsistentImage(db.pool)
+}
+
+// preflushForSchema writes the trees and dirty pages before persistSchema
+// takes flushMu, as the fuzzy checkpoint does while commits go on, so
+// that only what changes meanwhile is written with every commit held
+// back: after a DDL rewrote a large table, flushing its pages under
+// flushMu stalled every write for hundreds of milliseconds. The journal
+// epoch is not ended here (the image is not consistent yet: the schema
+// is not saved), so a crash still rolls these writes back. Failures are
+// left to the flush under flushMu, which reports them.
+func (db *DB) preflushForSchema() {
+	if db.catalog.FlushTableAndIndexTrees() != nil {
+		return
+	}
+	// Without the page-write gate: pages written between images need
+	// none (the background flusher writes them so), as the journal rolls
+	// them back.
+	_ = db.pool.FlushDirty()
 }
 
 // schemaChangeKey marks a context whose statement runs nested inside another

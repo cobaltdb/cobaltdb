@@ -11,29 +11,23 @@ import (
 // one message per problem found (none when the table is consistent); an
 // index with problems is repaired by REINDEX (or REPAIR TABLE).
 //
-// It reads under forUpdateMu held exclusively (no DML statement, direct
-// write or commit runs), the shared catalog lock and every commit lock, so
-// the rows and index entries it compares do not move while plain reads of
-// every table go on: the exclusive catalog lock it held made each read of
-// the server wait for the whole check (TestCheckTableDoesNotBlockReads).
+// It reads with the table marked (beginTableDDL: no DML statement, direct
+// write or commit touching the table runs) under the shared catalog lock,
+// so the rows and index entries it compares do not move while plain reads
+// of every table, and writes of other tables, go on: the exclusive catalog
+// lock it held made each read of the server wait for the whole check
+// (TestCheckTableDoesNotBlockReads), and the commit locks it held then
+// every commit. VACUUM may still drop expired tombstones meanwhile, which
+// have no index entries.
 func (c *Catalog) CheckTable(tableName string) ([]string, error) {
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
+	endDDL := c.beginTableDDL(tableName)
+	defer endDDL(false)
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	table, err := c.getTableLocked(tableName)
 	if err != nil {
 		return nil, err
 	}
-	for i := range c.commitMu {
-		c.commitMu[i].Lock()
-	}
-	defer func() {
-		for i := len(c.commitMu) - 1; i >= 0; i-- {
-			c.commitMu[i].Unlock()
-		}
-	}()
-
 	if checkTableHook != nil {
 		checkTableHook()
 	}

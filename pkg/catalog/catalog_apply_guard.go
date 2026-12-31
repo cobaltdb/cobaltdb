@@ -159,9 +159,9 @@ func (c *Catalog) ReadVersionsUnchanged(tables []string, versions []uint64) bool
 }
 
 // WithWritesExcluded runs fn while no commit is applied and no DML
-// statement runs (forUpdateMu held exclusively).
-func (c *Catalog) WithWritesExcluded(fn func() error) error {
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
+// statement runs (forUpdateMu held exclusively), once no DDL marks one of
+// tables (ReadTables: the tables fn reads; "" stands for none).
+func (c *Catalog) WithWritesExcluded(tables []string, fn func() error) error {
+	defer c.lockForUpdateExclusive(touchedTables{tables: tables})()
 	return fn()
 }

@@ -103,7 +103,12 @@ func (snap *updateSnapshot) syncDone(table *TableDef, collected []updateEntry) {
 }
 
 func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []interface{}) (int64, int64, error) {
+	return retryAfterDDL(func() (int64, int64, error) { return c.updateOnce(ctx, stmt, args) })
+}
+
+func (c *Catalog) updateOnce(ctx context.Context, stmt *query.UpdateStmt, args []interface{}) (int64, int64, error) {
 	defer c.bindSubqueryCache()()
+	nested := ctx != nil && ctx.Value(stmtLockKey{}) != nil
 	// An autocommit UPDATE runs entirely under c.mu.RLock(), so concurrent
 	// updaters would overlap and lose increments in a read-modify-write such as
 	// `UPDATE t SET n = n + 1`. Serialize them. Inside an explicit transaction
@@ -143,6 +148,10 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 	}
 
 	c.mu.RLock()
+	if err := c.statementDDLWaitLocked(nested, stmt); err != nil {
+		c.mu.RUnlock()
+		return 0, 0, err
+	}
 	if table != nil && c.schemaVersion.Load() != ver {
 		var err error
 		table, err = c.getTableLocked(stmt.Table)

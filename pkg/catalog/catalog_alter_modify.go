@@ -28,13 +28,8 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	}
 	// Exclusive against DML statements and commits (see schemaSeq); lock
 	// order forUpdateMu -> c.mu.
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
-	defer func() {
-		if err == nil {
-			c.noteSchemaChange(stmt.Table)
-		}
-	}()
+	endDDL := c.beginTableDDL(stmt.Table)
+	defer func() { endDDL(err == nil) }()
 	// The rows are rewritten: readers see it whole.
 	defer c.beginApply([]string{stmt.Table})()
 	return c.runColumnDDL(func(p *columnDDLPhase) error { return c.alterTableModifyColumnPhased(stmt, p) })
@@ -641,13 +636,8 @@ func valuesIdentical(a, b interface{}) bool {
 func (c *Catalog) MoveColumn(tableName, name string, first bool, after string) (err error) {
 	// Exclusive against DML statements and commits (see schemaSeq); lock
 	// order forUpdateMu -> c.mu.
-	c.forUpdateMu.Lock()
-	defer c.forUpdateMu.Unlock()
-	defer func() {
-		if err == nil {
-			c.noteSchemaChange(tableName)
-		}
-	}()
+	endDDL := c.beginTableDDL(tableName)
+	defer func() { endDDL(err == nil) }()
 	// The rows are rewritten: readers see it whole.
 	defer c.beginApply([]string{tableName})()
 	return c.runColumnDDL(func(p *columnDDLPhase) error { return c.moveColumnPhased(tableName, name, first, after, p) })

@@ -309,11 +309,11 @@ type prefixAdoptionStep struct {
 func (c *Catalog) BeginPrefixAdoption(name string) (*PrefixAdoption, error) {
 	// Exclusive against commits validating and applying, as CREATE INDEX:
 	// buffered writes carry index keys built for the index's generation.
-	c.forUpdateMu.Lock()
+	unlockDDL := c.lockDDLExclusive()
 	c.mu.Lock()
 	release := func() {
 		c.mu.Unlock()
-		c.forUpdateMu.Unlock()
+		unlockDDL()
 	}
 	tables, err := c.reindexTablesLocked(name)
 	if err != nil {
@@ -471,6 +471,7 @@ func (a *PrefixAdoption) Keep() {
 	a.endApply()
 	a.c.mu.Unlock()
 	a.c.forUpdateMu.Unlock()
+	a.c.ddlMu.Unlock()
 }
 
 // Revert puts every moved index back to whole-value keys and releases the
@@ -486,6 +487,7 @@ func (a *PrefixAdoption) Revert() error {
 	a.endApply()
 	a.c.mu.Unlock()
 	a.c.forUpdateMu.Unlock()
+	a.c.ddlMu.Unlock()
 	return err
 }
 
