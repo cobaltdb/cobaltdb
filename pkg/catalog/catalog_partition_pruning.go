@@ -97,9 +97,16 @@ func (c *Catalog) prunePartitionTreeNames(table *TableDef, alias string, where q
 	if where == nil {
 		return allResult()
 	}
-	if len(table.Partition.Columns) > 1 {
-		// Several columns: RANGE COLUMNS by its first column.
-		keep, ok := c.pruneRangeColumnsPrefix(table, alias, where, args)
+	if table.partitionTupleColumns() != nil {
+		// Several columns: RANGE COLUMNS by its first column, LIST COLUMNS
+		// and KEY by routing the tuples the WHERE leaves them.
+		var keep []bool
+		var ok bool
+		if table.Partition.Type == query.PartitionTypeRange {
+			keep, ok = c.pruneRangeColumnsPrefix(table, alias, where, args)
+		} else {
+			keep, ok = c.prunePartitionTuples(table, alias, where, args)
+		}
 		if !ok {
 			return allResult()
 		}
@@ -133,9 +140,6 @@ func (c *Catalog) prunePartitionTreeNames(table *TableDef, alias string, where q
 	}
 	partCol := table.Partition.Column
 	if partCol == "" && table.Partition.Type == query.PartitionTypeKey && len(table.PrimaryKey) > 0 {
-		if len(table.PrimaryKey) > 1 && table.Partition.KeyHash > 0 {
-			return allResult() // KEY () hashes the whole primary key
-		}
 		partCol = table.PrimaryKey[0]
 	}
 	if partCol == "" {

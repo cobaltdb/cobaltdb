@@ -3677,7 +3677,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   COLUMNS over several columns prunes by conditions on its first column
   (`pruneRangeColumnsPrefix`: a partition may hold first values from its
   lower bound's first value to its upper bound's, compared folded as
-  routing compares them).
+  routing compares them); LIST COLUMNS and KEY over several columns (KEY
+  () over a composite primary key too) route every tuple of the points
+  the WHERE leaves each column, up to `maxPartitionTuples` (256)
+  (`prunePartitionTuples`; text columns only for LIST COLUMNS, whose
+  routing folds them, and no CHAR, whose written values lose trailing
+  spaces).
 - **Tree range scans** — `btree.BTree` keeps its data in hash shards. A
   `Scan` with a start key (index lookups) builds the tree's sorted key set
   on first use (`keyOrder`, `pkg/btree/key_order.go`; every shard locked

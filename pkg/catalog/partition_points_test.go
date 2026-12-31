@@ -25,6 +25,11 @@ func TestPartitionPruningByPoints(t *testing.T) {
 		"CREATE TABLE rdd (id INT, d DATE) PARTITION BY RANGE (TO_DAYS(d)) (PARTITION p0 VALUES LESS THAN (737791), PARTITION p1 VALUES LESS THAN (738157), PARTITION p2 VALUES LESS THAN MAXVALUE)",
 		"CREATE TABLE rc2 (a INT, b INT) PARTITION BY RANGE COLUMNS (a, b) (PARTITION p0 VALUES LESS THAN (10, 0), PARTITION p1 VALUES LESS THAN (10, 50), PARTITION p2 VALUES LESS THAN (20, 0), PARTITION p3 VALUES LESS THAN (MAXVALUE, MAXVALUE))",
 		"CREATE TABLE rcs (s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci, n INT) PARTITION BY RANGE COLUMNS (s, n) (PARTITION p0 VALUES LESS THAN ('g', 0), PARTITION p1 VALUES LESS THAN ('m', MAXVALUE), PARTITION p2 VALUES LESS THAN (MAXVALUE, MAXVALUE))",
+		"CREATE TABLE lc2 (s VARCHAR(5) COLLATE utf8mb4_0900_ai_ci, n INT) PARTITION BY LIST COLUMNS (s, n) (PARTITION p0 VALUES IN (('a', 1), ('b', 2)), PARTITION p1 VALUES IN (('a', 2), ('c', 1)), PARTITION p2 VALUES IN ((NULL, 1), ('b', NULL)))",
+		"CREATE TABLE lcc (s CHAR(5), n INT) PARTITION BY LIST COLUMNS (s, n) (PARTITION p0 VALUES IN (('a', 1)), PARTITION p1 VALUES IN (('b', 1)))",
+		"CREATE TABLE kc2 (a INT, b INT) PARTITION BY KEY (a, b) PARTITIONS 4",
+		"CREATE TABLE kpk (a INT, b INT, PRIMARY KEY (a, b)) PARTITION BY KEY () PARTITIONS 4",
+		"CREATE TABLE kcs (s VARCHAR(5), n INT) PARTITION BY KEY (s, n) PARTITIONS 4",
 	} {
 		execPartitionSQL(t, c, s)
 	}
@@ -82,8 +87,47 @@ func TestPartitionPruningByPoints(t *testing.T) {
 		{"SELECT * FROM rcs WHERE s = 'K'", nil, []string{"p1"}},
 		{"SELECT * FROM rcs WHERE s >= 'n'", nil, []string{"p2"}},
 		{"SELECT * FROM rcs WHERE s = 5", nil, []string{"p0", "p1", "p2"}},
+		// LIST COLUMNS and KEY over several columns route the tuples of
+		// the points each column is left.
+		{"SELECT * FROM lc2 WHERE s = 'A' AND n = 2", nil, []string{"p1"}},
+		{"SELECT * FROM lc2 WHERE s IN ('a', 'c') AND n = 1", nil, []string{"p0", "p1"}},
+		{"SELECT * FROM lc2 WHERE (s, n) IN (('b', 2), ('c', 1))", nil, []string{"p0", "p1"}},
+		{"SELECT * FROM lc2 WHERE s IS NULL AND n = ?", []interface{}{int64(1)}, []string{"p2"}},
+		{"SELECT * FROM lc2 WHERE s = 'z' AND n = 1", nil, []string{}},
+		{"SELECT * FROM lc2 WHERE s = 'a' AND n = NULL", nil, []string{}},
+		{"SELECT * FROM lc2 WHERE s = 'a' AND n > 0", nil, []string{"p0", "p1", "p2"}},
+		{"SELECT * FROM lc2 WHERE s = 'a' AND n BETWEEN 1 AND 2", nil, []string{"p0", "p1"}},
+		{"SELECT * FROM lc2 WHERE s = 'a'", nil, []string{"p0", "p1", "p2"}},
+		{"SELECT * FROM lc2 WHERE s = 1 AND n = 1", nil, []string{"p0", "p1", "p2"}},
+		{"SELECT * FROM lc2 WHERE s = 'a' OR n = 1", nil, []string{"p0", "p1", "p2"}},
+		{"SELECT * FROM lcc WHERE s = 'a' AND n = 1", nil, []string{"p0", "p1"}},
+		{"SELECT * FROM kcs WHERE s = 'a' AND n = 1", nil, []string{"p0", "p1", "p2", "p3"}},
 	} {
 		assertPrunedParts(t, c, tc.sql, tc.args, tc.want)
+	}
+	// KEY: the partition a row of the tuple is stored in.
+	for _, tc := range []struct {
+		table, where string
+		tuples       [][]interface{}
+	}{
+		{"kc2", "a = 1 AND b = 2", [][]interface{}{{int64(1), int64(2)}}},
+		{"kc2", "a = 7 AND b IN (3, 4)", [][]interface{}{{int64(7), int64(3)}, {int64(7), int64(4)}}},
+		{"kpk", "a = 5 AND b = 9", [][]interface{}{{int64(5), int64(9)}}},
+	} {
+		tbl := c.tables[tc.table]
+		var want []string
+		for i, p := range tbl.Partition.Partitions {
+			for _, tuple := range tc.tuples {
+				name, err := tbl.routePartitionValue(tuple)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if name == tc.table+":"+p.Name && (len(want) == 0 || want[len(want)-1] != p.Name) {
+					want = append(want, tbl.Partition.Partitions[i].Name)
+				}
+			}
+		}
+		assertPrunedParts(t, c, "SELECT * FROM "+tc.table+" WHERE "+tc.where, nil, want)
 	}
 }
 
@@ -107,6 +151,21 @@ func TestPartitionPointsMatchUnpartitioned(t *testing.T) {
 		"rcs": "PARTITION BY RANGE COLUMNS (s, id) (PARTITION p0 VALUES LESS THAN ('g', 0), PARTITION p1 VALUES LESS THAN ('m', MAXVALUE), PARTITION p2 VALUES LESS THAN ('m ', 5), PARTITION p3 VALUES LESS THAN (MAXVALUE, MAXVALUE))",
 		"lid": "PARTITION BY LIST (id) (PARTITION a VALUES IN (NULL, -3, -2, -1, 0, 1, 2, 3, 4, 5), PARTITION b VALUES IN (6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20), PARTITION c VALUES IN (21, 22, 23, 24, 25, 26, 27, 28, 29, 30))",
 	}
+	// LIST COLUMNS (s, id) lists one spelling of each value s holds under
+	// its collation ('é' routes as 'e', 'g' as 'G') with every id.
+	var tuples [3][]string
+	for i, sv := range []string{"NULL", "'a'", "'B'", "'f'", "'G'", "'h'", "'M'", "'m '", "'n'", "'Z'", "'e'"} {
+		for id := -4; id <= 30; id++ {
+			iv := fmt.Sprint(id)
+			if id == -4 {
+				iv = "NULL"
+			}
+			tuples[(i+id+8)%3] = append(tuples[(i+id+8)%3], "("+sv+", "+iv+")")
+		}
+	}
+	shapes["lcs"] = fmt.Sprintf("PARTITION BY LIST COLUMNS (s, id) (PARTITION p0 VALUES IN (%s), PARTITION p1 VALUES IN (%s), PARTITION p2 VALUES IN (%s))",
+		strings.Join(tuples[0], ", "), strings.Join(tuples[1], ", "), strings.Join(tuples[2], ", "))
+	shapes["kcd"] = "PARTITION BY KEY (id, d) PARTITIONS 4"
 	rng := rand.New(rand.NewSource(7))
 	var rows []string
 	date := func() string {
@@ -188,7 +247,13 @@ func TestPartitionPointsMatchUnpartitioned(t *testing.T) {
 			}
 			return "(" + pred(depth-1) + op + pred(depth-1) + ")"
 		}
-		switch rng.Intn(22) {
+		switch rng.Intn(25) {
+		case 22:
+			return "(s = '" + strVal() + "' AND id = " + intVal() + ")"
+		case 23:
+			return "(s IN ('" + strVal() + "', '" + strVal() + "') AND id BETWEEN " + fmt.Sprint(rng.Intn(30)) + " AND " + fmt.Sprint(rng.Intn(34)) + ")"
+		case 24:
+			return fmt.Sprintf("(id, d) IN ((%s, %s), (%s, %s))", intVal(), dateVal(), intVal(), dateVal())
 		case 20:
 			bound := []string{"'%d-01-01'", "'%d-01-01 00:00:00'", "'%d-01-02'", "'%d-12-31 23:59:59'", "'%d-01-01 00:00:00.5'", "'%d-06-15'"}[rng.Intn(6)]
 			return "d " + []string{"<", "<=", ">", ">="}[rng.Intn(4)] + " " + fmt.Sprintf(bound, 2019+rng.Intn(4))

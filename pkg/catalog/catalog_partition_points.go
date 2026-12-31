@@ -573,3 +573,91 @@ func (c *Catalog) pruneRangeColumnsPrefix(table *TableDef, alias string, where q
 	}
 	return walk(where)
 }
+
+// partitionTextColumn reports whether col holds character text (not a
+// temporal type stored as text).
+func partitionTextColumn(col *ColumnDef) bool {
+	return strings.EqualFold(col.Type, "TEXT") && col.SQLType != "" &&
+		declaredLimitsFor(col.SQLType).temporal == temporalNone && !declaredLimitsFor(col.SQLType).isChar &&
+		!binaryDataType(col.SQLType)
+}
+
+// maxPartitionTuples bounds the tuples prunePartitionTuples routes.
+const maxPartitionTuples = 256
+
+// prunePartitionTuples prunes LIST COLUMNS and KEY over several columns:
+// the WHERE leaves each column a set of points (a superset of the values
+// its rows hold), and every tuple of those points is routed as INSERT
+// routes a row. Text columns take part in LIST COLUMNS only, whose routing
+// compares them under their collations (KEY hashes the text as stored).
+func (c *Catalog) prunePartitionTuples(table *TableDef, alias string, where query.Expression, args []interface{}) ([]bool, bool) {
+	info := table.Partition
+	cols := table.partitionTupleColumns()
+	if len(cols) < 2 || (info.Type != query.PartitionTypeList && info.Type != query.PartitionTypeKey) {
+		return nil, false
+	}
+	sets := make([][]interface{}, len(cols))
+	total := 1
+	for j, name := range cols {
+		idx := table.GetColumnIndex(name)
+		if idx < 0 {
+			return nil, false
+		}
+		col := &table.Columns[idx]
+		integer := strings.EqualFold(col.Type, "INTEGER")
+		temporal := col.SQLType != "" && declaredLimitsFor(col.SQLType).temporal != temporalNone
+		text := info.Type == query.PartitionTypeList && partitionTextColumn(col)
+		if !integer && !temporal && !text {
+			return nil, false
+		}
+		pp := c.partitionPointsOf(table, col, integer, alias, where, args)
+		if pp.all {
+			return nil, false
+		}
+		pp, ok := pp.walked()
+		if !ok {
+			return nil, false
+		}
+		sets[j] = pp.pts
+		total *= len(pp.pts)
+		if total > maxPartitionTuples {
+			return nil, false
+		}
+	}
+	out := make([]bool, len(info.Partitions))
+	if total == 0 {
+		return out, true // no row matches
+	}
+	pick := make([]int, len(cols))
+	for {
+		tuple := make([]interface{}, len(cols))
+		for j := range cols {
+			tuple[j] = sets[j][pick[j]]
+		}
+		var name string
+		var routeErr error
+		if !quietly(func() error {
+			name, routeErr = table.routePartitionValue(tuple)
+			return nil
+		}) {
+			return nil, false
+		}
+		if routeErr == nil { // no partition takes it: no row holds it
+			for i, part := range info.Partitions {
+				if table.Name+":"+part.Name == name {
+					out[i] = true
+				}
+			}
+		}
+		j := len(cols) - 1
+		for ; j >= 0; j-- {
+			if pick[j]++; pick[j] < len(sets[j]) {
+				break
+			}
+			pick[j] = 0
+		}
+		if j < 0 {
+			return out, true
+		}
+	}
+}
