@@ -4941,7 +4941,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   answer with `mysql_native_password` or `caching_sha2_password` (MySQL 9
   clients ship only the latter); another plugin gets an AuthSwitchRequest
   for the announced one (`-mysql-auth-plugin` / `[mysql] mysql_auth_plugin`,
-  default native). caching_sha2's fast path checks a SHA256(SHA256(password))
+  default caching_sha2_password). libmysqlclient names its own plugin with
+  no answer when another was announced and waits for a switch to it
+  (sysbench, 5.7 clients, `--default-auth`): an empty answer for the other
+  supported plugin gets that switch. caching_sha2's fast path checks a SHA256(SHA256(password))
   digest the authenticator keeps in memory only, filled by a full
   authentication (cleartext over TLS, else RSA-OAEP with a per-process
   2048-bit key the client fetches) that is verified against the Argon2id

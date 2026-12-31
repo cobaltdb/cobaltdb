@@ -69,6 +69,15 @@ func (c *MySQLClient) authenticate(a *auth.Authenticator, source string) error {
 		if err := c.switchAuthPlugin(plugin); err != nil {
 			return err
 		}
+	} else if len(c.authResponse) == 0 && c.clientPlugin != "" && plugin != c.server.announcedAuthPlugin() {
+		// libmysqlclient answers for its own plugin only when the server
+		// announced it: otherwise it sends the plugin's name with no data
+		// and waits for an AuthSwitchRequest to it, as MySQL sends one
+		// for the account's plugin (sysbench and 5.7 clients against the
+		// caching_sha2_password default were refused with 1045).
+		if err := c.switchAuthPlugin(plugin); err != nil {
+			return err
+		}
 	}
 	if plugin == mysqlCachingSHA2Password {
 		return c.authenticateCachingSHA2(a, source)
