@@ -762,10 +762,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the body put its rows back and run again exclusively
   (`errColumnDDLRedo`; `TestColumnDDLDoesNotBlockReads`,
   `TestColumnDDLKeepsReadsOfTableWhole`). A body must change catalog
-  state only after `columnDDLPhase.publish`. Writes still wait for
-  these; ADD/DROP PRIMARY KEY and index rebuilds after MODIFY still run
-  under the exclusive lock. The remaining serialization points are DDL
-  and the single-writer commit path.
+  state only after `columnDDLPhase.publish`. ADD/DROP PRIMARY KEY
+  (`alterTablePrimaryKey`) runs the same way: rows move to their new keys
+  (`rewriteRowKeys`) and the indexes are rebuilt
+  (`rebuildIndexesSharedLocked`, which declines an index whose rebuild
+  would change its definition: that one is rebuilt after publication)
+  before the key is published, and both are put back on a redo
+  (`TestPrimaryKeyDDLDoesNotBlockReads`,
+  `TestPrimaryKeyDDLOfTableRenamedMeanwhile`). Writes still wait for
+  these; index rebuilds after MODIFY still run under the exclusive lock.
+  The remaining serialization points are DDL and the single-writer
+  commit path.
 - **HA / clustering** — No built-in sharding, Raft/Paxos, or automatic failover.
 - **Outer queries over derived results** — a SELECT over a derived
   table, a view evaluated as one, or a materialized CTE runs in

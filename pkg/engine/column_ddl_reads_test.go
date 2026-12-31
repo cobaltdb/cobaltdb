@@ -10,7 +10,8 @@ import (
 	"testing"
 )
 
-// Column DDL rewrites its table's rows under the shared catalog lock
+// Column DDL and ADD/DROP PRIMARY KEY rewrite their table's rows (and
+// its indexes, for the primary key) under the shared catalog lock
 // (catalog_column_ddl_phase.go), so statements on other tables go on while
 // it runs. Reads of the table itself must still see it whole: they wait at
 // the table's applyGuard (DB.consistentRead) or, holding the catalog lock
@@ -32,6 +33,7 @@ func TestColumnDDLKeepsReadsOfTableWhole(t *testing.T) {
 	const n = 5000
 	must("CREATE TABLE t (id INT PRIMARY KEY, a INT, b VARCHAR(10))")
 	must("CREATE TABLE u (id INT PRIMARY KEY, t_id INT)")
+	must("CREATE INDEX ta ON t (a)")
 	for i := 0; i < n; i += 1000 {
 		var sb strings.Builder
 		sb.WriteString("INSERT INTO t VALUES ")
@@ -87,6 +89,10 @@ func TestColumnDDLKeepsReadsOfTableWhole(t *testing.T) {
 			"ALTER TABLE t MODIFY COLUMN d INT FIRST",
 			"ALTER TABLE t MODIFY COLUMN a INT",
 			"ALTER TABLE t DROP COLUMN d",
+			"ALTER TABLE t DROP PRIMARY KEY",
+			"ALTER TABLE t ADD PRIMARY KEY (id)",
+			"ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY (id, a)",
+			"ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY (id)",
 		} {
 			must(q)
 		}

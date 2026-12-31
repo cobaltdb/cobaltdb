@@ -1,10 +1,13 @@
 package catalog
 
 import (
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync/atomic"
 
+	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -80,10 +83,14 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 	}()
 	// The rows are rewritten: readers see it whole.
 	defer c.beginApply([]string{tableName})()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer c.invalidateSchemaCache()
+	// Rows and indexes are rewritten under the shared catalog lock, the
+	// definition published under the exclusive one (runColumnDDL).
+	return c.runColumnDDL(func(p *columnDDLPhase) error {
+		return c.alterTablePrimaryKeyPhased(tableName, columns, options, dropping, replace, p)
+	})
+}
 
+func (c *Catalog) alterTablePrimaryKeyPhased(tableName string, columns, options []string, dropping string, replace bool, p *columnDDLPhase) error {
 	table, exists := c.tables[tableName]
 	if !exists {
 		return ErrTableNotFound
@@ -95,7 +102,6 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 		}
 		return fmt.Errorf("changing the primary key of %s, partitioned by KEY (), is not supported", tableName)
 	}
-	c.freezeIndexOrderLocked(table)
 	if (len(columns) == 0 || replace) && len(table.PrimaryKey) == 0 {
 		return fmt.Errorf("Can't DROP 'PRIMARY'; check that column/key exists") //nolint:staticcheck // MySQL's message (1091)
 	}
@@ -248,6 +254,51 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 		}
 	}
 
+	// The rows move to their new keys and the indexes follow them before
+	// the definition is published; a failure or a redo puts both back.
+	indexesRebuilt := false
+	restore := func() error {
+		if !hasTree {
+			return nil
+		}
+		if err := rewriteRowKeys(tree, newRows, oldRows); err != nil {
+			return err
+		}
+		if !indexesRebuilt || c.tables[table.Name] != table {
+			return nil // a table dropped meanwhile has no indexes left
+		}
+		done, err := c.rebuildIndexesSharedLocked(table)
+		if err == nil && !done {
+			err = fmt.Errorf("indexes of %s changed during ALTER TABLE", table.Name)
+		}
+		return err
+	}
+	fail := func(err error) error {
+		if rerr := restore(); rerr != nil {
+			return fmt.Errorf("%w (restoring the rows of %s: %v)", err, tableName, rerr) //nolint:errorlint // the cause stays wrapped
+		}
+		return err
+	}
+	if hasTree {
+		if err := rewriteRowKeys(tree, oldRows, newRows); err != nil {
+			return fail(err)
+		}
+		done, err := c.rebuildIndexesSharedLocked(table)
+		indexesRebuilt = done || err != nil
+		if err != nil {
+			return fail(err)
+		}
+	}
+	if err := p.publish(); err != nil {
+		if rerr := restore(); rerr != nil {
+			// Not the redo sentinel: the rows could not be put back.
+			return fmt.Errorf("ALTER TABLE %s: restoring rows before running again: %w", tableName, rerr)
+		}
+		return err
+	}
+	// Exclusive from here: catalog state may change.
+	c.freezeIndexOrderLocked(table)
+
 	var histogram *savedColumnHistogram
 	if len(newTable.PrimaryKey) == 1 {
 		histogram = saveColumnHistogram(table, newTable.PrimaryKey[0])
@@ -280,8 +331,11 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 	table.PrimaryKey, table.PrimaryKeyOptions = newTable.PrimaryKey, newTable.PrimaryKeyOptions
 	table.buildColumnIndexCache()
 	atomic.StoreInt64(&table.AutoIncSeq, seq)
-	if hasTree {
-		if err := c.rekeyTreeLocked(tableName, oldRows, newRows); err != nil {
+	if hasTree && !indexesRebuilt {
+		// An index whose rebuild changes its definition (an older
+		// composite index gaining NULL entries, a fold change) is rebuilt
+		// here, under the exclusive lock.
+		if err := c.rebuildTableIndexesLocked(tableName); err != nil {
 			return err
 		}
 	}
@@ -295,8 +349,18 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []stri
 // the table's indexes.
 func (c *Catalog) rekeyTreeLocked(tableName string, from, to []struct{ key, data []byte }) error {
 	tree, _ := c.rowStoreByNameLocked(tableName)
+	if err := rewriteRowKeys(tree, from, to); err != nil {
+		return err
+	}
+	return c.rebuildTableIndexesLocked(tableName)
+}
+
+// rewriteRowKeys replaces a row store's rows from by to. A key missing
+// from the store (vacuum may delete a tombstone meanwhile) is skipped, so
+// a rewrite can be undone by swapping the arguments.
+func rewriteRowKeys(tree btree.TreeStore, from, to []struct{ key, data []byte }) error {
 	for _, r := range from {
-		if err := tree.Delete(r.key); err != nil {
+		if err := tree.Delete(r.key); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
 			return fmt.Errorf("failed to remove row during ALTER TABLE: %w", err)
 		}
 	}
@@ -305,7 +369,58 @@ func (c *Catalog) rekeyTreeLocked(tableName string, from, to []struct{ key, data
 			return fmt.Errorf("failed to write row during ALTER TABLE: %w", err)
 		}
 	}
-	return c.rebuildTableIndexesLocked(tableName)
+	return nil
+}
+
+// rebuildIndexesSharedLocked rebuilds a table's indexes from its rows
+// under the shared catalog lock (the caller holds forUpdateMu exclusively
+// and the table's applyGuard), changing no index definition: when the
+// rebuild of some index would change it (rebuiltIndexEntriesLocked: an
+// older composite index gaining NULL entries, a fold change), it writes
+// nothing and reports false, and the caller rebuilds them under the
+// exclusive lock. Unlike rebuildTableIndexesLocked it moves no row
+// (rekeyNumericPrimaryKeysLocked): its caller keyed every row by its
+// values.
+func (c *Catalog) rebuildIndexesSharedLocked(table *TableDef) (bool, error) {
+	var names []string
+	for name, idxDef := range c.indexes {
+		if idxDef.TableName != table.Name {
+			continue
+		}
+		if indexRebuildChangesDef(table, idxDef) {
+			return false, nil
+		}
+		names = append(names, name)
+	}
+	trees := c.tableDataTreesLocked(table)
+	if len(trees) == 0 {
+		return true, nil
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		idxTree, ok := c.indexTrees[name]
+		if !ok || idxTree == nil {
+			continue
+		}
+		entries, err := expectedIndexEntries(table, c.indexes[name], trees)
+		if err != nil {
+			return true, err
+		}
+		if err := c.replaceTreeContentsLocked(idxTree, entries); err != nil {
+			return true, fmt.Errorf("failed to rewrite index %s during rebuild: %w", name, err)
+		}
+	}
+	return true, nil
+}
+
+// indexRebuildChangesDef reports whether rebuiltIndexEntriesLocked would
+// change idxDef.
+func indexRebuildChangesDef(table *TableDef, idxDef *IndexDef) bool {
+	if !idxDef.Unique && len(idxDef.Columns) > 1 && !idxDef.NullEntries {
+		return true
+	}
+	want := indexFolds(table, idxDef.Columns)
+	return want != idxDef.Folded || (want && idxDef.FoldVersion != CurrentFoldVersion)
 }
 
 // undoAlterPrimaryKeyEntry restores the definition and the row keys an
