@@ -554,7 +554,7 @@ func (c *Catalog) prepareFullTextStats(stmt *query.SelectStmt, args []interface{
 			continue
 		}
 		terms := ftsSearchTerms(pattern, m.Mode, parser)
-		stats, ok := c.fullTextStatsByWord(table, cols, terms, parser)
+		stats, ok := c.fullTextStatsByWord(m, table, cols, terms, parser)
 		if !ok {
 			stats, ok = c.fullTextStatsByScan(table, cols, terms, parser)
 		}
@@ -638,7 +638,7 @@ func (c *Catalog) fullTextStatsByScan(table string, cols []string, terms []ftsTe
 // which the postings narrow (ftsCandidateKeys) instead of every row being
 // read and split into words for each relevance query. The statements see
 // what the caller's statement sees (its transaction's writes included).
-func (c *Catalog) fullTextStatsByWord(table string, cols []string, terms []ftsTerm, parser ftsParser) (*ftsStats, bool) {
+func (c *Catalog) fullTextStatsByWord(m *query.MatchExpr, table string, cols []string, terms []ftsTerm, parser ftsParser) (*ftsStats, bool) {
 	if parser != 0 || ftsStatsByWordOff {
 		return nil, false
 	}
@@ -647,6 +647,21 @@ func (c *Catalog) fullTextStatsByWord(table string, cols []string, terms []ftsTe
 		if t.group != nil || t.phrase != nil || t.prefix || !parser.indexed(t.word) {
 			return nil, false
 		}
+	}
+	// Only while the postings narrow every word's MATCH: otherwise each
+	// would read every row, where the scan reads them once for all words.
+	idx, _ := c.matchFTSIndexFor(table, m)
+	narrowed := false
+	c.withFTSPostings(idx, c.tables[table], parser, func(postings map[string][]string, docs int) {
+		narrowed = true
+		for i := range terms {
+			if docs >= 64 && len(postings[terms[i].word]) > docs/2 { // as ftsCandidatesFrom
+				narrowed = false
+			}
+		}
+	})
+	if !narrowed {
+		return nil, false
 	}
 	_, rows, err := c.selectLocked(&query.SelectStmt{
 		Columns: []query.Expression{&query.FunctionCall{Name: "COUNT", Args: []query.Expression{&query.StarExpr{}}}},

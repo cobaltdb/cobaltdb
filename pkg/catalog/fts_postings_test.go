@@ -198,3 +198,33 @@ func TestFTSLivePostingsNgramAndSnapshotIsolation(t *testing.T) {
 		t.Fatalf("snapshot FTS leaked post-snapshot row: got %v, want [[2]]", rows)
 	}
 }
+
+// Without postings (past the memory bound) the relevance statistics read
+// the table once for every word, not once per word.
+func TestFTSStatsWithoutPostingsReadOnce(t *testing.T) {
+	cat := newCoveringTestCatalog(t)
+	mustExecFTSSQL(t, cat, `CREATE TABLE notes (id INT PRIMARY KEY, body TEXT)`)
+	if err := cat.CreateFTSIndex("ft_notes", "notes", []string{"body"}); err != nil {
+		t.Fatalf("CreateFTSIndex: %v", err)
+	}
+	mustExecFTSSQL(t, cat, `INSERT INTO notes VALUES (1, 'alpha beta'), (2, 'beta gamma'), (3, 'gamma delta'), (4, 'delta alpha')`)
+	sql := `SELECT id, MATCH(body) AGAINST('alpha gamma delta') AS r FROM notes WHERE id > 0 ORDER BY r DESC`
+	scans := func() int64 {
+		before := cat.selectScans.Load()
+		if _, _, err := cat.Select(parseCoveringSelect(t, sql), nil); err != nil {
+			t.Fatal(err)
+		}
+		return cat.selectScans.Load() - before
+	}
+	withPostings := scans()
+	old := SetFTSPostingsMaxBytes(1)
+	defer SetFTSPostingsMaxBytes(old)
+	cat.dropFTSPostings("ft_notes")
+	without := scans()
+	restore := SetFullTextStatsByWord(false)
+	byScan := scans()
+	restore()
+	if without != byScan {
+		t.Fatalf("without postings %d full reads, the scan's statistics %d (with postings %d)", without, byScan, withPostings)
+	}
+}

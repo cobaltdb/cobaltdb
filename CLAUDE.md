@@ -5052,7 +5052,8 @@ FULLTEXT index covers its columns: `prepareFullTextStats` (start of
 `selectLockedInternal`, under the lock) counts rows and per-term rows with
 nested SELECTs (`fullTextStatsByWord`: COUNT(*) and one boolean MATCH per
 word, which the postings narrow, when every term is one indexed word of
-the default parser; else `fullTextStatsByScan` reads every row: a
+the default parser and the postings serve with no word on over half the
+rows; else `fullTextStatsByScan` reads every row once: a
 relevance query of a rare word fell from 620 to 20 ms at 100k rows;
 `TestFullTextStatsByWordMatchScan`) and keeps them in the statement's subquery cache
 (`subqueryCache.fts`, keyed by columns + search + mode), which
