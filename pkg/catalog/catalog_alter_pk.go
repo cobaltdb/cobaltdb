@@ -252,6 +252,7 @@ func (c *Catalog) alterTablePrimaryKeyPhased(tableName string, columns, options 
 	// The rows move to their new keys and the indexes follow them before
 	// the definition is published; a failure or a redo puts both back.
 	indexesRebuilt := false
+	var defChanges []indexDefChange
 	restore := func() error {
 		if !hasTree {
 			return nil
@@ -262,10 +263,7 @@ func (c *Catalog) alterTablePrimaryKeyPhased(tableName string, columns, options 
 		if !indexesRebuilt || c.tables[table.Name] != table {
 			return nil // a table dropped meanwhile has no indexes left
 		}
-		done, err := c.rebuildIndexesSharedLocked(table)
-		if err == nil && !done {
-			err = fmt.Errorf("indexes of %s changed during ALTER TABLE", table.Name)
-		}
+		_, err := c.rebuildIndexesSharedLocked(table, true)
 		return err
 	}
 	fail := func(err error) error {
@@ -278,8 +276,9 @@ func (c *Catalog) alterTablePrimaryKeyPhased(tableName string, columns, options 
 		if err := rewriteRowKeys(tree, oldRows, newRows); err != nil {
 			return fail(err)
 		}
-		done, err := c.rebuildIndexesSharedLocked(table)
-		indexesRebuilt = done || err != nil
+		indexesRebuilt = true
+		var err error
+		defChanges, err = c.rebuildIndexesSharedLocked(table, false)
 		if err != nil {
 			return fail(err)
 		}
@@ -326,13 +325,10 @@ func (c *Catalog) alterTablePrimaryKeyPhased(tableName string, columns, options 
 	table.PrimaryKey, table.PrimaryKeyOptions = newTable.PrimaryKey, newTable.PrimaryKeyOptions
 	table.buildColumnIndexCache()
 	atomic.StoreInt64(&table.AutoIncSeq, seq)
-	if hasTree && !indexesRebuilt {
-		// An index whose rebuild changes its definition (an older
-		// composite index gaining NULL entries, a fold change) is rebuilt
-		// here, under the exclusive lock.
-		if err := c.rebuildTableIndexesLocked(tableName); err != nil {
-			return err
-		}
+	// Indexes whose rebuild changed their definition (an older composite
+	// index gaining NULL entries, a fold change) take it now.
+	if err := c.applyIndexDefChangesLocked(defChanges); err != nil {
+		return err
 	}
 	if histogram != nil {
 		return c.storeWithoutColumnHistogram(table, histogram.name)
@@ -368,54 +364,82 @@ func rewriteRowKeys(tree btree.TreeStore, from, to []struct{ key, data []byte })
 }
 
 // rebuildIndexesSharedLocked rebuilds a table's indexes from its rows
-// under the shared catalog lock (the caller holds forUpdateMu exclusively
-// and the table's applyGuard), changing no index definition: when the
-// rebuild of some index would change it (rebuiltIndexEntriesLocked: an
-// older composite index gaining NULL entries, a fold change), it writes
-// nothing and reports false, and the caller rebuilds them under the
-// exclusive lock. Unlike rebuildTableIndexesLocked it moves no row
-// (rekeyNumericPrimaryKeysLocked): its caller keyed every row by its
-// values.
-func (c *Catalog) rebuildIndexesSharedLocked(table *TableDef) (bool, error) {
+// under the shared catalog lock (the table is marked, beginTableDDL, and
+// its applyGuard active, so no write reaches it and its reads wait)
+// without changing an index definition: an index whose rebuild changes
+// it (rebuiltIndexDef: an older composite index gaining NULL entries, a
+// fold change) gets the entries of its new definition, which the caller
+// applies once the exclusive lock is held (applyIndexDefChangesLocked).
+// keepDefs builds every index for its definition as it is instead (an
+// undo putting the indexes back). Unlike rebuildTableIndexesLocked it
+// moves no row (rekeyNumericPrimaryKeysLocked): its caller keyed every
+// row by its values.
+func (c *Catalog) rebuildIndexesSharedLocked(table *TableDef, keepDefs bool) ([]indexDefChange, error) {
 	var names []string
 	for name, idxDef := range c.indexes {
-		if idxDef.TableName != table.Name {
-			continue
+		if idxDef.TableName == table.Name {
+			names = append(names, name)
 		}
-		if indexRebuildChangesDef(table, idxDef) {
-			return false, nil
-		}
-		names = append(names, name)
 	}
 	trees := c.tableDataTreesLocked(table)
 	if len(trees) == 0 {
-		return true, nil
+		return nil, nil
 	}
 	sort.Strings(names)
+	var changes []indexDefChange
 	for _, name := range names {
 		idxTree, ok := c.indexTrees[name]
 		if !ok || idxTree == nil {
 			continue
 		}
-		entries, err := expectedIndexEntries(table, c.indexes[name], trees)
+		idxDef := c.indexes[name]
+		var entries [][2][]byte
+		var err error
+		if keepDefs {
+			entries, err = expectedIndexEntries(table, idxDef, trees)
+		} else {
+			var rebuilt IndexDef
+			rebuilt, entries, err = rebuiltIndexDef(table, idxDef, trees)
+			if err == nil && indexDefFlagsDiffer(idxDef, &rebuilt) {
+				changes = append(changes, indexDefChange{def: idxDef, rebuilt: rebuilt})
+			}
+		}
 		if err != nil {
-			return true, err
+			return changes, err
 		}
 		if err := c.replaceTreeContentsMarkedLocked(idxTree, entries); err != nil {
-			return true, fmt.Errorf("failed to rewrite index %s during rebuild: %w", name, err)
+			return changes, fmt.Errorf("failed to rewrite index %s during rebuild: %w", name, err)
 		}
 	}
-	return true, nil
+	return changes, nil
 }
 
-// indexRebuildChangesDef reports whether rebuiltIndexEntriesLocked would
-// change idxDef.
-func indexRebuildChangesDef(table *TableDef, idxDef *IndexDef) bool {
-	if !idxDef.Unique && len(idxDef.Columns) > 1 && !idxDef.NullEntries {
-		return true
+// indexDefChange is an index definition whose tree a shared-lock rebuild
+// filled for its rebuilt form (rebuildIndexesSharedLocked).
+type indexDefChange struct {
+	def     *IndexDef
+	rebuilt IndexDef
+}
+
+// indexDefFlagsDiffer reports whether a rebuild changed the definition
+// flags its keys depend on.
+func indexDefFlagsDiffer(a, b *IndexDef) bool {
+	return a.NullEntries != b.NullEntries || a.Folded != b.Folded || a.FoldVersion != b.FoldVersion
+}
+
+// applyIndexDefChangesLocked gives the indexes rebuilt under the shared
+// lock their new definitions (under the exclusive lock).
+func (c *Catalog) applyIndexDefChangesLocked(changes []indexDefChange) error {
+	for _, ch := range changes {
+		if c.indexes[ch.def.Name] != ch.def {
+			continue // dropped meanwhile
+		}
+		ch.def.NullEntries, ch.def.Folded, ch.def.FoldVersion = ch.rebuilt.NullEntries, ch.rebuilt.Folded, ch.rebuilt.FoldVersion
+		if err := c.storeIndexDef(ch.def); err != nil {
+			return err
+		}
 	}
-	want := indexFolds(table, idxDef.Columns)
-	return want != idxDef.Folded || (want && idxDef.FoldVersion != CurrentFoldVersion)
+	return nil
 }
 
 // undoAlterPrimaryKeyEntry restores the definition and the row keys an

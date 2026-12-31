@@ -224,11 +224,20 @@ func (c *Catalog) alterTableModifyColumnPhased(stmt *query.AlterTableStmt, p *co
 	var keys, vals [][]byte
 	changedRows := 0
 	rowsHandedOff := false
+	indexesRebuilt := false
 	defer func() {
 		if err != nil && !rowsHandedOff && len(saved.buf) > 0 {
 			tree, _ := c.rowStoreLocked(table)
 			if rerr := saved.restore(tree); rerr != nil {
 				err = fmt.Errorf("%w; restoring rows failed: %v", err, rerr)
+				return
+			}
+			if indexesRebuilt && c.tables[table.Name] == table {
+				// The indexes follow the restored rows (a table dropped
+				// meanwhile has no indexes left).
+				if _, rerr := c.rebuildIndexesSharedLocked(table, true); rerr != nil {
+					err = fmt.Errorf("%w; restoring indexes failed: %v", err, rerr)
+				}
 			}
 		}
 	}()
@@ -549,6 +558,22 @@ func (c *Catalog) alterTableModifyColumnPhased(stmt *query.AlterTableStmt, p *co
 		}
 	}
 
+	// The indexes follow the rewritten rows before the definition is
+	// published, still under the shared lock (the table is marked, so no
+	// write reaches it, and reads of it wait at its applyGuard); a
+	// failure or a redo puts both back (the deferred restore). A change
+	// of a primary key column, whose rows may move to new keys
+	// (rebuildTableIndexesLocked), rebuilds them after publication under
+	// the exclusive lock.
+	var defChanges []indexDefChange
+	if changedRows > 0 && !positionsInPrimaryKey(table, saved.positions) {
+		indexesRebuilt = true
+		var err error
+		defChanges, err = c.rebuildIndexesSharedLocked(&newTable, false)
+		if err != nil {
+			return err
+		}
+	}
 	// The rows are written: the definition changes under the exclusive
 	// lock (catalog_column_ddl_phase.go).
 	if err := p.publish(); err != nil {
@@ -582,10 +607,15 @@ func (c *Catalog) alterTableModifyColumnPhased(stmt *query.AlterTableStmt, p *co
 	if numbering && autoMax > atomic.LoadInt64(&table.AutoIncSeq) {
 		atomic.StoreInt64(&table.AutoIncSeq, autoMax)
 	}
-	if changedRows > 0 {
+	if changedRows > 0 && !indexesRebuilt {
 		if err := c.rebuildTableIndexesLocked(stmt.Table); err != nil {
 			return err
 		}
+	}
+	// Indexes whose rebuild changed their definition (a fold change, an
+	// older composite index gaining NULL entries) take it now.
+	if err := c.applyIndexDefChangesLocked(defChanges); err != nil {
+		return err
 	}
 	// MODIFY/CHANGE discard the statistic only after validation. SET/DROP
 	// DEFAULT leave the column name empty and retain the statistic.
@@ -593,6 +623,20 @@ func (c *Catalog) alterTableModifyColumnPhased(stmt *query.AlterTableStmt, p *co
 		return c.storeWithoutColumnHistogram(table, old.Name)
 	}
 	return c.storeTableDef(table)
+}
+
+// positionsInPrimaryKey reports whether a column at one of positions is a
+// primary key column of table.
+func positionsInPrimaryKey(table *TableDef, positions []int) bool {
+	for _, i := range positions {
+		if i < 0 || i >= len(table.Columns) {
+			continue
+		}
+		if table.Columns[i].PrimaryKey || containsFold(table.PrimaryKey, table.Columns[i].Name) {
+			return true
+		}
+	}
+	return false
 }
 
 // convertColumnValue converts an existing value to col's type, as a write

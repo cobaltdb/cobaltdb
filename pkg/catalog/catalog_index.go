@@ -1573,44 +1573,51 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 	return nil
 }
 
-// rebuiltIndexEntriesLocked computes the entries of a rebuilt index. The
-// rebuild folds the keys of case-insensitive columns (or stops folding them
-// after a collation change); a unique index whose values collide once
-// folded keeps its binary keys, and stays unused for lookups on the
-// folding column.
+// rebuiltIndexEntriesLocked computes the entries of a rebuilt index and
+// gives idxDef the definition they were built for (rebuiltIndexDef).
 func (c *Catalog) rebuiltIndexEntriesLocked(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore) ([][2][]byte, error) {
-	if !idxDef.Unique && len(idxDef.Columns) > 1 && !idxDef.NullEntries {
-		// A rebuild gives an older composite index the rows with NULL
-		// values, so prefix lookups can use it.
-		idxDef.NullEntries = true
-		if err := c.storeIndexDef(idxDef); err != nil {
-			idxDef.NullEntries = false
-			return nil, err
-		}
+	rebuilt, entries, err := rebuiltIndexDef(table, idxDef, trees)
+	if err != nil || !indexDefFlagsDiffer(idxDef, &rebuilt) {
+		return entries, err
 	}
-	want := indexFolds(table, idxDef.Columns)
-	if want == idxDef.Folded && (!want || idxDef.FoldVersion == CurrentFoldVersion) {
-		return expectedIndexEntries(table, idxDef, trees)
+	was := *idxDef
+	idxDef.NullEntries, idxDef.Folded, idxDef.FoldVersion = rebuilt.NullEntries, rebuilt.Folded, rebuilt.FoldVersion
+	if err := c.storeIndexDef(idxDef); err != nil {
+		idxDef.NullEntries, idxDef.Folded, idxDef.FoldVersion = was.NullEntries, was.Folded, was.FoldVersion
+		return nil, err
 	}
-	was, wasVersion := idxDef.Folded, idxDef.FoldVersion
-	idxDef.Folded, idxDef.FoldVersion = want, 0
+	return entries, nil
+}
+
+// rebuiltIndexDef computes the entries of a rebuilt index and the
+// definition they are built for, leaving idxDef alone. A rebuild gives an
+// older composite index the rows with NULL values (so prefix lookups can
+// use it), folds the keys of case-insensitive columns (or stops folding
+// them after a collation change); a unique index whose values collide
+// once folded keeps its binary keys, and stays unused for lookups on the
+// folding column.
+func rebuiltIndexDef(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore) (IndexDef, [][2][]byte, error) {
+	rebuilt := *idxDef
+	if !rebuilt.Unique && len(rebuilt.Columns) > 1 && !rebuilt.NullEntries {
+		rebuilt.NullEntries = true
+	}
+	want := indexFolds(table, rebuilt.Columns)
+	if want == rebuilt.Folded && (!want || rebuilt.FoldVersion == CurrentFoldVersion) {
+		entries, err := expectedIndexEntries(table, &rebuilt, trees)
+		return rebuilt, entries, err
+	}
+	rebuilt.Folded, rebuilt.FoldVersion = want, 0
 	if want {
-		idxDef.FoldVersion = CurrentFoldVersion
+		rebuilt.FoldVersion = CurrentFoldVersion
 	}
-	entries, err := expectedIndexEntries(table, idxDef, trees)
-	if err == nil && want && idxDef.Unique && hasDuplicateIndexKeys(entries) {
+	entries, err := expectedIndexEntries(table, &rebuilt, trees)
+	if err == nil && want && rebuilt.Unique && hasDuplicateIndexKeys(entries) {
 		// Values that collide once folded: the index keeps binary keys
 		// and is not used for lookups on the folding column.
-		idxDef.Folded, idxDef.FoldVersion = false, 0
-		entries, err = expectedIndexEntries(table, idxDef, trees)
+		rebuilt.Folded, rebuilt.FoldVersion = false, 0
+		entries, err = expectedIndexEntries(table, &rebuilt, trees)
 	}
-	if err == nil && (idxDef.Folded != was || idxDef.FoldVersion != wasVersion) {
-		err = c.storeIndexDef(idxDef)
-	}
-	if err != nil {
-		idxDef.Folded, idxDef.FoldVersion = was, wasVersion
-	}
-	return entries, err
+	return rebuilt, entries, err
 }
 
 func hasDuplicateIndexKeys(entries [][2][]byte) bool {

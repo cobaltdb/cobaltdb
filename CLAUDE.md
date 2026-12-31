@@ -782,13 +782,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   state only after `columnDDLPhase.publish`. ADD/DROP PRIMARY KEY
   (`alterTablePrimaryKey`) runs the same way: rows move to their new keys
   (`rewriteRowKeys`) and the indexes are rebuilt
-  (`rebuildIndexesSharedLocked`, which declines an index whose rebuild
-  would change its definition: that one is rebuilt after publication)
+  (`rebuildIndexesSharedLocked`: an index whose rebuild changes its
+  definition, a fold change or an older composite index gaining NULL
+  entries, gets the entries of its new definition, `rebuiltIndexDef`,
+  and takes the definition at publication, `applyIndexDefChangesLocked`)
   before the key is published, and both are put back on a redo
   (`TestPrimaryKeyDDLDoesNotBlockReads`,
-  `TestPrimaryKeyDDLOfTableRenamedMeanwhile`). Writes of the table wait
-  for these (writes of other tables do not, see Thread Safety); index
-  rebuilds after MODIFY still run under the exclusive lock.
+  `TestPrimaryKeyDDLOfTableRenamedMeanwhile`). A MODIFY that rewrites
+  rows rebuilds the indexes the same way before publishing, unless it
+  changes a primary key column, whose rows may move to new keys
+  (`rebuildTableIndexesLocked` after publication;
+  `TestModifyRebuildsIndexesUnderSharedLock`,
+  `TestModifyOfTableRenamedMeanwhile`). Writes of the table wait for
+  these (writes of other tables do not, see Thread Safety).
   `persistSchema` writes the trees and dirty pages once before taking
   `flushMu` (`preflushForSchema`), so the flush under it, which holds
   every commit back, writes only what changed meanwhile.
