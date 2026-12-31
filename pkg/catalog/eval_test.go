@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -13085,6 +13086,30 @@ func TestComputeViewAggregate(t *testing.T) {
 				t.Errorf("computeViewAggregate(%s) = %v (%T), want %v (%T)", tt.name, result, result, tt.expected, tt.expected)
 			}
 		})
+	}
+}
+
+func TestViewAggregateDistinctTupleFilter(t *testing.T) {
+	cat, cleanup := setupEvalTestCatalog(t)
+	defer cleanup()
+	cols := []ColumnDef{{Name: "a", Type: "INTEGER"}, {Name: "b", Type: "INTEGER"}}
+	rows := [][]interface{}{
+		{int64(1), int64(10)}, {int64(1), int64(20)}, {int64(1), int64(20)},
+		{int64(2), nil}, {int64(3), nil},
+	}
+	fc := &query.FunctionCall{
+		Name:     "COUNT",
+		Distinct: true,
+		Args:     []query.Expression{&query.Identifier{Name: "a"}, &query.Identifier{Name: "b"}},
+	}
+	got, err := cat.computeViewAggregate("COUNT", fc, rows, cols, nil)
+	if err != nil || got != int64(2) {
+		t.Fatalf("got %v, %v, want 2 and no error", got, err)
+	}
+	fc.Filter = &query.Identifier{Name: "missing_filter_column"}
+	_, err = cat.computeViewAggregate("COUNT", fc, rows, cols, nil)
+	if err == nil || !strings.Contains(err.Error(), "missing_filter_column") {
+		t.Fatalf("expected missing filter column error, got %v", err)
 	}
 }
 
