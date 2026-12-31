@@ -26,7 +26,7 @@ on MySQL.
 | TLS | Supported | `CLIENT_SSL` upgrade with `-tls`, or optional TLS with an auto-generated certificate (`-mysql-auto-tls`) |
 | `COM_CHANGE_USER` / `COM_SET_OPTION` | Supported | Re-authentication with a session reset; multi-statement toggle |
 | Multi-statements | Supported | `CLIENT_MULTI_STATEMENTS` splits a `COM_QUERY`; `CALL` returns each SELECT as a result set (`CLIENT_MULTI_RESULTS`) |
-| `LOAD DATA LOCAL INFILE` | Supported | Content streamed from the client's packets |
+| `LOAD DATA LOCAL INFILE` | Supported | Content streamed from the client's packets; server-side toggle (`-local-infile`, error `3948`) and stream byte cap (`-max-local-infile-bytes`) |
 | `KILL [QUERY]`, `SHOW PROCESSLIST` | Supported | Answered from the server's connections; non-admins see their own |
 | Streaming results | Supported | Large text and binary results are sent while the statement runs, not collected first |
 | `COM_QUERY` | Supported | Every statement kind, including stored programs, XA, `LOCK TABLES`, `LOAD DATA` |
@@ -129,7 +129,7 @@ These MySQL SQL forms are covered by parser and engine regression tests:
 | Schemas | Single shared database namespace by default; pass `-multi-database` for isolated per-database namespaces |
 | Full-text | Matching and relevance follow InnoDB; live inverted postings are kept in memory (bounded, not persisted across restarts) and `MATCH` falls back to scanning rows past the limit |
 | `ONLY_FULL_GROUP_BY` | Enforced by default in MySQL sessions (`1055`/`1140`) with functional dependency checks |
-| Replication | Native replication protocol plus outbound MySQL v4 ROW-format binlog & GTID streaming (`-binlog-dir`, `COM_BINLOG_DUMP_GTID`, `SHOW BINARY LOG STATUS`, `FLUSH BINARY LOGS`) and inbound GTID pull replication (`CHANGE REPLICATION SOURCE TO`, `START/STOP/RESET REPLICA`, `SHOW REPLICA STATUS`, `cobaltdb-cli binlog-apply`/`binlog-sync`) |
+| Replication | Native replication protocol plus outbound MySQL v4 ROW-format binlog & GTID streaming (`-binlog-dir`, `-server-id`, `COM_BINLOG_DUMP_GTID`, `SHOW BINARY LOG STATUS`, `FLUSH BINARY LOGS`) and inbound GTID pull replication with native TLS 1.2+ (`CHANGE REPLICATION SOURCE TO` with `SOURCE_SSL=1`/`SOURCE_SSL_CA`/`SOURCE_SSL_VERIFY_SERVER_CERT`, `START/STOP/RESET REPLICA`, `SHOW REPLICA STATUS`, persistent `replica.json`, `cobaltdb-cli binlog-apply`/`binlog-sync -ssl`) |
 | Spatial | MySQL's internal format, relations, measurements, Cartesian `ST_Union` / `ST_Intersection` / `ST_Difference` / `ST_SymDifference` and `ST_Buffer`; geographic spatial reference systems are refused |
 | Character sets | Storage is UTF-8; connection character sets are converted through `pkg/charset` (MySQL 8.4 tables) |
 | Window functions | `FROM LAST`, `IGNORE NULLS` and `GROUPS` frames are 1235, as in MySQL |
