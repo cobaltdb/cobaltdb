@@ -5082,7 +5082,13 @@ WHERE. The postings are not persisted; one index's are bounded by
 scans, and no build is tried for a minute); counted by `FTSIndexPrunes`.
 A build reads the tree once and splits rows into words on up to eight
 workers, which also sort the merged lists (`scanFTSPostings`: 1.1 s ->
-0.4 s at 100k rows).
+0.2 s at 100k rows). A posting entry is a uint32 position into the row
+keys (`ftsPostingsCache.keys`: the build's keys in key order, keys folded
+in later appended and found through `extra`, `positionLocked`; candidates
+go back to sorted keys through `ftsPostingsView.rowKeys`), four bytes
+where a key string was sixteen: 1M rows of 25 words fit the bound (a
+rare word's relevance query 13 s -> 0.3 s;
+`TestFTSPostingsPositionsStaySortedAndUnique`).
 
 ## RAM and /tmp discipline while testing
 

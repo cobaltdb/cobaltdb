@@ -2,6 +2,10 @@ package catalog
 
 import (
 	"context"
+	"fmt"
+	"math/rand"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -226,5 +230,107 @@ func TestFTSStatsWithoutPostingsReadOnce(t *testing.T) {
 	restore()
 	if without != byScan {
 		t.Fatalf("without postings %d full reads, the scan's statistics %d (with postings %d)", without, byScan, withPostings)
+	}
+}
+
+// Postings hold positions into the row keys: the build's keys in key
+// order, keys folded in later appended. Through inserts between existing
+// keys, updates and deletes, every MATCH's candidates stay sorted, unique
+// and a superset of the rows holding its words.
+func TestFTSPostingsPositionsStaySortedAndUnique(t *testing.T) {
+	cat := newCoveringTestCatalog(t)
+	mustExecFTSSQL(t, cat, `CREATE TABLE posts (id INT PRIMARY KEY, body TEXT)`)
+	if err := cat.CreateFTSIndex("ft_posts", "posts", []string{"body"}); err != nil {
+		t.Fatalf("CreateFTSIndex: %v", err)
+	}
+	words := []string{"red", "green", "blue", "cyan", "plum", "gold"}
+	rng := rand.New(rand.NewSource(5))
+	text := func() string {
+		w := make([]string, 1+rng.Intn(3))
+		for i := range w {
+			w[i] = words[rng.Intn(len(words))]
+		}
+		return strings.Join(w, " ")
+	}
+	live := map[int64]string{}
+	var vals []string
+	// Several scan batches, so several build workers whose rows merge.
+	for id := int64(0); id < 6000; id += 2 { // odd ids come later, between them
+		live[id] = text()
+		vals = append(vals, fmt.Sprintf("(%d, '%s')", id, live[id]))
+		if len(vals) == 500 {
+			mustExecFTSSQL(t, cat, "INSERT INTO posts VALUES "+strings.Join(vals, ", "))
+			vals = vals[:0]
+		}
+	}
+	check := func(stage string) {
+		t.Helper()
+		// One optional word (a union of lists) and two required words (an
+		// intersection, which needs sorted unique lists).
+		var patterns [][]string
+		for i, w := range words {
+			patterns = append(patterns, []string{w}, []string{w, words[(i+1)%len(words)]})
+		}
+		for _, ws := range patterns {
+			pattern := ws[0]
+			if len(ws) == 2 {
+				pattern = "+" + ws[0] + " +" + ws[1]
+			}
+			w := pattern
+			m := &query.MatchExpr{
+				Columns: []query.Expression{&query.Identifier{Name: "body"}},
+				Pattern: &query.StringLiteral{Value: pattern},
+				Mode:    "BOOLEAN MODE",
+			}
+			cat.mu.RLock()
+			keys, served, err := cat.ftsCandidateKeys("posts", m, nil)
+			cat.mu.RUnlock()
+			if err != nil || !served {
+				continue // past half the rows: a scan serves it
+			}
+			if !sort.StringsAreSorted(keys) {
+				t.Fatalf("%s: %q candidates not sorted: %q", stage, w, keys)
+			}
+			seen := map[string]bool{}
+			for _, k := range keys {
+				if seen[k] {
+					t.Fatalf("%s: %q candidate %q twice", stage, w, k)
+				}
+				seen[k] = true
+			}
+			for id, body := range live {
+				holds := true
+				for _, x := range ws {
+					holds = holds && strings.Contains(" "+body+" ", " "+x+" ")
+				}
+				if !holds {
+					continue
+				}
+				if !seen[formatKey(id)] {
+					t.Fatalf("%s: %q misses row %d (%s)", stage, w, id, body)
+				}
+			}
+		}
+	}
+	check("built")
+	for round := 0; round < 6; round++ {
+		for i := 0; i < 200; i++ {
+			id := int64(rng.Intn(80)) // rows written again before a fold
+			if rng.Intn(4) == 0 {
+				id = int64(rng.Intn(6100))
+			}
+			switch _, ok := live[id]; {
+			case !ok:
+				live[id] = text()
+				mustExecFTSSQL(t, cat, fmt.Sprintf("INSERT INTO posts VALUES (%d, '%s')", id, live[id]))
+			case rng.Intn(3) == 0:
+				delete(live, id)
+				mustExecFTSSQL(t, cat, fmt.Sprintf("DELETE FROM posts WHERE id = %d", id))
+			default:
+				live[id] = text()
+				mustExecFTSSQL(t, cat, fmt.Sprintf("UPDATE posts SET body = '%s' WHERE id = %d", live[id], id))
+			}
+		}
+		check(fmt.Sprintf("round %d", round))
 	}
 }

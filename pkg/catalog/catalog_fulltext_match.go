@@ -652,10 +652,10 @@ func (c *Catalog) fullTextStatsByWord(m *query.MatchExpr, table string, cols []s
 	// would read every row, where the scan reads them once for all words.
 	idx, _ := c.matchFTSIndexFor(table, m)
 	narrowed := false
-	c.withFTSPostings(idx, c.tables[table], parser, func(postings map[string][]string, docs int) {
+	c.withFTSPostings(idx, c.tables[table], parser, func(postings ftsPostingsView, docs int) {
 		narrowed = true
 		for i := range terms {
-			if docs >= 64 && len(postings[terms[i].word]) > docs/2 { // as ftsCandidatesFrom
+			if docs >= 64 && postings.count(terms[i].word) > docs/2 { // as ftsCandidatesFrom
 				narrowed = false
 			}
 		}

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,8 +25,16 @@ import (
 // comes once writes since the last one pass the rows counted
 // (ftsChurnRebuild), so stale keys stay bounded.
 type ftsPostingsCache struct {
-	mu       sync.RWMutex // postings, docs, bytes, ready, tree, cols, ncols, parser, oversizeAt, obsID
-	postings map[string][]string
+	mu sync.RWMutex // postings, keys, sortedN, extra, docs, bytes, ready, tree, cols, ncols, parser, oversizeAt, obsID
+	// postings maps a word to the sorted positions in keys of the rows
+	// holding it: four bytes an entry, where a key string was sixteen
+	// (1M rows of 25 words passed the bound). keys[:sortedN] are the
+	// build's row keys in key order, so positions there order like keys;
+	// keys folded in later are appended and found through extra.
+	postings map[string][]uint32
+	keys     []string
+	sortedN  int
+	extra    map[string]uint32
 	docs     int
 	bytes    int64
 	ready    bool
@@ -68,9 +77,13 @@ const (
 	// ftsChurnSlack is added to the rows counted at the build to give
 	// the writes a cache absorbs before it is rebuilt.
 	ftsChurnSlack = 4096
-	// ftsEntryBytes estimates a posting entry (a string header) and
-	// ftsWordBytes a word's map entry and slice header beyond its text.
-	ftsEntryBytes = 16
+	// ftsEntryBytes estimates a posting entry (a position), ftsKeyBytes a
+	// row key beyond its text (its string header; an appended key's map
+	// entry adds ftsExtraBytes) and ftsWordBytes a word's map entry and
+	// slice header beyond its text.
+	ftsEntryBytes = 4
+	ftsKeyBytes   = 16
+	ftsExtraBytes = 48
 	ftsWordBytes  = 64
 )
 
@@ -115,7 +128,32 @@ func (cache *ftsPostingsCache) detachLocked() {
 	cache.obsID = 0
 	cache.ready = false
 	cache.postings = nil
+	cache.keys, cache.sortedN, cache.extra = nil, 0, nil
 	cache.bytes = 0
+}
+
+// ftsPostingsView reads a cache's postings while its lock is held.
+type ftsPostingsView struct{ cache *ftsPostingsCache }
+
+// list is the sorted positions of the rows holding word (not to be kept
+// or written).
+func (v ftsPostingsView) list(word string) []uint32 { return v.cache.postings[word] }
+
+// count is how many rows the postings list for word.
+func (v ftsPostingsView) count(word string) int { return len(v.cache.postings[word]) }
+
+// rowKeys turns sorted unique positions into sorted row keys.
+func (v ftsPostingsView) rowKeys(pos []uint32) []string {
+	out := make([]string, len(pos))
+	appended := false
+	for i, p := range pos {
+		out[i] = v.cache.keys[p]
+		appended = appended || int(p) >= v.cache.sortedN
+	}
+	if appended {
+		sort.Strings(out)
+	}
+	return out
 }
 
 // observe records the words of a row the tree stored (or counts a delete).
@@ -312,7 +350,7 @@ func (c *Catalog) matchFTSIndexFor(tableName string, m *query.MatchExpr) (*FTSIn
 // postings can serve: an MVCC read snapshot is bound, a commit is
 // applying, the table is partitioned, foreign or not a btree, or the
 // postings would pass ftsPostingsMaxBytes.
-func (c *Catalog) withFTSPostings(idx *FTSIndexDef, table *TableDef, parser ftsParser, fn func(map[string][]string, int)) bool {
+func (c *Catalog) withFTSPostings(idx *FTSIndexDef, table *TableDef, parser ftsParser, fn func(ftsPostingsView, int)) bool {
 	if idx == nil || table == nil || table.Partition != nil || table.Type == "foreign" {
 		return false
 	}
@@ -343,7 +381,7 @@ func (c *Catalog) withFTSPostings(idx *FTSIndexDef, table *TableDef, parser ftsP
 	// Fast path: current postings and nothing to fold, under the read lock.
 	cache.mu.RLock()
 	if cache.currentLocked(tree, cols, ncols, parser) && !cache.foldDue() {
-		fn(cache.postings, cache.docs)
+		fn(ftsPostingsView{cache}, cache.docs)
 		cache.mu.RUnlock()
 		return true
 	}
@@ -363,7 +401,7 @@ func (c *Catalog) withFTSPostings(idx *FTSIndexDef, table *TableDef, parser ftsP
 	if !cache.foldLocked() {
 		return false
 	}
-	fn(cache.postings, cache.docs)
+	fn(ftsPostingsView{cache}, cache.docs)
 	return true
 }
 
@@ -408,6 +446,7 @@ func (c *Catalog) buildFTSPostingsLocked(cache *ftsPostingsCache, tree *btree.BT
 	}
 	cache.ready = false
 	cache.postings = nil
+	cache.keys, cache.sortedN, cache.extra = nil, 0, nil
 	cache.bytes = 0
 	cache.dmu.Lock()
 	cache.gen++
@@ -422,7 +461,7 @@ func (c *Catalog) buildFTSPostingsLocked(cache *ftsPostingsCache, tree *btree.BT
 	cache.dmu.Unlock()
 
 	maxBytes := ftsPostingsMaxBytes.Load()
-	postings, docCount, bytes, built := scanFTSPostings(tree, cols, ncols, parser, maxBytes)
+	postings, keys, docCount, bytes, built := scanFTSPostings(tree, cols, ncols, parser, maxBytes)
 	switch built {
 	case ftsBuildFailed:
 		cache.detachLocked()
@@ -435,6 +474,7 @@ func (c *Catalog) buildFTSPostingsLocked(cache *ftsPostingsCache, tree *btree.BT
 	}
 	c.ftsPostingsBuilds.Add(1)
 	cache.postings = postings
+	cache.keys, cache.sortedN = keys, len(keys)
 	cache.docs = docCount
 	cache.bytes = bytes
 	cache.cols = cols
@@ -460,12 +500,17 @@ func (cache *ftsPostingsCache) foldLocked() bool {
 	}
 	maxBytes := ftsPostingsMaxBytes.Load()
 	for w, list := range delta {
-		add := sortedUniqueKeys(*list)
+		add := make([]uint32, len(*list))
+		for i, key := range *list {
+			add[i] = cache.positionLocked(key)
+		}
+		slices.Sort(add)
+		add = slices.Compact(add)
 		base, ok := cache.postings[w]
 		if !ok {
 			cache.bytes += int64(len(w)) + ftsWordBytes
 		}
-		merged := mergeSortedUniqueStrings(base, add)
+		merged := mergeSortedUniqueUint32(base, add)
 		cache.bytes += int64(len(merged)-len(base)) * ftsEntryBytes
 		cache.postings[w] = merged
 	}
@@ -479,13 +524,33 @@ func (cache *ftsPostingsCache) foldLocked() bool {
 	return true
 }
 
-// mergeSortedUniqueStrings returns the sorted union of two sorted unique
+// positionLocked is key's position in keys, appending it when new.
+// Callers hold mu.
+func (cache *ftsPostingsCache) positionLocked(key string) uint32 {
+	sorted := cache.keys[:cache.sortedN]
+	if i := sort.SearchStrings(sorted, key); i < len(sorted) && sorted[i] == key {
+		return uint32(i)
+	}
+	if p, ok := cache.extra[key]; ok {
+		return p
+	}
+	p := uint32(len(cache.keys))
+	cache.keys = append(cache.keys, key)
+	if cache.extra == nil {
+		cache.extra = make(map[string]uint32)
+	}
+	cache.extra[key] = p
+	cache.bytes += int64(len(key)) + ftsKeyBytes + ftsExtraBytes
+	return p
+}
+
+// mergeSortedUniqueUint32 returns the sorted union of two sorted unique
 // slices in a new slice (a is never written).
-func mergeSortedUniqueStrings(a, b []string) []string {
+func mergeSortedUniqueUint32(a, b []uint32) []uint32 {
 	if len(b) == 0 {
 		return a
 	}
-	out := make([]string, 0, len(a)+len(b))
+	out := make([]uint32, 0, len(a)+len(b))
 	i, j := 0, 0
 	for i < len(a) && j < len(b) {
 		switch {
@@ -505,15 +570,15 @@ func mergeSortedUniqueStrings(a, b []string) []string {
 	return append(out, b[j:]...)
 }
 
-// intersectSortedStrings returns the intersection of two sorted unique string slices.
-func intersectSortedStrings(a, b []string) []string {
+// intersectSortedUint32 returns the intersection of two sorted unique slices.
+func intersectSortedUint32(a, b []uint32) []uint32 {
 	if len(a) == 0 || len(b) == 0 {
 		return nil
 	}
 	if len(a) > len(b) {
 		a, b = b, a
 	}
-	out := make([]string, 0, len(a))
+	out := make([]uint32, 0, len(a))
 	i, j := 0, 0
 	for i < len(a) && j < len(b) {
 		if a[i] == b[j] {
@@ -560,7 +625,7 @@ func (c *Catalog) ftsCandidateKeys(tableName string, m *query.MatchExpr, args []
 
 	var keys []string
 	var served bool
-	if !c.withFTSPostings(idx, table, parser, func(postings map[string][]string, docCount int) {
+	if !c.withFTSPostings(idx, table, parser, func(postings ftsPostingsView, docCount int) {
 		keys, served = c.ftsCandidatesFrom(postings, docCount, m, pattern, parser)
 	}) {
 		return nil, false, nil
@@ -570,8 +635,8 @@ func (c *Catalog) ftsCandidateKeys(tableName string, m *query.MatchExpr, args []
 
 // ftsCandidatesFrom turns a MATCH into candidate row keys from postings,
 // or reports false when the search shape cannot be narrowed.
-func (c *Catalog) ftsCandidatesFrom(postings map[string][]string, docCount int, m *query.MatchExpr, pattern string, parser ftsParser) ([]string, bool) {
-	var candidates []string
+func (c *Catalog) ftsCandidatesFrom(postings ftsPostingsView, docCount int, m *query.MatchExpr, pattern string, parser ftsParser) ([]string, bool) {
+	var candidates []uint32
 	if !strings.HasPrefix(strings.ToUpper(m.Mode), "BOOLEAN") {
 		// Natural language mode (and query expansion): row must contain at least
 		// one indexed word from pattern.
@@ -581,9 +646,10 @@ func (c *Catalog) ftsCandidatesFrom(postings map[string][]string, docCount int, 
 			return []string{}, true
 		}
 		for _, t := range terms {
-			candidates = append(candidates, postings[t.word]...)
+			candidates = append(candidates, postings.list(t.word)...)
 		}
-		candidates = sortedUniqueKeys(candidates)
+		slices.Sort(candidates)
+		candidates = slices.Compact(candidates)
 	} else {
 		// BOOLEAN MODE:
 		// 1) Required ('+') simple words or phrases -> intersect their postings.
@@ -644,16 +710,16 @@ func (c *Catalog) ftsCandidatesFrom(postings map[string][]string, docCount int, 
 			}
 			// Intersect starting from the smallest posting list.
 			sort.Slice(reqWords, func(i, j int) bool {
-				return len(postings[reqWords[i]]) < len(postings[reqWords[j]])
+				return postings.count(reqWords[i]) < postings.count(reqWords[j])
 			})
-			cur := postings[reqWords[0]]
+			cur := postings.list(reqWords[0])
 			if len(cur) == 0 {
 				c.ftsIndexPrunes.Add(1)
 				return []string{}, true
 			}
-			cur = append([]string(nil), cur...)
+			cur = append([]uint32(nil), cur...)
 			for _, w := range reqWords[1:] {
-				cur = intersectSortedStrings(cur, postings[w])
+				cur = intersectSortedUint32(cur, postings.list(w))
 				if len(cur) == 0 {
 					c.ftsIndexPrunes.Add(1)
 					return []string{}, true
@@ -666,9 +732,10 @@ func (c *Catalog) ftsCandidatesFrom(postings map[string][]string, docCount int, 
 				return []string{}, true
 			}
 			for _, w := range optWords {
-				candidates = append(candidates, postings[w]...)
+				candidates = append(candidates, postings.list(w)...)
 			}
-			candidates = sortedUniqueKeys(candidates)
+			slices.Sort(candidates)
+			candidates = slices.Compact(candidates)
 		} else {
 			return nil, false
 		}
@@ -680,7 +747,7 @@ func (c *Catalog) ftsCandidatesFrom(postings map[string][]string, docCount int, 
 		return nil, false
 	}
 	c.ftsIndexPrunes.Add(1)
-	return candidates, true
+	return postings.rowKeys(candidates), true
 }
 
 type ftsBuildResult int
@@ -700,23 +767,28 @@ type ftsBuildRow struct {
 	val []byte
 }
 
-// ftsBuildPart is one worker's postings. Words map to positions in lists:
-// assigning a map's string key again stores the new string, and words may
-// alias the decoded value, so keys are clones.
+// ftsBuildPart is one worker's postings: rows are the row keys it read
+// (with words), lists hold indexes into rows. Words map to positions in
+// lists: assigning a map's string key again stores the new string, and
+// words may alias the decoded value, so keys are clones.
 type ftsBuildPart struct {
 	wordAt map[string]int
-	lists  [][]string
+	lists  [][]uint32
+	rows   []string
+	order  []uint32 // rows' indexes in key order
+	global []uint32 // row index -> position in the merged keys
 	docs   int
 	bytes  int64
 }
 
 // scanFTSPostings reads tree once and splits its live rows' columns cols
 // into words on up to eight workers (decoding and splitting rows was
-// nearly all of a build), then merges their postings into sorted lists.
-func scanFTSPostings(tree *btree.BTree, cols []int, ncols int, parser ftsParser, maxBytes int64) (map[string][]string, int, int64, ftsBuildResult) {
+// nearly all of a build), then merges their postings: the row keys in key
+// order, and per word the sorted positions of its rows in them.
+func scanFTSPostings(tree *btree.BTree, cols []int, ncols int, parser ftsParser, maxBytes int64) (map[string][]uint32, []string, int, int64, ftsBuildResult) {
 	iter, err := scanUnordered(tree)
 	if err != nil {
-		return nil, 0, 0, ftsBuildFailed
+		return nil, nil, 0, 0, ftsBuildFailed
 	}
 	defer iter.Close()
 	workers := runtime.GOMAXPROCS(0)
@@ -748,7 +820,9 @@ func scanFTSPostings(tree *btree.BTree, cols []int, ncols int, parser ftsParser,
 					if len(words) == 0 {
 						continue
 					}
-					added += int64(len(r.key))
+					ri := uint32(len(part.rows))
+					part.rows = append(part.rows, r.key)
+					added += int64(len(r.key)) + ftsKeyBytes
 					for _, w := range words {
 						i, ok := part.wordAt[w]
 						if !ok {
@@ -757,7 +831,7 @@ func scanFTSPostings(tree *btree.BTree, cols []int, ncols int, parser ftsParser,
 							part.lists = append(part.lists, nil)
 							added += int64(len(w)) + ftsWordBytes
 						}
-						part.lists[i] = append(part.lists[i], r.key)
+						part.lists[i] = append(part.lists[i], ri)
 						added += ftsEntryBytes
 					}
 				}
@@ -766,6 +840,13 @@ func scanFTSPostings(tree *btree.BTree, cols []int, ncols int, parser ftsParser,
 					oversize.Store(true)
 				}
 			}
+			// The rows in key order (a scan in key order leaves them
+			// sorted already, which the sort finds in one pass).
+			part.order = make([]uint32, len(part.rows))
+			for i := range part.order {
+				part.order[i] = uint32(i)
+			}
+			slices.SortFunc(part.order, func(a, b uint32) int { return strings.Compare(part.rows[a], part.rows[b]) })
 		}(&parts[w])
 	}
 	failed := false
@@ -792,38 +873,71 @@ func scanFTSPostings(tree *btree.BTree, cols []int, ncols int, parser ftsParser,
 	wg.Wait()
 	switch {
 	case failed:
-		return nil, 0, 0, ftsBuildFailed
+		return nil, nil, 0, 0, ftsBuildFailed
 	case oversize.Load():
-		return nil, 0, 0, ftsBuildOversize
+		return nil, nil, 0, 0, ftsBuildOversize
 	}
-	merged := make(map[string][]string)
+	nrows := 0
 	docCount := 0
 	var bytes int64
 	for p := range parts {
+		nrows += len(parts[p].rows)
+		docCount += parts[p].docs
+		bytes += parts[p].bytes
+		parts[p].global = make([]uint32, len(parts[p].rows))
+	}
+	if uint64(nrows) >= 1<<32 {
+		return nil, nil, 0, 0, ftsBuildOversize
+	}
+	// Merge the parts' sorted rows into keys (each row key is read once,
+	// so no two parts hold one).
+	keys := make([]string, 0, nrows)
+	heads := make([]int, len(parts))
+	for len(keys) < nrows {
+		best := -1
+		for p := range parts {
+			if heads[p] == len(parts[p].order) {
+				continue
+			}
+			if best < 0 || parts[p].rows[parts[p].order[heads[p]]] < parts[best].rows[parts[best].order[heads[best]]] {
+				best = p
+			}
+		}
+		part := &parts[best]
+		ri := part.order[heads[best]]
+		part.global[ri] = uint32(len(keys))
+		keys = append(keys, part.rows[ri])
+		heads[best]++
+	}
+	merged := make(map[string][]uint32)
+	for p := range parts {
 		part := &parts[p]
-		docCount += part.docs
-		bytes += part.bytes
 		for w, i := range part.wordAt {
+			list := part.lists[i]
+			for k, ri := range list {
+				list[k] = part.global[ri]
+			}
 			if prev, ok := merged[w]; ok {
-				merged[w] = append(prev, part.lists[i]...)
+				merged[w] = append(prev, list...)
 				bytes -= int64(len(w)) + ftsWordBytes // counted by each part
 				continue
 			}
-			merged[w] = part.lists[i]
+			merged[w] = list
 		}
+		part.rows, part.order, part.global, part.lists = nil, nil, nil, nil
 	}
 	if maxBytes > 0 && bytes > maxBytes {
-		return nil, 0, 0, ftsBuildOversize
+		return nil, nil, 0, 0, ftsBuildOversize
 	}
-	// Sort the lists on the workers too: a sort.Strings of every list was
-	// a third of a build.
-	lists := make(chan []string, workers)
+	// Sort the lists on the workers too: sorting every list was a third
+	// of a build.
+	lists := make(chan []uint32, workers)
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for list := range lists {
-				sort.Strings(list)
+				slices.Sort(list)
 			}
 		}()
 	}
@@ -832,5 +946,5 @@ func scanFTSPostings(tree *btree.BTree, cols []int, ncols int, parser ftsParser,
 	}
 	close(lists)
 	wg.Wait()
-	return merged, docCount, bytes, ftsBuilt
+	return merged, keys, docCount, bytes, ftsBuilt
 }
