@@ -21,6 +21,8 @@ func TestPartitionPruningByPoints(t *testing.T) {
 		"CREATE TABLE hu (id INT, ts TIMESTAMP) PARTITION BY HASH (UNIX_TIMESTAMP(ts)) PARTITIONS 3",
 		"CREATE TABLE h2 (a INT, b INT) PARTITION BY HASH (a + b) PARTITIONS 3",
 		"CREATE TABLE hs (id INT, s VARCHAR(10)) PARTITION BY KEY (s) PARTITIONS 3",
+		"CREATE TABLE ryd (id INT, d DATETIME) PARTITION BY RANGE (YEAR(d)) (PARTITION p0 VALUES LESS THAN (2020), PARTITION p1 VALUES LESS THAN (2021), PARTITION p2 VALUES LESS THAN MAXVALUE)",
+		"CREATE TABLE rdd (id INT, d DATE) PARTITION BY RANGE (TO_DAYS(d)) (PARTITION p0 VALUES LESS THAN (737791), PARTITION p1 VALUES LESS THAN (738157), PARTITION p2 VALUES LESS THAN MAXVALUE)",
 		"CREATE TABLE rc2 (a INT, b INT) PARTITION BY RANGE COLUMNS (a, b) (PARTITION p0 VALUES LESS THAN (10, 0), PARTITION p1 VALUES LESS THAN (10, 50), PARTITION p2 VALUES LESS THAN (20, 0), PARTITION p3 VALUES LESS THAN (MAXVALUE, MAXVALUE))",
 		"CREATE TABLE rcs (s VARCHAR(10) COLLATE utf8mb4_0900_ai_ci, n INT) PARTITION BY RANGE COLUMNS (s, n) (PARTITION p0 VALUES LESS THAN ('g', 0), PARTITION p1 VALUES LESS THAN ('m', MAXVALUE), PARTITION p2 VALUES LESS THAN (MAXVALUE, MAXVALUE))",
 	} {
@@ -60,6 +62,16 @@ func TestPartitionPruningByPoints(t *testing.T) {
 		// columns; KEY over text compares under collations.
 		{"SELECT * FROM hu WHERE ts = '2020-05-05 13:00:00'", nil, []string{"p0", "p1", "p2"}},
 		{"SELECT * FROM h2 WHERE a = 1 AND b = 2", nil, []string{"p0", "p1", "p2"}},
+		// col < the first instant of a value of YEAR/TO_DAYS stays below it.
+		{"SELECT * FROM ryd WHERE d >= '2020-01-01' AND d < '2021-01-01'", nil, []string{"p1"}},
+		{"SELECT * FROM ryd WHERE d < '2021-01-01 00:00:00.000'", nil, []string{"p0", "p1"}},
+		{"SELECT * FROM ryd WHERE d < '2021-01-01 00:00:01'", nil, []string{"p0", "p1", "p2"}},
+		{"SELECT * FROM ryd WHERE d < '2021-01-02'", nil, []string{"p0", "p1", "p2"}},
+		{"SELECT * FROM ryd WHERE d < '2020-12-31 23:59:59.7'", nil, []string{"p0", "p1"}},
+		{"SELECT * FROM ryd WHERE d <= '2021-01-01'", nil, []string{"p0", "p1", "p2"}},
+		{"SELECT * FROM rdd WHERE d < '2021-01-01'", nil, []string{"p0", "p1"}},
+		{"SELECT * FROM rdd WHERE d < '2021-01-02'", nil, []string{"p0", "p1"}},
+		{"SELECT * FROM rdd WHERE d < '2021-01-02 00:00:01'", nil, []string{"p0", "p1", "p2"}},
 		{"SELECT * FROM rc2 WHERE a = 15", nil, []string{"p2"}},
 		{"SELECT * FROM rc2 WHERE a = 10", nil, []string{"p0", "p1", "p2"}},
 		{"SELECT * FROM rc2 WHERE a < 10", nil, []string{"p0", "p1", "p2"}},
@@ -89,6 +101,7 @@ func TestPartitionPointsMatchUnpartitioned(t *testing.T) {
 		"kid": "PARTITION BY KEY (id) PARTITIONS 3",
 		"hmd": "PARTITION BY HASH (MOD(id, 7) + 1) PARTITIONS 4",
 		"lhr": "PARTITION BY LIST (HOUR(dt)) (PARTITION q0 VALUES IN (NULL, 0, 1, 2, 3, 4, 5), PARTITION q1 VALUES IN (6, 7, 8, 9, 10, 11), PARTITION q2 VALUES IN (12, 13, 14, 15, 16, 17), PARTITION q3 VALUES IN (18, 19, 20, 21, 22, 23))",
+		"ryr": "PARTITION BY RANGE (YEAR(d)) (PARTITION p0 VALUES LESS THAN (2020), PARTITION p1 VALUES LESS THAN (2021), PARTITION p2 VALUES LESS THAN (2022), PARTITION p3 VALUES LESS THAN MAXVALUE)",
 		"rtd": "PARTITION BY RANGE (TO_DAYS(d)) (PARTITION p0 VALUES LESS THAN (737791), PARTITION p1 VALUES LESS THAN (738156), PARTITION p2 VALUES LESS THAN MAXVALUE)",
 		"rcc": "PARTITION BY RANGE COLUMNS (id, d) (PARTITION p0 VALUES LESS THAN (5, '2020-01-01'), PARTITION p1 VALUES LESS THAN (5, '2021-06-01'), PARTITION p2 VALUES LESS THAN (20, MAXVALUE), PARTITION p3 VALUES LESS THAN (MAXVALUE, MAXVALUE))",
 		"rcs": "PARTITION BY RANGE COLUMNS (s, id) (PARTITION p0 VALUES LESS THAN ('g', 0), PARTITION p1 VALUES LESS THAN ('m', MAXVALUE), PARTITION p2 VALUES LESS THAN ('m ', 5), PARTITION p3 VALUES LESS THAN (MAXVALUE, MAXVALUE))",
@@ -175,7 +188,13 @@ func TestPartitionPointsMatchUnpartitioned(t *testing.T) {
 			}
 			return "(" + pred(depth-1) + op + pred(depth-1) + ")"
 		}
-		switch rng.Intn(20) {
+		switch rng.Intn(22) {
+		case 20:
+			bound := []string{"'%d-01-01'", "'%d-01-01 00:00:00'", "'%d-01-02'", "'%d-12-31 23:59:59'", "'%d-01-01 00:00:00.5'", "'%d-06-15'"}[rng.Intn(6)]
+			return "d " + []string{"<", "<=", ">", ">="}[rng.Intn(4)] + " " + fmt.Sprintf(bound, 2019+rng.Intn(4))
+		case 21:
+			lo := 2019 + rng.Intn(3)
+			return fmt.Sprintf("(d >= '%d-01-01' AND d < '%d-01-01')", lo, lo+1+rng.Intn(2))
 		case 16:
 			return "s = '" + strVal() + "'"
 		case 17:

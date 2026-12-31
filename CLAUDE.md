@@ -3660,7 +3660,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (or KEY ()'s first primary key column) can match
   (`catalog_partition_pruning.go`, `prunePartitionTreeNames`: comparisons,
   IN, BETWEEN, IS NULL, AND/OR against the bounds, and through monotonic
-  YEAR/TO_DAYS/UNIX_TIMESTAMP expressions, `pruneMonotonicExpr`; and by
+  YEAR/TO_DAYS/UNIX_TIMESTAMP expressions, `pruneMonotonicExpr`, where
+  `col < v` stays below v's value when v is that value's first instant,
+  `startsValue`; and by
   points, `prunePartitionsByPoints`, `catalog_partition_points.go`: the
   values equalities, IN lists, IS NULL and integer ranges of at most 32
   values, MySQL's MAX_RANGE_TO_WALK, leave the column, each converted as

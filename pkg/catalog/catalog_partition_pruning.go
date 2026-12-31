@@ -685,6 +685,34 @@ func (m monotonicPartExpr) eval(v interface{}) (interface{}, bool) {
 	return out, true
 }
 
+// startsValue reports whether v, compared with the column, is the first
+// instant of its value of m.fn: col < v then holds only below that value.
+func (m monotonicPartExpr) startsValue(table *TableDef, v interface{}) bool {
+	if m.fn != "YEAR" && m.fn != "TO_DAYS" {
+		return false
+	}
+	idx := table.GetColumnIndex(m.col)
+	if idx < 0 {
+		return false
+	}
+	stored, ok := partitionPointValue(&table.Columns[idx], v)
+	text, isText := stored.(string)
+	if !ok || !isText || len(text) < 10 || text[4] != '-' || text[7] != '-' {
+		return false
+	}
+	if rest := strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(text[10:], " 00:00:00"), "."), "0"); rest != "" {
+		return false // a time of day past midnight
+	}
+	if m.fn == "YEAR" && text[5:10] != "01-01" {
+		return false
+	}
+	// The value mapped is v's own: a fraction the column rounds into the
+	// next day must not make the bound strict.
+	a, okA := m.eval(v)
+	b, okB := m.eval(stored)
+	return okA && okB && a != nil && compareValues(a, b) == 0
+}
+
 func (m monotonicPartExpr) matchesCall(expr query.Expression, tableName, alias string) bool {
 	fc, ok := expr.(*query.FunctionCall)
 	if !ok || len(fc.Args) != 1 || !strings.EqualFold(fc.Name, m.fn) {
@@ -776,8 +804,11 @@ func pruneMonotonicExpr(table *TableDef, mp monotonicPartExpr, alias string, exp
 				return nil, false
 			}
 			// Non-strict monotonicity: col < hi implies f(col) <= f(hi),
-			// and col > lo implies f(col) >= f(lo).
-			if op == query.TokenLt {
+			// and col > lo implies f(col) >= f(lo); col < hi implies
+			// f(col) < f(hi) when hi starts its value of f (YEAR of
+			// January 1st at midnight, TO_DAYS of a midnight), as MySQL's
+			// val_int_endpoint has it.
+			if op == query.TokenLt && !mp.startsValue(table, val) {
 				op = query.TokenLte
 			} else if op == query.TokenGt {
 				op = query.TokenGte
