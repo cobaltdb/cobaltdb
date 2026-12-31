@@ -553,29 +553,13 @@ func (c *Catalog) prepareFullTextStats(stmt *query.SelectStmt, args []interface{
 		if table == "" {
 			continue
 		}
-		exprs := make([]query.Expression, len(cols))
-		for i, col := range cols {
-			exprs[i] = &query.Identifier{Name: col}
-		}
-		_, rows, err := c.selectLocked(&query.SelectStmt{Columns: exprs, From: &query.TableRef{Name: table}}, nil)
-		if err != nil {
-			continue
-		}
 		terms := ftsSearchTerms(pattern, m.Mode, parser)
-		stats := &ftsStats{docs: len(rows), df: make(map[string]int, len(terms)), parser: parser}
-		for _, row := range rows {
-			texts := make([]string, 0, len(row))
-			for _, val := range row {
-				if val != nil {
-					texts = append(texts, ValueToStringKey(val))
-				}
-			}
-			d := newFTSDocument(texts, parser)
-			for i := range terms {
-				if ftsCount(&terms[i], d) > 0 {
-					stats.df[ftsTermKey(&terms[i])]++
-				}
-			}
+		stats, ok := c.fullTextStatsByWord(table, cols, terms, parser)
+		if !ok {
+			stats, ok = c.fullTextStatsByScan(table, cols, terms, parser)
+		}
+		if !ok {
+			continue
 		}
 		sc.mu.Lock()
 		if sc.fts == nil {
@@ -620,4 +604,110 @@ func (c *Catalog) fullTextIndexTable(m *query.MatchExpr) (string, []string, ftsP
 		}
 	}
 	return "", nil, 0
+}
+
+var ftsStatsByWordOff bool
+
+// SetFullTextStatsByWord turns fullTextStatsByWord on or off and returns a
+// function restoring the previous setting (tests).
+func SetFullTextStatsByWord(on bool) func() {
+	old := ftsStatsByWordOff
+	ftsStatsByWordOff = !on
+	return func() { ftsStatsByWordOff = old }
+}
+
+// fullTextStatsByScan counts the rows and the rows holding each term by
+// reading every row's MATCH columns.
+func (c *Catalog) fullTextStatsByScan(table string, cols []string, terms []ftsTerm, parser ftsParser) (*ftsStats, bool) {
+	exprs := make([]query.Expression, len(cols))
+	for i, col := range cols {
+		exprs[i] = &query.Identifier{Name: col}
+	}
+	_, rows, err := c.selectLocked(&query.SelectStmt{Columns: exprs, From: &query.TableRef{Name: table}}, nil)
+	if err != nil {
+		return nil, false
+	}
+	stats := &ftsStats{docs: len(rows), df: make(map[string]int, len(terms)), parser: parser}
+	stats.countTerms(rows, terms)
+	return stats, true
+}
+
+// fullTextStatsByWord counts the same as fullTextStatsByScan when every
+// term is one indexed word of the default parser: the rows by COUNT(*),
+// and each word's rows among those a boolean MATCH of the word returns,
+// which the postings narrow (ftsCandidateKeys) instead of every row being
+// read and split into words for each relevance query. The statements see
+// what the caller's statement sees (its transaction's writes included).
+func (c *Catalog) fullTextStatsByWord(table string, cols []string, terms []ftsTerm, parser ftsParser) (*ftsStats, bool) {
+	if parser != 0 || ftsStatsByWordOff {
+		return nil, false
+	}
+	for i := range terms {
+		t := &terms[i]
+		if t.group != nil || t.phrase != nil || t.prefix || !parser.indexed(t.word) {
+			return nil, false
+		}
+	}
+	_, rows, err := c.selectLocked(&query.SelectStmt{
+		Columns: []query.Expression{&query.FunctionCall{Name: "COUNT", Args: []query.Expression{&query.StarExpr{}}}},
+		From:    &query.TableRef{Name: table},
+	}, nil)
+	if err != nil || len(rows) != 1 || len(rows[0]) != 1 {
+		return nil, false
+	}
+	n, ok := rows[0][0].(int64)
+	if !ok {
+		return nil, false
+	}
+	stats := &ftsStats{docs: int(n), df: make(map[string]int, len(terms)), parser: parser}
+	exprs := make([]query.Expression, len(cols))
+	for i, col := range cols {
+		exprs[i] = &query.Identifier{Name: col}
+	}
+	done := make(map[string]bool, len(terms))
+	for i := range terms {
+		key := ftsTermKey(&terms[i])
+		if done[key] {
+			continue
+		}
+		done[key] = true
+		_, rows, err := c.selectLocked(&query.SelectStmt{
+			Columns: exprs,
+			From:    &query.TableRef{Name: table},
+			Where: &query.MatchExpr{
+				Columns: exprs,
+				Pattern: &query.StringLiteral{Value: terms[i].word},
+				Mode:    "BOOLEAN MODE",
+			},
+		}, nil)
+		if err != nil {
+			return nil, false
+		}
+		var same []ftsTerm // a word written twice counts twice, as by the scan
+		for j := range terms {
+			if ftsTermKey(&terms[j]) == key {
+				same = append(same, terms[j])
+			}
+		}
+		stats.countTerms(rows, same)
+	}
+	return stats, true
+}
+
+// countTerms adds to df the rows holding each term.
+func (stats *ftsStats) countTerms(rows [][]interface{}, terms []ftsTerm) {
+	for _, row := range rows {
+		texts := make([]string, 0, len(row))
+		for _, val := range row {
+			if val != nil {
+				texts = append(texts, ValueToStringKey(val))
+			}
+		}
+		d := newFTSDocument(texts, stats.parser)
+		for i := range terms {
+			if ftsCount(&terms[i], d) > 0 {
+				stats.df[ftsTermKey(&terms[i])]++
+			}
+		}
+	}
 }

@@ -97,8 +97,10 @@ func TestFTSLivePostingsPruningAndDMLRefresh(t *testing.T) {
 	if len(rows) != 2 || rows[0][0] != int64(1) || rows[1][0] != int64(3) {
 		t.Fatalf("FTS score comparison = %v, want [[1] [3]]", rows)
 	}
-	if cat.FTSIndexPrunes() != prunesBefore+1 {
-		t.Fatalf("expected WHERE MATCH > 0 to use FTS postings pruning")
+	// The score's statistics count the word's rows through the postings
+	// too (fullTextStatsByWord): two pruned reads.
+	if cat.FTSIndexPrunes() != prunesBefore+2 {
+		t.Fatalf("expected WHERE MATCH > 0 and its statistics to use FTS postings pruning (before=%d after=%d)", prunesBefore, cat.FTSIndexPrunes())
 	}
 
 	// 3. UPDATE changes indexed words -> postings auto-refresh on next search.
