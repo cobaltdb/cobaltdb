@@ -138,6 +138,7 @@ type Config struct {
 	RecoverUntilTime     time.Time // optional WAL PITR commit timestamp bound (zero = full recovery)
 	WALArchiveDir        string    // optional directory where checkpoints archive retired WAL segments
 	RecoverWALArchiveDir string    // optional directory of archived WAL segments to replay during PITR open
+	EncryptionKey        []byte    // optional 32-byte AES-256-GCM encryption-at-rest key
 }
 
 const maxDSNBytes = 16 << 10
@@ -167,6 +168,9 @@ func normalizeConfig(cfg *Config) *Config {
 
 	defaults := DefaultConfig()
 	normalized := *cfg
+	if len(cfg.EncryptionKey) > 0 {
+		normalized.EncryptionKey = append([]byte(nil), cfg.EncryptionKey...)
+	}
 	if normalized.Host == "" {
 		normalized.Host = defaults.Host
 	}
@@ -598,6 +602,9 @@ func Open(cfg *Config) (*DB, error) {
 	opts.CoreStorage.RecoverUntilTime = cfg.RecoverUntilTime
 	opts.CoreStorage.WALArchiveDir = cfg.WALArchiveDir
 	opts.CoreStorage.RecoverWALArchiveDir = cfg.RecoverWALArchiveDir
+	if len(cfg.EncryptionKey) > 0 {
+		opts.Security.EncryptionKey = append([]byte(nil), cfg.EncryptionKey...)
+	}
 	opts.ConnectionPool.MaxConnections = cfg.MaxConnections
 	opts.ConnectionPool.ConnectionTimeout = cfg.ConnectTimeout
 	opts.ConnectionPool.QueryTimeout = cfg.QueryTimeout
@@ -666,10 +673,19 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *engine.Tx) error) (err err
 
 // Stats returns database statistics
 func (db *DB) Stats() Stats {
+	if db == nil {
+		return Stats{}
+	}
+	db.mu.RLock()
+	closed := db.closed || db.DB == nil
+	db.mu.RUnlock()
+	if closed {
+		return Stats{}
+	}
 	return Stats{
 		OpenConnections: 1,
 		InUse:           0,
-		Idle:            0,
+		Idle:            1,
 	}
 }
 
