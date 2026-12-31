@@ -4075,10 +4075,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `executeTableMaintenance` (`pkg/engine/table_maintenance.go`), which
   returns MySQL's result set (a missing table is reported in rows, not
   as an error). `Catalog.CheckTable` (`catalog_check_table.go`) rebuilds
-  each index's expected entries (`expectedIndexEntries`, shared with
-  REINDEX) under forUpdateMu, the shared catalog lock and all commit
-  locks and compares them with
-  the index tree; REPAIR goes through `execute` as REINDEX so it persists
+  each index's expected entries (`collectIndexEntries`, shared with
+  REINDEX, spilled past `indexEntryMemBytes`) with the table marked
+  (`beginTableDDL`) under the shared catalog lock and compares them with
+  the index tree, both read in key order (`compareIndexEntries`: +51 MB
+  for 1M rows, was +307 MB; `TestCheckTableCountsDamageSpilled`); REPAIR goes through `execute` as REINDEX so it persists
   (answered with InnoDB's "doesn't support repair" note). CHECKSUM TABLE
   is MySQL's (`catalog_checksum.go`, `newChecksumLayout`): per row a
   CRC-32 of the null bytes (a deleted-row bit first unless a VARCHAR,

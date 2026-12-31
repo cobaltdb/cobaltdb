@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"sort"
+
+	"github.com/cobaltdb/cobaltdb/pkg/btree"
 )
 
 // CheckTable verifies a table for CHECK TABLE: every row decodes and every
@@ -72,39 +74,76 @@ func (c *Catalog) CheckTable(tableName string) ([]string, error) {
 			problems = append(problems, fmt.Sprintf("index %s has no data", name))
 			continue
 		}
-		entries, err := expectedIndexEntries(table, c.indexes[name], trees)
+		missing, stale, err := c.compareIndexEntries(table, c.indexes[name], trees, idxTree)
 		if err != nil {
 			return nil, err
 		}
-		want := make(map[string][]byte, len(entries))
-		for _, e := range entries {
-			want[string(e[0])] = e[1]
-		}
-		missing, stale := 0, 0
-		iter, err := idxTree.Scan(nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		for iter.HasNext() {
-			key, value, err := iter.Next()
-			if err != nil {
-				iter.Close()
-				return nil, err
-			}
-			rowKey, ok := want[string(key)]
-			if !ok || !bytes.Equal(rowKey, value) {
-				stale++
-				continue
-			}
-			delete(want, string(key))
-		}
-		iter.Close()
-		missing = len(want)
 		if missing > 0 || stale > 0 {
 			problems = append(problems, fmt.Sprintf("index %s: %d entries missing, %d entries without a matching row", name, missing, stale))
 		}
 	}
 	return problems, nil
+}
+
+// compareIndexEntries compares an index tree with the entries its table's
+// rows give, both read in key order (the expected ones from an
+// indexEntries set, spilled past indexEntryMemBytes, so a check holds a
+// bounded amount of memory): missing counts expected entries the tree
+// lacks or holds with another row key, stale the tree's entries no row
+// gives as they are.
+func (c *Catalog) compareIndexEntries(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore, idxTree btree.TreeStore) (missing, stale int, err error) {
+	entries, err := c.collectIndexEntries(table, idxDef, trees)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer entries.close()
+	r, err := entries.reader()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer r.close()
+	want, ok, err := r.next()
+	if err != nil {
+		return 0, 0, err
+	}
+	iter, err := idxTree.Scan(nil, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer iter.Close()
+	for iter.HasNext() {
+		key, value, err := iter.Next()
+		if err != nil {
+			return 0, 0, err
+		}
+		if key == nil {
+			break
+		}
+		for ok && bytes.Compare(want[0], key) < 0 {
+			missing++
+			if want, ok, err = r.next(); err != nil {
+				return 0, 0, err
+			}
+		}
+		if !ok || !bytes.Equal(want[0], key) {
+			stale++
+			continue
+		}
+		if !bytes.Equal(want[1], value) {
+			stale++
+			missing++
+		}
+		if want, ok, err = r.next(); err != nil {
+			return 0, 0, err
+		}
+	}
+	for ok {
+		missing++
+		if _, ok, err = r.next(); err != nil {
+			return 0, 0, err
+		}
+	}
+	return missing, stale, nil
 }
 
 // checkTableHook, when set by a test, runs once CheckTable holds its locks.
