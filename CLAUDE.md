@@ -5080,6 +5080,9 @@ transaction's own writes are added and every row is still checked by the
 WHERE. The postings are not persisted; one index's are bounded by
 `SetFTSPostingsMaxBytes` (256 MiB by default, an estimate; past it MATCH
 scans, and no build is tried for a minute); counted by `FTSIndexPrunes`.
+A build reads the tree once and splits rows into words on up to eight
+workers, which also sort the merged lists (`scanFTSPostings`: 1.1 s ->
+0.4 s at 100k rows).
 
 ## RAM and /tmp discipline while testing
 

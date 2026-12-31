@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -421,61 +422,16 @@ func (c *Catalog) buildFTSPostingsLocked(cache *ftsPostingsCache, tree *btree.BT
 	cache.dmu.Unlock()
 
 	maxBytes := ftsPostingsMaxBytes.Load()
-	iter, err := scanUnordered(tree)
-	if err != nil {
+	postings, docCount, bytes, built := scanFTSPostings(tree, cols, ncols, parser, maxBytes)
+	switch built {
+	case ftsBuildFailed:
 		cache.detachLocked()
 		return false
-	}
-	defer iter.Close()
-
-	// Words map to positions in lists: assigning a map's string key again
-	// stores the new string, and words may alias the scanned value.
-	wordAt := make(map[string]int)
-	var lists [][]string
-	docCount := 0
-	var bytes int64
-	for iter.HasNext() {
-		kBytes, valBytes, iterErr := iter.Next()
-		if iterErr != nil {
-			cache.detachLocked()
-			return false
-		}
-		if kBytes == nil {
-			break
-		}
-		row, live, decErr := decodeLiveRow(valBytes, ncols)
-		if decErr != nil || !live {
-			continue
-		}
-		docCount++
-		words := ftsRowWords(row, cols, parser)
-		if len(words) == 0 {
-			continue
-		}
-		rowKey := string(kBytes)
-		bytes += int64(len(rowKey))
-		for _, w := range words {
-			i, ok := wordAt[w]
-			if !ok {
-				i = len(lists)
-				wordAt[strings.Clone(w)] = i
-				lists = append(lists, nil)
-				bytes += int64(len(w)) + ftsWordBytes
-			}
-			lists[i] = append(lists[i], rowKey)
-			bytes += ftsEntryBytes
-		}
-		if maxBytes > 0 && bytes > maxBytes {
-			cache.detachLocked()
-			cache.oversizeAt = time.Now()
-			cache.tree = tree // remembered so the retry wait applies to this tree
-			return false
-		}
-	}
-	postings := make(map[string][]string, len(wordAt))
-	for w, i := range wordAt {
-		sort.Strings(lists[i])
-		postings[w] = lists[i]
+	case ftsBuildOversize:
+		cache.detachLocked()
+		cache.oversizeAt = time.Now()
+		cache.tree = tree // remembered so the retry wait applies to this tree
+		return false
 	}
 	c.ftsPostingsBuilds.Add(1)
 	cache.postings = postings
@@ -725,4 +681,156 @@ func (c *Catalog) ftsCandidatesFrom(postings map[string][]string, docCount int, 
 	}
 	c.ftsIndexPrunes.Add(1)
 	return candidates, true
+}
+
+type ftsBuildResult int
+
+const (
+	ftsBuilt ftsBuildResult = iota
+	ftsBuildFailed
+	ftsBuildOversize
+)
+
+// ftsBuildBatchRows is how many rows the scan hands a worker at a time.
+const ftsBuildBatchRows = 512
+
+// ftsBuildRow is a scanned row, copied out of the iterator's buffers.
+type ftsBuildRow struct {
+	key string
+	val []byte
+}
+
+// ftsBuildPart is one worker's postings. Words map to positions in lists:
+// assigning a map's string key again stores the new string, and words may
+// alias the decoded value, so keys are clones.
+type ftsBuildPart struct {
+	wordAt map[string]int
+	lists  [][]string
+	docs   int
+	bytes  int64
+}
+
+// scanFTSPostings reads tree once and splits its live rows' columns cols
+// into words on up to eight workers (decoding and splitting rows was
+// nearly all of a build), then merges their postings into sorted lists.
+func scanFTSPostings(tree *btree.BTree, cols []int, ncols int, parser ftsParser, maxBytes int64) (map[string][]string, int, int64, ftsBuildResult) {
+	iter, err := scanUnordered(tree)
+	if err != nil {
+		return nil, 0, 0, ftsBuildFailed
+	}
+	defer iter.Close()
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
+	}
+	var total atomic.Int64 // bytes so far, all workers
+	var oversize atomic.Bool
+	batches := make(chan []ftsBuildRow, workers)
+	parts := make([]ftsBuildPart, workers)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(part *ftsBuildPart) {
+			defer wg.Done()
+			part.wordAt = make(map[string]int)
+			for batch := range batches {
+				if oversize.Load() {
+					continue // drain
+				}
+				var added int64
+				for _, r := range batch {
+					row, live, decErr := decodeLiveRow(r.val, ncols)
+					if decErr != nil || !live {
+						continue
+					}
+					part.docs++
+					words := ftsRowWords(row, cols, parser)
+					if len(words) == 0 {
+						continue
+					}
+					added += int64(len(r.key))
+					for _, w := range words {
+						i, ok := part.wordAt[w]
+						if !ok {
+							i = len(part.lists)
+							part.wordAt[strings.Clone(w)] = i
+							part.lists = append(part.lists, nil)
+							added += int64(len(w)) + ftsWordBytes
+						}
+						part.lists[i] = append(part.lists[i], r.key)
+						added += ftsEntryBytes
+					}
+				}
+				part.bytes += added
+				if maxBytes > 0 && total.Add(added) > maxBytes {
+					oversize.Store(true)
+				}
+			}
+		}(&parts[w])
+	}
+	failed := false
+	batch := make([]ftsBuildRow, 0, ftsBuildBatchRows)
+	for iter.HasNext() && !oversize.Load() {
+		kBytes, valBytes, iterErr := iter.Next()
+		if iterErr != nil {
+			failed = true
+			break
+		}
+		if kBytes == nil {
+			break
+		}
+		batch = append(batch, ftsBuildRow{key: string(kBytes), val: append([]byte(nil), valBytes...)})
+		if len(batch) == ftsBuildBatchRows {
+			batches <- batch
+			batch = make([]ftsBuildRow, 0, ftsBuildBatchRows)
+		}
+	}
+	if len(batch) > 0 && !failed {
+		batches <- batch
+	}
+	close(batches)
+	wg.Wait()
+	switch {
+	case failed:
+		return nil, 0, 0, ftsBuildFailed
+	case oversize.Load():
+		return nil, 0, 0, ftsBuildOversize
+	}
+	merged := make(map[string][]string)
+	docCount := 0
+	var bytes int64
+	for p := range parts {
+		part := &parts[p]
+		docCount += part.docs
+		bytes += part.bytes
+		for w, i := range part.wordAt {
+			if prev, ok := merged[w]; ok {
+				merged[w] = append(prev, part.lists[i]...)
+				bytes -= int64(len(w)) + ftsWordBytes // counted by each part
+				continue
+			}
+			merged[w] = part.lists[i]
+		}
+	}
+	if maxBytes > 0 && bytes > maxBytes {
+		return nil, 0, 0, ftsBuildOversize
+	}
+	// Sort the lists on the workers too: a sort.Strings of every list was
+	// a third of a build.
+	lists := make(chan []string, workers)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for list := range lists {
+				sort.Strings(list)
+			}
+		}()
+	}
+	for _, list := range merged {
+		lists <- list
+	}
+	close(lists)
+	wg.Wait()
+	return merged, docCount, bytes, ftsBuilt
 }
