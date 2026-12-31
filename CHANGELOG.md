@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.2] - 2026-12-31
+
+### Performance & Memory Bounding
+
+- **`pkg/catalog` Bounded-Memory DDL & `CHECK TABLE`:**
+  - Rebuilt `ALTER TABLE ... MODIFY COLUMN` secondary indexes under the shared
+    catalog lock so concurrent reads and unrelated table writes are not
+    blocked.
+  - Spilled index rebuild entries and primary key moves to temporary scratch
+    trees instead of holding full rebuild sets in memory.
+  - Bounded undo value retention during `MODIFY COLUMN` and `DROP COLUMN`
+    rewrites.
+  - Compared `CHECK TABLE` index entries in sorted key order to eliminate
+    large in-memory hash/set staging during consistency verification.
+
 ## [0.22.1] - 2026-12-31
 
 ### Performance
