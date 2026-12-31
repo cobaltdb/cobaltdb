@@ -3659,9 +3659,23 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   tables read only the partitions a WHERE over the partitioning column
   (or KEY ()'s first primary key column) can match
   (`catalog_partition_pruning.go`, `prunePartitionTreeNames`: comparisons,
-  IN, BETWEEN, IS NULL, AND/OR; no pruning for expression partitioning
-  such as YEAR(d)); SELECT, UPDATE and DELETE use it, EXPLAIN lists the
-  surviving partitions and `PartitionPrunes` counts it.
+  IN, BETWEEN, IS NULL, AND/OR against the bounds, and through monotonic
+  YEAR/TO_DAYS/UNIX_TIMESTAMP expressions, `pruneMonotonicExpr`; and by
+  points, `prunePartitionsByPoints`, `catalog_partition_points.go`: the
+  values equalities, IN lists, IS NULL and integer ranges of at most 32
+  values, MySQL's MAX_RANGE_TO_WALK, leave the column, each converted as
+  index lookups convert it, `partitionPointValue`, and routed as INSERT
+  routes a row, so LIST (MONTH(d)), HASH (YEAR(d)), RANGE (id DIV 10)
+  and short HASH/KEY/LIST ranges prune; INTEGER and DATE/DATETIME/
+  TIMESTAMP columns only, expressions of one column through
+  `partitionPointFunctions`, nothing when a conversion or routing warns,
+  `quietly`; `TestPartitionPointsMatchUnpartitioned` compares pruned reads
+  with an unpartitioned copy); SELECT, UPDATE and DELETE use it, EXPLAIN
+  lists the surviving partitions and `PartitionPrunes` counts it. RANGE
+  COLUMNS over several columns prunes by conditions on its first column
+  (`pruneRangeColumnsPrefix`: a partition may hold first values from its
+  lower bound's first value to its upper bound's, compared folded as
+  routing compares them).
 - **Tree range scans** — `btree.BTree` keeps its data in hash shards. A
   `Scan` with a start key (index lookups) builds the tree's sorted key set
   on first use (`keyOrder`, `pkg/btree/key_order.go`; every shard locked

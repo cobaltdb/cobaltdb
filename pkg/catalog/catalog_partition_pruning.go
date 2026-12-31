@@ -94,14 +94,31 @@ func (c *Catalog) prunePartitionTreeNames(table *TableDef, alias string, where q
 		return tn, pn, false
 	}
 
-	if where == nil || len(table.Partition.Columns) > 1 {
-		return allResult() // several columns: no pruning by one column's value
+	if where == nil {
+		return allResult()
+	}
+	if len(table.Partition.Columns) > 1 {
+		// Several columns: RANGE COLUMNS by its first column.
+		keep, ok := c.pruneRangeColumnsPrefix(table, alias, where, args)
+		if !ok {
+			return allResult()
+		}
+		treeNames, partNames = make([]string, 0, len(parts)), make([]string, 0, len(parts))
+		for i, p := range parts {
+			if keep[i] {
+				treeNames = append(treeNames, table.Name+":"+p.Name)
+				partNames = append(partNames, p.Name)
+			}
+		}
+		return treeNames, partNames, len(treeNames) < len(parts)
 	}
 
 	// Support monotonic expression-based RANGE partitioning:
 	// RANGE (YEAR(col)), RANGE (TO_DAYS(col)), RANGE (UNIX_TIMESTAMP(col)).
 	if table.Partition.Expr != "" {
-		if keep, ok := pruneMonotonicExprPartitions(table, alias, where, args); ok {
+		keep, ok := pruneMonotonicExprPartitions(table, alias, where, args)
+		keep, ok = andPartitionMasks(keep, ok)(c.prunePartitionsByPoints(table, alias, where, args))
+		if ok {
 			treeNames = make([]string, 0, len(parts))
 			partNames = make([]string, 0, len(parts))
 			for i, p := range parts {
@@ -126,6 +143,7 @@ func (c *Catalog) prunePartitionTreeNames(table *TableDef, alias string, where q
 	}
 
 	keep, ok := prunePartitionsForExpr(table, partCol, alias, where, args)
+	keep, ok = andPartitionMasks(keep, ok)(c.prunePartitionsByPoints(table, alias, where, args))
 	if !ok {
 		return allResult()
 	}
@@ -139,6 +157,24 @@ func (c *Catalog) prunePartitionTreeNames(table *TableDef, alias string, where q
 		}
 	}
 	return treeNames, partNames, len(treeNames) < len(parts)
+}
+
+// andPartitionMasks combines two prunings of one condition (each may fail
+// to narrow): andPartitionMasks(a, okA)(b, okB).
+func andPartitionMasks(a []bool, okA bool) func([]bool, bool) ([]bool, bool) {
+	return func(b []bool, okB bool) ([]bool, bool) {
+		switch {
+		case !okA:
+			return b, okB
+		case !okB:
+			return a, okA
+		}
+		out := make([]bool, len(a))
+		for i := range a {
+			out[i] = a[i] && b[i]
+		}
+		return out, true
+	}
 }
 
 // prunePartitionsForExpr evaluates a boolean predicate tree over the
