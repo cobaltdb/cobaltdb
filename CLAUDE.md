@@ -754,10 +754,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   definitions under the exclusive lock but writes pages under the shared
   one with `BufferPool.FlushDirty`, which holds no pool lock during the
   writes (`TestCreateIndexDoesNotBlockReads`, `TestSaveDoesNotBlockReads`).
-  Writes still wait for these, and column DDL (ADD/DROP/MODIFY COLUMN)
-  still holds the exclusive lock while it rewrites rows, stalling every
-  statement. The remaining serialization points are DDL and the
-  single-writer commit path.
+  Column DDL (ADD/DROP/MODIFY COLUMN, FIRST/AFTER) validates and
+  rewrites its rows under the shared lock the same way and takes the
+  exclusive one to publish the definition (`runColumnDDL`,
+  `catalog_column_ddl_phase.go`): reads of the table wait at its
+  applyGuard, and a schema change slipping in before publication makes
+  the body put its rows back and run again exclusively
+  (`errColumnDDLRedo`; `TestColumnDDLDoesNotBlockReads`,
+  `TestColumnDDLKeepsReadsOfTableWhole`). A body must change catalog
+  state only after `columnDDLPhase.publish`. Writes still wait for
+  these; ADD/DROP PRIMARY KEY and index rebuilds after MODIFY still run
+  under the exclusive lock. The remaining serialization points are DDL
+  and the single-writer commit path.
 - **HA / clustering** — No built-in sharding, Raft/Paxos, or automatic failover.
 - **Outer queries over derived results** — a SELECT over a derived
   table, a view evaluated as one, or a materialized CTE runs in

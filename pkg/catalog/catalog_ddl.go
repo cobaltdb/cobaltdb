@@ -1894,10 +1894,11 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 	}()
 	// The rows are rewritten: readers see it whole.
 	defer c.beginApply([]string{stmt.Table})()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer c.invalidateSchemaCache()
+	return c.runColumnDDL(func(p *columnDDLPhase) error { return c.alterTableAddColumnPhased(stmt, p) })
+}
 
+// alterTableAddColumnPhased is AlterTableAddColumn's body (runColumnDDL).
+func (c *Catalog) alterTableAddColumnPhased(stmt *query.AlterTableStmt, p *columnDDLPhase) (err error) {
 	// Validate table name
 	if err := validateTableName(stmt.Table); err != nil {
 		return err
@@ -2142,6 +2143,11 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		}
 	}
 
+	// The rows are written: the definition changes under the exclusive
+	// lock (catalog_column_ddl_phase.go).
+	if err := p.publish(); err != nil {
+		return err
+	}
 	// Save undo entry before modification
 	if txnActiveForUndo {
 		oldCols := make([]ColumnDef, len(table.Columns))
@@ -2176,10 +2182,11 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	}()
 	// The rows are rewritten: readers see it whole.
 	defer c.beginApply([]string{stmt.Table})()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer c.invalidateSchemaCache()
+	return c.runColumnDDL(func(p *columnDDLPhase) error { return c.alterTableDropColumnPhased(stmt, p) })
+}
 
+// alterTableDropColumnPhased is AlterTableDropColumn's body (runColumnDDL).
+func (c *Catalog) alterTableDropColumnPhased(stmt *query.AlterTableStmt, p *columnDDLPhase) (err error) {
 	// Validate table name
 	if err := validateTableName(stmt.Table); err != nil {
 		return err
@@ -2270,6 +2277,11 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 		if err := dropRowColumn(tree, dropped); err != nil {
 			return fmt.Errorf("table %s: %w", stmt.Table, err)
 		}
+	}
+	// The rows are written: the definition changes under the exclusive
+	// lock (catalog_column_ddl_phase.go).
+	if err := p.publish(); err != nil {
+		return err
 	}
 	var undo *undoEntry
 	if c.isCurrentTxnActive() {

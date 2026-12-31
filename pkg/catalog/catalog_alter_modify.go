@@ -37,10 +37,12 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	}()
 	// The rows are rewritten: readers see it whole.
 	defer c.beginApply([]string{stmt.Table})()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer c.invalidateSchemaCache()
+	return c.runColumnDDL(func(p *columnDDLPhase) error { return c.alterTableModifyColumnPhased(stmt, p) })
+}
 
+// alterTableModifyColumnPhased is AlterTableModifyColumn's body
+// (runColumnDDL).
+func (c *Catalog) alterTableModifyColumnPhased(stmt *query.AlterTableStmt, p *columnDDLPhase) (err error) {
 	table, exists := c.tables[stmt.Table]
 	if !exists {
 		return ErrTableNotFound
@@ -59,7 +61,6 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	if idx < 0 {
 		return fmt.Errorf("column %s not found in table %s", name, stmt.Table)
 	}
-	c.freezeIndexOrderLocked(table)
 	old := table.Columns[idx]
 	if stmt.Action == "CHANGE" && !strings.EqualFold(stmt.Column.Name, old.Name) {
 		// SET/DROP DEFAULT leave stmt.Column.Name empty: they keep the
@@ -553,6 +554,14 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 		}
 	}
 
+	// The rows are written: the definition changes under the exclusive
+	// lock (catalog_column_ddl_phase.go).
+	if err := p.publish(); err != nil {
+		return err
+	}
+	// MySQL sorts keys again from its stored order (the order this
+	// freezes keeps every tie as it is now).
+	c.freezeIndexOrderLocked(table)
 	if c.isCurrentTxnActive() {
 		oldCols := make([]ColumnDef, len(table.Columns))
 		copy(oldCols, table.Columns)
@@ -641,10 +650,11 @@ func (c *Catalog) MoveColumn(tableName, name string, first bool, after string) (
 	}()
 	// The rows are rewritten: readers see it whole.
 	defer c.beginApply([]string{tableName})()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer c.invalidateSchemaCache()
+	return c.runColumnDDL(func(p *columnDDLPhase) error { return c.moveColumnPhased(tableName, name, first, after, p) })
+}
 
+// moveColumnPhased is MoveColumn's body (runColumnDDL).
+func (c *Catalog) moveColumnPhased(tableName, name string, first bool, after string, p *columnDDLPhase) (err error) {
 	table, exists := c.tables[tableName]
 	if !exists {
 		return ErrTableNotFound
@@ -709,6 +719,17 @@ func (c *Catalog) MoveColumn(tableName, name string, first bool, after string) (
 			}
 			return fmt.Errorf("table %s: %w", tableName, err)
 		}
+		if err := p.publish(); err != nil {
+			if _, rerr := permuteRowColumns(tree, inverseOrder(order), len(order), -1); rerr != nil {
+				return fmt.Errorf("table %s: %w; restoring rows failed: %v", tableName, err, rerr)
+			}
+			return err
+		}
+	}
+	// The definition changes under the exclusive lock
+	// (catalog_column_ddl_phase.go).
+	if err := p.publish(); err != nil {
+		return err
 	}
 
 	if c.isCurrentTxnActive() {

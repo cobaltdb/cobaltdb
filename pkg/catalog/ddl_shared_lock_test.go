@@ -232,3 +232,155 @@ func TestFailedIndexBuildReleasesLocks(t *testing.T) {
 		t.Fatalf("rows through ia = %v", res.Rows)
 	}
 }
+
+// columnDDLStep is one column DDL and the rows of big after it.
+type columnDDLStep struct {
+	sql  string
+	want string
+}
+
+var columnDDLSteps = []columnDDLStep{
+	{"ALTER TABLE big ADD COLUMN d INT DEFAULT 5", "[[1 10 x 5] [2 20 y 5]]"},
+	{"ALTER TABLE big MODIFY COLUMN a BIGINT", "[[1 10 x 5] [2 20 y 5]]"},
+	{"ALTER TABLE big MODIFY COLUMN d INT FIRST", "[[5 1 10 x] [5 2 20 y]]"},
+	{"ALTER TABLE big DROP COLUMN b", "[[5 1 10] [5 2 20]]"},
+}
+
+// runColumnDDLStep runs one column DDL statement through the catalog
+// call the engine makes for it.
+func runColumnDDLStep(c *Catalog, sql string) error {
+	parsed, err := query.Parse(sql)
+	if err != nil {
+		return err
+	}
+	stmt := parsed.(*query.AlterTableStmt)
+	switch {
+	case stmt.Action == "ADD":
+		return c.AlterTableAddColumn(stmt)
+	case stmt.Action == "DROP":
+		return c.AlterTableDropColumn(stmt)
+	case stmt.First || stmt.After != "":
+		return c.MoveColumn(stmt.Table, stmt.Column.Name, stmt.First, stmt.After)
+	default:
+		return c.AlterTableModifyColumn(stmt)
+	}
+}
+
+func newColumnDDLCatalog(t *testing.T) *Catalog {
+	t.Helper()
+	c := newTestCatalog(t)
+	mustExec(t, c, "CREATE TABLE big (id INTEGER PRIMARY KEY, a INTEGER, b VARCHAR(10))")
+	mustExec(t, c, "CREATE INDEX ia ON big (a)")
+	mustExec(t, c, "CREATE TABLE other (id INTEGER PRIMARY KEY, v INTEGER)")
+	mustExec(t, c, "INSERT INTO other VALUES (1, 10)")
+	mustExec(t, c, "INSERT INTO big VALUES (1, 10, 'x'), (2, 20, 'y')")
+	return c
+}
+
+func checkBigRows(t *testing.T, c *Catalog, step columnDDLStep) {
+	t.Helper()
+	res := mustExec(t, c, "SELECT * FROM big ORDER BY id")
+	if got := fmt.Sprint(res.Rows); got != step.want {
+		t.Fatalf("after %s: rows %s, want %s", step.sql, got, step.want)
+	}
+	msgs, err := c.CheckTable("big")
+	if err != nil || len(msgs) != 0 {
+		t.Fatalf("after %s: CHECK TABLE = %v, %v", step.sql, msgs, err)
+	}
+}
+
+// TestColumnDDLDoesNotBlockReads pins that ADD/DROP/MODIFY COLUMN and
+// FIRST/AFTER rewrite their rows under the shared catalog lock: they held
+// the exclusive one for the whole rewrite, so a point read of any other
+// table waited for it (about a second for 200,000 rows).
+func TestColumnDDLDoesNotBlockReads(t *testing.T) {
+	c := newColumnDDLCatalog(t)
+	for _, step := range columnDDLSteps {
+		var ran, finished atomic.Bool
+		var readErr error
+		columnDDLSharedHook = func() {
+			ran.Store(true)
+			ok, err := readWithin(t, c, 5*time.Second)
+			finished.Store(ok)
+			readErr = err
+		}
+		err := runColumnDDLStep(c, step.sql)
+		columnDDLSharedHook = nil
+		if err != nil {
+			t.Fatalf("%s: %v", step.sql, err)
+		}
+		if !ran.Load() {
+			t.Fatalf("%s: the shared phase hook did not run", step.sql)
+		}
+		if !finished.Load() {
+			t.Fatalf("%s: a read of another table waited for the row rewrite", step.sql)
+		}
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		checkBigRows(t, c, step)
+	}
+}
+
+// TestColumnDDLRedoesAfterConcurrentSchemaChange pins the publication
+// check: a schema change between the shared rewrite and the exclusive
+// publication makes the statement put its rows back and run again under
+// the exclusive lock, so each rewrite is applied once.
+func TestColumnDDLRedoesAfterConcurrentSchemaChange(t *testing.T) {
+	c := newColumnDDLCatalog(t)
+	t.Cleanup(func() { columnDDLPublishHook = nil })
+	for i, step := range columnDDLSteps {
+		hooked := 0
+		columnDDLPublishHook = func() {
+			hooked++
+			mustExec(t, c, fmt.Sprintf("CREATE TABLE side%d (id INTEGER PRIMARY KEY)", i))
+		}
+		before := columnDDLRedos.Load()
+		err := runColumnDDLStep(c, step.sql)
+		columnDDLPublishHook = nil
+		if err != nil {
+			t.Fatalf("%s: %v", step.sql, err)
+		}
+		if hooked != 1 || columnDDLRedos.Load() != before+1 {
+			t.Fatalf("%s: publish hook ran %d times, %d redos; want 1 and 1", step.sql, hooked, columnDDLRedos.Load()-before)
+		}
+		checkBigRows(t, c, step)
+	}
+}
+
+// TestColumnDDLOfTableDroppedMeanwhile pins that a table dropped between
+// the shared rewrite and the publication fails the statement instead of
+// publishing a column on a table that is gone.
+func TestColumnDDLOfTableDroppedMeanwhile(t *testing.T) {
+	c := newColumnDDLCatalog(t)
+	columnDDLPublishHook = func() { mustExec(t, c, "DROP TABLE big") }
+	t.Cleanup(func() { columnDDLPublishHook = nil })
+	if err := runColumnDDLStep(c, columnDDLSteps[0].sql); err == nil {
+		t.Fatal("ADD COLUMN of a table dropped meanwhile succeeded")
+	}
+	columnDDLPublishHook = nil
+	res := mustExec(t, c, "SELECT v FROM other")
+	if fmt.Sprint(res.Rows) != "[[10]]" {
+		t.Fatalf("other = %v", res.Rows)
+	}
+}
+
+// TestColumnDDLRedoThenRollback pins that the rows a redone column DDL
+// rewrote are still undone by a rollback: the run whose rows were put
+// back must not leave the undo entry of the run that is published without
+// the values it rewrote (DROP COLUMN's dropped values).
+func TestColumnDDLRedoThenRollback(t *testing.T) {
+	c := newColumnDDLCatalog(t)
+	columnDDLPublishHook = func() { c.invalidateSchemaCache() }
+	t.Cleanup(func() { columnDDLPublishHook = nil })
+	c.BeginTransaction(1)
+	for _, step := range columnDDLSteps {
+		if err := runColumnDDLStep(c, step.sql); err != nil {
+			t.Fatalf("%s: %v", step.sql, err)
+		}
+	}
+	if err := c.RollbackTransaction(); err != nil {
+		t.Fatal(err)
+	}
+	checkBigRows(t, c, columnDDLStep{sql: "ROLLBACK", want: "[[1 10 x] [2 20 y]]"})
+}
