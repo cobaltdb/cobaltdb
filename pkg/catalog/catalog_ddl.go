@@ -2965,6 +2965,7 @@ func (c *Catalog) createViewSQL(name string, viewQuery *query.SelectStmt, sql st
 	}
 	c.viewSQL[name] = strings.TrimSpace(sql)
 	c.viewTemporary[name] = temporary
+	c.noteViewCreated(name, false)
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
 			action:        undoCreateView,
@@ -3006,6 +3007,7 @@ func (c *Catalog) createOrReplaceViewSQL(name string, viewQuery *query.SelectStm
 	c.views[name] = viewQuery
 	c.viewSQL[name] = strings.TrimSpace(sql)
 	c.viewTemporary[name] = temporary
+	c.noteViewCreated(name, existed) // a replaced view keeps its time, as in MySQL
 	if temporary && existed && !oldTemporary {
 		if err := c.deleteCatalogDef("view:" + name); err != nil {
 			return fmt.Errorf("failed to delete replaced view metadata %s: %w", name, err)
@@ -3093,7 +3095,20 @@ func (c *Catalog) DropView(name string) (err error) {
 	delete(c.views, name)
 	delete(c.viewSQL, name)
 	delete(c.viewTemporary, name)
+	delete(c.viewCreated, name)
 	return nil
+}
+
+// noteViewCreated records now as a view's creation time, unless keep and
+// it has one (TABLES.CREATE_TIME).
+func (c *Catalog) noteViewCreated(name string, keep bool) {
+	if c.viewCreated == nil {
+		c.viewCreated = make(map[string]int64)
+	}
+	if _, ok := c.viewCreated[name]; ok && keep {
+		return
+	}
+	c.viewCreated[name] = time.Now().Unix()
 }
 
 func (c *Catalog) HasTableOrView(name string) bool {

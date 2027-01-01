@@ -284,7 +284,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					break
 				}
 			}
-			var created interface{}
+			created := dictionaryTime(0)
 			if t.CreatedAt > 0 {
 				created = time.Unix(0, t.CreatedAt).UTC().Format("2006-01-02 15:04:05")
 			}
@@ -303,11 +303,11 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		}
 		for _, name := range c.sortedViewNames() {
 			add(informationSchemaCatalog, schema, name, "VIEW", nil, nil, nil, nil, nil, nil, nil, nil, nil,
-				nil, nil, nil, nil, nil, nil, nil, "VIEW")
+				nil, dictionaryTime(c.viewCreated[name]), nil, nil, nil, nil, nil, "VIEW")
 		}
 		for _, name := range append(append([]string(nil), informationSchemaTableNames...), informationSchemaMoreTables...) {
 			add(informationSchemaCatalog, "information_schema", strings.ToUpper(name), "SYSTEM VIEW", nil, int64(10),
-				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "utf8mb3_general_ci", nil, "", "")
+				nil, nil, nil, nil, nil, nil, nil, nil, dictionaryTime(0), nil, nil, "utf8mb3_general_ci", nil, "", "")
 		}
 	case "columns":
 		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "COLUMN_NAME", "ORDINAL_POSITION",
@@ -2847,3 +2847,18 @@ func ForeignKeyNames(t *TableDef) []string {
 // routineTypeCharset matches the CHARSET, CHARACTER SET and COLLATE
 // clauses of a routine parameter's or RETURNS type.
 var routineTypeCharset = regexp.MustCompile(`(?i)\s+(CHARSET|CHARACTER\s+SET|COLLATE)\s+'?([A-Za-z0-9_]+)'?`)
+
+// catalogStartTime stands in for the creation time of objects whose own
+// is not known: information_schema's system views (MySQL's is when the
+// data dictionary was created), and tables and views stored by versions
+// that kept none. TABLES.CREATE_TIME is NOT NULL in MySQL.
+var catalogStartTime = time.Now().Unix()
+
+// dictionaryTime is TABLES.CREATE_TIME of an object created at unix
+// (seconds; 0 when unknown).
+func dictionaryTime(unix int64) string {
+	if unix <= 0 {
+		unix = catalogStartTime
+	}
+	return time.Unix(unix, 0).UTC().Format("2006-01-02 15:04:05")
+}

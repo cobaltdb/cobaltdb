@@ -4108,8 +4108,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   TABLE moves triggers (rewriting the name after ON in their stored text,
   `renameTriggerTableSQL`), RLS (`renameRLSTableLocked`) and partition
   trees and tuple counters (`renamePartitionTreesLocked`); the rename undo
-  calls the last two in reverse. Loading skips a trigger whose table is
-  missing rather than failing the open. A new object keyed by table name
+  calls the last two in reverse. RENAME TABLE of a view, as MySQL
+  allows it (ALTER TABLE v RENAME stays 1347), is `Catalog.RenameView`
+  (`executeRenameWithViews` runs a statement's renames in order, tables'
+  as their own RENAME TABLE): the stored text's name is rewritten
+  (`renameViewSQL`), and the creation time (`viewCreated`, TABLES'
+  CREATE_TIME, kept by CREATE OR REPLACE and ALTER VIEW as in MySQL),
+  creation character sets and INSTEAD OF triggers move with it. Loading
+  skips a trigger whose table is missing rather than failing the open. A new object keyed by table name
   must be handled in all three places.
 - **Histograms** — `ANALYZE TABLE t UPDATE|DROP HISTOGRAM ON ...`
   (`TableMaintenanceStmt.Histogram`, `parseHistogramClause`;

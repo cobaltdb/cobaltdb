@@ -828,6 +828,7 @@ type Catalog struct {
 	views                map[string]*query.SelectStmt                          // Views store their SELECT query
 	viewSQL              map[string]string                                     // Original CREATE VIEW SQL for persistence
 	viewTemporary        map[string]bool                                       // Session-local views, not persisted
+	viewCreated          map[string]int64                                      // creation time (Unix seconds) of each view, kept by CREATE OR REPLACE and ALTER VIEW
 	triggers             map[string]*query.CreateTriggerStmt                   // Triggers store their definition
 	triggerSQL           map[string]string                                     // Original CREATE TRIGGER SQL for persistence
 	triggerCreated       map[string]int64                                      // creation time (Unix nanoseconds) of each trigger, by name

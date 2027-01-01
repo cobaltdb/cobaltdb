@@ -199,8 +199,9 @@ func (c *Catalog) flushSavedLocked() error {
 type persistedSQLDef struct {
 	Name string `json:"name"`
 	SQL  string `json:"sql"`
-	// Created is a routine's creation time (Unix seconds; a trigger's in
-	// nanoseconds): ROUTINES' CREATED/LAST_ALTERED, TRIGGERS' CREATED.
+	// Created is a routine's or view's creation time (Unix seconds; a
+	// trigger's in nanoseconds): ROUTINES' CREATED/LAST_ALTERED,
+	// TRIGGERS' CREATED, TABLES' CREATE_TIME of a view.
 	Created int64 `json:"created,omitempty"`
 	// Order is a trigger's firing order key when FOLLOWS/PRECEDES placed
 	// it or a trigger of its group (triggerOrderKey); absent otherwise.
@@ -224,7 +225,7 @@ type persistedMaterializedViewDef struct {
 }
 
 func (c *Catalog) storeViewDef(name string, sql string) error {
-	return c.storeSQLDef("view:"+name, name, sql)
+	return c.storeSQLDef("view:"+name, name, sql, c.viewCreated[name])
 }
 
 func (c *Catalog) storeTriggerDef(name string, sql string) error {
@@ -289,8 +290,8 @@ func (c *Catalog) storeMaterializedViewDef(name string, sql string, mv *Material
 	return nil
 }
 
-func (c *Catalog) storeSQLDef(key string, name string, sql string) error {
-	def := persistedSQLDef{Name: name, SQL: strings.TrimSpace(sql)}
+func (c *Catalog) storeSQLDef(key string, name string, sql string, created int64) error {
+	def := persistedSQLDef{Name: name, SQL: strings.TrimSpace(sql), Created: created}
 	def.CharsetClient, def.CollationConnection = c.creationCharsets[key][0], c.creationCharsets[key][1]
 	data, err := json.Marshal(def)
 	if err != nil {
@@ -692,6 +693,12 @@ func (c *Catalog) Load() error {
 		c.views[name] = viewStmt.Query
 		c.viewSQL[name] = strings.TrimSpace(def.SQL)
 		c.viewTemporary[name] = false
+		if def.Created > 0 {
+			if c.viewCreated == nil {
+				c.viewCreated = make(map[string]int64)
+			}
+			c.viewCreated[name] = def.Created
+		}
 	}
 
 	triggerIter, err := c.tree.Scan([]byte("trg:"), []byte("trg;"))

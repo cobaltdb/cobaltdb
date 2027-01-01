@@ -926,6 +926,9 @@ func (db *DB) executeCreateForeignTable(ctx context.Context, stmt *query.CreateF
 
 // executeAlterTable executes ALTER TABLE
 func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt) (Result, error) {
+	if stmt.RenameStatement && db.renamesView(stmt) {
+		return db.executeRenameWithViews(ctx, stmt)
+	}
 	if err := checkStorageEngine(ctx, stmt.Engine, stmt.Table, false); err != nil {
 		return Result{}, err
 	}
@@ -2772,4 +2775,48 @@ func setOpColumnAllNull(st query.Statement, i int) bool {
 		return isNull
 	}
 	return false
+}
+
+// renamesView reports a RENAME TABLE one of whose renames starts from a
+// view (ALTER TABLE v RENAME stays 1347, as in MySQL).
+func (db *DB) renamesView(stmt *query.AlterTableStmt) bool {
+	for _, r := range append([]*query.AlterTableStmt{stmt}, stmt.More...) {
+		if db.isViewName(r.Table) {
+			return true
+		}
+	}
+	return false
+}
+
+// isViewName reports a name that is a view, not a table.
+func (db *DB) isViewName(name string) bool {
+	if _, isTable := db.catalog.ColumnExists(name, ""); isTable {
+		return false
+	}
+	v, err := db.catalog.GetView(name)
+	return err == nil && v != nil
+}
+
+// executeRenameWithViews runs a RENAME TABLE renaming a view: each rename
+// in order, a view's through Catalog.RenameView and a table's as its own
+// RENAME TABLE, in the statement's implicit transaction, which undoes the
+// renames before a failing one (RENAME TABLE v TO v_old, v_new TO v).
+func (db *DB) executeRenameWithViews(ctx context.Context, stmt *query.AlterTableStmt) (Result, error) {
+	for _, r := range append([]*query.AlterTableStmt{stmt}, stmt.More...) {
+		if db.isViewName(r.Table) {
+			if err := db.catalog.RenameView(r.Table, r.NewName); err != nil {
+				if errors.Is(err, catalog.ErrTableExists) {
+					return Result{}, &tableExistsError{name: r.NewName} // MySQL's 1050
+				}
+				return Result{}, err
+			}
+			continue
+		}
+		single := *r
+		single.More = nil
+		if _, err := db.executeAlterTable(ctx, &single); err != nil {
+			return Result{}, err
+		}
+	}
+	return Result{}, nil
 }
