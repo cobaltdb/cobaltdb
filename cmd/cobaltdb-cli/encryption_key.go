@@ -32,7 +32,7 @@ func openOptionsWithEncryptionKey() (*engine.Options, error) {
 // path, accepting either raw 32 bytes or 64 hexadecimal characters (with
 // optional surrounding whitespace).
 func loadEncryptionKeyFile(path string) ([]byte, error) {
-	raw, err := os.ReadFile(path) // #nosec G304 -- operator-supplied key file path.
+	raw, err := os.ReadFile(path) // #nosec G304 G703 -- operator-supplied key file path.
 	if err != nil {
 		return nil, err
 	}

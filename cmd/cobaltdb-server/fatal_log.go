@@ -32,5 +32,5 @@ func errorf(format string, args ...interface{}) {
 		l.Error(msg)
 		return
 	}
-	log.Print(msg)
+	log.Print(msg) // #nosec G706 -- the server's own startup error, logged before logging is configured.
 }
