@@ -1918,6 +1918,16 @@ func (o *groupRowOrder) compare(ka []interface{}, ma []bool, kb []interface{}, m
 				continue
 			}
 		}
+		if idx := o.idx[k]; idx >= 0 && idx < len(o.selectCols) && o.selectCols[idx].text && ka[k] != nil && kb[k] != nil {
+			// A character column compares as strings (markGroupOrderByFolds).
+			if cmp := compareTextValues(ka[k], kb[k]); cmp != 0 {
+				if ob.Desc {
+					return -cmp
+				}
+				return cmp
+			}
+			continue
+		}
 		if cmp := compareOrderByValues(ka[k], kb[k], ob); cmp != 0 {
 			return cmp
 		}
@@ -1930,9 +1940,10 @@ func (o *groupRowOrder) compare(ka []interface{}, ma []bool, kb []interface{}, m
 // it (groupByOrderIndex; ORDER BY 1 or an expression may name a hidden
 // column), so GROUP BY LOWER(s) ORDER BY 1 sorts 'çiğdem' among the c's.
 func (c *Catalog) markGroupOrderByFolds(stmt *query.SelectStmt, selectCols []selectColInfo, columns []ColumnDef) {
-	if !c.foldingCollations.Load() || len(stmt.OrderBy) == 0 {
+	if len(stmt.OrderBy) == 0 {
 		return
 	}
+	folding := c.foldingCollations.Load()
 	exprs := stmt.Columns
 	for _, e := range exprs {
 		if _, star := e.(*query.StarExpr); star {
@@ -1950,6 +1961,11 @@ func (c *Catalog) markGroupOrderByFolds(stmt *query.SelectStmt, selectCols []sel
 		expr := ob.Expr
 		if idx < len(exprs) {
 			expr = exprs[idx]
+		}
+		// Character columns compare as strings (compareTextValues).
+		selectCols[idx].text = selectCols[idx].text || ctx.characterOperand(expr)
+		if !folding {
+			continue
 		}
 		if _, folds := ctx.operandCollation(expr); folds.on() {
 			selectCols[idx].folds = folds

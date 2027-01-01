@@ -389,6 +389,7 @@ type selectColInfo struct {
 	aggregateFilter  query.Expression
 	isDistinct       bool              // for COUNT(DISTINCT col)
 	folds            foldKind          // a plain column with a case-insensitive collation (DISTINCT, ORDER BY)
+	text             bool              // a character column ORDER BY compares as a string (compareTextValues)
 	jsonKind         int               // a column of JSON values the outer ORDER BY sorts in JSON order (markOrderByJSON)
 	enum             []string          // a plain ENUM or SET column's orderValues: ORDER BY sorts by position / bit mask (catalog_enum.go)
 	isWindow         bool              // true for window functions

@@ -2039,6 +2039,70 @@ func untypedDateTexts(ev Evaluator, e *BinaryExpr, rightExpr Expression, left, r
 	return nil, false
 }
 
+// untypedDateList is untypedDateTexts for x IN (list): a date-shaped
+// text compared with items of other lengths, none of them DATE/DATETIME
+// typed, is a string comparison ('2024-01-02 00:00:00' IN ('2024-01-02')
+// is false over a character column). It applies when every item that is
+// not NULL compares so and reads nothing that may change (literals,
+// NULL, placeholders and column references), since the items are read again
+// when it does not.
+func untypedDateList(ev Evaluator, e *InExpr, val interface{}) (interface{}, bool, error) {
+	if e.Subquery != nil || len(e.List) == 0 || len(e.List) > 32 || !isTextValue(val) {
+		return nil, false, nil
+	}
+	if s, ok := textArgument(val); !ok || !dateShapedText(s) || temporalTypedOperand(ev, e.Expr, val) {
+		return nil, false, nil
+	}
+	for _, item := range e.List {
+		switch item.(type) {
+		case *StringLiteral, *NullLiteral, *PlaceholderExpr, *Identifier, *QualifiedIdentifier:
+		default:
+			return nil, false, nil
+		}
+	}
+	found, sawNull := false, false
+	for _, item := range e.List {
+		iv, err := item.Evaluate(ev)
+		if err != nil {
+			return nil, false, err
+		}
+		if iv == nil {
+			sawNull = true
+			continue
+		}
+		r, ok := untypedDateTexts(ev, &BinaryExpr{Left: e.Expr, Operator: TokenEq, Right: item}, item, val, iv)
+		if !ok {
+			// A date-shaped text of the same length compares as the text.
+			a, _ := textArgument(val)
+			b, isText := textArgument(iv)
+			if !isText || !isTextValue(iv) || len(a) != len(b) || !dateShapedText(b) || temporalTypedOperand(ev, item, iv) {
+				return nil, false, nil
+			}
+			r = a == b
+		}
+		if b, _ := r.(bool); b {
+			found = true
+		}
+	}
+	switch {
+	case found:
+		return !e.Not, true, nil
+	case sawNull:
+		return nil, true, nil
+	}
+	return e.Not, true, nil
+}
+
+// temporalTypedOperand reports an operand of a DATE/DATETIME/TIME type, by
+// its value or its static type.
+func temporalTypedOperand(ev Evaluator, e Expression, v interface{}) bool {
+	if temporalCompared(ev, e, v) {
+		return true
+	}
+	st, ok := ev.(StaticTemporalEvaluator)
+	return ok && st.StaticTemporalType(e) != ""
+}
+
 // untypedTimeTexts compares two strings shaped like TIME values that the
 // evaluator would compare as durations (fractions padded, hours past 99
 // or negative ordered as times) when MySQL compares them as strings:
@@ -4382,6 +4446,9 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 		}
 		return ev.EvalInSubquery(val, e.Subquery, e.Not)
+	}
+	if r, ok, err := untypedDateList(ev, e, val); ok || err != nil {
+		return r, err
 	}
 	if allNumberLiterals(e.List) {
 		val = lobNumber(ev, e.Expr, val) // body IN (0, 1) over a TEXT column: quietly

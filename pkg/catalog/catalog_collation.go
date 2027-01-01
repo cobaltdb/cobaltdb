@@ -721,8 +721,48 @@ func markFoldingSelectColsExprs(c *Catalog, cols []selectColInfo, table *TableDe
 			continue
 		}
 		ci.folds = columnFoldKind(&table.Columns[ci.index])
+		ci.text = characterColumn(&table.Columns[ci.index])
 		ci.enum = orderValues(table.Columns[ci.index].SQLType)
 		ci.jsonKind = columnJSONKind(&table.Columns[ci.index])
+	}
+}
+
+// markOrderByTexts marks the result columns ORDER BY items sort on that
+// read a character column of columns (a joined or derived result's) as
+// text, compared as strings (compareTextValues) rather than as the dates
+// or times their values may spell.
+func (c *Catalog) markOrderByTexts(stmt *query.SelectStmt, selectCols []selectColInfo, columns []ColumnDef) {
+	exprs := stmt.Columns
+	for _, e := range exprs {
+		if _, star := e.(*query.StarExpr); star {
+			exprs = nil
+			break
+		}
+	}
+	ctx := &EvalContext{Catalog: c, Columns: columns}
+	for obIdx, ob := range stmt.OrderBy {
+		idx := resolveOrderByColumnIndex(ob.Expr, obIdx, selectCols)
+		if idx < 0 || idx >= len(selectCols) {
+			continue
+		}
+		ci := &selectCols[idx]
+		if ci.text || ci.isAggregate || ci.isWindow {
+			continue
+		}
+		expr := ob.Expr
+		if idx < len(exprs) {
+			expr = exprs[idx]
+		} else if _, positional := expr.(*query.NumberLiteral); positional {
+			switch {
+			case ci.sourceExpr != nil:
+				expr = ci.sourceExpr
+			case ci.tableName != "":
+				expr = &query.QualifiedIdentifier{Table: ci.tableName, Column: ci.name}
+			default:
+				expr = &query.Identifier{Name: ci.name}
+			}
+		}
+		ci.text = ctx.characterOperand(expr)
 	}
 }
 
@@ -745,7 +785,11 @@ func columnJSONKind(col *ColumnDef) int {
 // columns, so a join or derived result sorts 'apple' next to 'Apple' as
 // MySQL does under a _ci collation.
 func (c *Catalog) markOrderByFolds(stmt *query.SelectStmt, selectCols []selectColInfo, columns []ColumnDef) {
-	if c == nil || !c.foldingCollations.Load() || stmt == nil {
+	if c == nil || stmt == nil {
+		return
+	}
+	c.markOrderByTexts(stmt, selectCols, columns)
+	if !c.foldingCollations.Load() {
 		return
 	}
 	exprs := stmt.Columns
@@ -1083,7 +1127,9 @@ func markHiddenOrderByFolds(c *Catalog, cols []selectColInfo, table *TableDef, o
 		if n >= len(orderBy) || orderBy[n] == nil {
 			continue
 		}
-		_, ci.folds = (&EvalContext{Catalog: c, Columns: table.Columns}).operandCollation(orderBy[n].Expr)
+		ctx := &EvalContext{Catalog: c, Columns: table.Columns}
+		_, ci.folds = ctx.operandCollation(orderBy[n].Expr)
+		ci.text = ctx.characterOperand(orderBy[n].Expr)
 	}
 }
 

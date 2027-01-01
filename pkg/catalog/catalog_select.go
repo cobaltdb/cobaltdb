@@ -1612,6 +1612,11 @@ func (c *Catalog) executeJoinPassTracked(intermediateRows [][]interface{}, right
 			if leftExpr == nil && rightExpr == nil {
 				asDate = textJoinedWithDate(combinedColumns, leftColIdx, joinTableCols, rightColIdx)
 			}
+			// Two character columns compare as strings: '2024-01-02' does
+			// not join '2024-01-02 00:00:00' (compareTextValues).
+			texts := leftExpr == nil && rightExpr == nil && asDate == nil && !numeric &&
+				leftColIdx >= 0 && rightColIdx >= 0 && leftColIdx < len(combinedColumns) && rightColIdx < len(joinTableCols) &&
+				characterColumn(&combinedColumns[leftColIdx]) && characterColumn(&joinTableCols[rightColIdx])
 			keyOf := func(v interface{}) uint64 {
 				v = fold.fold(v)
 				if numeric {
@@ -1693,7 +1698,11 @@ func (c *Catalog) executeJoinPassTracked(intermediateRows [][]interface{}, right
 							if asDate != nil {
 								l, r = joinDateText(l, asDate), joinDateText(r, asDate)
 							}
-							if compareValues(l, r) != 0 {
+							if texts {
+								if compareTextValues(l, r) != 0 {
+									continue
+								}
+							} else if compareValues(l, r) != 0 {
 								continue
 							}
 							combined := make([]interface{}, combinedLen)
@@ -1976,6 +1985,9 @@ type rowOrder struct {
 	folds     []foldKind
 	enums     [][]string
 	jsonKinds []int // JSON values sort in MySQL's JSON order
+	// texts marks keys of character columns, compared as strings
+	// (compareTextValues); nil when there are none.
+	texts []bool
 	// keyStrings marks keys that are Go strings compared bytewise
 	// (a streamed window's partition key, windowStream.order).
 	keyStrings []bool
@@ -2003,6 +2015,12 @@ func newRowOrder(selectCols []selectColInfo, orderBy []*query.OrderByExpr) *rowO
 			ci := selectCols[o.colIdxs[obIdx]]
 			o.folds[obIdx] = ci.folds
 			o.enums[obIdx] = ci.enum
+			if ci.text {
+				if o.texts == nil {
+					o.texts = make([]bool, len(orderBy))
+				}
+				o.texts[obIdx] = true
+			}
 			if o.jsonKinds[obIdx] == 0 && ci.originalExpr != nil {
 				o.jsonKinds[obIdx] = query.JSONOperandKind(ci.originalExpr)
 			}
@@ -2085,6 +2103,8 @@ func (o *rowOrder) compare(a, b []orderKey) int {
 			} else {
 				cmp = compareValues(ki.cmp, kj.cmp)
 			}
+		} else if o.texts != nil && o.texts[obIdx] {
+			cmp = compareTextValues(ki.cmp, kj.cmp)
 		} else {
 			cmp = compareValues(ki.cmp, kj.cmp)
 		}

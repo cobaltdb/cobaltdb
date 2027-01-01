@@ -2075,7 +2075,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     unicode_ci, unicode_520_ci, turkish_ci: `foldKind.padSpace`) drop
     trailing spaces in their fold ('a' = 'a ', one UNIQUE value), while LIKE
     and the 0900 collations count them, as in MySQL; byte-wise comparisons
-    (utf8mb4_bin, PAD SPACE in MySQL) stay NO PAD. A comparison folds when an
+    (utf8mb4_bin, PAD SPACE in MySQL) stay NO PAD. `compareValues` reads
+    date- and time-shaped strings as temporal values (a date equals its
+    midnight date-time, fractions padded, TIME texts as durations), which
+    DATE/DATETIME/TIME values need; character columns hold text, so
+    ORDER BY, GROUP BY order and DISTINCT of one (`selectColInfo.text`,
+    `characterColumn`: declared CHAR/VARCHAR/TEXT/BINARY/BLOB types, or a
+    derived column with a collation), a hash join of two and IN lists of
+    date-shaped texts (`query.untypedDateList`) compare them as strings
+    (`compareTextValues`, `catalog_text_compare.go`;
+    `TestCharacterColumnsCompareDateTextsAsStrings`). MIN/MAX and derived
+    set operations whose column the catalog cannot type still read them
+    as dates. A comparison folds when an
     operand is a folding column or says `COLLATE x_ci`, and only between
     texts: against a number or a DATE/DATETIME/TIME value it compares by
     that type (`query.NumberCompared`, `temporalCompared`, `foldedMixedIn`
