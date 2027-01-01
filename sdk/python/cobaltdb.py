@@ -37,7 +37,7 @@ warnings.warn(
     stacklevel=2,
 )
 
-__version__ = "0.22.0"
+__version__ = "0.22.3"
 __all__ = ["connect", "Connection", "Cursor", "Error", "CobaltDBError"]
 
 

@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.3] - 2027-01-01
+
+### Added
+
+- **performance_schema statement digests:** `events_statements_summary_by_digest`
+  and its histogram tables record each client statement under MySQL 8.4's
+  digest (a port of sql_digest.cc, so `DIGEST` values match MySQL's);
+  `STATEMENT_DIGEST()`/`STATEMENT_DIGEST_TEXT()` and `TRUNCATE TABLE` of the
+  summary tables work.
+- **information_schema metadata:** columns of information_schema and
+  performance_schema tables read as they are go out with the column metadata
+  MySQL 8.4 sends (database, original table, type, length, flags), which
+  GUI clients and ORMs inspect.
+- **`RENAME TABLE` of views**, as MySQL allows; views keep their creation time
+  (`TABLES.CREATE_TIME`) across `CREATE OR REPLACE` and `ALTER VIEW`.
+
+### Fixed
+
+- Character columns holding date-shaped text (`'2024-01-02'` and
+  `'2024-01-02 00:00:00'`) compared as equal under byte-wise collations:
+  joins paired them, `IN` matched them, and `ORDER BY`, `GROUP BY` and
+  `DISTINCT` treated them as ties. They now compare as strings, as in MySQL.
+- ENUM and SET columns read through a derived table, a CTE or a join sort by
+  member position again, and a set operation keeps the ENUM type only beside
+  `NULL` branches, as in MySQL.
+- A client that defers its authentication answer to its own plugin
+  (libmysqlclient with `--default-auth`, sysbench, 5.7 clients) is switched
+  to that plugin instead of failing the handshake.
+- `MATCH ... AGAINST` relevance statistics are counted word by word only
+  while the postings narrow the rows.
+
+### Performance
+
+- Partition pruning routes the points a `WHERE` leaves (equalities, `IN`
+  lists, short integer ranges) the way `INSERT` routes a row, so
+  `LIST (MONTH(d))`, `HASH (YEAR(d))` and `RANGE (id DIV 10)` tables prune;
+  LIST COLUMNS and multi-column KEY partitioning prune by tuples.
+- FULLTEXT postings are built on several workers and held as positions into
+  the row keys (about a quarter of the memory), and relevance statistics are
+  counted through them: a rare word's relevance query on 1M rows fell from
+  13 s to 0.3 s.
+
+### Security
+
+- gosec's new taint rules (G703, G706) are addressed for the CLI's key file
+  path and the server's startup error log.
+
 ## [0.22.2] - 2026-12-31
 
 ### Performance & Memory Bounding
