@@ -70,10 +70,32 @@ const binaryMarker = "\x00binary:"
 // DECIMAL sum).
 const approxMarker = "\x00approx:"
 
-// enumMarker + an ENUM type is the "collation" of a derived column whose
-// values are that ENUM's members (information_schema's ENUM columns):
-// a utf8mb4_bin column of that declared type, sorted by member position.
+// enumMarker + an ENUM or SET type is the "collation" of a derived
+// column whose values are that type's members (an ENUM/SET column read
+// as it is, information_schema's ENUM columns): a column of that
+// declared type, sorted by member position or bit mask, whose members
+// compare under the collation after a "\x00" (enumCollation;
+// utf8mb4_bin without one).
 const enumMarker = "\x00enum:"
+
+// enumCollation is the enumMarker of an ENUM/SET column of sqlType
+// whose members compare under collation.
+func enumCollation(sqlType, collation string) string {
+	if collation == "" {
+		return enumMarker + sqlType
+	}
+	return enumMarker + sqlType + "\x00" + collation
+}
+
+// enumMarkerParts splits an enumMarker into the type and the collation.
+func enumMarkerParts(c string) (typ, collation string, ok bool) {
+	rest, ok := strings.CutPrefix(c, enumMarker)
+	if !ok {
+		return "", "", false
+	}
+	typ, collation, _ = strings.Cut(rest, "\x00")
+	return typ, collation, true
+}
 
 // approximateDeclaredType reports a FLOAT, DOUBLE or REAL declared type.
 func approximateDeclaredType(sqlType string) bool {
@@ -131,6 +153,21 @@ func (c *Catalog) resultColumnCollations(stmt query.Statement, depth int) []name
 		}
 		var right []namedCollation
 		for i := range left {
+			if _, coll, ok := enumMarkerParts(left[i].collation); ok {
+				// An ENUM/SET column stays one beside NULL only: beside
+				// any other column, another ENUM included, MySQL's column
+				// is a string under the members' collation (e UNION ALL e
+				// sorts by the text, e UNION NULL by member position).
+				if right == nil {
+					if right = c.resultColumnCollations(s.Right, depth+1); right == nil {
+						break
+					}
+				}
+				if !isNullItem(setOpBranchItem(s.Right, i)) {
+					left[i].collation = coll
+				}
+				continue
+			}
 			if lc := left[i].collation; lc == "" && isNullItem(setOpBranchItem(s.Left, i)) || strings.HasPrefix(lc, decimalMarker) {
 				// A NULL branch takes the other's DECIMAL, and two
 				// DECIMALs make the wider one (MySQL: DECIMAL(6,2) UNION
@@ -142,6 +179,10 @@ func (c *Catalog) resultColumnCollations(stmt query.Statement, depth int) []name
 				}
 				if i < len(right) && strings.HasPrefix(right[i].collation, decimalMarker) {
 					left[i].collation = mergedDecimalMarker(lc, right[i].collation)
+					continue
+				}
+				if _, _, ok := enumMarkerParts(rightCollation(right, i)); ok && lc == "" {
+					left[i].collation = right[i].collation // NULL UNION e: the ENUM
 					continue
 				}
 			}
@@ -159,6 +200,8 @@ func (c *Catalog) resultColumnCollations(stmt query.Statement, depth int) []name
 			}
 			if i < len(right) && right[i].collation != "" && !isResultMarker(right[i].collation) {
 				left[i].collation = right[i].collation
+			} else if _, coll, ok := enumMarkerParts(rightCollation(right, i)); ok && coll != "" {
+				left[i].collation = coll // 'B' UNION ALL e: a string under e's collation
 			} else if i < len(right) && strings.HasPrefix(right[i].collation, approxMarker) && !strings.HasPrefix(left[i].collation, approxMarker) {
 				// A DOUBLE branch makes a number column DOUBLE (0.1 UNION
 				// ALL r sums in floats); beside text the values are
@@ -216,6 +259,8 @@ func (c *Catalog) refColumnCollations(ref *query.TableRef, depth int) []namedCol
 			out[i] = namedCollation{col.Name, col.Collation}
 			if strings.EqualFold(col.Type, "JSON") {
 				out[i].collation = jsonResultMarker
+			} else if orderValues(col.SQLType) != nil {
+				out[i].collation = enumCollation(col.SQLType, col.Collation)
 			} else if col.Collation == "" && col.SQLType != "" && declaredLimitsFor(col.SQLType).isDecimal {
 				out[i].collation = decimalMarker + col.SQLType
 			} else if col.Collation == "" && unsignedIntegerType(col.SQLType) {
@@ -285,7 +330,9 @@ func (c *Catalog) selectColumnCollations(s *query.SelectStmt, depth int) []named
 		case query.JSONOperandKind(unaliased(col)) == 2:
 			coll = jsonExtractMarker
 		case isResultMarker(coll) && !plainColumnRef(col):
-			coll = "" // CONCAT(j, ...) and the like are strings
+			// CONCAT(j, ...) and the like are strings, LOWER(e) under
+			// the ENUM's collation.
+			_, coll, _ = enumMarkerParts(coll)
 		}
 		if coll == "" {
 			if sc, ok := c.derivedDecimalScale(col, refs, sources); ok {
@@ -584,8 +631,11 @@ func columnsWithCollations(names, collations []string) []ColumnDef {
 				if t, ok := strings.CutPrefix(collations[i], binaryMarker); ok {
 					cols[i].SQLType, cols[i].Collation = t, ""
 				}
-				if t, ok := strings.CutPrefix(collations[i], enumMarker); ok {
-					cols[i].SQLType, cols[i].Collation = t, "utf8mb4_bin"
+				if t, coll, ok := enumMarkerParts(collations[i]); ok {
+					if coll == "" {
+						coll = "utf8mb4_bin"
+					}
+					cols[i].SQLType, cols[i].Collation = t, coll
 				}
 				if t, ok := strings.CutPrefix(collations[i], approxMarker); ok {
 					// REAL: a FLOAT column's values print as floats
@@ -835,6 +885,14 @@ func setOpBranchItem(side query.Statement, i int) query.Expression {
 		return nil
 	}
 	return nil
+}
+
+// rightCollation is right's collation i, "" past its end.
+func rightCollation(right []namedCollation, i int) string {
+	if i < len(right) {
+		return right[i].collation
+	}
+	return ""
 }
 
 func isNullItem(e query.Expression) bool {

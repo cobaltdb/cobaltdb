@@ -925,7 +925,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column sorts by declaration position and a SET column by its bit mask,
   as MIN/MAX of an ENUM column do in a grouped ORDER BY
   (`markEnumSelectCols`; `selectColInfo.enum` from `orderValues`,
-  `catalog_enum.go`; single-table and grouped queries, not joins). In a
+  `catalog_enum.go`; single-table and grouped queries; joins and derived
+  results through `markOrderByTexts`, a derived column reading an
+  ENUM/SET column carrying `enumMarker` with the column's collation,
+  `enumCollation`, which a set operation keeps only beside NULL
+  branches, as MySQL's column is a string beside any other). In a
   number context an ENUM is its position (`query.EnumEvaluator`,
   `EvalContext.EnumOrdinal`: arithmetic, comparisons with numbers, IN
   lists of number literals (a list mixing numbers and strings compares

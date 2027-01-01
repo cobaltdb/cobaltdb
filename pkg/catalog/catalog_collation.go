@@ -730,7 +730,9 @@ func markFoldingSelectColsExprs(c *Catalog, cols []selectColInfo, table *TableDe
 // markOrderByTexts marks the result columns ORDER BY items sort on that
 // read a character column of columns (a joined or derived result's) as
 // text, compared as strings (compareTextValues) rather than as the dates
-// or times their values may spell.
+// or times their values may spell, and those reading an ENUM or SET
+// column of a derived result (enumMarker) to sort by member position or
+// bit mask.
 func (c *Catalog) markOrderByTexts(stmt *query.SelectStmt, selectCols []selectColInfo, columns []ColumnDef) {
 	exprs := stmt.Columns
 	for _, e := range exprs {
@@ -746,7 +748,7 @@ func (c *Catalog) markOrderByTexts(stmt *query.SelectStmt, selectCols []selectCo
 			continue
 		}
 		ci := &selectCols[idx]
-		if ci.text || ci.isAggregate || ci.isWindow {
+		if ci.isAggregate || ci.isWindow {
 			continue
 		}
 		expr := ob.Expr
@@ -762,7 +764,21 @@ func (c *Catalog) markOrderByTexts(stmt *query.SelectStmt, selectCols []selectCo
 				expr = &query.Identifier{Name: ci.name}
 			}
 		}
-		ci.text = ctx.characterOperand(expr)
+		if !ci.text {
+			ci.text = ctx.characterOperand(expr)
+		}
+		if ci.enum == nil {
+			var col *ColumnDef
+			switch x := expr.(type) {
+			case *query.Identifier:
+				col = ctx.columnNamed("", x.Name)
+			case *query.QualifiedIdentifier:
+				col = ctx.columnNamed(x.Table, x.Column)
+			}
+			if col != nil {
+				ci.enum = orderValues(col.SQLType)
+			}
+		}
 	}
 }
 
@@ -826,21 +842,6 @@ func (c *Catalog) markOrderByFolds(stmt *query.SelectStmt, selectCols []selectCo
 			}
 		}
 		_, ci.folds = ctx.operandCollation(expr)
-		// An ENUM column of the derived result (information_schema's,
-		// enumMarker) sorts by member position.
-		name := ""
-		switch x := expr.(type) {
-		case *query.Identifier:
-			name = x.Name
-		case *query.QualifiedIdentifier:
-			name = x.Column
-		}
-		for j := range columns {
-			if name != "" && strings.EqualFold(columns[j].Name, name) && enumValues(columns[j].SQLType) != nil {
-				ci.enum = orderValues(columns[j].SQLType)
-				break
-			}
-		}
 	}
 }
 
