@@ -10,7 +10,9 @@ import (
 
 type parsedColumnDefinition struct {
 	name     string
+	schema   string
 	table    string
+	orgTable string
 	charset  uint16
 	length   uint32
 	typ      byte
@@ -37,9 +39,9 @@ func parseColumnDefinitionForTest(t *testing.T, payload []byte) parsedColumnDefi
 	}
 
 	_ = readString("catalog")
-	_ = readString("schema")
+	schema := readString("schema")
 	table := readString("table")
-	_ = readString("org_table")
+	orgTable := readString("org_table")
 	name := readString("name")
 	_ = readString("org_name")
 
@@ -63,7 +65,9 @@ func parseColumnDefinitionForTest(t *testing.T, payload []byte) parsedColumnDefi
 
 	return parsedColumnDefinition{
 		name:     name,
+		schema:   schema,
 		table:    table,
+		orgTable: orgTable,
 		charset:  charset,
 		length:   length,
 		typ:      typ,

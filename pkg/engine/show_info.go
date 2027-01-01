@@ -73,7 +73,9 @@ func (db *DB) runShowQuery(ctx context.Context, q showQuery, like, where query.E
 	}
 	// args: a prepared SHOW ... LIKE ? / WHERE ... = ? (Matomo's PDO
 	// statements failed with "placeholder index out of range").
-	return db.query(ctx, "", stmt, args)
+	rows, err := db.query(ctx, "", stmt, args)
+	rows.dropWireOrigins()
+	return rows, err
 }
 
 func andExpr(a, b query.Expression) query.Expression {

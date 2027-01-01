@@ -56,6 +56,59 @@ type ColumnOrigin struct {
 	// starOrgTable is the base table a star over the view names for it.
 	viaView      bool
 	starOrgTable string
+	// Wire is the metadata MySQL 8.4 sends for a column of an
+	// information_schema or performance_schema table read as it is
+	// (informationSchemaWire), and WireTable the table's name in the
+	// query: the protocol sends them in place of the column's own.
+	Wire      *WireColumn
+	WireTable string
+}
+
+// WireColumn is a result column's metadata as a MySQL 8.4 server sends
+// it: the database (empty for a view's expression column), the table
+// MySQL names as the column's original one, the type code, the length
+// (four bytes a character for text), decimals and flags, and whether its
+// collation is binary rather than the result character set.
+type WireColumn struct {
+	Name, Schema, OrgTable string
+	Type                   byte
+	Length                 uint32
+	Decimals               byte
+	Flags                  uint16
+	Binary                 bool
+}
+
+// wireColumnOf is informationSchemaWire's entry of a table's column.
+func wireColumnOf(table, column string) *WireColumn {
+	cols := informationSchemaWire[table]
+	for i := range cols {
+		if strings.EqualFold(cols[i].Name, column) {
+			return &cols[i]
+		}
+	}
+	return nil
+}
+
+// dropWireOrigins leaves out the information_schema metadata of r's
+// columns (ColumnOrigin.Wire): SHOW statements read information_schema,
+// but MySQL describes their columns as its own result's.
+func (r *Rows) dropWireOrigins() {
+	if r == nil {
+		return
+	}
+	if fn := r.originsFn; fn != nil {
+		r.originsFn = func() []ColumnOrigin {
+			origins := fn()
+			for i := range origins {
+				origins[i].Wire, origins[i].WireTable = nil, ""
+			}
+			return origins
+		}
+		return
+	}
+	for i := range r.origins {
+		r.origins[i].Wire, r.origins[i].WireTable = nil, ""
+	}
 }
 
 // ColumnOrigins returns each result column's origin (zero for columns that
@@ -113,11 +166,23 @@ func (db *DB) resultColumnOriginsPlanned(stmt *query.SelectStmt, columns []strin
 			cols := make([]ColumnOrigin, len(isCols))
 			// performance_schema's tables are tables in MySQL, their
 			// LONGTEXT columns BLOB fields (DIGEST_TEXT).
-			_, perfSchema := query.PerformanceSchemaTables[strings.ToLower(ref.Name[len("information_schema."):])]
+			table := strings.ToLower(ref.Name[len("information_schema."):])
+			_, perfSchema := query.PerformanceSchemaTables[table]
+			wireTable := ref.Alias
+			if wireTable == "" {
+				wireTable = table // the parser keeps the name lowercase
+			}
 			for i, c := range isCols {
 				// Expression: a LONGTEXT goes out as MySQL's LONG_BLOB
 				// (DATA_TYPE), not as a table column's BLOB.
 				cols[i] = ColumnOrigin{OrgName: c.name, NotNull: c.notNull, readsColumn: true, Expression: !perfSchema}
+				// In a join MySQL reads the view's columns through its
+				// materialization: they keep only their database and
+				// table alias, which the engine's metadata lacks anyway.
+				if w := wireColumnOf(table, c.name); w != nil && len(stmt.Joins) == 0 {
+					cols[i].Wire, cols[i].WireTable = w, wireTable
+					cols[i].NotNull = w.Flags&1 != 0 // NOT_NULL as MySQL's view has it
+				}
 			}
 			sources = append(sources, originSource{alias: alias, cols: cols, base: true})
 			return

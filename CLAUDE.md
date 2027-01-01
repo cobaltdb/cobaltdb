@@ -1720,7 +1720,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `st_spatial_reference_systems.tsv.gz`, `catalog_spatial_srs_table.go`).
   performance_schema tables without instrumentation are
   `query.PerformanceSchemaTables` (columns only), read through
-  information_schema by `stripSchemaQualifiers`.
+  information_schema by `stripSchemaQualifiers`. A column of these
+  tables read as it is, in a statement without joins, goes out with
+  the metadata MySQL 8.4 sends for it (`ColumnOrigin.Wire`, generated
+  into `information_schema_wire.go` by `pkg/engine/mkiswire/gen.py`:
+  database, view and original table, type among the string types,
+  length, decimals, flags; `applyWireColumn` in the protocol); SHOW
+  statements drop it (`Rows.dropWireOrigins`), and a table added to
+  `informationSchemaColumns` needs its entry regenerated
+  (`TestInformationSchemaWireCoversColumns`).
   The *_EXTENSIONS tables, VIEW_ROUTINE_USAGE, USER_ATTRIBUTES,
   INNODB_FT_DEFAULT_STOPWORD and the empty role, PROFILING and
   OPTIMIZER_TRACE tables are `informationSchemaMoreResult`

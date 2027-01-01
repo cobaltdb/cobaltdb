@@ -2250,6 +2250,10 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 	}
 	for i, o := range origins {
 		def := &defs[i]
+		if o.Wire != nil {
+			applyWireColumn(def, o)
+			continue
+		}
 		switch {
 		case mysqlNumericType(def.typ) && o.Computed && def.flags&mysqlColumnFlagZerofill == 0, mysqlTemporalType(def.typ) && !o.Hybrid:
 			def.flags |= mysqlColumnFlagBinary // as MySQL flags binary-collated results
@@ -2352,6 +2356,46 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 			def.zerofill, def.length = o.Zerofill, uint32(o.Zerofill)
 		}
 	}
+}
+
+// applyWireColumn gives a column of an information_schema or
+// performance_schema table read as it is the metadata MySQL 8.4 sends for
+// it (engine.WireColumn): its database, table names, length, decimals and
+// flags, and its character set (MySQL sends the temporal columns of
+// information_schema in the result character set). The type is taken
+// only among the string types, whose values are sent alike: a number or
+// temporal value's binary encoding follows the engine's type.
+func applyWireColumn(def *mysqlColumnDefinition, o engine.ColumnOrigin) {
+	w := o.Wire
+	def.schema, def.table, def.orgTable, def.orgName = w.Schema, o.WireTable, w.OrgTable, w.Name
+	if mysqlStringType(def.typ) && mysqlStringType(w.Type) {
+		def.typ = w.Type
+	}
+	if def.typ != MySQLTypeNull {
+		def.length = w.Length
+	}
+	def.decimals = w.Decimals
+	def.flags = w.Flags &^ mysqlColumnFlagNotNull
+	if o.NotNull {
+		def.flags |= mysqlColumnFlagNotNull // not under an outer join's NULL side
+	}
+	switch {
+	case w.Binary:
+		def.charset = mysqlCharsetBinary
+	case def.typ != MySQLTypeJSON:
+		def.charset = mysqlCharsetUTF8GeneralCI // character_set_results (resultConversionFor)
+	}
+}
+
+// mysqlStringType reports the types whose values are sent as strings in
+// either protocol: character and binary strings, ENUM and SET.
+func mysqlStringType(t byte) bool {
+	switch t {
+	case MySQLTypeVarString, MySQLTypeString, MySQLTypeVarchar, MySQLTypeEnum, MySQLTypeSet,
+		MySQLTypeTinyBlob, MySQLTypeMediumBlob, MySQLTypeLongBlob, MySQLTypeBlob:
+		return true
+	}
+	return false
 }
 
 // mysqlNumericType reports the numeric column types (YEAR included).

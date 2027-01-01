@@ -121,7 +121,9 @@ func (c *MySQLClient) resultConversionFor(defs []mysqlColumnDefinition) *resultC
 				}
 				continue
 			}
-			defs[i].length = defs[i].length / 4 * uint32(rc.MaxLen()) // utf8mb4 lengths count 4 bytes a character
+			if defs[i].length != 4294967295 { // a capped length stays capped (a LONG_BLOB's)
+				defs[i].length = defs[i].length / 4 * uint32(rc.MaxLen()) // utf8mb4 lengths count 4 bytes a character
+			}
 		}
 	}
 	return conv
