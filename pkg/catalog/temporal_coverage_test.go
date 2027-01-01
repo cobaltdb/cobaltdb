@@ -81,9 +81,10 @@ func TestParseSystemTimeExpr(t *testing.T) {
 					t.Errorf("Expected past time, got future: %v", result)
 				}
 			} else if tt.isRFC {
-				// Should be the exact time specified
-				if result.Year() != 2026 {
-					t.Errorf("Expected year 2026, got %d", result.Year())
+				// Should be the exact time specified (a year check passed
+				// while the RFC 3339 form read as now, in 2026)
+				if want := time.Date(2026, 3, 17, 10, 0, 0, 0, time.UTC); !result.Equal(want) {
+					t.Errorf("Expected %v, got %v", want, result)
 				}
 			}
 			// If neither isPast nor isRFC, it's "now" which we just verify is valid

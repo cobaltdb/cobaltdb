@@ -1,0 +1,533 @@
+# MySQL 8.4 STATEMENT_DIGEST and STATEMENT_DIGEST_TEXT of each statement (sql<TAB>digest<TAB>text).
+select 1	d1b44b0c19af710b5a679907e284acd2ddc285201794bc69a2389d77baedddae	SELECT ?
+SELECT * FROM t WHERE id = 1	164f54dedd2037382466cc03ac8b2a705549038e72b8a152a29ca3fed7387ab7	SELECT * FROM `t` WHERE `id` = ?
+select a, b from t where id in (1,2,3) and s = 'x'	8ccb4cf4d18438517d82a1c1ce4b32432db11b63b68479be720c00254b2c8447	SELECT `a` , `b` FROM `t` WHERE `id` IN (...) AND `s` = ?
+insert into t values (1,'a'),(2,'b'),(3,'c')	2989a8c534d81d7afded77b00ca35f64210dc7e72832388af07f3211f27b06a7	INSERT INTO `t` VALUES (...) /* , ... */
+insert into t (a,b) values (1,2)	2d81e8ee1f63acf8f3ad8d3c1383f2c9617fcad6dc06ff24a0e060149001be93	INSERT INTO `t` ( `a` , `b` ) VALUES (...)
+update t set a = a + 1, b = 'z' where id > 10 limit 5	176e8636e006b54bb1d67ac8c4f4fe2d598c2a1b38020fb7583ef4e8caaf02cb	UPDATE `t` SET `a` = `a` + ? , `b` = ? WHERE `id` > ? LIMIT ?
+delete from t where id between 1 and 9	7ff7ac923772e1b3b147487ad99ee1f01fcc1cc0a447aaa12ffe0427c5b0adad	DELETE FROM `t` WHERE `id` BETWEEN ? AND ?
+SELECT COUNT(*) FROM `t` WHERE x IS NULL	dfaeccb181c689c995116e118522b090923c0d74d5ba96846aa7031dcc4247eb	SELECT COUNT ( * ) FROM `t` WHERE `x` IS NULL
+select -1, +2, 1.5e3, 0x41, x'41', b'101', null, true, false	2cb00a94d79f1bf0353f14cf6d55e6fee895ba9bb0c09349aa747685912b782b	SELECT ?, ... , TRUE , FALSE
+select * from t where a in (select b from u where c = 3)	6c416d7febe5b565c79c1d2b32c1788517db05eff22fc5ef2c2d55f66463ea91	SELECT * FROM `t` WHERE `a` IN ( SELECT `b` FROM `u` WHERE `c` = ? )
+select now(), 'a' 'b', "dq"	2fab71e019a1a8c66cfb40b21774e8c96b7f804050b78f71a4e2387f8735b2a5	SELECT NOW ( ) , ? ?, ...
+SELECT t.a AS x FROM db1.t JOIN u ON t.id = u.id ORDER BY 1 DESC LIMIT 10 OFFSET 20	006a4b47287b97e7c75723b618820efe6a13daaf38dedbb226484bf354e6d8ac	SELECT `t` . `a` AS `x` FROM `db1` . `t` JOIN `u` ON `t` . `id` = `u` . `id` ORDER BY ? DESC LIMIT ? OFFSET ?
+select @a, @@version, @@session.sql_mode	ca85112363801c99191d3ed56c896e2b978cfb226af348de3a830ebadcc7dc31	SELECT @? , @@`version` , @@SESSION . `sql_mode`
+select * from t where a = -5 and b = - 5	24683e533fe30fd67b9a84d62bde787aa27e30ca8b48775698652360150c62ce	SELECT * FROM `t` WHERE `a` = - ? AND `b` = - ?
+CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(10))	721b00394f3a064fd6f1a75f8d135ab42ca561911ed23b64a3bba09682113b8c	CREATE TABLE `t` ( `id` INTEGER PRIMARY KEY , `s` VARCHARACTER (?) )
+select /* comment */ 1 -- tail	d1b44b0c19af710b5a679907e284acd2ddc285201794bc69a2389d77baedddae	SELECT ?
+select (1), ((2)), (1,2), row(1,2)	ccdc211546759412dfd20bbcd4abda0c39ef330f205e2fb9334e5cf45088e0ad	SELECT (?) , ( (?) ) , (...) , ROW (...)
+select * from t where (a,b) in ((1,2),(3,4))	c64006db0f752df2907273e5c248a8ace105c0384ac72713601130bd8ffa8a3b	SELECT * FROM `t` WHERE ( `a` , `b` ) IN ( (...) /* , ... */ )
+select CAST(a AS CHAR(10)), interval 3 day + d from t	8b2910eae9b1fd210059591ce628fb2f992eabe98fc24b7f87767811b7e0b34a	SELECT CAST ( `a` AS CHARACTER (?) ) , INTERVAL ? SQL_TSI_DAY + `d` FROM `t`
+call p(1, 'x')	d769ba1fb56f2f86edc88c86934fdb1362a92cdf0d0ead1a5de0de0522d98cd6	CALL `p` (...)
+set @x = 5	278bea020d972dea724b65bf9354d996c6f6fb219ce84bf93319a96206d119e6	SET @? = ?
+select * from t where s like 'a%'	3c8cd2b7bdbf83e10e6a211bf82b8ae699e69ee7c2e9028f3d2a8b55f1a135b0	SELECT * FROM `t` WHERE `s` LIKE ?
+SELECT a FROM t UNION ALL SELECT b FROM u	7b9d357755fe87bb3ead6badfc681f241e7e5260199158d3e028821292bdc468	SELECT `a` FROM `t` UNION ALL SELECT `b` FROM `u`
+select sum(a) over (partition by b order by c rows between 1 preceding and current row) from t	5945b6dc6007f57a6bfac8c2db66fa07e25faff97b669908acdac87c06c88382	SELECT SUM ( `a` ) OVER ( PARTITION BY `b` ORDER BY `c` ROWS BETWEEN ? PRECEDING AND CURRENT ROW ) FROM `t`
+select `weird name`, `select` from `my table`	e058e7cd7a5388470911744adb5353f9bdf80674384552ce41142c91d510ccd4	SELECT `weird name` , `select` FROM `my table`
+select 1,2,3,4,5	efb26d6aca0766da4a6d37f3e3aa5332542ff42893ff98fbb393da4e8cbd6a10	SELECT ?, ...
+values row(1,2), row(3,4)	ecb1b1c4494422975b496cbe93a09f95be13ac3dfcd06198f14e45015787672a	VALUES ROW (...) , ROW (...)
+select -1	d1b44b0c19af710b5a679907e284acd2ddc285201794bc69a2389d77baedddae	SELECT ?
+select 1,-2	efb26d6aca0766da4a6d37f3e3aa5332542ff42893ff98fbb393da4e8cbd6a10	SELECT ?, ...
+select -1,2	efb26d6aca0766da4a6d37f3e3aa5332542ff42893ff98fbb393da4e8cbd6a10	SELECT ?, ...
+select a=-5 from t	8635bedcf20f38b7a23c7d9f46157b0aa9c0fe94db258bc53da62d32a3c93cc9	SELECT `a` = - ? FROM `t`
+select 1 - 2	ffaf1b6b00026075433b0e4a899b633d63e33b39a7ffb8e1631723cdb05ff2e6	SELECT ? - ?
+select a - 1 from t	8cbbd9b8e7b1243029d59c23dd7586e66d7ebb24aa825038f81c1e13e73ac936	SELECT `a` - ? FROM `t`
+select (-1)	4104e38f08fd9f4c4bd3a2158b2e30633271fa66069b206be70b201c35ab681c	SELECT (?)
+select +1	d1b44b0c19af710b5a679907e284acd2ddc285201794bc69a2389d77baedddae	SELECT ?
+select -a from t	a7a565fc937c7a10e29f7e754ffbc3c9b3a96336f5717fae6192adfb1c33cd63	SELECT - `a` FROM `t`
+select 1, - 2, 3	efb26d6aca0766da4a6d37f3e3aa5332542ff42893ff98fbb393da4e8cbd6a10	SELECT ?, ...
+select null	d1b44b0c19af710b5a679907e284acd2ddc285201794bc69a2389d77baedddae	SELECT ?
+select 1, null	efb26d6aca0766da4a6d37f3e3aa5332542ff42893ff98fbb393da4e8cbd6a10	SELECT ?, ...
+select null, 1	efb26d6aca0766da4a6d37f3e3aa5332542ff42893ff98fbb393da4e8cbd6a10	SELECT ?, ...
+select null, null	efb26d6aca0766da4a6d37f3e3aa5332542ff42893ff98fbb393da4e8cbd6a10	SELECT ?, ...
+select 1, null, 2	efb26d6aca0766da4a6d37f3e3aa5332542ff42893ff98fbb393da4e8cbd6a10	SELECT ?, ...
+select (1, null)	e23248c240b855cf6e4f6fcaa4778bf54ea4cada0df0a75c9b263753ddadb87f	SELECT (...)
+select ('a')	4104e38f08fd9f4c4bd3a2158b2e30633271fa66069b206be70b201c35ab681c	SELECT (?)
+select a from t where a in (1)	d56bd4f7e71a12b0a80a9333bdabdbe5bf9a8e303fedfc12843df339bb6b8ab1	SELECT `a` FROM `t` WHERE `a` IN (...)
+select a from t where a in (null, 1)	d56bd4f7e71a12b0a80a9333bdabdbe5bf9a8e303fedfc12843df339bb6b8ab1	SELECT `a` FROM `t` WHERE `a` IN (...)
+insert into t (a) values (1),(2)	0fa33300a518bea580f4dd320015b4f184d11028a4ab91e4bffef4d9a3e9284f	INSERT INTO `t` ( `a` ) VALUES (?) /* , ... */
+insert into t (a) values (1)	cc9625c0e4f371dc6a2d26dac479eea147e0822d7d23acb57c978542f77352e3	INSERT INTO `t` ( `a` ) VALUES (?)
+select - - 1	d1b44b0c19af710b5a679907e284acd2ddc285201794bc69a2389d77baedddae	SELECT ?
+select ~1, !1, not 1	6400a1628d079e0d82ab3cb6e55902a22e3b01c78615d2474af4abb3a483e0a6	SELECT ~ ? , ! ? , NOT ?
+select 1 + -2	18c24a99168954090331d4686d78ade5498aa5cfc6b125c260cd8183fa150bd5	SELECT ? + ?
+select a from t where id = 1 or id = -2	f58ed722b77b16e7c2993053403d41358926a38cbdec64d134308a9b81b80b75	SELECT `a` FROM `t` WHERE `id` = ? OR `id` = - ?
+select f(-1)	855cadafd56929b1d56523354cdb0f4f32fccc0249f52ae0843f08e76252f50b	SELECT `f` (?)
+select abs(-1), abs(1)	9b8321e42809d34e4ed6928b06d925419a669b23f95710fac49fb2cd33fee537	SELECT `abs` (?) , `abs` (?)
+select 'a', -1	efb26d6aca0766da4a6d37f3e3aa5332542ff42893ff98fbb393da4e8cbd6a10	SELECT ?, ...
+select 1 in (-1, -2)	2718b198b1bda37584fde7758d2138ccc736199109e2825e5db492b54cfcc73d	SELECT ? IN (...)
+select * from t limit 1, 2	d8fc5f53a5711862a3add4094cc2ee22b08e76b639e55c6c28af52fe9fdc5cc8	SELECT * FROM `t` LIMIT ?, ...
+select * from t where a = 1e5 and b = .5 and c = 5.	51dd66c4158a41b5028f6e94aad6a9deb7b4611c9a13e9943b5aef11a38e67a9	SELECT * FROM `t` WHERE `a` = ? AND `b` = ? AND `c` = ?
+select _utf8mb4'x', n'x', date '2020-01-01', timestamp '2020-01-01 00:00:00'	3909bdf44fc3b0a2825c8e71c78b2a3f3005f62c81b705559b3db7424b50cf92	SELECT (_charset) ?, ... , DATE ? , TIMESTAMP ?
+select 1 from dual	f7c7aee378d9c95712d5d5d2c26a4a374cec16253e46e784a19c6e85e2558809	SELECT ? FROM DUAL
+select a from t group by a with rollup having count(*) > 1	93ff281b06e5c2a5c7fde0d3404dd5deff194d6858830d3e18d374624a41dafb	SELECT `a` FROM `t` GROUP BY `a` WITH ROLLUP HAVING COUNT ( * ) > ?
+select @@global.max_connections, @`a b`	61e257fa5710bb3c52abb7e97554552286ae6c3a47a598ddd38e160b6357053c	SELECT @@GLOBAL . `max_connections` , @`a b`
+select x'' 	d1b44b0c19af710b5a679907e284acd2ddc285201794bc69a2389d77baedddae	SELECT ?
+select * from t where a = 1 -- comment	3a0222e56763688b13e212d297c418e14f608bddaa590d0469de5bf0140b0504	SELECT * FROM `t` WHERE `a` = ?
+select 99999999999999999999999	d1b44b0c19af710b5a679907e284acd2ddc285201794bc69a2389d77baedddae	SELECT ?
+select * from t for update skip locked	efc8acdb36e3dce994e998fcac79790c8bc06d04dcb19977d9ce662e294664cc	SELECT * FROM `t` FOR UPDATE SKIP LOCKED
+select status, date, name, count from k	ef03d1dfb413a5b5ff8eb238f6f77c8f5288a43bfdcdb335579294c4d94b9147	SELECT STATUS , DATE , NAME , `count` FROM `k`
+select k.status from k	a9acae01bde4798d729697d8506878e9d742a12f74d93b3e87103ce76be7f21d	SELECT `k` . `status` FROM `k`
+select a from t where a = null	e5ea9328a332414fe4e4ad1039e1badf09c75fa93aaddc4f24f9b9665e9e5cd6	SELECT `a` FROM `t` WHERE `a` = ?
+create table z (id int not null, b int null default null)	35cc31930d509cbb23f71e63cd51997b6e67b959f6668428791f03be4c51e288	CREATE TABLE `z` ( `id` INTEGER NOT NULL , `b` INTEGER NULL DEFAULT ? )
+select a from t where a is not null	586423dab2c34a3e0ce720e86f246d4b38b7e03126442cbaa135eb5f4109842c	SELECT `a` FROM `t` WHERE `a` IS NOT NULL
+select substr(s,1,2), substring(s,1,2), curdate(), current_date, current_timestamp(), localtime, mid(s,1,1) from t	e585edb49f2283de9bc8173f922d6f9458e7b4ee279a8419f8e3c70c3f83f329	SELECT SUBSTRING ( `s` , ?, ... ) , SUBSTRING ( `s` , ?, ... ) , CURDATE ( ) , CURDATE , NOW ( ) , NOW , SUBSTRING ( `s` , ?, ... ) FROM `t`
+select count(distinct a), max(a), min(a), avg(a), group_concat(s separator ',') from t	989ca43b33638fb85ffc75acb824a52b53f14662130d936f941d850fece76e6b	SELECT COUNT ( DISTINCTROW `a` ) , MAX ( `a` ) , MIN ( `a` ) , AVG ( `a` ) , GROUP_CONCAT ( `s` SEPARATOR ? ) FROM `t`
+select cast(a as signed), convert(s using utf8mb4), cast(a as decimal(10,2)), cast(a as unsigned integer) from t	2103fa93793a7a0e78a847debea3ae6ab3564e52435480d68a2f2dce47fdcbbe	SELECT CAST ( `a` AS SIGNED ) , CONVERT ( `s` USING `utf8mb4` ) , CAST ( `a` AS DECIMAL (...) ) , CAST ( `a` AS UNSIGNED INTEGER ) FROM `t`
+show databases	dbea8921b559b8cdd4976d57d70304daa8a242fbbfe6df94427006b54ead6b0f	SHOW SCHEMAS
+create database if not exists zz	44d05353553610e735ca7b74959eb91520025645157134741f8017ea9a00089e	CREATE SCHEMA IF NOT EXISTS `zz`
+select * from t where a > 1 && b < 2 || c = 3	86f93acd0c470ac796a303fd41a68aab8c7f1cbc0bb898a0c37942d8b8debbec	SELECT * FROM `t` WHERE `a` > ? && `b` < ? || `c` = ?
+alter table t add column q int	81d036ab7394500a470a6c333f15439b3edd4d1aef5a920ef7c78422e3ab61b3	ALTER TABLE `t` ADD COLUMN `q` INTEGER
+select 1 into @x	b6e99cb183730f657a520cd4fa97cf05d8724a6ac08437d26c0635a481b447d5	SELECT ? INTO @?
+select * from t t1 left outer join u on t1.id = u.id	690858aff0a5d4bf6c6e2202d96a72902b09f52bed1354d70507c63f271b60e5	SELECT * FROM `t` `t1` LEFT OUTER JOIN `u` ON `t1` . `id` = `u` . `id`
+select * from t where a = 1.0 and s = _binary'x'	3ffeaf1709d90c25e487a87992679c88842300ef9e085e0570ccb31a46b74e66	SELECT * FROM `t` WHERE `a` = ? AND `s` = (_charset) ?
+SELECT a FROM t WHERE a = 'x' COLLATE utf8mb4_bin	644d21dfb596a5b11cf83d338263f93ddbffdc812b2aaed6f8ec61b906c86554	SELECT `a` FROM `t` WHERE `a` = ? COLLATE `utf8mb4_bin`
+begin	55fa5810fbb2760e86d578526176c1497b134d4ef3dd0863dd78b1c5e819848c	BEGIN
+start transaction	b57cf422fbfb5629759554d7a60a31947a2333a6e1b55d7dce60a94aa1eed044	START TRANSACTION
+set names utf8mb4	6d631211d940af327fe3f82a008b908dc6cba3912cae61881353006e73354eee	SET NAMES `utf8mb4`
+set session transaction isolation level read committed	184b254cf8a04dc02dde13544f6b8fc2abe37037886cd02a153350b3909cf70e	SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED
+use dg	0c1f1e6cf2412caf80f940caae9753f0134e084e240230813712ca90eda9180d	USE `dg`
+select json_extract(s, '$.a'), s->'$.a', s->>'$.a' from t	e1bdab84db48ebdebf0f4f361973dd8fa962f13bfe30b5ab64b26f08819723e7	SELECT `json_extract` ( `s` , ? ) , `s` -> ? , `s` ->> ? FROM `t`
+select 1 from t where a regexp 'x' and b not like 'y' and c not in (1,2) and d not between 1 and 2	d4aaab7fdc47eee21c17849ca2ad554bfbbf0b5737b33a28256d2908eb67a49b	SELECT ? FROM `t` WHERE `a` RLIKE ? AND `b` NOT LIKE ? AND `c` NOT IN (...) AND `d` NOT BETWEEN ? AND ?
+select /*+ MAX_EXECUTION_TIME(1000) */ a from t	754f0da513add592a6f52038031702ddbdcaf1cfdb2b7ef14ee43441fa037f96	SELECT /*+ MAX_EXECUTION_TIME (?) */ `a` FROM `t`
+select /*+ BKA(t) NO_ICP(t idx) */ a from t	e8cc780499f861b480b31fd3c2e210ea7ad5a91c350f5a56717e297ee64793a2	SELECT /*+ BKA ( `t` ) NO_ICP ( `t` `idx` ) */ `a` FROM `t`
+select a from t where s = 'it''s' and s = "say \"hi\"" and s = 'a\'b';	2e23a7cfdcae579204f5f1cfc98857ca1e991e99173ea9c4f1482b0d9661cd6b	SELECT `a` FROM `t` WHERE `s` = ? AND `s` = ? AND `s` = ? ;
+select count (a) from t	d1e22d1a343473e203301299f63c9e4f6c1789688eacb45f104540f54dfded7d	SELECT `count` ( `a` ) FROM `t`
+select now (), count(*) from t	46af3910572866a09ff02f11c5a9e5e85eb5519547484866cba49623155c5a5a	SELECT `now` ( ) , COUNT ( * ) FROM `t`
+select @'x', @"y", @a.b	134c27da5788caea9dad3f85f85896421e392579ecd770e4033e89dfd142eefe	SELECT @? , @? , @?
+select 1a, 123abc from t	5e9e1719f4bb0ad61f3afff247f444a5a0facdb99b25cee79227676868a2339e	SELECT `1a` , `123abc` FROM `t`
+select t.`select`, `t`.`a` from t	d5d525b9a7db2b40e44ae2ba1074fe285be1bb5e422a34869be9aa690b13b3bf	SELECT `t` . `select` , `t` . `a` FROM `t`
+select `a``b` from t	f13c5482cdcd64e89f359e5f7672ac87465ba1eca7cf94aebae2835708d64d67	SELECT `a`b` FROM `t`
+select a from t where id in (1, 2) or id in (3)	e0ae2adbe3d50a6beeeabb7abe174105121c05f4239a7d53fcecb55f6229014f	SELECT `a` FROM `t` WHERE `id` IN (...) OR `id` IN (...)
+SELECT a FROM t WHERE (a, b) IN ((1, 2))	d876823ab297efbf1ac7bc308cdae59f377f11e2fb478bf6744c9e3ea2e1ca45	SELECT `a` FROM `t` WHERE ( `a` , `b` ) IN ( (...) )
+insert into t (a, b) values (1, 2), (3, 4), (5, 6) on duplicate key update a = values(a)	7e9056ba47b5d1afaeced76b4e03c9a48cd0a764aa59b3bd909b6b0ece8d672b	INSERT INTO `t` ( `a` , `b` ) VALUES (...) /* , ... */ ON DUPLICATE KEY UPDATE `a` = VALUES ( `a` )
+replace into t (a) values (1)	e27f58f9473bf28eaa66b87af7120195e26a87be1834fbf4134b6097d153c773	REPLACE INTO `t` ( `a` ) VALUES (?)
+select * from t where a = 1 and b = 2 order by a limit 10	bb8789c06f8635a5f23d13a14edabd35e49fe67ba26a7d90a32e5da868d515c9	SELECT * FROM `t` WHERE `a` = ? AND `b` = ? ORDER BY `a` LIMIT ?
+select a from t where not null	eaac0696e1533ab32c6ee0117652e701c4d47f7135cbee905f5cfd18b1fd6231	SELECT `a` FROM `t` WHERE NOT ?
+select a from t where a <=> null	7417b3843938c56f927b45cd2dacc047ae5f38d72226120faf3a08f71d87d405	SELECT `a` FROM `t` WHERE `a` <=> ?
+select coalesce(null, 1), ifnull(null, null) from t	77ac7f534eeb9cd5d877977913372b5d304018a32fd84708a59899862ffb9c9a	SELECT COALESCE (...) , `ifnull` (...) FROM `t`
+create table z2 (id int auto_increment primary key, s varchar(10) not null default 'x', d datetime null)	71e629bbe0e3acb4324d749dcd89c665b1e842823a5d51da893b707c02aa3ab3	CREATE TABLE `z2` ( `id` INTEGER AUTO_INCREMENT PRIMARY KEY , `s` VARCHARACTER (?) NOT NULL DEFAULT ? , `d` DATETIME NULL )
+alter table t modify s varchar(20) null	243ef3bea52e0d14e3dd9f2b1de662ceff35a723feecf1f22f76ddf77e90f2b2	ALTER TABLE `t` MODIFY `s` VARCHARACTER (?) NULL
+select a from t where exists (select 1 from u where u.id = t.id)	2ae842f0054cd3782a3dc5815af8f22086f62974acc3bb334e6d269e8876ffd5	SELECT `a` FROM `t` WHERE EXISTS ( SELECT ? FROM `u` WHERE `u` . `id` = `t` . `id` )
+with c as (select 1 as x) select x from c	34204251b645deb14f6d279c126f3fa570001dccee6c075bf4a4e5d41a6c62fc	WITH `c` AS ( SELECT ? AS `x` ) SELECT `x` FROM `c`
+select a from t group by a with rollup	8b73b88a9ea6da4ce94aaed3dc371d92791c705aa173693ee25e141acc4f02df	SELECT `a` FROM `t` GROUP BY `a` WITH ROLLUP
+select * from t lock in share mode	8c43f770b55275f85eddba25b9220d13f0509bd8f926a0c27fd16e45145a9cf5	SELECT * FROM `t` LOCK IN SHARE MODE
+select * from t where a = /* inline */ 5	3a0222e56763688b13e212d297c418e14f608bddaa590d0469de5bf0140b0504	SELECT * FROM `t` WHERE `a` = ?
+select * from t where a = 5 # hash comment	3a0222e56763688b13e212d297c418e14f608bddaa590d0469de5bf0140b0504	SELECT * FROM `t` WHERE `a` = ?
+select /*!80000 sql_no_cache */ 1	f699f8c7b23543c67e4584fa84be1eeea50e15a95691ebf3ea66d459208e308e	SELECT SQL_NO_CACHE ?
+select /*!99999 nonsense */ 1	d1b44b0c19af710b5a679907e284acd2ddc285201794bc69a2389d77baedddae	SELECT ?
+select row_number() over w from t window w as (order by a)	170cabc3e5031399b397b2465ac7c8cf86c57ed53fd187d3b39f9c788cebd2b9	SELECT ROW_NUMBER ( ) OVER `w` FROM `t` WINDOW `w` AS ( ORDER BY `a` )
+select date '2020-01-01' + interval 1 day	b3f63934db9c50bfd5f6280bd2ae34e77187b17b1cb249042efd7bc6f7bbe8df	SELECT DATE ? + INTERVAL ? SQL_TSI_DAY
+select 'a' collate utf8mb4_bin = 'A'	c8a730855cc4247793f30547e030e46acf46e9b4a2f74d9a60170399be87bd19	SELECT ? COLLATE `utf8mb4_bin` = ?
+select x'4142', 0x4142, b'01', 0b01	efb26d6aca0766da4a6d37f3e3aa5332542ff42893ff98fbb393da4e8cbd6a10	SELECT ?, ...
+select a from t where a = .5e-3	e5ea9328a332414fe4e4ad1039e1badf09c75fa93aaddc4f24f9b9665e9e5cd6	SELECT `a` FROM `t` WHERE `a` = ?
+select a from t where a = 1e	ed4d30eee539980b3793b3661ed3416062114af6c58235d44f7e1fdc9aa5845d	SELECT `a` FROM `t` WHERE `a` = `1e`
+select * from t where a = 1;	62232d145d1da5d5eecddf988a25f6a8e3e9ed64e94ac88ef91ef30cbf96fecd	SELECT * FROM `t` WHERE `a` = ? ;
+explain select * from t	dd851260644204e7106a2e59d993e58cbc091337e69d1a3a5e5b3413c245dd6c	EXPLAIN SELECT * FROM `t`
+select ~a, -a, +a, !a from t	6d401cce5a147f590b12d659c04ce14b073ae2b44c4bf4acca33f6a82cdd18a0	SELECT ~ `a` , - `a` , + `a` , ! `a` FROM `t`
+select * from t where a in ((1))	074e03d6c28818ac49165cb9afe7afbdfcb3122d86115e24a72fb84f8f12d7bd	SELECT * FROM `t` WHERE `a` IN ( (?) )
+select (select 1), (1, (2, 3))	7ee78ddac3cb89b50124508a984525c2bfa8b2d1f7e0d96ab1818a2058e3f11b	SELECT ( SELECT ? ) , ( ? , (...) )
+select (1), (2), (3)	42c1e54bda5fa78270f031077e7d4e6230c7e1f7aeb18556d971c3192e930bed	SELECT (?) /* , ... */
+select (1,2), (3,4)	e7000283aca09f27bcd6f90a1f1873357a4e5fa8f93d5d9d3525148eff7a89a9	SELECT (...) /* , ... */
+SELECT REGEXP_INSTR('dog cat dog', 'dog'), REGEXP_INSTR('dog cat dog', 'dog', 2), REGEXP_INSTR('dog cat dog', 'dog', 1, 2, 1), REGEXP_INSTR('çay çay', 'ay', 3), REGEXP_INSTR('a', 'b')	d495eaa65dc4d5d4dea5b7517382b1745800b737c8cbc2ae3d1b283cba70a2b9	SELECT `REGEXP_INSTR` (...) , `REGEXP_INSTR` (...) , `REGEXP_INSTR` (...) , `REGEXP_INSTR` (...) , `REGEXP_INSTR` (...)
+SELECT 0 - ~0	3a76d00e9b4f64a1377e7648a598e807289c14ff9524959d48548d7b9fb26b17	SELECT ? - ~ ?
+SELECT t.* FROM t1x t, (SELECT 2 b) t ORDER BY t.a	83cec084e2147de4b9ea3b91c7a04b0119182d639d050b7a279a80872f1269e5	SELECT `t` . * FROM `t1x` `t` , ( SELECT ? `b` ) `t` ORDER BY `t` . `a`
+SELECT (SELECT (SELECT id)) FROM ua p JOIN ua q USING (id) LIMIT 0	45e4cc5d76416df1d1da8acd723822a5b682f6d232918d55ebe1564d6bb39c3e	SELECT ( SELECT ( SELECT `id` ) ) FROM `ua` `p` JOIN `ua` `q` USING ( `id` ) LIMIT ?
+SELECT (SELECT MAX(w) FROM u), (SELECT COUNT(*) FROM u)	2abbff842b8c4bd2f0cda9880915444b5609f6a9f516b0817e44d57c7f6d562d	SELECT ( SELECT MAX ( `w` ) FROM `u` ) , ( SELECT COUNT ( * ) FROM `u` )
+SET NAMES cp932	55785e03878fa8714f04a26de6db9ee0aa85763a386c0fd0d5a6c0156a2c9e7f	SET NAMES `cp932`
+INSERT INTO cities VALUES (1, 1, 'New York'), (2, 1, 'Los Angeles')	bcaefc5db14db3086a493063250983cad0897dd4f0bda31134f8586e83e7a2b1	INSERT INTO `cities` VALUES (...) /* , ... */
+SELECT COUNT(*) FROM pv_limit	9f5359c2c50170374b44258262914d60410fd0eb99cec8d61a93fbeb08128dd2	SELECT COUNT ( * ) FROM `pv_limit`
+INSERT INTO test VALUES (1, 'hello'), (2, 'world')	77481608111cb8542dc024c81212b4a0dd877df73014d54ea9357674dfea5f20	INSERT INTO `test` VALUES (...) /* , ... */
+CREATE VIEW vv AS SELECT id, g FROM cv	dec9e23967faea2e83b6b9725b2994d7c6619a3f021d63558f1e1fe6802fc6f2	CREATE VIEW `vv` AS SELECT `id` , `g` FROM `cv`
+SELECT id FROM nullable_sort ORDER BY priority ASC	0c391bf7a48329bd16b84070c2a18687747110d38039ebb7dd0a3986becdaeed	SELECT `id` FROM `nullable_sort` ORDER BY `priority` ASC
+SET transaction_read_only = OFF	6aa77a0100f7141a2eb85c1427a41da4bd89816d7b2857e39616946b0643eb5e	SET `transaction_read_only` = OFF
+ALTER TABLE rco RENAME COLUMN b TO y, DROP INDEX nope	bab492193fa7508c5315c2b1c533e11dc94cb1b15722fa66ad3a1446b524c294	ALTER TABLE `rco` RENAME COLUMN `b` TO `y` , DROP INDEX `nope`
+CREATE TABLE em (id INT PRIMARY KEY, cat ENUM('a','b','c'))	c5ae261ebcdcace1e3d7cfb1342cd8cc0e259c8580d37832a6cb794ac114e0b2	CREATE TABLE `em` ( `id` INTEGER PRIMARY KEY , `cat` ENUM (...) )
+SELECT vb FROM stb UNION SELECT v3 FROM stb	9779f27465e0bade91fbd22f2ccb9e93ac23be13b0344d16f6dd6360c7ae9d33	SELECT `vb` FROM `stb` UNION SELECT `v3` FROM `stb`
+INSERT INTO jn (id, i) VALUES (5, JSON_ARRAY(1))	9111001c9a3feaf005eaaf00075afd6a207860d961b0662df7fa47cf069faa01	INSERT INTO `jn` ( `id` , `i` ) VALUES ( ? , `JSON_ARRAY` (?) )
+SELECT k, g FROM qd ORDER BY 8589934593, k	0dcdcff923540b640f90cd2880139418c8798ed6c0cdc1dd328da862a93baa6d	SELECT `k` , `g` FROM `qd` ORDER BY ? , `k`
+UPDATE t SET v = v WHERE id = 1	e1684698a4cdd28f6eefa05edf5b7e577864518e172ed2bea5bd579caaaa8363	UPDATE `t` SET `v` = `v` WHERE `id` = ?
+INSERT INTO u VALUES (2, 5)	fa0dbd6eabd1e9b1c7eaf601f9da41f21a71527458572b97d51f239e44b43044	INSERT INTO `u` VALUES (...)
+CREATE TABLE st (d DECIMAL(8,3))	061baeb13a31238341235ad98738ccdc6c304117b846969629fc25c4076ad6de	CREATE TABLE `st` ( `d` DECIMAL (...) )
+ALTER TABLE z3 DROP PRIMARY KEY, ADD PRIMARY KEY (g)	3b89b7974b9630ce9044b02a8d504f86e01442b865cf8d5d476ca83309e3195b	ALTER TABLE `z3` DROP PRIMARY KEY , ADD PRIMARY KEY ( `g` )
+SELECT id FROM t WHERE id BETWEEN 2 AND 10 AND g <> 6	ffa54ef46b69fbcfbb50f7a846beabf4ff71915ac8df2a793b503d9129759eef	SELECT `id` FROM `t` WHERE `id` BETWEEN ? AND ? AND `g` != ?
+SELECT dt FROM bf	7f9e41a1b419bfbc999466b074b325ce60a01c287eafbdc4f310cd16d63dc9fe	SELECT `dt` FROM `bf`
+INSERT INTO ri_l VALUES (1,1,10),(2,2,10),(3,NULL,11),(4,3,30),(5,4,NULL)	1bdf15e5359c80b81ed42b56f834ac08b9f57d32db63e9300a573605d77fb44d	INSERT INTO `ri_l` VALUES (...) /* , ... */
+INSERT INTO et VALUES (3, 'a', 1, 0, 'x')	57ab56f1d7de56152b09dfdbe06bc528b93ed9fc371e594f8ea2d4ee3e465bc5	INSERT INTO `et` VALUES (...)
+SELECT value FROM counter WHERE id = 1	b15ebaaa8d9be85d103bfebac0b5407bf8b2a5613691f3bfde558f576eb0f21c	SELECT VALUE FROM `counter` WHERE `id` = ?
+INSERT INTO t VALUES (1, '{"k":"v","n":1,"b":true,"o":{"a":[1,"x"]},"z":null}')	6b51214653eeefc5f6b0fbd2c9f42075a1866d61c6347158314e885cae36eecb	INSERT INTO `t` VALUES (...)
+UPDATE u2 SET code = 'beta' WHERE id = 2	9f3edbda96a7fb6b067dc9622d00202dae2a931040622093d1c78408cb3fc8c9	UPDATE `u2` SET CODE = ? WHERE `id` = ?
+SELECT w AS v, SUM(v) OVER () AS s FROM dwa WHERE id > 1 GROUP BY w, v HAVING w > 1 ORDER BY w	44320ad4ab0f9075e044775cd8e182b2606744c1c0382e8f540aed8bd0381da9	SELECT `w` AS `v` , SUM ( `v` ) OVER ( ) AS `s` FROM `dwa` WHERE `id` > ? GROUP BY `w` , `v` HAVING `w` > ? ORDER BY `w`
+CREATE TABLE d (id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT, title VARCHAR(5), price DECIMAL(10,2), st ENUM('a','b'), n TINYINT CHECK (n > 0), ts DATETIME, body TEXT, FULLTEXT KEY ft (title, body))	447786bc50bf6497db685572794e93efcb93bed73eeee4c97d48bb87d0091d07	CREATE TABLE `d` ( `id` INTEGER UNSIGNED PRIMARY KEY AUTO_INCREMENT , `title` VARCHARACTER (?) , `price` DECIMAL (...) , `st` ENUM (...) , `n` TINYINT CHECK ( `n` > ? ) , `ts` DATETIME , `body` TEXT , FULLTEXT KEY `ft` ( `title` , `body` ) )
+SET sql_mode = 'STRICT_TRANS_TABLES'	b3525166ca16b2a9a1b488462019f90d803e43c9b0ef5df31e81253d31aa5ab1	SET `sql_mode` = ?
+CREATE INDEX idx_ps_name ON ps_items (name)	0721a19255e4b1b87e36231571e206cff72d65cc0bb575d61b1f9b1d7f002376	CREATE INDEX `idx_ps_name` ON `ps_items` ( NAME )
+SELECT a, b FROM t1 GROUP BY a, b WITH ROLLUP ORDER BY GROUPING(a, b), a DESC, b DESC LIMIT 4	ace6fd1e66692233965ffbe0d16c08ef6760536499e63fd236e9e341716bf455	SELECT `a` , `b` FROM `t1` GROUP BY `a` , `b` WITH ROLLUP ORDER BY GROUPING ( `a` , `b` ) , `a` DESC , `b` DESC LIMIT ?
+INSERT INTO tt VALUES (1, '00:00:05'), (2, '00:00:00'), (3, '-00:00:05')	43d1b7660f79d91d8ce912a6c9914806acd1e69a926fee7eb03f97ba22c741dd	INSERT INTO `tt` VALUES (...) /* , ... */
+SELECT LENGTH(JSON_ARRAY(1, 2)), CONCAT(JSON_ARRAY(1, 'a')), LENGTH(JSON_OBJECT('a', 1, 'b', 2))	0627ebee9ae6c74c932b332525c5f78e98842d500922fc180ee6b495faec2136	SELECT `LENGTH` ( `JSON_ARRAY` (...) ) , `CONCAT` ( `JSON_ARRAY` (...) ) , `LENGTH` ( `JSON_OBJECT` (...) )
+REPLACE INTO w1 VALUES (4, 7, 40)	2744baa188c077320ca91a2c1e5b283160391d0c97c85af10c054a2d1920d1c5	REPLACE INTO `w1` VALUES (...)
+SELECT o.v FROM nwa o WHERE o.v IN (SELECT SUM(v) OVER (PARTITION BY nwa.id) FROM nwa JOIN nwb USING (id) JOIN nwc ON nwc.id = nwa.id) ORDER BY o.v	64d7e9580c0a1c3c0d2e141f781bb6e3aef9efa24f01afab5731bb0fa10b46fc	SELECT `o` . `v` FROM `nwa` `o` WHERE `o` . `v` IN ( SELECT SUM ( `v` ) OVER ( PARTITION BY `nwa` . `id` ) FROM `nwa` JOIN `nwb` USING ( `id` ) JOIN `nwc` ON `nwc` . `id` = `nwa` . `id` ) ORDER BY `o` . `v`
+SELECT id, k, v, s FROM t ORDER BY id	0863399c99870b843f6b9e82c770ac61272b89e862b71091ee1835f5d1a4fb5d	SELECT `id` , `k` , `v` , `s` FROM `t` ORDER BY `id`
+SELECT REGEXP_LIKE('Apple' COLLATE utf8mb4_0900_ai_ci, '^ap', 'c')	a8539078721fd147bca683699747efba85ada5b679f00c77c1cc6069b7a855a3	SELECT `REGEXP_LIKE` ( ? COLLATE `utf8mb4_0900_ai_ci` , ?, ... )
+DELETE FROM dr WHERE b BETWEEN 1 AND 4 ORDER BY a LIMIT 2	cde3af84bb8c30cd4dabe9a5a236bfe0eaf0ae68424fc9c0620c75e148c40933	DELETE FROM `dr` WHERE `b` BETWEEN ? AND ? ORDER BY `a` LIMIT ?
+UPDATE u SET v = 10 WHERE id = 1	4ca01b2c93e89e19b020322675b398dc93411a238c093d19e3ec9e6cd4b8a5d1	UPDATE `u` SET `v` = ? WHERE `id` = ?
+CREATE TRIGGER aa BEFORE INSERT ON t1 FOR EACH ROW PRECEDES base SET @x = 'a'	66aa2beebdeebf45c39330f2e1a60066d755449f45dc343a96eaea0b4954c5b5	CREATE TRIGGER `aa` BEFORE INSERT ON `t1` FOR EACH ROW PRECEDES `base` SET @? = ?
+SELECT MAX(t) m, DATE(MAX(t)) d, COUNT(*) c FROM pmb GROUP BY id	c7a09ac5900149ace57bba8d6c6013d2a60e94805351f31e1b5a06ec799dc52a	SELECT MAX ( `t` ) `m` , DATE ( MAX ( `t` ) ) `d` , COUNT ( * ) `c` FROM `pmb` GROUP BY `id`
+SELECT v AS w, w AS v FROM dwa ORDER BY 1 LIMIT 2 OFFSET 1	049073ad8294a268140eeb6475241f5c468a77aecaa96daba750ad26cc924f02	SELECT `v` AS `w` , `w` AS `v` FROM `dwa` ORDER BY ? LIMIT ? OFFSET ?
+UPDATE t SET v = v WHERE id = 5	e1684698a4cdd28f6eefa05edf5b7e577864518e172ed2bea5bd579caaaa8363	UPDATE `t` SET `v` = `v` WHERE `id` = ?
+WITH w AS (SELECT dt FROM swd UNION SELECT ts FROM swd UNION ALL SELECT c FROM swd) SELECT * FROM w ORDER BY 1	c5ed647fb91648649908cadd3fd555b378b06b50a241499f717a1502a8c7e17f	WITH `w` AS ( SELECT `dt` FROM `swd` UNION SELECT `ts` FROM `swd` UNION ALL SELECT `c` FROM `swd` ) SELECT * FROM `w` ORDER BY ?
+SELECT SUM(v) FROM t	3afd57adb58fe8c0eb14d57428ecdc8b5be83d510cdcf6f3028ff0a991e0cc5a	SELECT SUM ( `v` ) FROM `t`
+INSERT INTO u VALUES (2, 200)	fa0dbd6eabd1e9b1c7eaf601f9da41f21a71527458572b97d51f239e44b43044	INSERT INTO `u` VALUES (...)
+CREATE TABLE ct (x INTEGER)	187eb6a85757ba8fda3eceea7fcf0474b3ba9d1bfdc5192041a474aec823459d	CREATE TABLE `ct` ( `x` INTEGER )
+INSERT INTO to_delete VALUES (1, 'A'), (2, 'B'), (3, 'A'), (4, 'C')	dee8244d952dd657098c95a4c3afc660204d841cd3a97f49343b895f2a5b55cc	INSERT INTO `to_delete` VALUES (...) /* , ... */
+CREATE PROCEDURE ok1() SELECT 1	9eb7f3674d838e971fd2fed71ff9ca879c38ba3c22b52017265d41192a977af7	CREATE PROCEDURE `ok1` ( ) SELECT ?
+INSERT INTO docs VALUES (2, 'blocked')	ccc41ec256014660c1f0674ba89fb60b9c01161922a02929567b6ffa9762bfc6	INSERT INTO `docs` VALUES (...)
+CREATE TABLE u (s VARCHAR(20) COLLATE utf8mb4_unicode_ci, UNIQUE KEY k(s(1)))	8e482c956ecbe5c0124bad8ce3efba32551cb4debd5832c039770546d3de0e6f	CREATE TABLE `u` ( `s` VARCHARACTER (?) COLLATE `utf8mb4_unicode_ci` , UNIQUE KEY `k` ( `s` (?) ) )
+INSERT INTO autoinc_test (name) VALUES ('after_explicit')	03d40ea20a085ff376db43accb3d8ce4bafa359f910053001695dd78d5b35ba0	INSERT INTO `autoinc_test` ( NAME ) VALUES (?)
+INSERT INTO mv VALUES (40, 'x'), (2, 'z')	48eb4e104dd78334f3b475ac8ae3fb64b0d8beb1b0b513aab16d0a1cf36c7e58	INSERT INTO `mv` VALUES (...) /* , ... */
+SELECT * FROM test LIMIT 2	8ab0012baf3e1364f13791150e23198d9fd9d7a97328e2eeeaefa19a5231c6f6	SELECT * FROM `test` LIMIT ?
+INSERT INTO t0 (k) SELECT a FROM t1 ON DUPLICATE KEY UPDATE n = b	a8b03e0e0ae79933e58832db491813f502f8c90cee642b19a4793f6b822e4049	INSERT INTO `t0` ( `k` ) SELECT `a` FROM `t1` ON DUPLICATE KEY UPDATE `n` = `b`
+INSERT INTO u VALUES (1,100)	fa0dbd6eabd1e9b1c7eaf601f9da41f21a71527458572b97d51f239e44b43044	INSERT INTO `u` VALUES (...)
+INSERT INTO cascade_txn_upd_child VALUES (1, 'A')	e07721c5c9c1365863646321e11ce5a5d45c4b178ef5e38e2a8c69047c5e7d77	INSERT INTO `cascade_txn_upd_child` VALUES (...)
+SELECT JSON_ARRAY(x, y), JSON_ARRAY((SELECT tb FROM jb)) FROM (SELECT f x, bl y FROM jb) t	17dee71ad6f0988910c92c7412282ca218d6417124ddd6c2eba80df19ca94f2d	SELECT `JSON_ARRAY` ( `x` , `y` ) , `JSON_ARRAY` ( ( SELECT `tb` FROM `jb` ) ) FROM ( SELECT `f` `x` , `bl` `y` FROM `jb` ) `t`
+SELECT @@version_comment LIMIT 1	44e35cee979ba420eb49a8471f852bbe15b403c89742704817dfbaace0d99dbb	SELECT @@`version_comment` LIMIT ?
+CREATE TABLE t2 (x INT)	942e0d69a5feefdfad4217b01052cab4b967bdd832ab2778236f4fbe85c3ead7	CREATE TABLE `t2` ( `x` INTEGER )
+SELECT y FROM ua RIGHT JOIN ub USING (id) WHERE EXISTS (SELECT 1 FROM uc WHERE (SELECT id) = 4) ORDER BY y	c4345e89435663e36359914d725689218883638a3f2f981e468484503efa70f1	SELECT `y` FROM `ua` RIGHT JOIN `ub` USING ( `id` ) WHERE EXISTS ( SELECT ? FROM `uc` WHERE ( SELECT `id` ) = ? ) ORDER BY `y`
+CREATE PROCEDURE addd(i INT) BEGIN INSERT INTO doc VALUES (i, 'from proc'); END	99919e8f05fa41e159adeb067d0b6ae09db4c5736c4c42d0690c2f73ec942378	CREATE PROCEDURE `addd` ( `i` INTEGER ) BEGIN INSERT INTO `doc` VALUES ( `i` , ? ) ; END
+SELECT id FROM t WHERE g = 6 OR id = 2 OR id IN (10, 2)	d6474e7cfea31166856a7fd700876dc353ad19308308eb9e4b486695f5257016	SELECT `id` FROM `t` WHERE `g` = ? OR `id` = ? OR `id` IN (...)
+INSERT INTO t VALUES (1,10),(2,20)	2989a8c534d81d7afded77b00ca35f64210dc7e72832388af07f3211f27b06a7	INSERT INTO `t` VALUES (...) /* , ... */
+DELETE FROM t WHERE id IN (0, 2)	1fe00c5463e95bae385d3ecbb371e2514be38a829f73f5be2ba02ff8a6d7acff	DELETE FROM `t` WHERE `id` IN (...)
+ALTER TABLE g MODIFY s VARCHAR(10) COLLATE utf8mb4_general_ci	ca59369361ddc5ed17853d616554a585ce762195af2bb78c888581e323ebc68d	ALTER TABLE `g` MODIFY `s` VARCHARACTER (?) COLLATE `utf8mb4_general_ci`
+SELECT AVG(d) FROM sdt GROUP BY id UNION ALL SELECT 'B'	d41e15ba16c05ad750ccd682990283b3ade3b648eacc2c673030e0656a29dc84	SELECT AVG ( `d` ) FROM `sdt` GROUP BY `id` UNION ALL SELECT ?
+SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_NAME = 'acct'	35776ed16d670a31d863419734db47b6d6236b05bf0874579cb8546680218114	SELECT `TABLE_COMMENT` FROM `information_schema` . `TABLES` WHERE TABLE_NAME = ?
+SELECT * FROM nv12	4b39eeff46048e08345459e2e600af45d7f1dde7ca338b22dd7c72aae5b4e42d	SELECT * FROM `nv12`
+SELECT REGEXP_LIKE('a', 'a{x')	580ac345e221c12aedbe5b60c899ab315eaf82518865afb87477b098987b2e10	SELECT `REGEXP_LIKE` (...)
+SELECT JSON_VALUE('{"a":"abc"}', '$.a' RETURNING SIGNED)	79dec24dddbe8c9b849ba53a08146c80926a2db2d577cdae5e2ff393615a8ee7	SELECT JSON_VALUE ( ?, ... RETURNING SIGNED )
+SET innodb_lock_wait_timeout = 1	e1e525d2da599629e810d030d08b79b359faee21c938bcfbbb007575a9a1ea86	SET `innodb_lock_wait_timeout` = ?
+SELECT a.w AS v FROM dw a JOIN dm b ON a.id = b.id ORDER BY v	f20f2385d3214c1fdcda399a83712ce04136c3623d56ce818737f9ab67ac95cf	SELECT `a` . `w` AS `v` FROM `dw` `a` JOIN `dm` `b` ON `a` . `id` = `b` . `id` ORDER BY `v`
+SELECT COUNT(v) FROM agg	3bcbc1ec7cafc8a8e56e2306aac264f8bf292d3873919928f3609876c219fa0c	SELECT COUNT ( `v` ) FROM `agg`
+UPDATE t SET v = 24 WHERE id = 2	6b76f11662d1fe1f1e432d4364b5ce54b91f6465212b7d1f60fcc20727438415	UPDATE `t` SET `v` = ? WHERE `id` = ?
+SELECT (SELECT id, SUM(v) OVER (PARTITION BY id) FROM nwa JOIN nwb USING (id) JOIN nwc ON nwc.id = nwa.id LIMIT 1) AS s	32afd919b7b9c0c4d01661f4090855bc395bbe9f06148c6b3f9f79dc20f8a88e	SELECT ( SELECT `id` , SUM ( `v` ) OVER ( PARTITION BY `id` ) FROM `nwa` JOIN `nwb` USING ( `id` ) JOIN `nwc` ON `nwc` . `id` = `nwa` . `id` LIMIT ? ) AS `s`
+CREATE VIEW gv AS SELECT a FROM g1	52995e9b927b714d192aac1b8b6553b0603107db7ebd730a35d61bf433f9264a	CREATE VIEW `gv` AS SELECT `a` FROM `g1`
+INSERT INTO k VALUES (100, 50)	f5b8e244be5e62e9ba378538be093dea8b0424841359f9db082c40150a4735e9	INSERT INTO `k` VALUES (...)
+SELECT * FROM t1 WHERE 1 = RANK() OVER (ORDER BY a)	5e3084e210dbc49049201457d5c7e2202fc585375f8e10bacf5283cca7cfc1b9	SELECT * FROM `t1` WHERE ? = RANK ( ) OVER ( ORDER BY `a` )
+UPDATE t SET v = 0 WHERE id = 1	6b76f11662d1fe1f1e432d4364b5ce54b91f6465212b7d1f60fcc20727438415	UPDATE `t` SET `v` = ? WHERE `id` = ?
+SELECT id, v FROM tn ORDER BY v LIMIT 9000	a65b3b8c56ba087528a76361eb7dee49f203681d746b7f78b208e7eed846f00b	SELECT `id` , `v` FROM `tn` ORDER BY `v` LIMIT ?
+SELECT SUM(f) FROM iq WHERE a IN (3, 2) OR a = 1 AND b = 2	d53b853a61cdd51541d0ba92438b63c01ebb898a6f0e5abaa618158c3f1cc36c	SELECT SUM ( `f` ) FROM `iq` WHERE `a` IN (...) OR `a` = ? AND `b` = ?
+DELETE FROM t WHERE id IN (4, 7, 100)	1fe00c5463e95bae385d3ecbb371e2514be38a829f73f5be2ba02ff8a6d7acff	DELETE FROM `t` WHERE `id` IN (...)
+INSERT INTO s VALUES ('b', 1), ('f', 2)	f1025a4ef6246e2683dff8bbf522b7e97f993b1d21959f17b3c144ab8a11fa06	INSERT INTO `s` VALUES (...) /* , ... */
+SELECT id FROM t WHERE s = 'qrs-2'	b1d9348d050a389c910f55f9466cda5cd2ab281fbb9c05cc2e23ea6e8099a639	SELECT `id` FROM `t` WHERE `s` = ?
+CREATE PROCEDURE qp(`x` INT) SELECT `x`	f7390155696bc7be731421be9851453f2e1ac0bef72bd80eb3dd361fc6cbb191	CREATE PROCEDURE `qp` ( `x` INTEGER ) SELECT `x`
+UPDATE c SET amt = amt + 0.000000000000000001 WHERE id = 1	802a45000ef41aec4b7fbebae4287a21a1eac73afa7274ee6a5bb47f1462b6d8	UPDATE `c` SET `amt` = `amt` + ? WHERE `id` = ?
+CREATE TABLE ctl3 (a ENUM('a', 'A') COLLATE utf8mb4_bin, b ENUM('Ä', 'ä'), d ENUM('é', 'e'))	2e5b91c05bdf71308c776b07bb711fda9e2cdedc4c5ac783371a48e17c04c40c	CREATE TABLE `ctl3` ( `a` ENUM (...) COLLATE `utf8mb4_bin` , `b` ENUM (...) , `d` ENUM (...) )
+SELECT t.*, m.label FROM t JOIN m ON t.id=m.tid ORDER BY t.id	fd0c2126896a6cf10231b6d5de25987f7e1a65784180baf2e6bf4977b3f3c76c	SELECT `t` . * , `m` . `label` FROM `t` JOIN `m` ON `t` . `id` = `m` . `tid` ORDER BY `t` . `id`
+UPDATE t SET a = a + 100 LIMIT 2	80584444fb4d9c89281a99030394ab2edd704492868716f2735e2c6c610934fd	UPDATE `t` SET `a` = `a` + ? LIMIT ?
+SHOW FULL TABLES WHERE Table_type = 'VIEW'	cb4d97956323183b5f23d425aa20ac58963a012626016ebc195b26ad2cfc31ad	SHOW FULL TABLES WHERE `Table_type` = ?
+INSERT INTO pq VALUES (1, 1, 'x', 10), (2, 2, 'y', 20), (3, 3, 'z', 30)	c379f92474a675a05a2c0efa830e66d998259b9751a88dac799e754806279767	INSERT INTO `pq` VALUES (...) /* , ... */
+SELECT BIN('1e2'), OCT('1e2'), BIN('+7'), CONV('+7', 10, 2), BIN('-'), CONV('-', 10, 2)	c5a03c2ef99f76c830ddea6ecbe74351c86642e381af0451b0974765a8592417	SELECT `BIN` (?) , `OCT` (?) , `BIN` (?) , `CONV` (...) , `BIN` (?) , `CONV` (...)
+SELECT (SELECT SUM(v) OVER (PARTITION BY nwa.id) FROM nwa JOIN nwb USING (id) JOIN nwc ON nwc.id = nwa.id ORDER BY 1 LIMIT 1) AS s FROM nwa o	f3b40bca6a8f409c7638007d07ff3d58cde76a6abb671e2cf3ff89e6fe85aba0	SELECT ( SELECT SUM ( `v` ) OVER ( PARTITION BY `nwa` . `id` ) FROM `nwa` JOIN `nwb` USING ( `id` ) JOIN `nwc` ON `nwc` . `id` = `nwa` . `id` ORDER BY ? LIMIT ? ) AS `s` FROM `nwa` `o`
+SELECT CAST('1.5' AS DECIMAL(5,2)) FROM f	c59af76bbdbd5b3a36eaa36507a62028c21516327a541e90a1e9ce88d79dfadc	SELECT CAST ( ? AS DECIMAL (...) ) FROM `f`
+CREATE TRIGGER tr BEFORE INSERT ON ok1 FOR EACH ROW SET @x = 1	c943d09cd7a9ea5b1e1ae0ea8d3821aa619a0991b0f2c09748cb8ce5dd130e17	CREATE TRIGGER `tr` BEFORE INSERT ON `ok1` FOR EACH ROW SET @? = ?
+CREATE VIEW obview AS SELECT id FROM ob	07089be4d89e13cc8e45183695c03b71871b18995cb29e78a8a73cbc990a75ab	CREATE VIEW `obview` AS SELECT `id` FROM `ob`
+SELECT id, c, g, v FROM y3 ORDER BY id	85edbe8aa169938f56c3c67fce2a174dbc9e96987f26ca42706b8999af9f7e50	SELECT `id` , `c` , `g` , `v` FROM `y3` ORDER BY `id`
+SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_NAME = 'ob' ORDER BY INDEX_NAME	a94677fe66b7a323a603ae67ad2229a9ec9b30de2506a142538c02f34592b5eb	SELECT `INDEX_NAME` FROM `information_schema` . `STATISTICS` WHERE TABLE_NAME = ? ORDER BY `INDEX_NAME`
+SELECT VARIABLE_VALUE FROM performance_schema.global_variables WHERE VARIABLE_NAME = 'transaction_isolation'	6d734bf2fb02ac1b3fea9357a3cf2348c0b5176050143efdc5ca7f2c3ea2300a	SELECT `VARIABLE_VALUE` FROM `performance_schema` . `global_variables` WHERE `VARIABLE_NAME` = ?
+INSERT INTO acct VALUES (4, 40)	00f6a4e5d6506f90647ec667264b5cd6338da1637cdc47de6264703d582692f8	INSERT INTO `acct` VALUES (...)
+CREATE TABLE p1 (a INT, b INT)	e35b845b4327c4e8ad6a7502b65e3b4a0b06131d8743272d20f79959c4b16470	CREATE TABLE `p1` ( `a` INTEGER , `b` INTEGER )
+SELECT b FROM t WHERE a = 1 AND b = 1.8	1c6fd5ccb1956bd030a679beca760caa2a37fa28df961acdef68cae8a10c4480	SELECT `b` FROM `t` WHERE `a` = ? AND `b` = ?
+SELECT a.id, a.v, SUM(a.v) OVER () FROM a JOIN b ON a.id=b.id	558653bd6f8843cf4333c42d989f4de420856897116a734b3b86fc922cbcc4da	SELECT `a` . `id` , `a` . `v` , SUM ( `a` . `v` ) OVER ( ) FROM `a` JOIN `b` ON `a` . `id` = `b` . `id`
+SELECT SUM(s), AVG(s), COUNT(s) FROM v	2ebb35a08e65d98e8a87e0f4375fab15e254c58581358dc7e10b02ac83e3fcbf	SELECT SUM ( `s` ) , AVG ( `s` ) , COUNT ( `s` ) FROM `v`
+SELECT gqo.v AS w, gqo.w AS v FROM gqo GROUP BY gqo.v, gqo.w ORDER BY gqo.w	fe64fa7bb8aaca4b6c08195cad9d64fcb2859016359c5662904da3939d83c246	SELECT `gqo` . `v` AS `w` , `gqo` . `w` AS `v` FROM `gqo` GROUP BY `gqo` . `v` , `gqo` . `w` ORDER BY `gqo` . `w`
+UPDATE dm SET p = 19.99, tot = 59.97 WHERE id = 1	3f3e5575b819cdbe130dc69ab5471f39341bf8f901052eec525e5c40df984148	UPDATE `dm` SET `p` = ? , `tot` = ? WHERE `id` = ?
+CREATE TABLE t1 (id INTEGER PRIMARY KEY, content TEXT)	aab5f774c7f6db26084f87e8a68922c4a00e821f037fe4262d74750b2aabec8e	CREATE TABLE `t1` ( `id` INTEGER PRIMARY KEY , `content` TEXT )
+SELECT a, z FROM (t1, t2) JOIN (t3, t4) ON (a < z AND c < c3) ORDER BY 1, 2	487ad82d671c97d5c83485fcd53d556c773f15539bfeab01f7883b20accea536	SELECT `a` , `z` FROM ( `t1` , `t2` ) JOIN ( `t3` , `t4` ) ON ( `a` < `z` AND `c` < `c3` ) ORDER BY ?, ...
+SELECT * FROM se WHERE a IN (SELECT DISTINCT a FROM se ORDER BY b) ORDER BY b	321d06af0890a006ce115783018ec58edbfbcd8ef937573963997de2add77d15	SELECT * FROM `se` WHERE `a` IN ( SELECT DISTINCTROW `a` FROM `se` ORDER BY `b` ) ORDER BY `b`
+SELECT COUNT(*) FROM io WHERE oid = 7	493dad50616245757a4c7adbd6d70edec8922826369ec09e896193422a52922b	SELECT COUNT ( * ) FROM IO WHERE `oid` = ?
+CREATE TRIGGER b BEFORE INSERT ON t1 FOR EACH ROW SET @x = CONCAT(IFNULL(@x, ''), 'b')	96866b44543518d94fb7325839d2e84a1f6692a83e0ffc2cd553ca327131e050	CREATE TRIGGER `b` BEFORE INSERT ON `t1` FOR EACH ROW SET @? = `CONCAT` ( `IFNULL` ( @?, ... ) , ? )
+UPDATE w SET y = s + 1	2b097872e0fa6726789960fadf5dc187029a55f6e87ba30df6fb82a8aed20d33	UPDATE `w` SET `y` = `s` + ?
+DROP VIEW IF EXISTS vw	e22695227b18d24bb8e3654040f1d1cf96f8912e382d4e011b9e8b8ac942fa2d	DROP VIEW IF EXISTS `vw`
+SELECT d FROM dd UNION SELECT d + INTERVAL 1 DAY FROM dd	85e2068cb06ddc46b70abb45e5f805b03e5252b4a58464ba631f42915de67685	SELECT `d` FROM `dd` UNION SELECT `d` + INTERVAL ? SQL_TSI_DAY FROM `dd`
+ALTER TABLE v ALTER INDEX ik VISIBLE	36d8a1cc6ceec8953f2a215f1e3dd59fec4d1c854b935bdcde355354fa7e88e4	ALTER TABLE `v` ALTER INDEX `ik` VISIBLE
+ALTER TABLE ch DROP INDEX kb, ADD COLUMN f INT AS (id * 2) FIRST, RENAME COLUMN b TO x	c62ea8a84f2edf6edcd17c2fccc17a5cffaf8ac07829c3ed2170f549ab0b35d3	ALTER TABLE `ch` DROP INDEX `kb` , ADD COLUMN `f` INTEGER AS ( `id` * ? ) FIRST , RENAME COLUMN `b` TO `x`
+SELECT 1 AS n UNION ALL SELECT 2 EXCEPT SELECT 2	9e2fb265e7c435df4a2f1076c4fb737c4367ccaae51ff4e570f4f23c59950d26	SELECT ? AS `n` UNION ALL SELECT ? EXCEPT SELECT ?
+CREATE PROCEDURE p1() SELECT 1	db6411910f5212a518423af2fa95cecdc9201b2f5714f83dafe5e7596b29bdc2	CREATE PROCEDURE `p1` ( ) SELECT ?
+CREATE TABLE jp_c (id INT PRIMARY KEY, aid INT, w INT, KEY (aid))	5fa4a1b6aed2a94e552ee16f1d0d6dd37b0b8e0f223a1b8d3decaf23837edf7c	CREATE TABLE `jp_c` ( `id` INTEGER PRIMARY KEY , `aid` INTEGER , `w` INTEGER , KEY ( `aid` ) )
+SELECT (SELECT (SELECT (SELECT qa.id) FROM (SELECT 6 AS j) qa) FROM (SELECT 5 AS id) qa) FROM qa ORDER BY 1	ef0ebbc1bfb50385b897a1af962d95bfe444e72ffba64c6080da855065219fc9	SELECT ( SELECT ( SELECT ( SELECT `qa` . `id` ) FROM ( SELECT ? AS `j` ) `qa` ) FROM ( SELECT ? AS `id` ) `qa` ) FROM `qa` ORDER BY ?
+SELECT NULLIF(CAST('1.5' AS CHAR(2)), INSERT(X'E282', 0, -1, 'a%c'))	1f1b69f6b4a4a925411669d9a02a8de753cc123dcb25cc55449fbc43557eedab	SELECT `NULLIF` ( CAST ( ? AS CHARACTER (?) ) , INSERT (...) )
+SET AUTOCOMMIT = 0	41eb3b98a0a8ca5242efb496b77bb03b31d873053653fed8bd7543d714afec7c	SET `AUTOCOMMIT` = ?
+CREATE TABLE f (id INT PRIMARY KEY, fruit VARCHAR(20)) COLLATE utf8mb4_unicode_ci	6bb692f9acf54178b85f6e9d74d0499be020dc394bcb19971937f889bd46e5af	CREATE TABLE `f` ( `id` INTEGER PRIMARY KEY , `fruit` VARCHARACTER (?) ) COLLATE `utf8mb4_unicode_ci`
+SELECT SUM(score) FROM durable	9970510213a4bcfe3c012e044c989e76db6aecda4e6821a5e4537a18d78f5ef6	SELECT SUM ( `score` ) FROM `durable`
+SHOW FULL TABLES LIKE 'x%'	0eb47a8c8a76b9fac40e2753f942b831c02260c4951b0cba7746abf5415d596b	SHOW FULL TABLES LIKE ?
+INSERT INTO `case` VALUES (1, 'a'), (2, 'b')	9803b62ee09f08891ec0f6830943b496a54bc936d6fbd22fcb3dcf9333cebc71	INSERT INTO `case` VALUES (...) /* , ... */
+SELECT v FROM t	92f5a5fe788e5085163db1d24e014fe1b2b2cbe624bd098df29caf7c4b03c319	SELECT `v` FROM `t`
+SET transaction_read_only = NULL	04196d5b4ebff94789d400e119fe5ac2ccebe38e98b4e31189f17537726bc7ac	SET `transaction_read_only` = ?
+SELECT GROUP_CONCAT(id, a, b) FROM g	278dcebafee06f811e53445298b901c59da861908327aaddabc43ab5fb981528	SELECT GROUP_CONCAT ( `id` , `a` , `b` ) FROM `g`
+ALTER TABLE ea EXCHANGE PARTITION p0 WITH TABLE eb WITHOUT VALIDATION	cec8b55582c913ce34cfa9c4bc81edd48bc094e16c4154de286892c368901891	ALTER TABLE `ea` EXCHANGE PARTITION `p0` WITH TABLE `eb` WITHOUT VALIDATION
+SET PASSWORD = 'Alice-New-456!' REPLACE 'Wrong-Old-Pass!'	7caf85466f09b05a44c66c57bad3fc654a565c1b05c68370c0dcb067c48f20b6	SET PASSWORD = ? REPLACE ?
+SELECT DATE_ADD(TIMESTAMP '2025-05-14 13:47:21', INTERVAL -(2) DAY) h	a4e0e86978af96dd13ed25f63472191f9b1b3a4c1555347ff0e15b0ab5af700a	SELECT DATE_ADD ( TIMESTAMP ? , INTERVAL - (?) SQL_TSI_DAY ) `h`
+INSERT INTO d2 VALUES (2), (3), (4)	fd374923c459d61026394b10bf0a65e2b5b7cb9b3934bc44eff7ec04d729244e	INSERT INTO `d2` VALUES (?) /* , ... */
+SELECT LENGTH(RANDOM_BYTES(16))	0d2314d3eb0da11245553108f0272dffc06c4f9c7764a6fcee5d3b702b45b4a5	SELECT `LENGTH` ( `RANDOM_BYTES` (?) )
+SELECT id, code, n, v FROM k ORDER BY id	b4b809348242a1e4cd94116c5edeb1cc1f45156ef0c38f9e33c4621ca32aeb55	SELECT `id` , CODE , `n` , `v` FROM `k` ORDER BY `id`
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE	496e810196374615213388b194546afd3c9c97286ee34943121543016f1304c8	SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
+SELECT name FROM session_view	46f12c87a70edef0058aa27eb39c887f7ac2e17fa97a5c4b363264273eb572a8	SELECT NAME FROM `session_view`
+SELECT COUNT(*) FROM nwa o WHERE NOT EXISTS (SELECT ROW_NUMBER() OVER () FROM nea)	0c5241b4a579b2db7edd82db52f8a3acbbd9483ac3ef8b7b4fd3238babbd567d	SELECT COUNT ( * ) FROM `nwa` `o` WHERE NOT EXISTS ( SELECT ROW_NUMBER ( ) OVER ( ) FROM `nea` )
+INSERT INTO t VALUES (0, 0)	6b51214653eeefc5f6b0fbd2c9f42075a1866d61c6347158314e885cae36eecb	INSERT INTO `t` VALUES (...)
+INSERT INTO ta VALUES (1, 5), (2, 6)	fc4c604fa433b558681afc996b3e4d4af6d79dfa7b3d2773e0c1e7e6a5bcca17	INSERT INTO `ta` VALUES (...) /* , ... */
+SELECT '💡' >= CAST('_' AS CHAR CHARACTER SET latin1)	b44d3479d06f3cc7db55f132d224b3bd8e5479329be27ef587f98fe55116364c	SELECT ? >= CAST ( ? AS CHARACTER CHARACTER SET `latin1` )
+DELETE FROM setdefault_old_parent WHERE id = 1	e83d129a56ae011ecdbb5fddefc90120e6162f05cae9d47572ca70aed7988449	DELETE FROM `setdefault_old_parent` WHERE `id` = ?
+INSERT INTO w1 VALUES (2, 7, 'b') ON DUPLICATE KEY UPDATE a = 'x'	cb55d25ca331ed52cfabd2ca5c4d7924643899027a36fe7595f0e4842549e65f	INSERT INTO `w1` VALUES (...) ON DUPLICATE KEY UPDATE `a` = ?
+SELECT COUNT(*) FROM (SELECT CAST(CONCAT('x', id) AS JSON) FROM d INTERSECT SELECT b FROM d) u	e2d251793f365737b0248e22b9420c3306bb9e0d0636598e5044e5f7fa64a043	SELECT COUNT ( * ) FROM ( SELECT CAST ( `CONCAT` ( ? , `id` ) AS JSON ) FROM `d` INTERSECT SELECT `b` FROM `d` ) `u`
+SELECT g, k FROM qd ORDER BY 1e0, k	c032a9009223e3fb6089b780593f7936fc94ee3ae37c6ee2e59e9154b7e6a7ed	SELECT `g` , `k` FROM `qd` ORDER BY ? , `k`
+CREATE TABLE b (i INT)	2c3e95f4aa7c9c0bc670c4bb32714c66a47ff0f8d81e9ffa47344b8905b79bed	CREATE TABLE `b` ( `i` INTEGER )
+INSERT INTO c VALUES (18, 2)	b8c5344fee1c04faebfbd762a09c1f05939861596516a3040db7bf41507226b8	INSERT INTO `c` VALUES (...)
+SELECT COUNT(*) FROM information_schema.KEYWORDS WHERE WORD IN ('SELECT', 'KEY') AND RESERVED = 1	886308a80dc54221b41643b4fd31b4982c5aa5c9a552ba4368ed9fda0504c5bd	SELECT COUNT ( * ) FROM `information_schema` . `KEYWORDS` WHERE `WORD` IN (...) AND `RESERVED` = ?
+SELECT id FROM n ORDER BY v	c384aaed291c97d52f5f8628967b1c933150a097b0bc8d1e1984e704b3988dc5	SELECT `id` FROM `n` ORDER BY `v`
+SELECT v FROM t	92f5a5fe788e5085163db1d24e014fe1b2b2cbe624bd098df29caf7c4b03c319	SELECT `v` FROM `t`
+CREATE TABLE docs (id INT PRIMARY KEY, owner TEXT, amount INT)	70dc561c58523717c1ba10a72733f0d7cb7c080745ee254c91f89238240e210b	CREATE TABLE `docs` ( `id` INTEGER PRIMARY KEY , OWNER TEXT , `amount` INTEGER )
+SELECT id FROM g WHERE s = 'A'	47683749cc281e98b6e27b32636e1569ef68b8e69028c96d1a8d15acf78a93ad	SELECT `id` FROM `g` WHERE `s` = ?
+INSERT INTO dst SELECT * FROM u	faf2ab9daef6bf0d57a0556e967da76c236e7a2d9a01079d52f0296985d31e7c	INSERT INTO `dst` SELECT * FROM `u`
+SELECT * FROM products WHERE price > ALL (SELECT min_price FROM price_thresholds)	81c254b7bd32d4dcf392f0e58bed1a7ae43b038e971ca1e18d39d7594e737820	SELECT * FROM `products` WHERE `price` > ALL ( SELECT `min_price` FROM `price_thresholds` )
+SELECT x.id, y.id FROM a x, a y WHERE x.x < y.x ORDER BY 1, 2	8d3ab7cc34d2f62dfb3824b68431b782fff0c76157f31d0c91ed7664ff319486	SELECT `x` . `id` , `y` . `id` FROM `a` `x` , `a` `y` WHERE `x` . `x` < `y` . `x` ORDER BY ?, ...
+SELECT SUM(x) OVER (PARTITION BY z ORDER BY x) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY 1	d4eabfd30c76d8d9662de61ee022dba5bf98ec30084ce253547dbd8caee9e914	SELECT SUM ( `x` ) OVER ( PARTITION BY `z` ORDER BY `x` ) AS `s` FROM `ta` JOIN `tb` USING ( `id` ) JOIN `tc` ON `tc` . `id` = `ta` . `id` ORDER BY ?
+SELECT FROM_UNIXTIME(1703980800.000), FROM_UNIXTIME(946728000.5), FROM_UNIXTIME(1703980800)	9be287d8e744853e8e11122f8e4f1f504852b77cb646c9fbc5d81adb50ffa26c	SELECT `FROM_UNIXTIME` (?) , `FROM_UNIXTIME` (?) , `FROM_UNIXTIME` (?)
+SELECT CONCAT(JSON_VALUE('{"a":0.1e1}', '$.a'), 'x')	dd2da93e5bc4e824f9076afb8094c6fd724329686677789e52e166e0664c16df	SELECT `CONCAT` ( JSON_VALUE (...) , ? )
+SELECT JSON_INSERT('[1,2,3]', '$[last]', 9), JSON_REPLACE('[1,2,3]', '$[last-1]', 9)	4bafbbb5750536b14df6e11745e07085d5fd98325ab26afe996e3b0d60e0c796	SELECT `JSON_INSERT` (...) , `JSON_REPLACE` (...)
+CREATE TABLE r1 (id INT PRIMARY KEY, a BIGINT, d DOUBLE)	84bde606b2d3eb8f6fd1eb34f548ac0bca785beb91f4073443d153895b31b3f1	CREATE TABLE `r1` ( `id` INTEGER PRIMARY KEY , `a` INT8 , `d` FLOAT8 )
+SET transaction_isolation = 4	57088c721e3dbfedc1807ac884df2cd9017147fe0f31b2898e0dd5e678ff9ecd	SET `transaction_isolation` = ?
+CREATE TABLE setnull_nn_upd_child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL, FOREIGN KEY (parent_id) REFERENCES setnull_nn_del_parent(id) ON UPDATE SET NULL)	4893b6855f415cf7e27220bf33530e82d08aae50eeae9c268259337f7ddc5c7b	CREATE TABLE `setnull_nn_upd_child` ( `id` INTEGER PRIMARY KEY , `parent_id` INTEGER NOT NULL , FOREIGN KEY ( `parent_id` ) REFERENCES `setnull_nn_del_parent` ( `id` ) ON UPDATE SET NULL )
+DELETE FROM complex_delete WHERE priority BETWEEN 2 AND 3	e48632f35062bb0e280500ad200ad1f5387566afed3ab13a177f97c3f6509ad9	DELETE FROM `complex_delete` WHERE `priority` BETWEEN ? AND ?
+INSERT INTO at1 VALUES (1, 'abcdefghij')	c9fbb7a6ee2edfcfbb3a39910398501b0923a7ff0f0ce8fd20dd883b7647c21b	INSERT INTO `at1` VALUES (...)
+SELECT parent_code FROM cascade_unique_stmt_child WHERE id = 1	0e221fb34419d5da61583675db4b491c9007061bd57c0254ca43480231ba0aeb	SELECT `parent_code` FROM `cascade_unique_stmt_child` WHERE `id` = ?
+DROP TABLE pt	a88aeaec41f760f7e6abe6ec39cdf8085470215065436ccb10766bc326ec1069	DROP TABLE `pt`
+CREATE TABLE scratch (id INTEGER PRIMARY KEY)	afe1b17528c87f42d19398dd9a17f2ab15a9740ee30853868787cfc19a463a15	CREATE TABLE `scratch` ( `id` INTEGER PRIMARY KEY )
+DROP TABLE h2	03fac950988924c65aec1097c56ab496f6dec4bbd66ce505a5650c3b6df370cc	DROP TABLE `h2`
+INSERT INTO cm VALUES (1, NULL), (2, 5), (3, NULL)	dc7756631f86decdffae4c97047f3441900dd24dbf4e2e55d1b00932d76b9a67	INSERT INTO `cm` VALUES (...) /* , ... */
+UPDATE update_check_docs SET owner = 'bob' WHERE id = 1	14d3502d80b92bc737adfc86d57cc5501a1d55b267d62ef96b790f9c726d13d5	UPDATE `update_check_docs` SET OWNER = ? WHERE `id` = ?
+INSERT INTO pb VALUES (1)	6f2908e30abedad63e262921cc5375fc742d5c2b3b01af5f0fffee03a00fdd52	INSERT INTO `pb` VALUES (?)
+ALTER TABLE old_table_name RENAME TO new_table_name	9873b26e32f83557a55cfc99a243311f7edde7345110b6ae6727905f5ec6dbf0	ALTER TABLE `old_table_name` RENAME TO `new_table_name`
+CREATE TABLE feed (id INT PRIMARY KEY, created_at DATETIME NOT NULL, body TEXT)	398974fe2a9aea97462cdea670e8139288c146fe9f708e32c6f7488d57b8eaa8	CREATE TABLE `feed` ( `id` INTEGER PRIMARY KEY , `created_at` DATETIME NOT NULL , `body` TEXT )
+SELECT COUNT(*) FROM dz	8ec959d03c81637bbfe82058e19d3c23b45603af946ed080337c5fc624c74bca	SELECT COUNT ( * ) FROM `dz`
+UPDATE t1 x SET a = 1 WHERE t1.a = 1	88595fb958f6f78c702896217c6e6fc0c46318dc6bc9559329518a7e00208102	UPDATE `t1` `x` SET `a` = ? WHERE `t1` . `a` = ?
+INSERT INTO ws SELECT 2, u - 1, 0 FROM ws	1be6155675a49710ecc7786be1d9c483bb2d6e3491c5ef0db2e90f8c68283525	INSERT INTO `ws` SELECT ? , `u` - ?, ... FROM `ws`
+UPDATE a, b SET a.v = 1 ORDER BY a.id	84e5723aeb546b8932930ef23f65a3e84b45d59837641ddbbf7d61c7fb4425aa	UPDATE `a` , `b` SET `a` . `v` = ? ORDER BY `a` . `id`
+SET SESSION default_collation_for_utf8mb4 = 'utf8mb4_bin'	048e22c39aed12ff39aaceaebee71d350c6d5dfe1a8cdd0f10ba6f1de4ceaca4	SET SESSION `default_collation_for_utf8mb4` = ?
+SELECT GREATEST(d, 20250101123000), GREATEST(d, 20250101) + 0, GREATEST(dt, 20250101), 0x41 - 1, b'1' - 2 FROM gd	ffcbe178f677a231fff78f61e2df95d3dbcfe5af0ebe8012553f56be982d1dec	SELECT `GREATEST` ( `d` , ? ) , `GREATEST` ( `d` , ? ) + ? , `GREATEST` ( `dt` , ? ) , ? - ?, ... - ? FROM `gd`
+ALTER TABLE q1 EXCHANGE PARTITION p1 WITH TABLE q1_x	d0805a14de2a77ca47a4c9f4b7bf655dd262062979feacd6f6612bbe1a237090	ALTER TABLE `q1` EXCHANGE PARTITION `p1` WITH TABLE `q1_x`
+SELECT v FROM lk WHERE id = 1 FOR UPDATE NOWAIT	82ab7b4a1d18caf4d1d3f0e4a76e11bd81f6668fa6f4a329cc7b33f42195e044	SELECT `v` FROM `lk` WHERE `id` = ? FOR UPDATE NOWAIT
+SET GLOBAL TRANSACTION READ WRITE	52b800142290f314b9b47b3d9e923de488fdb7f94df1a5a844afab0a3492d08c	SET GLOBAL TRANSACTION READ WRITE
+SELECT CAST(ROUND(amt, 2) AS CHAR), CAST(TRUNCATE(amt, 3) AS CHAR), FLOOR(amt), CEIL(amt) FROM c WHERE id = 2	b451fd19c48cc10a831c9e73112f6f822a6b5932af93a560fa475f30e11c4be5	SELECT CAST ( `ROUND` ( `amt` , ? ) AS CHARACTER ) , CAST ( TRUNCATE ( `amt` , ? ) AS CHARACTER ) , `FLOOR` ( `amt` ) , `CEIL` ( `amt` ) FROM `c` WHERE `id` = ?
+CREATE TABLE u1 (id INT PRIMARY KEY, v INT, UNIQUE KEY uv (v))	0984a5c09c3e0cde161aee38c6a3f50913a4934d1056babc1eb9e7ad69f17021	CREATE TABLE `u1` ( `id` INTEGER PRIMARY KEY , `v` INTEGER , UNIQUE KEY `uv` ( `v` ) )
+SELECT id FROM t3 WHERE d3 = 20240131.5	bc9856bd1b7f8ad27a3a0e4b624ece1edd437d922ce72cad3f9af3c954b0d901	SELECT `id` FROM `t3` WHERE `d3` = ?
+CREATE TABLE qd (i INT, d DATE)	36548030197aecd0053f10ec96351517b5bc9dd1819519e47fc0c833007f2bb2	CREATE TABLE `qd` ( `i` INTEGER , `d` DATE )
+SHOW TABLES	f5f9379fdd2f199049426ccb51bcabedfca9117cc96c58f51b155f7f2390450f	SHOW TABLES
+SELECT DISTINCT MONTH(d), MONTH(d) + 1, LENGTH(d), EXTRACT(YEAR FROM d) FROM ey	d5e2e8185c16b7c85be21230ce243c54c59875d1b8d1a3285d3a8e77c9acdf91	SELECT DISTINCTROW SQL_TSI_MONTH ( `d` ) , SQL_TSI_MONTH ( `d` ) + ? , `LENGTH` ( `d` ) , EXTRACT ( YEAR FROM `d` ) FROM `ey`
+SELECT ROUND(3.14159, 2)	06850edff21847aee5ab0add814e88d3c1d83fbb5ea8301cafd4e554237aca71	SELECT `ROUND` (...)
+CREATE TABLE un (b DECIMAL(8,2))	34120e781b345cdab64d8846f5e58647243a999109b86ab7fa371b8430169ca6	CREATE TABLE `un` ( `b` DECIMAL (...) )
+SELECT CAST(d AS YEAR) FROM cy	c4b79653bb27cf4b8539340398aa2afbed772dc0e0fe984be2dd4a88d1546907	SELECT CAST ( `d` AS YEAR ) FROM `cy`
+CREATE TABLE desctbl (id INTEGER PRIMARY KEY, name TEXT)	600cc75a300944ce53851dcd9abcf16fd30fbede9c91f1b3a0187a6cf3ed3c90	CREATE TABLE `desctbl` ( `id` INTEGER PRIMARY KEY , NAME TEXT )
+CREATE TABLE ord (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, cust_id INT UNSIGNED NOT NULL, total DECIMAL(10,2) NOT NULL, note TEXT)	0de980457e9de0d9d3862935fce8850304e87b53a63e97c6ee7b650075f0d131	CREATE TABLE `ord` ( `id` INT8 NOT NULL AUTO_INCREMENT PRIMARY KEY , `cust_id` INTEGER UNSIGNED NOT NULL , `total` DECIMAL (...) NOT NULL , `note` TEXT )
+INSERT INTO cascade_sp_upd_child VALUES (2, 'A')	75964aaaad3f9c6dd886623353061b23f183744f8d4c062ddfb7fe195ed51e07	INSERT INTO `cascade_sp_upd_child` VALUES (...)
+CREATE FUNCTION g4(p VARCHAR(2)) RETURNS VARCHAR(20) DETERMINISTIC RETURN CONCAT('[', p, ']')	9c7ef679bf6dd8be3184335c8b87c0b2e769d19d3cc3843ef1324afba4726552	CREATE FUNCTION `g4` ( `p` VARCHARACTER (?) ) RETURNS VARCHARACTER (?) DETERMINISTIC RETURN `CONCAT` ( ? , `p` , ? )
+SELECT b FROM t WHERE a = 1 ORDER BY b	e701c0023ec9563cda330bc182c1403fa2a028320ceed25295384c65b3c17c53	SELECT `b` FROM `t` WHERE `a` = ? ORDER BY `b`
+SELECT 18446744073709551615 AND 1, NOT 18446744073709551615, 18446744073709551615 XOR 1, CAST(-1 AS UNSIGNED) IS TRUE	34e951537ac31f54462330a39e350887793332723dfb8dfd14cb3894ed53467a	SELECT ? AND ? , NOT ?, ... XOR ? , CAST ( ? AS UNSIGNED ) IS TRUE
+SELECT EXP(18446744073709551615)	603d336d3a8361c86b95c235be3241d283797a19bda4cba31437b127a683835f	SELECT `EXP` (?)
+CREATE TABLE w (id INT PRIMARY KEY, s VARCHAR(20), UNIQUE KEY k (s(3)))	048b678335d4e8d3bcc371f7b0c400418b9c688eff2c611167e1172694d7a4ad	CREATE TABLE `w` ( `id` INTEGER PRIMARY KEY , `s` VARCHARACTER (?) , UNIQUE KEY `k` ( `s` (?) ) )
+SELECT LENGTH('')	20ff040cef1415fcb0f67b3dcc02f9ceb01bcc8d623d6cf89340f564276e2dbb	SELECT `LENGTH` (?)
+CREATE TABLE cache_test (id INTEGER PRIMARY KEY)	3544b4b7d5588590b7df288e5bb8a4a204a57d70837bcaf8e4f360f079d2b60b	CREATE TABLE `cache_test` ( `id` INTEGER PRIMARY KEY )
+SELECT -w, t.* FROM dwa t ORDER BY 3, 1	b3092298610dfe95f89e8b173bae4bdede5180508067f6e3b093b935f397c7ef	SELECT - `w` , `t` . * FROM `dwa` `t` ORDER BY ?, ...
+DELETE FROM a WHERE v = 'z'	23ebadbd53f4b213e089e7eb74a2c02f248af2338fb93e85aa9f8bf108f463c2	DELETE FROM `a` WHERE `v` = ?
+DELETE FROM dst WHERE id=1	9a8882aeb00c3146b891002bcb8142b292166a3c8ed63c2066e7bd35a581a1e6	DELETE FROM `dst` WHERE `id` = ?
+SELECT s.rep, r.team, DENSE_RANK() OVER (PARTITION BY r.team ORDER BY MAX(s.amt) DESC) d FROM s LEFT JOIN r ON r.rep = s.rep GROUP BY s.rep, r.team ORDER BY d, s.rep	d9678c9fc8112f11ee0b91639260a9dd3762ba560e2dfbcb1d154c3e0d4e0a58	SELECT `s` . `rep` , `r` . `team` , DENSE_RANK ( ) OVER ( PARTITION BY `r` . `team` ORDER BY MAX ( `s` . `amt` ) DESC ) `d` FROM `s` LEFT JOIN `r` ON `r` . `rep` = `s` . `rep` GROUP BY `s` . `rep` , `r` . `team` ORDER BY `d` , `s` . `rep`
+SELECT CAST(-1e20 AS UNSIGNED)	269ed95032088db06dab04d95127e8555e408f1f56d6be5682d17f9751f43112	SELECT CAST ( ? AS UNSIGNED )
+UPDATE t SET v = v + 100	3ce56d16ce31cbfe2b4643267be45a8608fb2d2ddf399509ccfc89fd6abd5c1d	UPDATE `t` SET `v` = `v` + ?
+INSERT INTO u VALUES ('ss')	b7d7262f7e59a66cdb4756703158a2771a7210023c267c1173d23c95d313ac04	INSERT INTO `u` VALUES (?)
+ALTER TABLE a ADD COLUMN z INT FIRST	6500c4d56c2573e5d11d628ca4edec210af890060b4d6d725a1bcb9c78f17e4f	ALTER TABLE `a` ADD COLUMN `z` INTEGER FIRST
+SELECT a FROM t1 ORDER BY a	ade1170384d1e1293475756c6f4d77cda43db3f64fc260e9d9023e887355cd0c	SELECT `a` FROM `t1` ORDER BY `a`
+CREATE TABLE audit (msg TEXT)	7dfe41ff941bcad3822c5a9206eeb4dc9656abec30dc2af53e8f620d6facf7ad	CREATE TABLE `audit` ( `msg` TEXT )
+SET sql_mode = 256	b3525166ca16b2a9a1b488462019f90d803e43c9b0ef5df31e81253d31aa5ab1	SET `sql_mode` = ?
+SELECT id, COUNT(*) FROM g4 GROUP BY id	92c80c4c1373ef715ad7f09e4510751868b8769e71117da38c410652b201a146	SELECT `id` , COUNT ( * ) FROM `g4` GROUP BY `id`
+SELECT FOUND_ROWS()	aa03c2037717e28d98980196814b2660db8c01aea7e0bd1d22848257c316403e	SELECT `FOUND_ROWS` ( )
+CREATE TABLE s (id INT PRIMARY KEY, e ENUM('a','b','c'), st SET('x','y'), v VARCHAR(20))	e432597032a0a5d547248365acd001bb62b2fa9e31122781d4ad3c45bdaa1c5f	CREATE TABLE `s` ( `id` INTEGER PRIMARY KEY , `e` ENUM (...) , `st` SET (...) , `v` VARCHARACTER (?) )
+SELECT m.id, r.id FROM m LEFT JOIN r ON r.k = m.k WHERE r.id IS NULL	a18c004339e6cbef105e30317824242e9d30818af4da3c1de5ef16f6cb89697c	SELECT `m` . `id` , `r` . `id` FROM `m` LEFT JOIN `r` ON `r` . `k` = `m` . `k` WHERE `r` . `id` IS NULL
+SELECT id FROM tc WHERE g IN ('9:00', '10:0:0') ORDER BY id	1662973c6b8b342193bb06b28f0088ca3ac0e208652dbc98a7fe8b5f28942c30	SELECT `id` FROM `tc` WHERE `g` IN (...) ORDER BY `id`
+SELECT DISTINCT g, h FROM ds	27df08b7ff927fee004688b33dc75e8a1c9aa4f5637833ba6114454d40a05986	SELECT DISTINCTROW `g` , `h` FROM `ds`
+SELECT entity_id, qid, recipients FROM v_subs ORDER BY entity_id	e586aac7968c8729c1d8e340e385e27f5dd09ab4c605534b1a3fe03d18798fc8	SELECT `entity_id` , `qid` , `recipients` FROM `v_subs` ORDER BY `entity_id`
+CREATE TABLE an_t2 (id INTEGER PRIMARY KEY, name TEXT, score REAL)	7015354ba7cb09db007436a8660f98af45d75a5147d43292517dea7a6bf6830f	CREATE TABLE `an_t2` ( `id` INTEGER PRIMARY KEY , NAME TEXT , `score` REAL )
+CREATE TABLE pe	f6eb5e53f0f338fd0fb67f1365b9fec40c2555b05986aeb4e43791b9d2b2409b	CREATE TABLE `pe`
+CREATE TABLE ws (id INT PRIMARY KEY, t DATETIME(3), f DOUBLE)	472f37ab0e651fdaeae1f62ee799b08ea63ed06d2a51e6a193039138a0d88867	CREATE TABLE `ws` ( `id` INTEGER PRIMARY KEY , `t` DATETIME (?) , `f` FLOAT8 )
+REPLACE INTO tg (id, a, b) VALUES (1, 1, 'rp')	3ec997e28527586b1e07fa20a2afd5c6958c391bf18752bef87984888de95b5a	REPLACE INTO `tg` ( `id` , `a` , `b` ) VALUES (...)
+UPDATE w1 x JOIN wu y ON x.id = y.tid SET x.a = y.id	61d9de8a9c73b712472e34357c05a04af6975dbdbbe150c40e7aadf1f195b14d	UPDATE `w1` `x` JOIN `wu` `y` ON `x` . `id` = `y` . `tid` SET `x` . `a` = `y` . `id`
+CREATE TABLE json_modify (id INTEGER PRIMARY KEY, data TEXT)	e20e24a12f6a19c373efe68078317d53b5f318f6239b91be7c48a83e9f3e76e3	CREATE TABLE `json_modify` ( `id` INTEGER PRIMARY KEY , DATA TEXT )
+SELECT * FROM test WHERE value > 500 ORDER BY id	0cf7a30ef0594662734c042d25fc0786552feba3935a0b7c68803260a5aacebe	SELECT * FROM `test` WHERE VALUE > ? ORDER BY `id`
+CREATE TABLE e2 (id INT PRIMARY KEY, e ENUM('a','b','c'), st SET('x','y'), y YEAR)	e219a6a080b3fb18138beec89fb6a35df5987484071da32970ea4c4eb5a0be7a	CREATE TABLE `e2` ( `id` INTEGER PRIMARY KEY , `e` ENUM (...) , `st` SET (...) , `y` YEAR )
+INSERT INTO ai (a) VALUES (8)	cad4a9ff5f89387e1b0b1ce34ced2d44d0bf91361365cca441e562a5973a973b	INSERT INTO `ai` ( `a` ) VALUES (?)
+SHOW CREATE TABLE lh	75175814854e5d01a7ab423174160694a5bef494dda8c230991711a6081de879	SHOW CREATE TABLE `lh`
+INSERT INTO drop_index_test VALUES (1, 'test@example.com', 'Test')	7b28c593e866177eab1a3fb260ae3a1dbf28feee447b259714d89cc44086cfa2	INSERT INTO `drop_index_test` VALUES (...)
+SELECT id, d FROM wu ORDER BY id	f41bbf7a0645b8561f79d4aa61c720ed6fdf8f95c0b07e75b9e5abd0935c4e6d	SELECT `id` , `d` FROM `wu` ORDER BY `id`
+INSERT INTO t VALUES (2, 0)	6b51214653eeefc5f6b0fbd2c9f42075a1866d61c6347158314e885cae36eecb	INSERT INTO `t` VALUES (...)
+SELECT COUNT(DISTINCT name) FROM (SELECT name FROM u) x	107d80d3a67a18be6330f4c64c3d4285e4931336c01cdf6550c2e8c10bbd8de3	SELECT COUNT ( DISTINCTROW NAME ) FROM ( SELECT NAME FROM `u` ) `x`
+CREATE TABLE u (id INT PRIMARY KEY, w INT)	a4ea85c014934a564112fee357e8b75ff13d8d5c69323390c744f72d7e06ff1b	CREATE TABLE `u` ( `id` INTEGER PRIMARY KEY , `w` INTEGER )
+CREATE VIEW v AS SELECT id, a, t FROM w	c83dc09796c65a47872ba35a10bee1be166541a387d03b6f24161dd29b84c7e4	CREATE VIEW `v` AS SELECT `id` , `a` , `t` FROM `w`
+CREATE TABLE test (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)	28033a53d6c0cd52f9c489e40e933b63622b84b76455afc3069f8010b33d3f73	CREATE TABLE `test` ( `id` INTEGER PRIMARY KEY , NAME TEXT , `age` INTEGER )
+SELECT id, CAST(amt AS CHAR), u FROM xd ORDER BY id	c7cb5f8e373df2b5164f85976b9be0fb6b7afc977b8cdc31cef83fa3cd4a1606	SELECT `id` , CAST ( `amt` AS CHARACTER ) , `u` FROM `xd` ORDER BY `id`
+CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)	dcd48435eb3ef821ca17bed9e5385babec30e77aa6222e032df7b0f26fca872c	CREATE TABLE `items` ( `id` INTEGER PRIMARY KEY , NAME TEXT )
+CREATE TABLE dst_empty AS SELECT id, data FROM src WHERE id = 2	e2ab3e82ac22eadc4b979a9c50e87cf4ef6c9b1e4eb92d6ca87d392c91c4386c	CREATE TABLE `dst_empty` AS SELECT `id` , DATA FROM `src` WHERE `id` = ?
+SELECT @@max_allowed_packet	654cb938be75d09b9982b0b17043805b7215b41ab87057468174727c2ded6d23	SELECT @@`max_allowed_packet`
+PREPARE ddl FROM @ddl	0f6eff6e8f1a8a6cec45269630ef3446b276a8ec36a9e21b2375334a90b1d63c	PREPARE `ddl` FROM @?
+SELECT s, k, COUNT(*) FROM fst GROUP BY s, k ORDER BY s DESC	617ac98739b49884bca718f5a68fa2a48e7e5b0a1c2b25e51420d6fbe5bbb92a	SELECT `s` , `k` , COUNT ( * ) FROM `fst` GROUP BY `s` , `k` ORDER BY `s` DESC
+SELECT d.* FROM dw d ORDER BY id, w	7cd149fc30b246774b574284aba0903971e8f86765ff0c02fbf6f9e4eb176714	SELECT `d` . * FROM `dw` `d` ORDER BY `id` , `w`
+SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'app'	b70a6695680a51022c0647213364562b3bda701dfd47e8d6338b1888d4b00fb3	SELECT COUNT ( * ) FROM `information_schema` . `tables` WHERE `table_schema` = ?
+CREATE TABLE public_notes (id INTEGER PRIMARY KEY, note TEXT)	06897643d5feb4273cf3957a1582c22206f0cbbb53ac4e361ba3ffd843383b9f	CREATE TABLE `public_notes` ( `id` INTEGER PRIMARY KEY , `note` TEXT )
+SELECT dt FROM swd INTERSECT SELECT ts FROM swd UNION SELECT c FROM swd	13c2df2acf0055d298e17890601d168c470ac4c99d93d13021212d3412014ae6	SELECT `dt` FROM `swd` INTERSECT SELECT `ts` FROM `swd` UNION SELECT `c` FROM `swd`
+SELECT -'x', -'3abc', -'2.5', - - '7', -'1e2x'	0707b77bbffa1b23509d221872b29a9c861edd07251210c1f58f9f12f0919833	SELECT - ? , - ? , - ? , - - ? , - ?
+SELECT id FROM u WHERE g = 4	538f50e8d1bdd16ef6229e61273cacea4e5f7ede37d5083d8766276afe1c2eac	SELECT `id` FROM `u` WHERE `g` = ?
+CREATE TABLE ai (id INT AUTO_INCREMENT PRIMARY KEY, w INT)	cad32aaf7388c5fce90dbcd8ad1c55680612cdad4248201487a6438b74404f6f	CREATE TABLE `ai` ( `id` INTEGER AUTO_INCREMENT PRIMARY KEY , `w` INTEGER )
+SELECT * FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY ta.id	38dea6f594e007b75567fbbb0dbb569dc27814fa906654321614d05a692b9f50	SELECT * FROM `ta` JOIN `tb` USING ( `id` ) JOIN `tc` ON `tc` . `id` = `ta` . `id` ORDER BY `ta` . `id`
+SELECT EVENT_NAME, EVENT_TYPE, STATUS FROM information_schema.EVENTS ORDER BY EVENT_NAME	e75694b1a41da0b7663548936657a221a3cacea549c3190ec8d42d6eaf064acb	SELECT `EVENT_NAME` , `EVENT_TYPE` , STATUS FROM `information_schema` . `EVENTS` ORDER BY `EVENT_NAME`
+SELECT a FROM hv HAVING hv.b > 5	ba4ed7423887dabc37d3734c27e36ba0229884b5a92c97922dccbd1fbe9e304f	SELECT `a` FROM `hv` HAVING `hv` . `b` > ?
+INSERT INTO p VALUES (1, 1, 1), (2, 2, 2)	682290958200bf57d311349f55c121c46c03e6f2cb724d0c335421f3eca466dc	INSERT INTO `p` VALUES (...) /* , ... */
+SELECT N'Cote d\'Ivoire', n'x'	efb26d6aca0766da4a6d37f3e3aa5332542ff42893ff98fbb393da4e8cbd6a10	SELECT ?, ...
+UPDATE t SET v = 25 WHERE id = 2	6b76f11662d1fe1f1e432d4364b5ce54b91f6465212b7d1f60fcc20727438415	UPDATE `t` SET `v` = ? WHERE `id` = ?
+SELECT id FROM (SELECT id, b FROM d ORDER BY b, id) t LIMIT 50 OFFSET 2000	03a5a43721492e5b7fd483ff1f7db2642602c1b0cb8d8f2838fca74e7f72ccda	SELECT `id` FROM ( SELECT `id` , `b` FROM `d` ORDER BY `b` , `id` ) `t` LIMIT ? OFFSET ?
+SELECT qa.id, (SELECT COUNT(*) FROM qa qa2 WHERE qa2.id = qa.id GROUP BY id) FROM qa ORDER BY 1	43c1e08eee1787d5c6a5f430836e68c09ef565a89f5746f39b9cc24edcdd7f11	SELECT `qa` . `id` , ( SELECT COUNT ( * ) FROM `qa` `qa2` WHERE `qa2` . `id` = `qa` . `id` GROUP BY `id` ) FROM `qa` ORDER BY ?
+SELECT * FROM ofx INTO OUTFILE '/tmp/cobalt_outfile_test.txt'	92111573eb7a14335b8a7311f147f5eec88ca4fd524ef16291da065070f7b9ad	SELECT * FROM `ofx` INTO OUTFILE ?
+CREATE PROCEDURE p2(IN x INT) UPDATE t SET v = v + x	e862ae431edf70b79260e9760d1b18ca420688170bfff77e4e41bc073fd044c2	CREATE PROCEDURE `p2` ( IN `x` INTEGER ) UPDATE `t` SET `v` = `v` + `x`
+SELECT POW(2, 64) & 1	c118dd34b54575f454f6ab7f9af8d62329392bea4f51aad1aa89db6b09e44a9b	SELECT `POW` (...) & ?
+SELECT id, x, c, b, a, e FROM rs	d8d37d7a3213e0fa83520525e903fea70ff481d761f5ba68c0b3c92fbbd0473f	SELECT `id` , `x` , `c` , `b` , `a` , `e` FROM `rs`
+SELECT y.* FROM (SELECT d.zz FROM dw d JOIN dx f USING (k)) e	6b8bbbfc3d317384f938181b76a61ddc171f640639cfb131dadd9d7fec471630	SELECT `y` . * FROM ( SELECT `d` . `zz` FROM `dw` `d` JOIN `dx` `f` USING ( `k` ) ) `e`
+SELECT COALESCE(i, s) FROM tb ORDER BY id	717aec51568a7047252aa5bfcd11612963e755aaf623b7eefaa7907aea1f7c11	SELECT COALESCE ( `i` , `s` ) FROM `tb` ORDER BY `id`
+CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(20), UNIQUE KEY u (s))	de938edb61c601d084abf90da0541d960a51087a4698b8144a5ce16ae705d747	CREATE TABLE `t` ( `id` INTEGER PRIMARY KEY , `s` VARCHARACTER (?) , UNIQUE KEY `u` ( `s` ) )
+SELECT VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_NAME = 'vs'	f4753447a74307b3fa51d10fa099c0aba5b02082baa9949a0758991e19217b20	SELECT `VIEW_DEFINITION` FROM `information_schema` . `VIEWS` WHERE TABLE_NAME = ?
+SET session_track_gtids = 'xyz'	264e563f4d8d8e5b6b93a73592413ae273d42915e2bef59aeb73fe5cb9698e04	SET `session_track_gtids` = ?
+UPDATE conflict_test SET balance = balance - 10.0 WHERE id = 1	bac0ba3c3d6d5759d8fc4a33d6a3882276e4a5b0349f17dfeb27bc3b8e5504e5	UPDATE `conflict_test` SET `balance` = `balance` - ? WHERE `id` = ?
+INSERT INTO tx VALUES (1), (2)	81350ddc02d2157f90a5413173ed7039ad1014ebcc0cd6acbc32213840d09d6c	INSERT INTO `tx` VALUES (?) /* , ... */
+SELECT AVG(d) FROM dd	866bdcf33bac81f2eba9a641099333f98da7cf427ebdc787e6b82bd8370bb9f2	SELECT AVG ( `d` ) FROM `dd`
+ALTER TABLE f4 ADD FOREIGN KEY (c) REFERENCES fp (id) ON DELETE SET NULL	3aa7bbb2fd35873811df9d783b454d313da61de5e2858014e3759ad6f709122b	ALTER TABLE `f4` ADD FOREIGN KEY ( `c` ) REFERENCES `fp` ( `id` ) ON DELETE SET NULL
+SHOW FIELDS FROM v	24390dcca5c7775af340774c2ee2e33bde16a70419767a5128d7b56fc50b2608	SHOW FIELDS FROM `v`
+SELECT id, x+y as total FROM expr_order ORDER BY total	214175b2a3738b15566157fde89732418d770e2028164f856bba2562211d3ad6	SELECT `id` , `x` + `y` AS `total` FROM `expr_order` ORDER BY `total`
+SELECT ccode FROM cascade_chain_grandchild WHERE id = 100	3f8c45a245189e381a733d078bf6dadf546b1e25f7570c92b64f1d620d6c82e4	SELECT `ccode` FROM `cascade_chain_grandchild` WHERE `id` = ?
+SELECT d.w AS __orderby_1, v AS w FROM (SELECT id,v,w FROM dwa) d ORDER BY d.id, d.w	3f9966e69c5cb2c0d592f25be9b5ff2c5feea0f86212f5480fe178c3006f8f54	SELECT `d` . `w` AS `__orderby_1` , `v` AS `w` FROM ( SELECT `id` , `v` , `w` FROM `dwa` ) `d` ORDER BY `d` . `id` , `d` . `w`
+SELECT HEX(SOUNDEX(UNHEX('abc'))), HEX(SOUNDEX(UNHEX('bc41')))	31dd1d04482345b1c68df4a43ce33de64474d6a935a14efc3aa4446a69b043d5	SELECT `HEX` ( `SOUNDEX` ( `UNHEX` (?) ) ) , `HEX` ( `SOUNDEX` ( `UNHEX` (?) ) )
+SELECT * FROM t WHERE id = 4 FOR SHARE	c26b762f5c5708268db7fc3ee187f62f1fcdb3270cb4738e04e99f87aca6751b	SELECT * FROM `t` WHERE `id` = ? FOR SHARE
+SELECT id FROM big UNION ALL SELECT id FROM other ORDER BY nosuch LIMIT 3	15f43cdf7d6526088163d4f406c3b2e277cc7da9f8dac01a9e99cde68f0256e9	SELECT `id` FROM `big` UNION ALL SELECT `id` FROM `other` ORDER BY `nosuch` LIMIT ?
+SELECT 1 FROM ua JOIN uc ON 1=1 JOIN ub USING (ID)	bacecc2ebfdad212c7058b725c48811af4771baf6fdbfa463d0c144f64198e3a	SELECT ? FROM `ua` JOIN `uc` ON ? = ? JOIN `ub` USING ( `ID` )
+SELECT id FROM bt WHERE ('2024-01-31' BETWEEN a AND 'abc') IS NOT NULL ORDER BY id	079b4e683d3f06fc4d1d35c0d42fbb9ecb66f32abd44e655f721b02fc5cb2720	SELECT `id` FROM `bt` WHERE ( ? BETWEEN `a` AND ? ) IS NOT NULL ORDER BY `id`
+WITH c(a, b) AS (SELECT 1) SELECT * FROM c	86d01ebef09a17bea8d05b4d96928eaefd86699718ba2680bdeade26ce5ab32c	WITH `c` ( `a` , `b` ) AS ( SELECT ? ) SELECT * FROM `c`
+SELECT REGEXP_INSTR(REPEAT(0x61, NULL), 'a')	f0498ece74052ab0979dbef77bdd761cd62753a0a5df740ed46bfbd390449766	SELECT `REGEXP_INSTR` ( REPEAT (...) , ? )
+ALTER TABLE posts DROP FOREIGN KEY posts_ibfk_9	6d2436cbd724f69d12791b28e01df9f1d7ec0c3ae78b7f0214e2c52ef4c0e73c	ALTER TABLE `posts` DROP FOREIGN KEY `posts_ibfk_9`
+SELECT TRIM('  x  '), TRIM(LEADING 'x' FROM 'xxaxx'), TRIM(BOTH 'x' FROM 'xxaxx'), TRIM(TRAILING 'xy' FROM 'axyxy'), TRIM('a' FROM 'aba'), TRIM(LEADING FROM '  a ')	09792436780ad3197a80ba7a20174587bdc160041fb99779fc3da6800a920353	SELECT TRIM (?) , TRIM ( LEADING ? FROM ? ) , TRIM ( BOTH ? FROM ? ) , TRIM ( TRAILING ? FROM ? ) , TRIM ( ? FROM ? ) , TRIM ( LEADING FROM ? )
+SELECT city, COUNT(*) FROM r GROUP BY city WITH ROLLUP	d0441bc9aae31825b3a6f93edad680683cc6d4f0f4f1f6be3a9519789b4aafa4	SELECT `city` , COUNT ( * ) FROM `r` GROUP BY `city` WITH ROLLUP
+CREATE TABLE par (id INT PRIMARY KEY, u INT UNIQUE)	17d47d856bc1283d3c0bf74876199672f2d14f726538c8d41028dfac4babd89f	CREATE TABLE `par` ( `id` INTEGER PRIMARY KEY , `u` INTEGER UNIQUE )
+SELECT display_name FROM view_col_aliases WHERE person_id = 2	fd4a93970872eaae660b73fb96f0ca2e6b91068a544f8132da9bbc65e16411df	SELECT `display_name` FROM `view_col_aliases` WHERE `person_id` = ?
+PREPARE s4 FROM 'SELECT id FROM pa WHERE id IN (SELECT id FROM pb)'	48c77d36a0568d4cf885ebde006104bf920207c44ef2978a5cdd28122deacab2	PREPARE `s4` FROM ?
+INSERT INTO acc (id_profile, role) (SELECT id, "465" FROM pa WHERE id = 1)	db9e23a453f264f65336d504c5dac136e61908d7c59f18689a2f58d3e152860f	INSERT INTO `acc` ( `id_profile` , ROLE ) ( SELECT `id` , ? FROM `pa` WHERE `id` = ? )
+CREATE VIEW v1 AS SELECT a FROM t1	61872edc6c4edda6ecadec3f7e296d521d967292aaf883269de1cc3d71af06e7	CREATE VIEW `v1` AS SELECT `a` FROM `t1`
+INSERT INTO child_commit VALUES (1, 1), (2, 2)	b4c1e67478f66ee8f4f51467495f2aa0bf7863a4da6d892ec98d6b2ea599841d	INSERT INTO `child_commit` VALUES (...) /* , ... */
+INSERT INTO z3 (id) VALUES (1), (2)	f8ecb3601096669d9c653a9a34b99576f2ee650c232b6916086a1f6bcef45d18	INSERT INTO `z3` ( `id` ) VALUES (?) /* , ... */
+CREATE TABLE f5 (id INT PRIMARY KEY, c INT, CONSTRAINT fz FOREIGN KEY (c) REFERENCES fp (id) ON DELETE SET NULL)	6c614dd6ce3868e70c8a719707ebe26c21ac8130ac27e9b7e9b7f921fba3aa11	CREATE TABLE `f5` ( `id` INTEGER PRIMARY KEY , `c` INTEGER , CONSTRAINT `fz` FOREIGN KEY ( `c` ) REFERENCES `fp` ( `id` ) ON DELETE SET NULL )
+SET sql_select_limit = 2	dac8bab59a38a3cf205abe35a24eb74aad51201b4b6f05e6b41382c46c94e16c	SET `sql_select_limit` = ?
+SELECT w FROM u	56c45cf5bf77444690d8c8847e78f0c9ffa3ad4fe3c3495c60ecf50b78bafe49	SELECT `w` FROM `u`
+PREPARE c4 FROM 'SELECT id, SUM(v) OVER (PARTITION BY id) AS s FROM nwa ORDER BY id, v'	aeac1fa792bfcbc81c6670a55c1455b6974be6f0323c254f848349f6d82f0e94	PREPARE `c4` FROM ?
+SELECT CAST(-1.5 AS UNSIGNED)	269ed95032088db06dab04d95127e8555e408f1f56d6be5682d17f9751f43112	SELECT CAST ( ? AS UNSIGNED )
+UPDATE t SET v = 56 WHERE id = 2	6b76f11662d1fe1f1e432d4364b5ce54b91f6465212b7d1f60fcc20727438415	UPDATE `t` SET `v` = ? WHERE `id` = ?
+ALTER TABLE ak RENAME INDEX ka TO kq, ALTER INDEX kb INVISIBLE	49f9ef5791c37387f8582afec9d77588d2fa4a9659ace2712c5086e7f6907ec4	ALTER TABLE `ak` RENAME INDEX `ka` TO `kq` , ALTER INDEX `kb` INVISIBLE
+ALTER TABLE p DROP CONSTRAINT ux	f4dab581456d8bffbd4cbc5199b9140e831c894fa674b2be2906f2dc78b78336	ALTER TABLE `p` DROP CONSTRAINT `ux`
+SELECT id AS w FROM gqo GROUP BY gqo.id, gqo.w ORDER BY gqo.w DESC, gqo.id	c01e6eb05ec1f58a106cf5286a8f4c83cf03011e440884c399627de2ea6200fa	SELECT `id` AS `w` FROM `gqo` GROUP BY `gqo` . `id` , `gqo` . `w` ORDER BY `gqo` . `w` DESC , `gqo` . `id`
+SELECT b FROM stb UNION SELECT c FROM stb	57f46a0969dcdca4a46b39a2b7ae6870579f9f81eed58ae30fe5bf98b1034223	SELECT `b` FROM `stb` UNION SELECT `c` FROM `stb`
+SELECT CONCAT(d % b), CONCAT(d / 1), CONCAT(d + 1) FROM t1 WHERE id = 1	085e1dd20382018a95457e8d1c858012471be0d4d58c022f7a114c4fcf707192	SELECT `CONCAT` ( `d` % `b` ) , `CONCAT` ( `d` / ? ) , `CONCAT` ( `d` + ? ) FROM `t1` WHERE `id` = ?
+CREATE TABLE q1 (`order` INT, `my col` INT, `1abc` INT, `123` INT, `a"b` INT, x1 INT COMMENT 'it''s `q`', b INT AS (x1 + 1), CHECK (`x1` > 0), KEY kk (`order`))	31370a072e3518d287e0756180a16806742b7da0c3d08ae60886ae72f8ee81fe	CREATE TABLE `q1` ( `order` INTEGER , `my col` INTEGER , `1abc` INTEGER , `123` INTEGER , `a"b` INTEGER , `x1` INTEGER COMMENT ? , `b` INTEGER AS ( `x1` + ? ) , CHECK ( `x1` > ? ) , KEY `kk` ( `order` ) )
+INSERT INTO cv1 VALUES (17, 1, 'abcdef', 10), (18, 9, 'q', 11)	82985d4578a0e02028bfe6decb30db5ede6c296b7cf8f25b41533d7e681ac528	INSERT INTO `cv1` VALUES (...) /* , ... */
+SELECT (SELECT w) AS x, 1 AS w FROM big	eb9eb89dd01338f9cffd3a0af539e81fc08a5357b783672adf3f40f4a3d52c8c	SELECT ( SELECT `w` ) AS `x` , ? AS `w` FROM `big`
+SELECT 0x41 BETWEEN 1 AND 100, 0x41 BETWEEN 'A' AND 'B', 5 BETWEEN 0x01 AND 0x41, 'A' BETWEEN 0x41 AND 0x42	0a095f9d9fa36ab4ce0221ab57b51b026c5cf790e7adab04e46e4afccddc848f	SELECT ? BETWEEN ? AND ?, ... BETWEEN ? AND ?, ... BETWEEN ? AND ?, ... BETWEEN ? AND ?
+SELECT id FROM t WHERE s > 3 ORDER BY id	b773b497bfc08c875db2c827f43f641d9d6102c5df9e16d736caedb1c1635191	SELECT `id` FROM `t` WHERE `s` > ? ORDER BY `id`
+SHOW GLOBAL VARIABLES LIKE 'transaction_read_only'	1fe7aba925a48c9ab55b7b197d166da67a92d13a24185cf5d8e659052fc893d1	SHOW GLOBAL VARIABLES LIKE ?
+SELECT * FROM string_test WHERE description LIKE '%Software%'	286ba11cb2d64185746b1e6c64772b56963bef21652d6a01286f8d3332a2b490	SELECT * FROM `string_test` WHERE DESCRIPTION LIKE ?
+CREATE TABLE src (n INT)	c8bd1299949c22cfce0f4e958581e778548295a7c70676a4a09da68ac38bcac3	CREATE TABLE `src` ( `n` INTEGER )
+INSERT INTO orders VALUES (1), (2), (3), (4)	54e20c26e9b6dcee474f4765aa0b961cd59282c4e661eaa061849e838d9c19cd	INSERT INTO `orders` VALUES (?) /* , ... */
+SELECT * FROM (SELECT tm FROM stb WHERE id > 5 UNION SELECT f FROM stb) w	8619985cd8e5e5f58a970a6e70d17ecfb8e40ce69d16b84bf025cb120f2b8493	SELECT * FROM ( SELECT `tm` FROM `stb` WHERE `id` > ? UNION SELECT `f` FROM `stb` ) `w`
+SELECT v AS w, w AS v FROM gqo GROUP BY gqo.v, gqo.w ORDER BY gqo.w, gqo.v	937b570d9761d3a8eef0050619aaefd1158462a50916c3d0ca0f75b7d037e339	SELECT `v` AS `w` , `w` AS `v` FROM `gqo` GROUP BY `gqo` . `v` , `gqo` . `w` ORDER BY `gqo` . `w` , `gqo` . `v`
+SELECT REGEXP_INSTR('aaab', '(?>a+)b')	4b99c10097ca736c16a0d7d483d43fc87cb46eb6efbab06ec6df0302de3e7b58	SELECT `REGEXP_INSTR` (...)
+INSERT INTO io VALUES (6, 7, 6)	db7d9cf6fed66a6a4b78fbf8095c72999c01012a122c18569e55efa380d9b30f	INSERT INTO IO VALUES (...)
+SELECT SUM(x) OVER (ORDER BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id	322d5a13b774dbd081734c91db2c8d5ae7988c8ce3bf8aa830ab133a186f05af	SELECT SUM ( `x` ) OVER ( ORDER BY `id` ) AS `s` FROM `ta` JOIN `tb` USING ( `id` ) JOIN `tc` ON `tc` . `id` = `ta` . `id`
+SELECT @@max_execution_time, @@cte_max_recursion_depth	fef7fb1acb03461d104a1ef222d403e54b4c6f46b238b2d5372060d7c1d73769	SELECT @@`max_execution_time` , @@`cte_max_recursion_depth`
+DROP VIEW test_view	3f200be3f8da61ef531bdd26f664b6af6b7ae03bfd383c2f47be6e85e0731667	DROP VIEW `test_view`
+INSERT INTO t2 (b, a) VALUES (a + 100, 7)	5c626c723108793d60783e7da788ff6cebce6c4ae3c949809cc843f7ebf7a4fc	INSERT INTO `t2` ( `b` , `a` ) VALUES ( `a` + ?, ... )
+SELECT id FROM src	e59f80488b6ff70205f09d6e7bee2e27a5ddbc84282cb013e8ab954bdd225c9e	SELECT `id` FROM `src`
+SELECT JSON_OBJECT('d', d, 'dt', dt, 'ts', ts, 'tm', tm, 's', s) FROM t	ddb649cdb3188cca3646701a9934453361320acbceef3809c4064065205a3b61	SELECT `JSON_OBJECT` ( ? , `d` , ? , `dt` , ? , `ts` , ? , `tm` , ? , `s` ) FROM `t`
+CREATE TABLE live_t (id INT)	306bfdff29d2c9767033bb13f5a5853d4864158b4ac72db241b3f1981f1481a5	CREATE TABLE `live_t` ( `id` INTEGER )
+SELECT id FROM bb WHERE f ORDER BY id	3a3725d33b5ede1b3aeeb84ed9a64a2e24c55edd03cd337f9b3c3f42a1758240	SELECT `id` FROM `bb` WHERE `f` ORDER BY `id`
+CREATE TABLE sq (id INT PRIMARY KEY, a INT, KEY a (a))	c8ee2e16ec610583ffbd404f61f5668ff7b0ba72caf25ca9eba93e95cb8790d0	CREATE TABLE `sq` ( `id` INTEGER PRIMARY KEY , `a` INTEGER , KEY `a` ( `a` ) )
+CREATE TABLE q (a INT CHECK (a > 0), b INT, x VARCHAR(30), CONSTRAINT zz CHECK (b > 1), CONSTRAINT aa CHECK (b < 100), CONSTRAINT `Mm` CHECK (a <> 2), KEY kx (x(10)), KEY kxb (x(4), b DESC))	24b7cb57cd9b76fc77559952000bc6c0872dc4bdb5fcc74ff7f39dfdcab57fff	CREATE TABLE `q` ( `a` INTEGER CHECK ( `a` > ? ) , `b` INTEGER , `x` VARCHARACTER (?) , CONSTRAINT `zz` CHECK ( `b` > ? ) , CONSTRAINT `aa` CHECK ( `b` < ? ) , CONSTRAINT `Mm` CHECK ( `a` != ? ) , KEY `kx` ( `x` (?) ) , KEY `kxb` ( `x` (?) , `b` DESC ) )
+CREATE TABLE t2 (id INT PRIMARY KEY, d DATETIME, d3 DATETIME(3), ts TIMESTAMP(6) NULL, s VARCHAR(30))	9566e1ea5bb45b67a78070d20d7783427cd2bed230ca4947b5440f778f548264	CREATE TABLE `t2` ( `id` INTEGER PRIMARY KEY , `d` DATETIME , `d3` DATETIME (?) , `ts` TIMESTAMP (?) NULL , `s` VARCHARACTER (?) )
+CREATE TABLE ub (id INT, d DECIMAL(5,2), s VARCHAR(5))	89c2535db2b7bf715cf5123601110b450f5f07ca690b16fa95080bc0c5a50c4c	CREATE TABLE `ub` ( `id` INTEGER , `d` DECIMAL (...) , `s` VARCHARACTER (?) )
+PREPARE p FROM 'SELECT a FROM t1 WHERE a > ? ORDER BY a'	5860826b9278a79e27c57dab050a68b48e1f014328a3eab98ed53c7453c6ecb4	PREPARE `p` FROM ?
+CREATE TABLE t3 (x INT)	76850b1bd68d4caacede2e43ead8baec7334e857eb7b1ec79f1ea2e91157b89c	CREATE TABLE `t3` ( `x` INTEGER )
+CREATE PROCEDURE strict_mode_set_p() SET @inner_mode = @@SESSION.sql_mode	6afcf8a0d11dc780547fd43d35926be95da9d7dec22e5c454f4921ee8f8362eb	CREATE PROCEDURE `strict_mode_set_p` ( ) SET @? = @@SESSION . `sql_mode`
+SELECT v FROM kv WHERE id = 4	d2eefa8166e1999a6637bff370f069e004dbc61c34f30d957018a990c911996e	SELECT `v` FROM `kv` WHERE `id` = ?
+UPDATE t SET a = c + 1 WHERE a = 1 AND a = 2	a1e930a67af64947e20d08e2003c2633dbfdf5ca97df412b653c2ca90cff8e1d	UPDATE `t` SET `a` = `c` + ? WHERE `a` = ? AND `a` = ?
+CREATE TABLE m (id INT PRIMARY KEY, d DECIMAL(5,2), f FLOAT(6,2), w DECIMAL(4,1) DEFAULT 300, e ENUM('3','3.00'))	53a99e8c9cc6842c4fac694cf121f1ef8e382e35b3c9eb4b93c622522e8f1c7b	CREATE TABLE `m` ( `id` INTEGER PRIMARY KEY , `d` DECIMAL (...) , `f` FLOAT4 (...) , `w` DECIMAL (...) DEFAULT ? , `e` ENUM (...) )
+CREATE VIEW vok AS SELECT id FROM vb	dcc49200ad4f8aec89e4ca6d14a5fae59fa3ec05d125b044e4096bd18efb8e7f	CREATE VIEW `vok` AS SELECT `id` FROM `vb`
+INSERT INTO qr VALUES (1, 'row1')	a3136e443215a64f6b71f9fb58065915434808346f5125e477a61a6cef205464	INSERT INTO `qr` VALUES (...)
+SET transaction_isolation = 'READ-COMMITTED'	57088c721e3dbfedc1807ac884df2cd9017147fe0f31b2898e0dd5e678ff9ecd	SET `transaction_isolation` = ?
+SELECT YEAR('2024-01-01x'), DATE('2024-01-01 10:00x')	34c60e48bd5a9715095e87fd04758afd667af01f488acce91f460041f4b2138a	SELECT YEAR (?) , DATE (?)
+SELECT id FROM r WHERE s LIKE 'a\_b' ORDER BY id	63a82142c696a5a73f52b3c23baa2a1c846ab10c475668c61b8c9295c029b7e7	SELECT `id` FROM `r` WHERE `s` LIKE ? ORDER BY `id`
+SELECT REGEXP_SUBSTR('abc def ghi', '[a-z]+', 1, 2), REGEXP_SUBSTR('abc', 'x'), REGEXP_SUBSTR(NULL, 'a'), REGEXP_SUBSTR('ABC', 'b', 1, 1, 'i')	08d8722cbdf53d6ac9b7cb3ae56fb3942d9a5bb54f6c7ab0132851406856f8bb	SELECT `REGEXP_SUBSTR` (...) , `REGEXP_SUBSTR` (...) , `REGEXP_SUBSTR` (...) , `REGEXP_SUBSTR` (...)
+INSERT INTO cr (name, id_cms) VALUES ('LEGAL_NOTICE', 2), ('X', 2)	6ab3376964a7a3e0ffb60727da500817f4bcbf294c484960ba58505a2ae59bff	INSERT INTO `cr` ( NAME , `id_cms` ) VALUES (...) /* , ... */
+UPDATE c0 SET k = 2, j = 2 WHERE k = 1	d7ce5b2442cde43f03cbd978bfb3961bdffd4dcd59e997b4314eec7c83ee6dd0	UPDATE `c0` SET `k` = ? , `j` = ? WHERE `k` = ?
+SHOW CREATE TABLE o	4488fd9caf241849493a0d47994d3c14ab394a16dd0f23136f6d3a02d3f2f768	SHOW CREATE TABLE `o`
+WITH RECURSIVE r AS (SELECT 1 n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT * FROM r	1ae5e9f8c679e5cab4985a618ff2ffd9facbfb1eaca5f77fe3f81593ac132022	WITH RECURSIVE `r` AS ( SELECT ? `n` UNION ALL SELECT `n` + ? FROM `r` WHERE `n` < ? ) SELECT * FROM `r`
+ALTER DATABASE secret_db COLLATE utf8mb4_bin	a29229e560783289ddeea6834a4575ce7f7bd9034e2fb9db77a903c04d9d434e	ALTER SCHEMA `secret_db` COLLATE `utf8mb4_bin`
+SELECT id AS v, SUM(MAX(w)) OVER (ORDER BY id) AS r FROM dwa GROUP BY id ORDER BY id	03ec395fc9b9ed0fd3e46168f4f57fe3f210e9387bcd970a8a066d73a3e6e259	SELECT `id` AS `v` , SUM ( MAX ( `w` ) ) OVER ( ORDER BY `id` ) AS `r` FROM `dwa` GROUP BY `id` ORDER BY `id`
+CREATE TABLE kn (id INT, a INT)	19ea26e7bb8f536096dac06264d158d89c77b0b97fa062dcd1eea0ac61b934f6	CREATE TABLE `kn` ( `id` INTEGER , `a` INTEGER )
+SELECT k.CONSTRAINT_NAME, k.REFERENCED_TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_NAME = 'fb' AND k.REFERENCED_TABLE_NAME IS NOT NULL	f62ea51a8f2e6373a93c83ef0bfa4207e2fe77ab2aa20115d9cb0196debb1661	SELECT `k` . `CONSTRAINT_NAME` , `k` . `REFERENCED_TABLE_NAME` FROM `information_schema` . `KEY_COLUMN_USAGE` `k` WHERE `k` . `TABLE_NAME` = ? AND `k` . `REFERENCED_TABLE_NAME` IS NOT NULL
+SELECT id, data FROM spt ORDER BY id	484d0d200ba0147e81eb61fdd0ded9d60670c6d27c4e66efede647fde40e1b46	SELECT `id` , DATA FROM `spt` ORDER BY `id`
+CREATE TABLE qb (id INT PRIMARY KEY, y INT)	1a341fce58355ed38c74069aac6d2b3e3ee27312e0885810bb2f2fc743617041	CREATE TABLE `qb` ( `id` INTEGER PRIMARY KEY , `y` INTEGER )
+SELECT (SELECT qa.x FROM (SELECT 5 AS k) qa) FROM qa ORDER BY 1	0b23670a3a0abf8ebf3ffb281e570525d8907cda5ef05afc5380f1dbb5f7a89a	SELECT ( SELECT `qa` . `x` FROM ( SELECT ? AS `k` ) `qa` ) FROM `qa` ORDER BY ?
+UPDATE acct SET v = 1 WHERE id = 2	ed10c28fa0a0dfb5113b2feec1b82b684514f8ac3df1c1a0539ddc97a22cbc75	UPDATE `acct` SET `v` = ? WHERE `id` = ?
+SELECT 10 DIV 3 * 2	eb91e9e77c8405b57ecfb259a294bb5a2177f9eeb7ba4d489b90666a8c455700	SELECT ? DIV ? * ?
+INSERT INTO jw VALUES (1, 5), (2, 6), (3, 7), (4, 8)	74d9abd263a6dc222893cc325794ee72dc983abba926c4c52d8d3057a1106019	INSERT INTO `jw` VALUES (...) /* , ... */
+SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_NAME = 'ri' ORDER BY INDEX_NAME	a94677fe66b7a323a603ae67ad2229a9ec9b30de2506a142538c02f34592b5eb	SELECT `INDEX_NAME` FROM `information_schema` . `STATISTICS` WHERE TABLE_NAME = ? ORDER BY `INDEX_NAME`
+SHOW CREATE TABLE tz0	61d96ff3ff6d95bc4e3e913112fdc6f056dde70a0267a747079b1c60c1f99ced	SHOW CREATE TABLE `tz0`
+CREATE TABLE m1 (id INT PRIMARY KEY, v VARCHAR(10), w VARCHAR(10), j VARCHAR(10), KEY kv (v), KEY kw (w(5)), KEY kj (j))	af8572652b7b3251d2c8f7004b0b864e988fb0c3c63b7498f979e07266b3127e	CREATE TABLE `m1` ( `id` INTEGER PRIMARY KEY , `v` VARCHARACTER (?) , `w` VARCHARACTER (?) , `j` VARCHARACTER (?) , KEY `kv` ( `v` ) , KEY `kw` ( `w` (?) ) , KEY `kj` ( `j` ) )
+CREATE DATABASE app2 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci	36e7e4f0b04b16c0a447f8c8ea431f7bd39247f4f95dcd85576757e5bf25c674	CREATE SCHEMA `app2` DEFAULT CHARACTER SET `utf8mb4` COLLATE `utf8mb4_unicode_ci`
+CREATE TABLE kv (id INTEGER PRIMARY KEY, val TEXT)	f080e9a0e76eff2a44b0720a24f67597696f5070cca438c562b6a9bfda879707	CREATE TABLE `kv` ( `id` INTEGER PRIMARY KEY , `val` TEXT )
+ALTER TABLE ixn4 ADD INDEX (c), RENAME INDEX b TO c	bbfb4b8c2c696d14889327e0231cab0e22e8ceb148d084facc8f846b02dcc920	ALTER TABLE `ixn4` ADD INDEX ( `c` ) , RENAME INDEX `b` TO `c`
+INSERT INTO al VALUES (1, 1)	a0ac63705d9a8c8afe95b260538845e97d3d0e51cfa21c57503003cbcec8f40b	INSERT INTO `al` VALUES (...)
+SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'vt1' ORDER BY ORDINAL_POSITION	72e14164c4a3f3a6c170cf24db62e1c13543bc1ea1f974049d161a054fa2814b	SELECT COLUMN_NAME , `COLUMN_TYPE` FROM `information_schema` . `COLUMNS` WHERE TABLE_NAME = ? ORDER BY `ORDINAL_POSITION`
+INSERT INTO b (id, c) VALUES (20, 'abc')	d7896f01a65fdf68ec14b5d1cda4c7112e9f69b6841839b66cd06f7a0b04a1d5	INSERT INTO `b` ( `id` , `c` ) VALUES (...)
+SELECT CONCAT('[', k, ']'), v FROM pk1	8fba7e807a79d0e70303550380ae7f35b9731275bb79807c14e93048d14e9daf	SELECT `CONCAT` ( ? , `k` , ? ) , `v` FROM `pk1`
+SELECT id, SUM(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING), COUNT(*) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND 3 FOLLOWING) FROM w	25d5f3d70f853a59612a0579b85f171241923e27ffe931fc86b574dab317b91f	SELECT `id` , SUM ( `v` ) OVER ( ORDER BY `id` ROWS BETWEEN ? PRECEDING AND ? FOLLOWING ) , COUNT ( * ) OVER ( ORDER BY `id` ROWS BETWEEN CURRENT ROW AND ? FOLLOWING ) FROM `w`
+CREATE TABLE xl (a INT, b CHAR(1)) PARTITION BY LIST COLUMNS (a, b) (PARTITION p0 VALUES IN ((1, 'x')), PARTITION p1 VALUES IN ((1, 'y')))	d552bede17acb89b93b13fc53bcedbad9f24be415b8443103a8f9c714691627e	CREATE TABLE `xl` ( `a` INTEGER , `b` CHARACTER (?) ) PARTITION BY LIST FIELDS ( `a` , `b` ) ( PARTITION `p0` VALUES IN ( (...) ) , PARTITION `p1` VALUES IN ( (...) ) )
+SELECT a, s FROM mv LIMIT 1	fb38e54cc1b30862ac576df2a2245c510978af30856f6b1d077a3619040908e8	SELECT `a` , `s` FROM `mv` LIMIT ?
+DROP VIEW IF EXISTS nonexistent_view	8e5a693f115ff6a5f901d1db2aa53e8736c92bd6422b5c6f893715956fe4db11	DROP VIEW IF EXISTS `nonexistent_view`
+SELECT id FROM scantest	1dd38917ff12eb3079987d89e6f3da5d72a5b89265f6a5dbecb3b5081756522b	SELECT `id` FROM `scantest`
+INSERT INTO r VALUES (1, 'abc-one'), (2, 'xyz')	4bc58572e3106f47578e3fe2e658c2fe57628bee1dfb5727e969d519a189cb03	INSERT INTO `r` VALUES (...) /* , ... */
+SELECT id, v, x FROM at1 WHERE v = 'abcdefghij'	a0dbe46807360f58bdd41d5a8deabf752ed548e17df75c9d175109c3eafacf76	SELECT `id` , `v` , `x` FROM `at1` WHERE `v` = ?
+CREATE VIEW vg AS SELECT b, COUNT(*) c FROM bt GROUP BY b	a4272bcb9fe9311b47b17e9499b68abf2edaa4da5473c99a9fa1d7a839c94793	CREATE VIEW `vg` AS SELECT `b` , COUNT ( * ) `c` FROM `bt` GROUP BY `b`
+SELECT y.* FROM dw a JOIN (de b JOIN dw c ON b.id = c.id) ON a.id = b.id	33d3db85ad7c1f5bce36b31d7bcb6a9f2e5b765436773ff1e060682bbea60a5b	SELECT `y` . * FROM `dw` `a` JOIN ( `de` `b` JOIN `dw` `c` ON `b` . `id` = `c` . `id` ) ON `a` . `id` = `b` . `id`
+CREATE TABLE big (id INT PRIMARY KEY, name VARCHAR(20))	b0b9021b78b81417c52304089d76add48c8355a6e89758ec06c30c468dd22c16	CREATE TABLE `big` ( `id` INTEGER PRIMARY KEY , NAME VARCHARACTER (?) )
+CREATE TABLE idx_mod_t (id INTEGER PRIMARY KEY, name TEXT, email TEXT)	ac7aea4f4006b97563138d502bfffed378e7deda836c275004d78d326e88d823	CREATE TABLE `idx_mod_t` ( `id` INTEGER PRIMARY KEY , NAME TEXT , `email` TEXT )
+UPDATE e SET dt = '2024-02-02'	d39f9efdc1b4c93012cc2fd73a31493cc36989d78e9e216a037389be96a4b010	UPDATE `e` SET `dt` = ?
+CREATE VIEW active_users AS SELECT * FROM users	85ec001956dcd786f08012e64e955bfb7b758d084c0f42d828bd823db56b0645	CREATE VIEW `active_users` AS SELECT * FROM `users`
+SELECT jt.* FROM JSON_TABLE('[{"p": 1.5, "s": "a"}]', '$[*]' COLUMNS (rn FOR ORDINALITY, p DECIMAL(6,2) PATH '$.p', s VARCHAR(5) PATH '$.s')) jt	668f330a1cf4473fa738d36805626b443b86a73e5e27ccb403f8e943adc9cd5c	SELECT `jt` . * FROM JSON_TABLE ( ?, ... FIELDS ( `rn` FOR ORDINALITY , `p` DECIMAL (...) PATH ? , `s` VARCHARACTER (?) PATH ? ) ) `jt`
+SELECT a.id FROM a JOIN b ON a.id = b.id WHERE x = 10	7fac487eab37fb156451c29d174a870e4a8e9fdd4b4b0bcbf3dab56d87d2d9aa	SELECT `a` . `id` FROM `a` JOIN `b` ON `a` . `id` = `b` . `id` WHERE `x` = ?
+SELECT 18446744073709551615 DIV 1.0000, 18446744073709551615 DIV 2.5, 7.5 DIV 2, -7 DIV 2.0, SEC_TO_TIME(0x41)	17878711739312ce5bc7371cbf78128dd84d0db457e3889d8a09eaa083641a16	SELECT ? DIV ?, ... DIV ?, ... DIV ?, ... DIV ? , `SEC_TO_TIME` (?)
+SELECT AVG(h/70000) FROM gr	922c9bbc02be0d54a6c4f69e182c9647e20ff27c65409ae362f9ebb6a8478200	SELECT AVG ( `h` / ? ) FROM `gr`
+SET SESSION transaction_isolation = 'READ-COMMITTED'	67aaf072b7708d7bfd8d1655bba5eed3839c59bc52819b6bcf4069fbf445587c	SET SESSION `transaction_isolation` = ?
+SELECT y.* FROM (SELECT d.id FROM dw d ORDER BY oo) e	8b55c87bf348b8095b7538dc821c9fb75814a01f1ae4bea3c9294437a16a91f1	SELECT `y` . * FROM ( SELECT `d` . `id` FROM `dw` `d` ORDER BY `oo` ) `e`
+SELECT COUNT(*) FROM c0 WHERE d = 0	07af74c5630a04076f397bd718f56b519144ea431407c1f4bcecd254422b6538	SELECT COUNT ( * ) FROM `c0` WHERE `d` = ?
+SELECT id, bt + 0 FROM b ORDER BY id	7c971553975398d79ee29349a9e0b87b73aa252822d3877157abdc7130060f1d	SELECT `id` , `bt` + ? FROM `b` ORDER BY `id`
+INSERT INTO t VALUES (100, 0)	6b51214653eeefc5f6b0fbd2c9f42075a1866d61c6347158314e885cae36eecb	INSERT INTO `t` VALUES (...)
+CREATE INDEX idx_k ON t (k)	11b0d5b2a9f6f0d2486fe64444cc69dabc7922730f48b8e19651e699dd1dbf99	CREATE INDEX `idx_k` ON `t` ( `k` )
+INSERT INTO an (v) VALUES (5), (6), (7)	54b0a72da478ad12581148a8d95a4f61313c9279f61922265e52bbbe1975eb41	INSERT INTO `an` ( `v` ) VALUES (?) /* , ... */
+SELECT @@transaction_isolation, @@session.transaction_isolation	932ad8c0561ad14bb5762ee6b4ff254290cb2918f9cd4ed6d3ad244140588308	SELECT @@`transaction_isolation` , @@SESSION . `transaction_isolation`
+CREATE TABLE ua1 (id INTEGER)	1a9303fb90bceb4f1155d9e76d18b5bca223ffc48297c3f92632549d87e439d1	CREATE TABLE `ua1` ( `id` INTEGER )
+CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(10), v INT, KEY (s))	4f9206fb1dfd6e8bcd8f585179fe1f05176f033af0086d8b904f70d9d01c9a3d	CREATE TABLE `t` ( `id` INTEGER PRIMARY KEY , `s` VARCHARACTER (?) , `v` INTEGER , KEY ( `s` ) )
+SELECT x.a, COUNT(*), SUM(y.d), AVG(y.big), MIN(y.b), MAX(x.b) FROM g x JOIN g y ON y.id = x.id + 1 GROUP BY x.a	09d88e7f6da07035be9434af2653dd4079b8204b4b1bc51bf398bdb45caf4198	SELECT `x` . `a` , COUNT ( * ) , SUM ( `y` . `d` ) , AVG ( `y` . `big` ) , MIN ( `y` . `b` ) , MAX ( `x` . `b` ) FROM `g` `x` JOIN `g` `y` ON `y` . `id` = `x` . `id` + ? GROUP BY `x` . `a`
+SELECT JSON_OBJECT('all', (SELECT JSON_ARRAYAGG(sku) FROM l))	8ff47f18c5c841562c413b5edeccc35a96ee10fa05564680f3f0f6375f857d7a	SELECT `JSON_OBJECT` ( ? , ( SELECT JSON_ARRAYAGG ( `sku` ) FROM `l` ) )
+SET transaction_read_only = 'OFF'	04196d5b4ebff94789d400e119fe5ac2ccebe38e98b4e31189f17537726bc7ac	SET `transaction_read_only` = ?
+SELECT HEX(s) FROM t WHERE id = 6	6685037fc20b2582a38cd4695c0a0b0a80e4549791ea3f57f29d12936e8e1ef3	SELECT `HEX` ( `s` ) FROM `t` WHERE `id` = ?
+SELECT @seen	93ca0d923bbf676252d487759e98ec97dbdd3c008d9dc972103365347d2e2f1c	SELECT @?
+ALTER TABLE bk ADD INDEX i6 (v, mt)	c7fc11a6162e66c624dbaed40253e34cf8c738a0ee99c279fed60d5759638720	ALTER TABLE `bk` ADD INDEX `i6` ( `v` , `mt` )
+DELETE z FROM mq z WHERE id IN (SELECT id FROM mq)	1c851a510ce3a6afa197d29d47a5a6e050d01c1cfbce8a2a562a314d24b2b24a	DELETE `z` FROM `mq` `z` WHERE `id` IN ( SELECT `id` FROM `mq` )
+select col_0, col_1, col_2, col_3, col_4, col_5, col_6, col_7, col_8, col_9, col_10, col_11, col_12, col_13, col_14, col_15, col_16, col_17, col_18, col_19, col_20, col_21, col_22, col_23, col_24, col_25, col_26, col_27, col_28, col_29, col_30, col_31, col_32, col_33, col_34, col_35, col_36, col_37, col_38, col_39, col_40, col_41, col_42, col_43, col_44, col_45, col_46, col_47, col_48, col_49, col_50, col_51, col_52, col_53, col_54, col_55, col_56, col_57, col_58, col_59, col_60, col_61, col_62, col_63, col_64, col_65, col_66, col_67, col_68, col_69, col_70, col_71, col_72, col_73, col_74, col_75, col_76, col_77, col_78, col_79, col_80, col_81, col_82, col_83, col_84, col_85, col_86, col_87, col_88, col_89, col_90, col_91, col_92, col_93, col_94, col_95, col_96, col_97, col_98, col_99, col_100, col_101, col_102, col_103, col_104, col_105, col_106, col_107, col_108, col_109, col_110, col_111, col_112, col_113, col_114, col_115, col_116, col_117, col_118, col_119, col_120, col_121, col_122, col_123, col_124, col_125, col_126, col_127, col_128, col_129, col_130, col_131, col_132, col_133, col_134, col_135, col_136, col_137, col_138, col_139, col_140, col_141, col_142, col_143, col_144, col_145, col_146, col_147, col_148, col_149, col_150, col_151, col_152, col_153, col_154, col_155, col_156, col_157, col_158, col_159, col_160, col_161, col_162, col_163, col_164, col_165, col_166, col_167, col_168, col_169, col_170, col_171, col_172, col_173, col_174, col_175, col_176, col_177, col_178, col_179, col_180, col_181, col_182, col_183, col_184, col_185, col_186, col_187, col_188, col_189, col_190, col_191, col_192, col_193, col_194, col_195, col_196, col_197, col_198, col_199, col_200, col_201, col_202, col_203, col_204, col_205, col_206, col_207, col_208, col_209, col_210, col_211, col_212, col_213, col_214, col_215, col_216, col_217, col_218, col_219, col_220, col_221, col_222, col_223, col_224, col_225, col_226, col_227, col_228, col_229, col_230, col_231, col_232, col_233, col_234, col_235, col_236, col_237, col_238, col_239, col_240, col_241, col_242, col_243, col_244, col_245, col_246, col_247, col_248, col_249, col_250, col_251, col_252, col_253, col_254, col_255, col_256, col_257, col_258, col_259, col_260, col_261, col_262, col_263, col_264, col_265, col_266, col_267, col_268, col_269, col_270, col_271, col_272, col_273, col_274, col_275, col_276, col_277, col_278, col_279, col_280, col_281, col_282, col_283, col_284, col_285, col_286, col_287, col_288, col_289, col_290, col_291, col_292, col_293, col_294, col_295, col_296, col_297, col_298, col_299 from t	8dae29f0f2a205065bdd7caf6b0cd973644ed2ab369406919b524d4d6c58e5ce	SELECT `col_0` , `col_1` , `col_2` , `col_3` , `col_4` , `col_5` , `col_6` , `col_7` , `col_8` , `col_9` , `col_10` , `col_11` , `col_12` , `col_13` , `col_14` , `col_15` , `col_16` , `col_17` , `col_18` , `col_19` , `col_20` , `col_21` , `col_22` , `col_23` , `col_24` , `col_25` , `col_26` , `col_27` , `col_28` , `col_29` , `col_30` , `col_31` , `col_32` , `col_33` , `col_34` , `col_35` , `col_36` , `col_37` , `col_38` , `col_39` , `col_40` , `col_41` , `col_42` , `col_43` , `col_44` , `col_45` , `col_46` , `col_47` , `col_48` , `col_49` , `col_50` , `col_51` , `col_52` , `col_53` , `col_54` , `col_55` , `col_56` , `col_57` , `col_58` , `col_59` , `col_60` , `col_61` , `col_62` , `col_63` , `col_64` , `col_65` , `col_66` , `col_67` , `col_68` , `col_69` , `col_70` , `col_71` , `col_72` , `col_73` , `col_74` , `col_75` , `col_76` , `col_77` , `col_78` , `col_79` , `col_80` , `col_81` , `col_82` , `col_83` , `col_84` , `col_85` ,
+select aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa from t	80e9ffd1e79b4afd487cbfd459d20f7589848d34d046b6f5d33e052d24bed5f1	SELECT ...FROM `t`
+select `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb` from t where `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1 and `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = 1	671370bfb8796a9b50c59d38854e66dd2caa6d4cac687ac22d8ac8484e350118	SELECT `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb` FROM `t` WHERE `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` = ? AND

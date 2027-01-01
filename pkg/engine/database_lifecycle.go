@@ -469,6 +469,7 @@ func Open(path string, opts *Options) (*DB, error) {
 		shutdownCh:   make(chan struct{}),
 		indexAdvisor: advisor.NewIndexAdvisor(),
 		status:       newServerStatus(),
+		digests:      newStatementDigests(),
 	}
 	// Implicit transactions (autocommit statements, locking reads) take
 	// catalog transaction IDs from a range of their own: the transaction
@@ -904,6 +905,7 @@ func (db *DB) createNew() error {
 		}
 	}
 	db.catalog.SetStatusProvider(db.statusRows)
+	db.catalog.SetDigestTables(db.digestTableRows)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
 	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())
 	db.catalog.SetMaxIntermediateRows(db.options.maxIntermediateRows())
@@ -1248,6 +1250,7 @@ func (db *DB) loadExisting() error {
 		}
 	}
 	db.catalog.SetStatusProvider(db.statusRows)
+	db.catalog.SetDigestTables(db.digestTableRows)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
 	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())
 	db.catalog.SetMaxIntermediateRows(db.options.maxIntermediateRows())

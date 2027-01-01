@@ -211,6 +211,7 @@ var mysqlSQLStates = map[uint16]string{
 	3158: "22032", // ER_JSON_DOCUMENT_NULL_KEY
 	3146: "22032", // ER_INVALID_TYPE_FOR_JSON
 	3064: "HY000", // ER_INCORRECT_TYPE
+	3676: "HY000", // STATEMENT_DIGEST of no statement
 	3853: "22032", // ER_INVALID_JSON_TYPE
 	3762: "HY000", // ER_FUNCTIONAL_INDEX_ON_FIELD
 	3837: "HY000", // ER_CANNOT_DROP_COLUMN_FUNCTIONAL_INDEX
@@ -1059,6 +1060,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3146 // ER_INVALID_TYPE_FOR_JSON
 	case strings.HasPrefix(msg, "incorrect type for argument ") && has(" in function json_"):
 		return 3064 // ER_INCORRECT_TYPE
+	case strings.HasPrefix(msg, "could not parse argument to digest function: "):
+		return 3676 // STATEMENT_DIGEST of no statement
 	// Stored program errors (pkg/engine/routine_exec.go).
 	case has("result consisted of more than one row"):
 		return 1172

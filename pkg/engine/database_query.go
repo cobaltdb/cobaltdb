@@ -548,6 +548,14 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 // Exec executes a SQL statement without returning rows
 
 func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result Result, err error) {
+	digestStart := time.Now()
+	defer func() {
+		affected := uint64(0)
+		if result.RowsAffected > 0 {
+			affected = uint64(result.RowsAffected)
+		}
+		db.recordDigest(ctx, sql, digestStart, err, affected, 0)
+	}()
 	defer func() { err = db.qualifiedMissingTable(ctx, sql, err) }() // qualified_missing_table.go
 	defer func() {
 		if r := recover(); r != nil {
@@ -643,6 +651,8 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	defer endExplicitID()
 	if drop, ok := stmt.(*query.DropDatabaseStmt); ok {
 		result, err = db.dropDatabase(runCtx, drop)
+	} else if del, ok := stmt.(*query.DeleteStmt); ok && del.Truncate && strings.HasPrefix(del.Table, "information_schema.") {
+		err = db.truncatePerformanceSchema(runCtx, strings.TrimPrefix(del.Table, "information_schema."))
 	} else if db.autocommitRetryable(stmt) {
 		result, err = db.executeAutocommitWithRetry(runCtx, sql, stmt, args)
 	} else {
@@ -679,6 +689,14 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 // Query executes a SQL query and returns rows
 
 func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows *Rows, err error) {
+	digestStart := time.Now()
+	defer func() {
+		sent := uint64(0)
+		if err == nil && rows != nil {
+			sent = uint64(rows.rowCount())
+		}
+		db.recordDigest(ctx, sql, digestStart, err, 0, sent)
+	}()
 	defer func() { err = db.qualifiedMissingTable(ctx, sql, err) }() // qualified_missing_table.go
 	defer func() {
 		if r := recover(); r != nil {

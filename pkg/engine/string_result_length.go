@@ -578,6 +578,10 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 		}
 	case "MD5":
 		return 32, true
+	case "STATEMENT_DIGEST":
+		return 64, true
+	case "STATEMENT_DIGEST_TEXT":
+		return jsonTextChars, true // LONGTEXT
 	case "SHA", "SHA1":
 		return 40, true
 	case "SHA2":

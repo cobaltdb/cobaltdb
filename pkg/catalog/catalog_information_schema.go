@@ -183,6 +183,21 @@ func (c *Catalog) SetStatusProvider(fn func(global bool) [][2]string) {
 	c.statusProvider.Store(fn)
 }
 
+// digestTableNames are the performance_schema tables SetDigestTables
+// serves.
+var digestTableNames = map[string]bool{
+	"events_statements_summary_by_digest":   true,
+	"events_statements_histogram_by_digest": true,
+	"events_statements_histogram_global":    true,
+}
+
+// SetDigestTables sets the source of performance_schema's statement
+// digest tables (events_statements_summary_by_digest and the two
+// statement histograms): fn returns a table's rows in its columns' order.
+func (c *Catalog) SetDigestTables(fn func(table string) [][]interface{}) {
+	c.digestTables.Store(fn)
+}
+
 // ServerPlugin is a plugin information_schema.PLUGINS and SHOW PLUGINS list.
 type ServerPlugin struct {
 	Name, Type, TypeVersion, Description string
@@ -238,6 +253,11 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 	}
 	rs := &cteResultSet{}
 	add := func(row ...interface{}) { rs.rows = append(rs.rows, row) }
+	if fn, _ := c.digestTables.Load().(func(string) [][]interface{}); fn != nil && digestTableNames[table] {
+		// performance_schema's statement digest tables (the engine's
+		// statement_digests.go).
+		return &cteResultSet{columns: query.PerformanceSchemaTables[table], rows: fn(table)}, nil
+	}
 	switch table {
 	case "schemata":
 		rs.columns = []string{"CATALOG_NAME", "SCHEMA_NAME", "DEFAULT_CHARACTER_SET_NAME", "DEFAULT_COLLATION_NAME", "SQL_PATH", "DEFAULT_ENCRYPTION"}

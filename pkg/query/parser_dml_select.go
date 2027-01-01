@@ -2439,6 +2439,16 @@ func (p *Parser) parseTruncate() (Statement, error) {
 	if err != nil {
 		return nil, err
 	}
+	if strings.EqualFold(table.Literal, "information_schema") && p.current().Type == TokenDot {
+		// performance_schema.<summary table> (stripSchemaQualifiers keeps
+		// the qualifier, as information_schema), which TRUNCATE resets.
+		p.advance()
+		name, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		return &DeleteStmt{Table: "information_schema." + strings.ToLower(name.Literal), Truncate: true}, nil
+	}
 	return &DeleteStmt{Table: table.Literal, Truncate: true}, nil
 }
 

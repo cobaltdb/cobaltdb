@@ -111,10 +111,13 @@ func (db *DB) resultColumnOriginsPlanned(stmt *query.SelectStmt, columns []strin
 		}
 		if isCols, ok := informationSchemaColumnsOf(ref.Name); ok {
 			cols := make([]ColumnOrigin, len(isCols))
+			// performance_schema's tables are tables in MySQL, their
+			// LONGTEXT columns BLOB fields (DIGEST_TEXT).
+			_, perfSchema := query.PerformanceSchemaTables[strings.ToLower(ref.Name[len("information_schema."):])]
 			for i, c := range isCols {
 				// Expression: a LONGTEXT goes out as MySQL's LONG_BLOB
 				// (DATA_TYPE), not as a table column's BLOB.
-				cols[i] = ColumnOrigin{OrgName: c.name, NotNull: c.notNull, readsColumn: true, Expression: true}
+				cols[i] = ColumnOrigin{OrgName: c.name, NotNull: c.notNull, readsColumn: true, Expression: !perfSchema}
 			}
 			sources = append(sources, originSource{alias: alias, cols: cols, base: true})
 			return

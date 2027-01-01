@@ -793,6 +793,7 @@ type Catalog struct {
 	// replication slave, SetServerReadOnly).
 	serverReadOnly    atomic.Bool
 	statusProvider    atomic.Value                    // func() [][2]string, SetStatusProvider
+	digestTables      atomic.Value                    // func(string) [][]interface{}, SetDigestTables
 	accounts          atomic.Pointer[accountLister]   // mysql.user rows, SetAccountLister
 	privileges        atomic.Pointer[privilegeLister] // information_schema privilege tables, SetPrivilegeLister
 	foldingCollations atomic.Bool                     // some column has a case-insensitive collation (noteCollation)
@@ -5727,6 +5728,16 @@ func (cat *Catalog) evaluateTemporalExpr(expr *query.TemporalExpr, args []interf
 func parseSystemTimeExpr(expr string) time.Time {
 	now := time.Now()
 
+	// Absolute timestamps first, on the text as written: RFC 3339's T and
+	// Z do not parse lowercased, and '2026-03-17T10:00:00Z' read as now.
+	written := strings.TrimSpace(expr)
+	if t, err := time.Parse(time.RFC3339Nano, written); err == nil {
+		return t
+	}
+	if t, err := time.Parse("2006-01-02 15:04:05", written); err == nil {
+		return t
+	}
+
 	// Simple parsing for common patterns
 	expr = strings.TrimSpace(toLowerFast(expr))
 
@@ -5768,14 +5779,6 @@ func parseSystemTimeExpr(expr string) time.Time {
 		case strings.HasPrefix(unit, "minute") || strings.HasPrefix(unit, "min"):
 			return now.Add(time.Duration(num) * time.Minute)
 		}
-	}
-
-	// Default: try to parse as absolute timestamp
-	if t, err := time.Parse(time.RFC3339, expr); err == nil {
-		return t
-	}
-	if t, err := time.Parse("2006-01-02 15:04:05", expr); err == nil {
-		return t
 	}
 
 	// Default to current time

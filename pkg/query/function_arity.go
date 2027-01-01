@@ -57,6 +57,8 @@ func init() {
 		nativeFunctionArity[f] = functionArity{0, 0, false}
 	}
 	nativeFunctionArity["GTID_SUBSET"] = functionArity{2, 2, false}
+	nativeFunctionArity["STATEMENT_DIGEST"] = functionArity{1, 1, false}
+	nativeFunctionArity["STATEMENT_DIGEST_TEXT"] = functionArity{1, 1, false}
 	nativeFunctionArity["GTID_SUBTRACT"] = functionArity{2, 2, false}
 	nativeFunctionArity["WAIT_FOR_EXECUTED_GTID_SET"] = functionArity{1, 2, false}
 	nativeFunctionArity["SOURCE_POS_WAIT"] = functionArity{2, 4, false}

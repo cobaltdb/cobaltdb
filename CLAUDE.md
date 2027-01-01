@@ -1738,6 +1738,30 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   The same grants fill mysql.user's `*_priv` columns, mysql.db and
   mysql.tables_priv (`mysqlSystemTableResult`; the parser keeps
   `mysql.<t>` qualified for `query.MySQLSystemTables`).
+- **Statement digests** — `query.StatementDigest` (`statement_digest.go`,
+  its lexer `statement_digest_lexer.go`, token numbers generated from
+  MySQL 8.4's grammar into `statement_digest_tokens.go` by
+  `mkdigest/gen.py`) is a port of sql_digest.cc: values, lists and rows
+  fold to `?`, `?, ...`, `(...)`, NULL stays NULL after IS [NOT] and in
+  DDL, keywords print their last lex.h spelling, and the SHA-256 covers
+  the token storage up to 1024 bytes, so DIGEST values are MySQL's
+  (`testdata/statement_digests.tsv`, `TestStatementDigestMatchesMySQL`;
+  extend it from a MySQL server with `STATEMENT_DIGEST`). `DB.Exec` and
+  `DB.Query` record each client statement once (`recordDigest`,
+  `pkg/engine/statement_digests.go`: not the `errNotAQuery` fallback,
+  not stored program statements) under the session's database:
+  picosecond timers, 450 histogram buckets (pfs_histogram.cc's bounds),
+  quantiles as the bucket bound reaching them, a sample per
+  performance_schema_max_digest_sample_age, 10,000 digests then one
+  NULL row; the catalog serves them through `SetDigestTables`
+  (`digestTableNames`, text columns utf8mb4_0900_ai_ci), sent as table
+  fields (a LONGTEXT is a BLOB). TRUNCATE TABLE of a performance_schema
+  table is parsed with its qualifier and run by
+  `truncatePerformanceSchema` (summaries, histograms, histories and
+  accounts/hosts/users reset or accept it, others 1142,
+  information_schema 1044). `STATEMENT_DIGEST`/`STATEMENT_DIGEST_TEXT`
+  are 3676 for text that is not one statement
+  (`catalog_statement_digest.go`).
 - **Time zones** — the statement clock (`catalog.BindClock`,
   `catalog_clock.go`, bound in `DB.execute`/`DB.query` by
   `bindStatementClock`, lent to parallel workers with the subquery cache)

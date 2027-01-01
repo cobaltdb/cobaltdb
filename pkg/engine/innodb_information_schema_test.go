@@ -30,7 +30,8 @@ func TestInnoDBInformationSchemaTables(t *testing.T) {
 		{"SELECT RESOURCE_GROUP_NAME FROM information_schema.RESOURCE_GROUPS", "USR_default SYS_default"},
 		{"SELECT GROUP_CONCAT(page_size) FROM information_schema.INNODB_CMP", "1024,2048,4096,8192,16384"},
 		{"SELECT COUNT(*) FROM information_schema.INNODB_BUFFER_PAGE", "0"},
-		{"SELECT COUNT(*) FROM performance_schema.events_statements_summary_by_digest e WHERE e.COUNT_STAR > 0", "0"},
+		// The statements above, counted by digest (statement_digests.go).
+		{"SELECT SIGN(COUNT(*)) FROM performance_schema.events_statements_summary_by_digest e WHERE e.COUNT_STAR > 0", "1"},
 		{"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'information_schema'", "78"},
 		{"SELECT COUNT(*), SUM(LENGTH(DEFINITION)) FROM information_schema.ST_SPATIAL_REFERENCE_SYSTEMS WHERE ORGANIZATION = 'EPSG'", "5237,4469053"},
 		{"SELECT SRS_NAME, ORGANIZATION_COORDSYS_ID FROM information_schema.ST_SPATIAL_REFERENCE_SYSTEMS WHERE SRS_ID = 3857", "WGS 84 / Pseudo-Mercator,3857"},

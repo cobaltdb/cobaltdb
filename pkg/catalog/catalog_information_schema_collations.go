@@ -146,6 +146,9 @@ func informationSchemaColumnCollation(table, column string) string {
 	if informationSchemaBinaryColumns[toUpperFast(table)+"."+toUpperFast(column)] {
 		return "utf8mb4_bin"
 	}
+	if digestTableNames[toLowerFast(table)] {
+		return "utf8mb4_0900_ai_ci" // performance_schema's text columns
+	}
 	return "utf8mb4_general_ci"
 }
 

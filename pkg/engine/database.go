@@ -184,7 +184,8 @@ type DB struct {
 	// IndexAdvisor analyzes queries and recommends missing indexes
 	indexAdvisor         *advisor.IndexAdvisor
 	indexAdvisorDisabled atomic.Bool
-	status               *serverStatus // SHOW STATUS counters (status.go)
+	status               *serverStatus     // SHOW STATUS counters (status.go)
+	digests              *statementDigests // performance_schema digest tables (statement_digests.go)
 }
 
 // LastPanicRecovery returns the latest panic recovered from Exec or Query.
